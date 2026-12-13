@@ -312,7 +312,7 @@ impl Config {
             return Self::resolve(overrides, None);
         };
         let parsed = FileConfig::parse(&text, &shown)?;
-        if !required && parsed.data_dir.is_some() && overrides.data_dir.is_none() {
+        if !required && parsed.data_dir.is_some() {
             return Err(Error::invalid(format!(
                 "{shown} sets data-dir, but it was itself found in the data directory; name the file with --config to keep it elsewhere"
             )));
