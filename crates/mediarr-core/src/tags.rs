@@ -6,7 +6,8 @@ use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::OnConflict;
 use mediarr_db::sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, DatabaseTransaction, EntityTrait, ModelTrait, QueryFilter, QueryOrder,
+    TransactionTrait,
 };
 
 use crate::entity::{tag, tag_link};
@@ -79,11 +80,7 @@ impl Tags {
 
     pub async fn find_by_label(&self, label: &str) -> Result<Option<Tag>> {
         let label = normalize_label(label)?;
-        Ok(tag::Entity::find()
-            .filter(tag::Column::Label.eq(label))
-            .one(self.db.conn())
-            .await?
-            .map(Tag::from))
+        Ok(tag::Entity::find().filter(tag::Column::Label.eq(label)).one(self.db.conn()).await?.map(Tag::from))
     }
 
     pub async fn create(&self, label: &str) -> Result<Tag> {
@@ -162,10 +159,13 @@ impl Tags {
         for link in links {
             by_tag.entry(link.tag_id).or_default().push(link);
         }
-        Ok(tags.into_iter().map(|t| {
-            let links = by_tag.remove(&t.id).unwrap_or_default();
-            detail(t, links)
-        }).collect())
+        Ok(tags
+            .into_iter()
+            .map(|t| {
+                let links = by_tag.remove(&t.id).unwrap_or_default();
+                detail(t, links)
+            })
+            .collect())
     }
 
     /// Ids of the tags attached to a resource, ascending.
@@ -177,6 +177,28 @@ impl Tags {
             .all(self.db.conn())
             .await?;
         Ok(rows.into_iter().map(|r| r.tag_id).collect())
+    }
+
+    /// The tags of many resources of one kind in a fixed number of queries. Resources without
+    /// tags are absent from the result.
+    pub async fn of_many(
+        &self,
+        kind: &str,
+        resource_ids: &[i64],
+    ) -> Result<std::collections::HashMap<i64, Vec<i64>>> {
+        let mut out: std::collections::HashMap<i64, Vec<i64>> = std::collections::HashMap::new();
+        for chunk in resource_ids.chunks(500) {
+            let rows = tag_link::Entity::find()
+                .filter(tag_link::Column::ResourceKind.eq(kind))
+                .filter(tag_link::Column::ResourceId.is_in(chunk.iter().copied()))
+                .order_by_asc(tag_link::Column::TagId)
+                .all(self.db.conn())
+                .await?;
+            for row in rows {
+                out.entry(row.resource_id).or_default().push(row.tag_id);
+            }
+        }
+        Ok(out)
     }
 
     /// Ids of the resources of one kind that carry any of the given tags.
@@ -200,41 +222,9 @@ impl Tags {
         if kind.is_empty() || kind.len() > 60 {
             return Err(Error::invalid("a resource kind must be 1 to 60 characters"));
         }
-        let mut wanted: Vec<i64> = tag_ids.to_vec();
-        wanted.sort_unstable();
-        wanted.dedup();
         let txn = self.db.conn().begin().await?;
-        if !wanted.is_empty() {
-            let known = tag::Entity::find().filter(tag::Column::Id.is_in(wanted.iter().copied())).all(&txn).await?;
-            if let Some(missing) = wanted.iter().find(|id| !known.iter().any(|t| t.id == **id)) {
-                return Err(Error::invalid(format!("tag {missing} does not exist")));
-            }
-        }
-        tag_link::Entity::delete_many()
-            .filter(tag_link::Column::ResourceKind.eq(kind))
-            .filter(tag_link::Column::ResourceId.eq(resource_id))
-            .exec(&txn)
-            .await?;
-        if !wanted.is_empty() {
-            let rows = wanted.iter().map(|tag_id| tag_link::ActiveModel {
-                tag_id: Set(*tag_id),
-                resource_kind: Set(kind.to_string()),
-                resource_id: Set(resource_id),
-            });
-            tag_link::Entity::insert_many(rows)
-                .on_conflict(
-                    OnConflict::columns([
-                        tag_link::Column::TagId,
-                        tag_link::Column::ResourceKind,
-                        tag_link::Column::ResourceId,
-                    ])
-                    .do_nothing()
-                    .to_owned(),
-                )
-                .exec_without_returning(&txn)
-                .await?;
-        }
-        txn.commit().await?;
+        let outcome = replace_links(&txn, kind, resource_id, tag_ids).await;
+        mediarr_db::settle(txn, outcome).await?;
         self.events.publish("tag", Action::Sync, None, &serde_json::Value::Null);
         Ok(())
     }
@@ -252,4 +242,48 @@ fn detail(tag: Tag, links: Vec<tag_link::Model>) -> TagDetail {
     }
     let usage_count = usage.values().map(Vec::len).sum();
     TagDetail { id: tag.id, label: tag.label, usage, usage_count }
+}
+
+/// Makes the resource carry exactly these tags, as part of a transaction the caller ends.
+pub(crate) async fn replace_links(
+    txn: &DatabaseTransaction,
+    kind: &str,
+    resource_id: i64,
+    tag_ids: &[i64],
+) -> Result<()> {
+    let mut wanted: Vec<i64> = tag_ids.to_vec();
+    wanted.sort_unstable();
+    wanted.dedup();
+    if !wanted.is_empty() {
+        let known =
+            tag::Entity::find().filter(tag::Column::Id.is_in(wanted.iter().copied())).all(txn).await?;
+        if let Some(missing) = wanted.iter().find(|id| !known.iter().any(|t| t.id == **id)) {
+            return Err(Error::invalid(format!("tag {missing} does not exist")));
+        }
+    }
+    tag_link::Entity::delete_many()
+        .filter(tag_link::Column::ResourceKind.eq(kind))
+        .filter(tag_link::Column::ResourceId.eq(resource_id))
+        .exec(txn)
+        .await?;
+    if !wanted.is_empty() {
+        let rows = wanted.iter().map(|tag_id| tag_link::ActiveModel {
+            tag_id: Set(*tag_id),
+            resource_kind: Set(kind.to_string()),
+            resource_id: Set(resource_id),
+        });
+        tag_link::Entity::insert_many(rows)
+            .on_conflict(
+                OnConflict::columns([
+                    tag_link::Column::TagId,
+                    tag_link::Column::ResourceKind,
+                    tag_link::Column::ResourceId,
+                ])
+                .do_nothing()
+                .to_owned(),
+            )
+            .exec_without_returning(txn)
+            .await?;
+    }
+    Ok(())
 }

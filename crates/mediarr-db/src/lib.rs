@@ -32,6 +32,34 @@ pub use sea_orm;
 pub use sea_orm_migration;
 pub use time::{Timestamp, now};
 
+/// Ends a transaction according to how the work in it went: committed on success, rolled back
+/// on failure.
+///
+/// A transaction that is merely dropped is not rolled back until the pool hands its connection
+/// out again; until then it sits open and keeps its locks, which blocks schema changes and, on
+/// SQLite, other writers. Work in a transaction therefore goes in a function of its own whose
+/// result is passed here, so that no early return can skip the ending.
+pub async fn settle<T, E>(
+    txn: sea_orm::DatabaseTransaction,
+    outcome: std::result::Result<T, E>,
+) -> std::result::Result<T, E>
+where
+    E: From<sea_orm::DbErr>,
+{
+    match outcome {
+        Ok(value) => {
+            txn.commit().await?;
+            Ok(value)
+        }
+        Err(error) => {
+            if let Err(rollback) = txn.rollback().await {
+                tracing::warn!(error = %rollback, "a failed transaction could not be rolled back cleanly");
+            }
+            Err(error)
+        }
+    }
+}
+
 /// Which database engine a connection talks to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {

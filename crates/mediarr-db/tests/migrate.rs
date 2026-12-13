@@ -161,6 +161,49 @@ async fn data_survives_reopening_the_database() {
 }
 
 #[tokio::test]
+async fn a_settled_transaction_is_over_whichever_way_the_work_went() {
+    use mediarr_db::sea_orm::TransactionTrait;
+    const INSERT: &str = "INSERT INTO widget (name, created_at, data, enabled) VALUES ('w', '2026-01-02T03:04:05Z', '{}', true)";
+    let test = TestDb::empty().await;
+    test.migrate(set(vec![Box::new(CreateWidget)])).await.unwrap();
+
+    // Failed work: nothing of it is kept, and the error is the work's own.
+    let txn = test.conn().begin().await.unwrap();
+    txn.execute_unprepared(INSERT).await.unwrap();
+    let outcome: Result<(), DbErr> = Err(DbErr::Custom("the work failed".into()));
+    let err = mediarr_db::settle(txn, outcome).await.unwrap_err();
+    assert_eq!(err, DbErr::Custom("the work failed".into()));
+    assert_eq!(count(test.db(), "widget").await.unwrap(), 0);
+
+    // The transaction is over and holds nothing: the table it used can be changed at once.
+    // A transaction left open would keep this waiting on PostgreSQL.
+    let txn = test.conn().begin().await.unwrap();
+    assert_eq!(
+        txn.query_all_raw(Statement::from_string(txn.get_database_backend(), "SELECT id FROM widget"))
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
+    let outcome: Result<(), DbErr> = Err(DbErr::Custom("read, then failed".into()));
+    mediarr_db::settle(txn, outcome).await.unwrap_err();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        test.conn().execute_unprepared("ALTER TABLE widget ADD COLUMN note TEXT"),
+    )
+    .await
+    .expect("a transaction that was settled still holds the table")
+    .unwrap();
+
+    // Successful work is kept.
+    let txn = test.conn().begin().await.unwrap();
+    txn.execute_unprepared(INSERT).await.unwrap();
+    let outcome: Result<u8, DbErr> = Ok(7);
+    assert_eq!(mediarr_db::settle(txn, outcome).await.unwrap(), 7);
+    assert_eq!(count(test.db(), "widget").await.unwrap(), 1);
+}
+
+#[tokio::test]
 async fn configuration_errors_are_reported_without_leaking_the_password() {
     let config =
         DbConfig::Postgres { url: "postgres://user:hunter2@db.example:6543/media".into(), schema: None };

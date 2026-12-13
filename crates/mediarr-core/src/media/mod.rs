@@ -69,19 +69,30 @@ impl MediaTypeDescriptor {
             )));
         }
         if !is_slug(&self.area) {
-            return Err(Error::invalid(format!("media type {}: area {:?} is not a valid name", self.id, self.area)));
+            return Err(Error::invalid(format!(
+                "media type {}: area {:?} is not a valid name",
+                self.id, self.area
+            )));
         }
-        for text in [&self.label, &self.plural, &self.title_label, &self.title_plural, &self.default_version_name] {
+        for text in
+            [&self.label, &self.plural, &self.title_label, &self.title_plural, &self.default_version_name]
+        {
             if text.trim().is_empty() {
                 return Err(Error::invalid(format!("media type {}: every label must be filled in", self.id)));
             }
         }
         for (i, kind) in self.item_kinds.iter().enumerate() {
             if !is_slug(&kind.id) {
-                return Err(Error::invalid(format!("media type {}: item kind {:?} is not a valid name", self.id, kind.id)));
+                return Err(Error::invalid(format!(
+                    "media type {}: item kind {:?} is not a valid name",
+                    self.id, kind.id
+                )));
             }
             if self.item_kinds[..i].iter().any(|k| k.id == kind.id) {
-                return Err(Error::invalid(format!("media type {}: item kind {} is listed twice", self.id, kind.id)));
+                return Err(Error::invalid(format!(
+                    "media type {}: item kind {} is listed twice",
+                    self.id, kind.id
+                )));
             }
         }
         Ok(())

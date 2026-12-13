@@ -125,7 +125,12 @@ impl MigrationTrait for Library {
         )
         .await?;
         m.create_index(
-            Index::create().name("ix_title_type_sort").table("title").col("media_type").col("sort_name").to_owned(),
+            Index::create()
+                .name("ix_title_type_sort")
+                .table("title")
+                .col("media_type")
+                .col("sort_name")
+                .to_owned(),
         )
         .await?;
 
@@ -198,8 +203,10 @@ impl MigrationTrait for Library {
                 .to_owned(),
         )
         .await?;
-        m.create_index(Index::create().name("ix_item_title").table("item").col("title_id").to_owned()).await?;
-        m.create_index(Index::create().name("ix_item_parent").table("item").col("parent_id").to_owned()).await?;
+        m.create_index(Index::create().name("ix_item_title").table("item").col("title_id").to_owned())
+            .await?;
+        m.create_index(Index::create().name("ix_item_parent").table("item").col("parent_id").to_owned())
+            .await?;
 
         m.create_table(
             Table::create()
@@ -225,8 +232,10 @@ impl MigrationTrait for Library {
                 .to_owned(),
         )
         .await?;
-        m.create_index(Index::create().name("ix_version_item_item").table("version_item").col("item_id").to_owned())
-            .await
+        m.create_index(
+            Index::create().name("ix_version_item_item").table("version_item").col("item_id").to_owned(),
+        )
+        .await
     }
 }
 
@@ -252,7 +261,13 @@ impl MigrationTrait for Commands {
         )
         .await?;
         m.create_index(
-            Index::create().name("ix_command_status").table("command").col("status").col("priority").col("id").to_owned(),
+            Index::create()
+                .name("ix_command_status")
+                .table("command")
+                .col("status")
+                .col("priority")
+                .col("id")
+                .to_owned(),
         )
         .await?;
         m.create_table(

@@ -170,7 +170,11 @@ impl Scheduler {
     }
 
     pub async fn get(&self, name: &str) -> Result<Task> {
-        self.list().await?.into_iter().find(|t| t.name == name).ok_or_else(|| Error::not_found(format!("task {name}")))
+        self.list()
+            .await?
+            .into_iter()
+            .find(|t| t.name == name)
+            .ok_or_else(|| Error::not_found(format!("task {name}")))
     }
 
     /// Changes how often a task runs. 0 turns scheduling off for the task.
@@ -182,7 +186,10 @@ impl Scheduler {
             .ok_or_else(|| Error::not_found(format!("task {name}")))?;
         let min = definition.min_interval.as_secs() as i64;
         if interval_secs != 0 && interval_secs < min {
-            return Err(Error::invalid(format!("{} cannot run more often than every {min} seconds", definition.command)));
+            return Err(Error::invalid(format!(
+                "{} cannot run more often than every {min} seconds",
+                definition.command
+            )));
         }
         let row = scheduled_task::Entity::find_by_id(name.to_string())
             .one(self.inner.db.conn())
@@ -212,7 +219,10 @@ impl Scheduler {
             }
             // The queue returns the waiting or running command if there already is one, so a
             // slow task is never queued twice.
-            self.inner.commands.push(&task.name, serde_json::json!({}), Priority::Low, Trigger::Scheduled).await?;
+            self.inner
+                .commands
+                .push(&task.name, serde_json::json!({}), Priority::Low, Trigger::Scheduled)
+                .await?;
             queued.push(task.name);
         }
         Ok(queued)
@@ -256,7 +266,10 @@ impl Scheduler {
         self.sync(mediarr_db::now()).await?;
         for definition in self.definitions() {
             if definition.run_at_start {
-                self.inner.commands.push(definition.command, serde_json::json!({}), Priority::Low, Trigger::System).await?;
+                self.inner
+                    .commands
+                    .push(definition.command, serde_json::json!({}), Priority::Low, Trigger::System)
+                    .await?;
             }
         }
 
@@ -265,7 +278,9 @@ impl Scheduler {
         tokio::spawn(async move {
             loop {
                 match events.recv().await {
-                    Received::Event(event) if event.resource == "command" && event.action == Action::Updated => {
+                    Received::Event(event)
+                        if event.resource == "command" && event.action == Action::Updated =>
+                    {
                         if let Ok(command) = serde_json::from_value::<Command>(event.body.clone())
                             && let Err(e) = recorder.record(&command).await
                         {

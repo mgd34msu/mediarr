@@ -14,7 +14,8 @@ use chrono::{DateTime, Utc};
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect,
 };
 use tokio::sync::Notify;
 
@@ -22,7 +23,9 @@ use crate::entity::command;
 use crate::error::{Error, Result};
 use crate::events::{Action, EventBus, Received};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize, Default,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum Priority {
     High,
@@ -210,7 +213,11 @@ pub trait CommandHandler: Send + Sync + 'static {
     }
 
     /// Does the work. `Ok` carries an optional closing message; `Err` the reason it failed.
-    async fn run(&self, ctx: &CommandContext, body: serde_json::Value) -> std::result::Result<Option<String>, String>;
+    async fn run(
+        &self,
+        ctx: &CommandContext,
+        body: serde_json::Value,
+    ) -> std::result::Result<Option<String>, String>;
 }
 
 /// `RefreshMonitoredDownloads` becomes `Refresh Monitored Downloads`.
@@ -346,7 +353,13 @@ impl CommandQueue {
 
     /// Queues a command. If the same command with the same body is already waiting or running,
     /// that one is returned instead of queueing the work twice.
-    pub async fn push(&self, name: &str, body: serde_json::Value, priority: Priority, trigger: Trigger) -> Result<Command> {
+    pub async fn push(
+        &self,
+        name: &str,
+        body: serde_json::Value,
+        priority: Priority,
+        trigger: Trigger,
+    ) -> Result<Command> {
         let handler = self.handler(name).ok_or_else(|| {
             Error::invalid(format!("unknown command {name:?}; known commands: {}", self.names().join(", ")))
         })?;
@@ -415,7 +428,10 @@ impl CommandQueue {
         if finished_limit > 0 {
             rows.extend(
                 command::Entity::find()
-                    .filter(command::Column::Status.is_not_in([Status::Queued.as_str(), Status::Started.as_str()]))
+                    .filter(
+                        command::Column::Status
+                            .is_not_in([Status::Queued.as_str(), Status::Started.as_str()]),
+                    )
                     .order_by_desc(command::Column::EndedAt)
                     .order_by_desc(command::Column::Id)
                     .limit(finished_limit)
@@ -456,7 +472,9 @@ impl CommandQueue {
     }
 
     async fn set_message(&self, id: i64, message: String) -> Result<()> {
-        let Some(row) = command::Entity::find_by_id(id).one(self.inner.db.conn()).await? else { return Ok(()) };
+        let Some(row) = command::Entity::find_by_id(id).one(self.inner.db.conn()).await? else {
+            return Ok(());
+        };
         if Status::parse(&row.status) != Status::Started {
             return Ok(());
         }
@@ -597,7 +615,8 @@ impl CommandQueue {
                 let mut active = row.into_active_model();
                 active.status = Set(Status::Failed.as_str().to_string());
                 active.ended_at = Set(Some(mediarr_db::now()));
-                active.message = Set(Some("This version of the application does not know this command".to_string()));
+                active.message =
+                    Set(Some("This version of the application does not know this command".to_string()));
                 let command = self.view(active.update(self.inner.db.conn()).await?);
                 self.announce(Action::Updated, &command);
                 continue;
@@ -605,7 +624,9 @@ impl CommandQueue {
             let exclusivity = handler.exclusivity();
             let decision = {
                 let running = self.inner.running.lock().unwrap_or_else(|e| e.into_inner());
-                if running.len() >= self.inner.workers || running.values().any(|r| r.exclusivity == Exclusivity::Global) {
+                if running.len() >= self.inner.workers
+                    || running.values().any(|r| r.exclusivity == Exclusivity::Global)
+                {
                     Decision::Stop
                 } else {
                     match exclusivity {
@@ -631,10 +652,11 @@ impl CommandQueue {
             let body = row.body.clone();
             let trigger = Trigger::parse(&row.trigger);
             let cancel = Arc::new(CancelState::default());
-            self.inner.running.lock().unwrap_or_else(|e| e.into_inner()).insert(
-                id,
-                Running { name: row.name.clone(), exclusivity, cancel: cancel.clone() },
-            );
+            self.inner
+                .running
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, Running { name: row.name.clone(), exclusivity, cancel: cancel.clone() });
             let mut active = row.into_active_model();
             active.status = Set(Status::Started.as_str().to_string());
             active.started_at = Set(Some(mediarr_db::now()));
@@ -661,9 +683,10 @@ impl CommandQueue {
                         (Status::Cancelled, Some("Cancelled".to_string()))
                     }
                     Ok(Err(reason)) => (Status::Failed, Some(reason)),
-                    Err(join) if join.is_panic() => {
-                        (Status::Failed, Some("The command stopped unexpectedly (internal error)".to_string()))
-                    }
+                    Err(join) if join.is_panic() => (
+                        Status::Failed,
+                        Some("The command stopped unexpectedly (internal error)".to_string()),
+                    ),
                     Err(_) => (Status::Cancelled, Some("Cancelled".to_string())),
                 };
                 queue.finish(id, outcome.0, outcome.1).await;

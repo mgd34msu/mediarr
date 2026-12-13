@@ -22,9 +22,14 @@ async fn tags_are_created_normalized_listed_renamed_and_deleted() {
     let anime = tags.create("  Anime ").await.unwrap();
     assert_eq!(anime.label, "anime");
     let kids = tags.create("kids-4k").await.unwrap();
-    assert!(matches!(sub.recv().await, Received::Event(e) if e.resource == "tag" && e.action == Action::Created && e.id == Some(anime.id)));
+    assert!(
+        matches!(sub.recv().await, Received::Event(e) if e.resource == "tag" && e.action == Action::Created && e.id == Some(anime.id))
+    );
 
-    assert_eq!(tags.list().await.unwrap().iter().map(|t| t.label.as_str()).collect::<Vec<_>>(), ["anime", "kids-4k"]);
+    assert_eq!(
+        tags.list().await.unwrap().iter().map(|t| t.label.as_str()).collect::<Vec<_>>(),
+        ["anime", "kids-4k"]
+    );
     assert_eq!(tags.find_by_label("ANIME").await.unwrap(), Some(anime.clone()));
     assert_eq!(tags.ensure("Anime").await.unwrap().id, anime.id);
     assert_eq!(tags.ensure("new-one").await.unwrap().label, "new-one");
@@ -74,7 +79,10 @@ async fn tags_attach_to_any_kind_of_resource_and_usage_is_reported() {
     assert_eq!(detail.usage["title"], [10, 11]);
     assert_eq!(detail.usage["indexer"], [10]);
     let all = tags.details().await.unwrap();
-    assert_eq!(all.iter().map(|d| (d.label.as_str(), d.usage_count)).collect::<Vec<_>>(), [("a", 3), ("b", 1), ("c", 1)]);
+    assert_eq!(
+        all.iter().map(|d| (d.label.as_str(), d.usage_count)).collect::<Vec<_>>(),
+        [("a", 3), ("b", 1), ("c", 1)]
+    );
 
     assert_eq!(tags.resources_with_any("title", &[b.id, c.id]).await.unwrap(), [10]);
     assert_eq!(tags.resources_with_any("title", &[a.id, b.id]).await.unwrap(), [10, 11]);
@@ -95,7 +103,9 @@ async fn attaching_an_unknown_tag_changes_nothing_and_deleting_a_tag_detaches_it
     let b = tags.create("b").await.unwrap();
     tags.set_for("title", 1, &[a.id, b.id]).await.unwrap();
 
-    assert!(matches!(tags.set_for("title", 1, &[a.id, 9999]).await, Err(Error::Invalid(m)) if m.contains("9999")));
+    assert!(
+        matches!(tags.set_for("title", 1, &[a.id, 9999]).await, Err(Error::Invalid(m)) if m.contains("9999"))
+    );
     assert_eq!(tags.of("title", 1).await.unwrap(), [a.id, b.id]);
 
     tags.delete(a.id).await.unwrap();
@@ -128,8 +138,12 @@ async fn settings_sections_default_validate_persist_and_announce_changes() {
 
     let mut sub = events.subscribe();
     store.set(&Sample { retention_days: 30, name: "mine".into() }).await.unwrap();
-    assert!(matches!(sub.recv().await, Received::Event(e) if e.resource == "settings/sample" && e.body["retentionDays"] == 30));
-    assert!(matches!(store.set(&Sample { retention_days: 0, name: "x".into() }).await, Err(Error::Invalid(m)) if m.contains("retention")));
+    assert!(
+        matches!(sub.recv().await, Received::Event(e) if e.resource == "settings/sample" && e.body["retentionDays"] == 30)
+    );
+    assert!(
+        matches!(store.set(&Sample { retention_days: 0, name: "x".into() }).await, Err(Error::Invalid(m)) if m.contains("retention"))
+    );
     store.set(&Sample { retention_days: 31, name: "mine".into() }).await.unwrap();
 
     // A second store reads what the first saved.

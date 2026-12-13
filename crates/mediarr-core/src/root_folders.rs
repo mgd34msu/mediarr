@@ -94,7 +94,9 @@ pub fn normalize(raw: &str) -> Result<PathBuf> {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
-            Component::ParentDir => return Err(Error::invalid(format!("{trimmed} must not contain .. components"))),
+            Component::ParentDir => {
+                return Err(Error::invalid(format!("{trimmed} must not contain .. components")));
+            }
             Component::CurDir => {}
             other => out.push(other.as_os_str()),
         }
@@ -124,9 +126,14 @@ impl RootFolders {
     pub async fn list(&self, media_type: Option<&str>) -> Result<Vec<RootFolder>> {
         let mut find = root_folder::Entity::find();
         if let Some(media_type) = media_type {
-            find = find.filter(root_folder::Column::MediaType.eq(self.registry.require(media_type)?.id.clone()));
+            find =
+                find.filter(root_folder::Column::MediaType.eq(self.registry.require(media_type)?.id.clone()));
         }
-        let rows = find.order_by_asc(root_folder::Column::MediaType).order_by_asc(root_folder::Column::Path).all(self.db.conn()).await?;
+        let rows = find
+            .order_by_asc(root_folder::Column::MediaType)
+            .order_by_asc(root_folder::Column::Path)
+            .all(self.db.conn())
+            .await?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             out.push(self.describe(row, false).await?);
@@ -169,9 +176,14 @@ impl RootFolders {
         }
         self.check_writable(&path).await?;
 
-        let name = new.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| {
-            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| shown.clone())
-        });
+        let name =
+            new.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(
+                || {
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| shown.clone())
+                },
+            );
         let row = root_folder::ActiveModel {
             media_type: Set(descriptor.id.clone()),
             path: Set(shown.clone()),
@@ -199,7 +211,10 @@ impl RootFolders {
             return Err(Error::invalid(format!("{} is not writable: {e}", path.display())));
         }
         if let Err(e) = self.fs.remove_file(&probe).await {
-            return Err(Error::invalid(format!("{} is writable but files in it cannot be removed: {e}", path.display())));
+            return Err(Error::invalid(format!(
+                "{} is writable but files in it cannot be removed: {e}",
+                path.display()
+            )));
         }
         Ok(())
     }
@@ -217,7 +232,8 @@ impl RootFolders {
     /// entry per filesystem.
     pub async fn disk_space(&self) -> Result<Vec<DiskSpace>> {
         let mut candidates = vec![(self.fs.app_data().to_path_buf(), "Application data".to_string())];
-        let rows = root_folder::Entity::find().order_by_asc(root_folder::Column::Path).all(self.db.conn()).await?;
+        let rows =
+            root_folder::Entity::find().order_by_asc(root_folder::Column::Path).all(self.db.conn()).await?;
         candidates.extend(rows.into_iter().map(|r| (PathBuf::from(&r.path), r.name)));
         let mut out: Vec<DiskSpace> = Vec::new();
         for (path, label) in candidates {
@@ -226,7 +242,12 @@ impl RootFolders {
             if out.iter().any(|d| d.free_space == space.free && d.total_space == space.total) {
                 continue;
             }
-            out.push(DiskSpace { path: path.display().to_string(), label, free_space: space.free, total_space: space.total });
+            out.push(DiskSpace {
+                path: path.display().to_string(),
+                label,
+                free_space: space.free,
+                total_space: space.total,
+            });
         }
         Ok(out)
     }

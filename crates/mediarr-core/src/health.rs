@@ -93,7 +93,12 @@ impl Health {
     pub fn issues(&self) -> Vec<HealthIssue> {
         let results = self.inner.results.read().unwrap_or_else(|e| e.into_inner());
         let mut all: Vec<HealthIssue> = results.values().flatten().cloned().collect();
-        all.sort_by(|a, b| b.level.cmp(&a.level).then_with(|| a.source.cmp(&b.source)).then_with(|| a.message.cmp(&b.message)));
+        all.sort_by(|a, b| {
+            b.level
+                .cmp(&a.level)
+                .then_with(|| a.source.cmp(&b.source))
+                .then_with(|| a.message.cmp(&b.message))
+        });
         all
     }
 
@@ -103,7 +108,9 @@ impl Health {
         let runner = check.clone();
         let mut found = match tokio::spawn(async move { runner.check().await }).await {
             Ok(found) => found,
-            Err(_) => vec![HealthIssue::new(Level::Warning, format!("The health check {name} could not run"))],
+            Err(_) => {
+                vec![HealthIssue::new(Level::Warning, format!("The health check {name} could not run"))]
+            }
         };
         for issue in &mut found {
             issue.source = name.to_string();
@@ -217,9 +224,16 @@ impl HealthCheck for RootFolderCheck {
             Ok(folders) => folders
                 .into_iter()
                 .filter(|f| !f.accessible)
-                .map(|f| HealthIssue::new(Level::Error, format!("Root folder {} is missing or cannot be read", f.path)))
+                .map(|f| {
+                    HealthIssue::new(
+                        Level::Error,
+                        format!("Root folder {} is missing or cannot be read", f.path),
+                    )
+                })
                 .collect(),
-            Err(e) => vec![HealthIssue::new(Level::Warning, format!("Root folders could not be checked: {e}"))],
+            Err(e) => {
+                vec![HealthIssue::new(Level::Warning, format!("Root folders could not be checked: {e}"))]
+            }
         }
     }
 }
@@ -247,7 +261,10 @@ impl HealthCheck for AppDataCheck {
         if !writable {
             issues.push(HealthIssue::new(
                 Level::Error,
-                format!("The data directory {} is not writable; settings, logs and backups cannot be saved", dir.display()),
+                format!(
+                    "The data directory {} is not writable; settings, logs and backups cannot be saved",
+                    dir.display()
+                ),
             ));
         }
         if let Ok(space) = self.fs.disk_space(&dir).await

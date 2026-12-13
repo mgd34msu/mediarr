@@ -10,8 +10,8 @@ use chrono::{DateTime, Utc};
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, ModelTrait, PaginatorTrait,
-    QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, ModelTrait,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
 };
 
 use super::MediaRegistry;
@@ -93,14 +93,19 @@ pub struct VersionChange {
 mod double_option {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    pub fn serialize<T: Serialize, S: Serializer>(value: &Option<Option<T>>, s: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<T: Serialize, S: Serializer>(
+        value: &Option<Option<T>>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
         match value {
             Some(inner) => inner.serialize(s),
             None => s.serialize_none(),
         }
     }
 
-    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Option<T>>, D::Error> {
         Option::<T>::deserialize(d).map(Some)
     }
 }
@@ -248,7 +253,9 @@ fn check_folder(folder: &str) -> Result<()> {
         || folder != folder.trim()
         || folder.chars().count() > 255;
     if bad {
-        return Err(Error::invalid(format!("{folder:?} is not a usable folder name: it must be a single folder, not a path")));
+        return Err(Error::invalid(format!(
+            "{folder:?} is not a usable folder name: it must be a single folder, not a path"
+        )));
     }
     Ok(())
 }
@@ -292,12 +299,33 @@ impl Library {
         check_items(&descriptor, &new.items, 0)?;
 
         let txn = self.db.conn().begin().await?;
+        let outcome = self.store_title(&txn, &descriptor, &new, name, foreign_id).await;
+        let row = mediarr_db::settle(txn, outcome).await?;
+        let detail = self.get_title(row.id).await?;
+        self.events.publish("title", Action::Created, Some(row.id), &detail.title);
+        Ok(detail)
+    }
+
+    async fn store_title(
+        &self,
+        txn: &DatabaseTransaction,
+        descriptor: &super::MediaTypeDescriptor,
+        new: &NewTitle,
+        name: &str,
+        foreign_id: &str,
+    ) -> Result<title::Model> {
         let now = mediarr_db::now();
         let row = title::ActiveModel {
             media_type: Set(descriptor.id.clone()),
             foreign_id: Set(foreign_id.to_string()),
             name: Set(name.to_string()),
-            sort_name: Set(new.sort_name.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase).unwrap_or_else(|| sort_name(name))),
+            sort_name: Set(new
+                .sort_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_lowercase)
+                .unwrap_or_else(|| sort_name(name))),
             year: Set(new.year),
             overview: Set(new.overview.clone().filter(|o| !o.trim().is_empty())),
             data: Set(object_or_empty(new.data.clone())),
@@ -305,24 +333,20 @@ impl Library {
             updated_at: Set(now),
             ..Default::default()
         }
-        .insert(&txn)
+        .insert(txn)
         .await
-        .map_err(unique_as_conflict(|| format!("{name} is already in the {} library", descriptor.plural.to_lowercase())))?;
+        .map_err(unique_as_conflict(|| {
+            format!("{name} is already in the {} library", descriptor.plural.to_lowercase())
+        }))?;
 
         let mut item_ids = Vec::new();
-        insert_items(&txn, row.id, None, &new.items, &mut item_ids).await?;
+        insert_items(txn, row.id, None, &new.items, &mut item_ids).await?;
         for (position, version) in new.versions.iter().enumerate() {
-            let created = self.insert_version(&txn, &row, version, position as i32).await?;
-            insert_version_items(&txn, created.id, &item_ids, created.monitored).await?;
+            let created = self.insert_version(txn, &row, version, position as i32).await?;
+            insert_version_items(txn, created.id, &item_ids, created.monitored).await?;
         }
-        txn.commit().await?;
-
-        if !new.tags.is_empty() {
-            self.tags.set_for(TAG_KIND, row.id, &new.tags).await?;
-        }
-        let detail = self.get_title(row.id).await?;
-        self.events.publish("title", Action::Created, Some(row.id), &detail.title);
-        Ok(detail)
+        crate::tags::replace_links(txn, TAG_KIND, row.id, &new.tags).await?;
+        Ok(row)
     }
 
     async fn insert_version(
@@ -354,7 +378,11 @@ impl Library {
                     None => title.name.clone(),
                 };
                 // Later versions in the same root folder get their own folder.
-                if position == 0 { clean_folder_name(&base) } else { clean_folder_name(&format!("{base} [{name}]")) }
+                if position == 0 {
+                    clean_folder_name(&base)
+                } else {
+                    clean_folder_name(&format!("{base} [{name}]"))
+                }
             }
         };
         check_folder(&folder)?;
@@ -374,7 +402,10 @@ impl Library {
         .insert(txn)
         .await
         .map_err(unique_as_conflict(|| {
-            format!("{} already has a version named {name}, or the folder {path} is used by another version", title.name)
+            format!(
+                "{} already has a version named {name}, or the folder {path} is used by another version",
+                title.name
+            )
         }))?;
         Ok(row)
     }
@@ -382,28 +413,37 @@ impl Library {
     /// Adds another tracked version to a title. Every item starts in the version's monitored state.
     pub async fn add_version(&self, title_id: i64, new: NewVersion) -> Result<Version> {
         let txn = self.db.conn().begin().await?;
-        let title = find_title(&txn, title_id).await?;
+        let outcome = self.store_version(&txn, title_id, &new).await;
+        let version = Version::from(mediarr_db::settle(txn, outcome).await?);
+        self.announce(title_id).await?;
+        Ok(version)
+    }
+
+    async fn store_version(
+        &self,
+        txn: &DatabaseTransaction,
+        title_id: i64,
+        new: &NewVersion,
+    ) -> Result<title_version::Model> {
+        let title = find_title(txn, title_id).await?;
         let position = title_version::Entity::find()
             .filter(title_version::Column::TitleId.eq(title_id))
             .order_by_desc(title_version::Column::Position)
-            .one(&txn)
+            .one(txn)
             .await?
             .map(|v| v.position + 1)
             .unwrap_or(0);
-        let created = self.insert_version(&txn, &title, &new, position).await?;
+        let created = self.insert_version(txn, &title, new, position).await?;
         let items: Vec<i64> = item::Entity::find()
             .filter(item::Column::TitleId.eq(title_id))
-            .all(&txn)
+            .all(txn)
             .await?
             .into_iter()
             .map(|i| i.id)
             .collect();
-        insert_version_items(&txn, created.id, &items, created.monitored).await?;
-        touch(&txn, title_id).await?;
-        txn.commit().await?;
-        let version = Version::from(created);
-        self.announce(title_id).await?;
-        Ok(version)
+        insert_version_items(txn, created.id, &items, created.monitored).await?;
+        touch(txn, title_id).await?;
+        Ok(created)
     }
 
     pub async fn update_version(&self, version_id: i64, change: VersionChange) -> Result<Version> {
@@ -437,15 +477,8 @@ impl Library {
     /// title instead.
     pub async fn delete_version(&self, version_id: i64) -> Result<()> {
         let txn = self.db.conn().begin().await?;
-        let existing = find_version(&txn, version_id).await?;
-        let title_id = existing.title_id;
-        let count = title_version::Entity::find().filter(title_version::Column::TitleId.eq(title_id)).count(&txn).await?;
-        if count <= 1 {
-            return Err(Error::conflict("this is the title's only version; delete the title to stop tracking it"));
-        }
-        existing.delete(&txn).await?;
-        touch(&txn, title_id).await?;
-        txn.commit().await?;
+        let outcome = remove_version(&txn, version_id).await;
+        let title_id = mediarr_db::settle(txn, outcome).await?;
         self.announce(title_id).await
     }
 
@@ -459,71 +492,61 @@ impl Library {
         with_descendants: bool,
     ) -> Result<()> {
         let txn = self.db.conn().begin().await?;
-        let version = find_version(&txn, version_id).await?;
-        let all = item::Entity::find().filter(item::Column::TitleId.eq(version.title_id)).all(&txn).await?;
-        let mut targets: Vec<i64> = Vec::new();
-        for id in item_ids {
-            if !all.iter().any(|i| i.id == *id) {
-                return Err(Error::invalid(format!("item {id} does not belong to this title")));
-            }
-            targets.push(*id);
-        }
-        if with_descendants {
-            let mut frontier = targets.clone();
-            while !frontier.is_empty() {
-                let children: Vec<i64> =
-                    all.iter().filter(|i| i.parent_id.is_some_and(|p| frontier.contains(&p))).map(|i| i.id).collect();
-                targets.extend(children.iter().copied());
-                frontier = children;
-            }
-        }
-        targets.sort_unstable();
-        targets.dedup();
-        for chunk in targets.chunks(500) {
-            version_item::Entity::update_many()
-                .col_expr(version_item::Column::Monitored, monitored.into())
-                .filter(version_item::Column::VersionId.eq(version_id))
-                .filter(version_item::Column::ItemId.is_in(chunk.iter().copied()))
-                .exec(&txn)
-                .await?;
-        }
-        touch(&txn, version.title_id).await?;
-        txn.commit().await?;
-        self.announce(version.title_id).await
+        let outcome = store_monitored(&txn, version_id, item_ids, monitored, with_descendants).await;
+        let title_id = mediarr_db::settle(txn, outcome).await?;
+        self.announce(title_id).await
     }
 
     /// Adds items to a title, below `parent_id` or directly below the title. They start in
     /// each version's own monitored state.
-    pub async fn add_items(&self, title_id: i64, parent_id: Option<i64>, items: Vec<NewItem>) -> Result<Vec<i64>> {
+    pub async fn add_items(
+        &self,
+        title_id: i64,
+        parent_id: Option<i64>,
+        items: Vec<NewItem>,
+    ) -> Result<Vec<i64>> {
         let txn = self.db.conn().begin().await?;
-        let title = find_title(&txn, title_id).await?;
+        let outcome = self.store_items(&txn, title_id, parent_id, &items).await;
+        let ids = mediarr_db::settle(txn, outcome).await?;
+        self.announce(title_id).await?;
+        Ok(ids)
+    }
+
+    async fn store_items(
+        &self,
+        txn: &DatabaseTransaction,
+        title_id: i64,
+        parent_id: Option<i64>,
+        items: &[NewItem],
+    ) -> Result<Vec<i64>> {
+        let title = find_title(txn, title_id).await?;
         let descriptor = self.registry.require(&title.media_type)?.clone();
         let depth = match parent_id {
             None => 0,
             Some(parent_id) => {
                 let parent = item::Entity::find_by_id(parent_id)
-                    .one(&txn)
+                    .one(txn)
                     .await?
                     .filter(|p| p.title_id == title_id)
-                    .ok_or_else(|| Error::invalid(format!("item {parent_id} does not belong to this title")))?;
-                descriptor
-                    .item_kinds
-                    .iter()
-                    .position(|k| k.id == parent.kind)
-                    .map(|p| p + 1)
-                    .ok_or_else(|| Error::Internal(format!("item {parent_id} has the unknown kind {}", parent.kind)))?
+                    .ok_or_else(|| {
+                        Error::invalid(format!("item {parent_id} does not belong to this title"))
+                    })?;
+                descriptor.item_kinds.iter().position(|k| k.id == parent.kind).map(|p| p + 1).ok_or_else(
+                    || Error::Internal(format!("item {parent_id} has the unknown kind {}", parent.kind)),
+                )?
             }
         };
-        check_items(&descriptor, &items, depth)?;
+        check_items(&descriptor, items, depth)?;
         let mut ids = Vec::new();
-        insert_items(&txn, title_id, parent_id, &items, &mut ids).await?;
-        let versions = title_version::Entity::find().filter(title_version::Column::TitleId.eq(title_id)).all(&txn).await?;
+        insert_items(txn, title_id, parent_id, items, &mut ids).await?;
+        let versions = title_version::Entity::find()
+            .filter(title_version::Column::TitleId.eq(title_id))
+            .all(txn)
+            .await?;
         for version in versions {
-            insert_version_items(&txn, version.id, &ids, version.monitored).await?;
+            insert_version_items(txn, version.id, &ids, version.monitored).await?;
         }
-        touch(&txn, title_id).await?;
-        txn.commit().await?;
-        self.announce(title_id).await?;
+        touch(txn, title_id).await?;
         Ok(ids)
     }
 
@@ -534,9 +557,9 @@ impl Library {
     }
 
     pub async fn delete_title(&self, title_id: i64) -> Result<()> {
-        let existing = find_title(self.db.conn(), title_id).await?;
-        existing.delete(self.db.conn()).await?;
-        self.tags.clear_for(TAG_KIND, title_id).await?;
+        let txn = self.db.conn().begin().await?;
+        let outcome = remove_title(&txn, title_id).await;
+        mediarr_db::settle(txn, outcome).await?;
         self.events.deleted("title", title_id);
         Ok(())
     }
@@ -544,7 +567,11 @@ impl Library {
     pub async fn get_title(&self, title_id: i64) -> Result<TitleDetail> {
         let conn = self.db.conn();
         let row = find_title(conn, title_id).await?;
-        let title = self.hydrate(vec![row]).await?.pop().ok_or_else(|| Error::not_found(format!("title {title_id}")))?;
+        let title = self
+            .hydrate(vec![row])
+            .await?
+            .pop()
+            .ok_or_else(|| Error::not_found(format!("title {title_id}")))?;
         let items = item::Entity::find()
             .filter(item::Column::TitleId.eq(title_id))
             .order_by_asc(item::Column::ParentId)
@@ -591,10 +618,8 @@ impl Library {
         if let Some(search) = query.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             // sort_name is stored in lower case, so this is case-insensitive on every database.
             let needle = search.to_lowercase().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-            find = find.filter(
-                mediarr_db::sea_orm::sea_query::Expr::col(title::Column::SortName)
-                    .like(mediarr_db::sea_orm::sea_query::LikeExpr::new(format!("%{needle}%")).escape('\\')),
-            );
+            let pattern = mediarr_db::sea_orm::sea_query::LikeExpr::new(format!("%{needle}%")).escape('\\');
+            find = find.filter(title::Column::SortName.like(pattern));
         }
         let column = match query.sort_by {
             SortBy::Name => title::Column::SortName,
@@ -644,10 +669,11 @@ impl Library {
                 versions.entry(v.title_id).or_default().push(Version::from(v));
             }
         }
+        let mut tags = self.tags.of_many(TAG_KIND, &ids).await?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             out.push(Title {
-                tags: self.tags.of(TAG_KIND, row.id).await?,
+                tags: tags.remove(&row.id).unwrap_or_default(),
                 versions: versions.remove(&row.id).unwrap_or_default(),
                 id: row.id,
                 media_type: row.media_type,
@@ -685,7 +711,9 @@ fn check_items(descriptor: &super::MediaTypeDescriptor, items: &[NewItem], depth
     let Some(expected) = descriptor.kind_at(depth) else {
         return Err(Error::invalid(match depth {
             0 => format!("{} have no items below the title", descriptor.plural),
-            _ => format!("{} have no items below a {}", descriptor.plural, descriptor.item_kinds[depth - 1].id),
+            _ => {
+                format!("{} have no items below a {}", descriptor.plural, descriptor.item_kinds[depth - 1].id)
+            }
         }));
     };
     for item in items {
@@ -726,7 +754,12 @@ async fn insert_items(
     Ok(())
 }
 
-async fn insert_version_items(txn: &DatabaseTransaction, version_id: i64, item_ids: &[i64], monitored: bool) -> Result<()> {
+async fn insert_version_items(
+    txn: &DatabaseTransaction,
+    version_id: i64,
+    item_ids: &[i64],
+    monitored: bool,
+) -> Result<()> {
     for chunk in item_ids.chunks(500) {
         let rows = chunk.iter().map(|item_id| version_item::ActiveModel {
             version_id: Set(version_id),
@@ -738,12 +771,78 @@ async fn insert_version_items(txn: &DatabaseTransaction, version_id: i64, item_i
     Ok(())
 }
 
+async fn remove_title(txn: &DatabaseTransaction, title_id: i64) -> Result<()> {
+    let existing = find_title(txn, title_id).await?;
+    existing.delete(txn).await?;
+    crate::tags::replace_links(txn, TAG_KIND, title_id, &[]).await
+}
+
+async fn remove_version(txn: &DatabaseTransaction, version_id: i64) -> Result<i64> {
+    let existing = find_version(txn, version_id).await?;
+    let title_id = existing.title_id;
+    let count =
+        title_version::Entity::find().filter(title_version::Column::TitleId.eq(title_id)).count(txn).await?;
+    if count <= 1 {
+        return Err(Error::conflict(
+            "this is the title's only version; delete the title to stop tracking it",
+        ));
+    }
+    existing.delete(txn).await?;
+    touch(txn, title_id).await?;
+    Ok(title_id)
+}
+
+async fn store_monitored(
+    txn: &DatabaseTransaction,
+    version_id: i64,
+    item_ids: &[i64],
+    monitored: bool,
+    with_descendants: bool,
+) -> Result<i64> {
+    let version = find_version(txn, version_id).await?;
+    let all = item::Entity::find().filter(item::Column::TitleId.eq(version.title_id)).all(txn).await?;
+    let mut targets: Vec<i64> = Vec::new();
+    for id in item_ids {
+        if !all.iter().any(|i| i.id == *id) {
+            return Err(Error::invalid(format!("item {id} does not belong to this title")));
+        }
+        targets.push(*id);
+    }
+    if with_descendants {
+        let mut frontier = targets.clone();
+        while !frontier.is_empty() {
+            let children: Vec<i64> = all
+                .iter()
+                .filter(|i| i.parent_id.is_some_and(|p| frontier.contains(&p)))
+                .map(|i| i.id)
+                .collect();
+            targets.extend(children.iter().copied());
+            frontier = children;
+        }
+    }
+    targets.sort_unstable();
+    targets.dedup();
+    for chunk in targets.chunks(500) {
+        version_item::Entity::update_many()
+            .col_expr(version_item::Column::Monitored, monitored.into())
+            .filter(version_item::Column::VersionId.eq(version_id))
+            .filter(version_item::Column::ItemId.is_in(chunk.iter().copied()))
+            .exec(txn)
+            .await?;
+    }
+    touch(txn, version.title_id).await?;
+    Ok(version.title_id)
+}
+
 async fn find_title<C: ConnectionTrait>(conn: &C, id: i64) -> Result<title::Model> {
     title::Entity::find_by_id(id).one(conn).await?.ok_or_else(|| Error::not_found(format!("title {id}")))
 }
 
 async fn find_version<C: ConnectionTrait>(conn: &C, id: i64) -> Result<title_version::Model> {
-    title_version::Entity::find_by_id(id).one(conn).await?.ok_or_else(|| Error::not_found(format!("version {id}")))
+    title_version::Entity::find_by_id(id)
+        .one(conn)
+        .await?
+        .ok_or_else(|| Error::not_found(format!("version {id}")))
 }
 
 async fn touch<C: ConnectionTrait>(conn: &C, title_id: i64) -> Result<()> {
