@@ -11,6 +11,10 @@
 //! is called. The connection is then made to the addresses that were checked (see
 //! [`Policy::connect_addresses`]).
 //!
+//! Safe mode is the exception to resolving every name: there a name that no registration
+//! names is refused without being looked up (see below), so a registered service is reached
+//! under the name or address it was registered with and under no other name.
+//!
 //! A request to a guarded machine on a port that was not registered is refused when the
 //! machine is remote: nothing is known about what answers there. On this machine other ports
 //! are ordinary (the test bed, the application itself) and fall under the rule for
@@ -43,7 +47,11 @@
 //!   contacted.
 //! - In safe mode a request is sent only to a registered service, within that service's read
 //!   allowlist, or to a host registered as web content, with GET or HEAD. Nothing else is
-//!   contacted, on this machine, on a private network or on the public internet. Download
+//!   contacted, on this machine, on a private network or on the public internet. That
+//!   includes the name service: a host name is looked up only when a registration names it
+//!   (the name a service was registered under, a name under a guarded domain, the name of
+//!   registered web content). Any other name is refused as it is written, before any lookup,
+//!   even when it would have led to a registered machine. Download
 //!   clients and media servers are registered with their read allowlists, so every call to
 //!   them is judged by a list of known reads; the method alone says nothing (several of them
 //!   change state on GET). [`Policy::allow_service`] opens nothing in safe mode.
@@ -683,6 +691,18 @@ impl Policy {
         self.entries.iter().chain(ambient).filter(|e| e.live)
     }
 
+    /// Whether a registration names the host `name`: a service registered under that name, a
+    /// guarded domain the name lies under, or web content it belongs to. Told from the text
+    /// alone, without a lookup.
+    fn names(&self, name: &str) -> bool {
+        self.entries.iter().any(|entry| match &entry.matcher {
+            Matcher::Address { host: HostSpec::Name(registered), .. } => registered == name,
+            Matcher::Address { host: HostSpec::Ip(_), .. } => false,
+            Matcher::Domain(domain) => under(name, domain),
+            Matcher::Web { name: site, subdomains } => name == site || (*subdomains && under(name, site)),
+        })
+    }
+
     /// Whether `host` is this machine, as far as that can be told without a lookup.
     fn known_here(&self, host: &HostSpec) -> bool {
         match host {
@@ -971,9 +991,13 @@ impl Policy {
     /// The addresses a connection to `name` must use: the ones the most recent check saw.
     ///
     /// Fails for a name that has pointed at different kinds of destination, so a request can
-    /// never be checked against one answer and connected to another.
+    /// never be checked against one answer and connected to another. In safe mode it fails,
+    /// without a lookup, for a name that no registration names.
     pub async fn connect_addresses(&self, name: &str) -> Result<Vec<SocketAddr>, String> {
         let name = clean_name(name);
+        if self.safe_mode() && !self.names(&name) {
+            return Err(UNREGISTERED_NAME.to_string());
+        }
         let registered = self.registered().await;
         let resolved = self.resolve_request_name(&name, &registered).await;
         if resolved.changed {
@@ -1026,6 +1050,14 @@ impl Policy {
             return Decision::Rejected { guard: "policy".into(), reason: "url has no host".into() };
         };
         let port = url.port_or_known_default().unwrap_or(0);
+        // Safe mode contacts only what was registered, and looking a name up is a contact too:
+        // the question goes to a name server, and says which host was about to be asked.
+        if safe
+            && let HostSpec::Name(name) = &host
+            && !self.names(name)
+        {
+            return Decision::Rejected { guard: "safe-mode".into(), reason: UNREGISTERED_NAME.into() };
+        }
 
         let registered = self.registered().await;
         let guarded_nodes = &registered.nodes;
@@ -1310,6 +1342,9 @@ impl Policy {
         }
     }
 }
+
+/// Why safe mode refuses a host name that no registration names.
+const UNREGISTERED_NAME: &str = "this host name is not registered, so it is not looked up: while safe mode is on only registered services and registered web content are contacted";
 
 fn changed_reason(name: &str) -> String {
     format!(

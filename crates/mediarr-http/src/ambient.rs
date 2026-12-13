@@ -226,22 +226,28 @@ fn declare_from_environment(_live: Option<&Policy>) -> Result<(), String> {
     Ok(())
 }
 
+/// Where every process starts its search: its working directory, the directory of its program,
+/// and the source tree the program was built from.
+fn starts() -> Vec<Start> {
+    let mut starts = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        starts.push(Start::Running(cwd));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        starts.push(Start::Running(dir.to_path_buf()));
+    }
+    starts.push(Start::BuiltFrom(PathBuf::from(BUILT_IN)));
+    starts
+}
+
 /// The process-wide live environment guards.
 pub(crate) fn get() -> &'static Result<Option<Ambient>, String> {
     static AMBIENT: OnceLock<Result<Option<Ambient>, String>> = OnceLock::new();
     AMBIENT.get_or_init(|| {
         let explicit = std::env::var_os(VARIABLE).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let mut starts = Vec::new();
-        if let Ok(cwd) = std::env::current_dir() {
-            starts.push(Start::Running(cwd));
-        }
-        if let Ok(exe) = std::env::current_exe()
-            && let Some(dir) = exe.parent()
-        {
-            starts.push(Start::Running(dir.to_path_buf()));
-        }
-        starts.push(Start::BuiltFrom(PathBuf::from(BUILT_IN)));
-        let paths = discover(explicit, &starts)?;
+        let paths = discover(explicit, &starts())?;
         let envs = read(&paths)?;
         let loaded = combine(&envs)?;
         warn_unfilled(&unfilled(&envs));
@@ -292,7 +298,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = real(&dir);
         let file = root.join("live.env");
-        assert!(discover(Some(file.clone()), &[]).is_err());
+        assert!(discover(Some(file.clone()), &[]).unwrap_err().contains("which is not a readable file"));
         std::fs::write(&file, "").unwrap();
         assert_eq!(discover(Some(file.clone()), &[]).unwrap(), std::slice::from_ref(&file));
 
@@ -328,6 +334,37 @@ mod tests {
         std::fs::write(&file, "SONARR_URL=http://10.1.2.3:8989\n").unwrap();
         let ambient = load(std::slice::from_ref(&file)).unwrap().unwrap();
         assert_eq!(ambient.policy.guard_labels(), ["SONARR"]);
+
+        // The record of requests is kept in `evidence/live-guard.jsonl` beside the file. The
+        // directory is not made for it: until it is there a record is reported as lost.
+        let record = crate::AuditRecord {
+            at: crate::audit::now(),
+            guard: "SONARR".into(),
+            method: "DELETE".into(),
+            url: "http://10.1.2.3:8989/api/v3/series/1".into(),
+            target: "10.1.2.3:8989".into(),
+            outcome: "rejected".into(),
+            detail: "DELETE is not on the allowlist".into(),
+            sent: false,
+        };
+        let log = dir.path().join("evidence").join("live-guard.jsonl");
+        let lost = ambient.audit.record(&record).unwrap_err();
+        assert!(lost.contains("live-guard.jsonl"), "{lost}");
+        assert!(!dir.path().join("evidence").exists());
+        std::fs::create_dir(dir.path().join("evidence")).unwrap();
+        ambient.audit.record(&record).unwrap();
+        ambient.audit.record(&record).unwrap();
+        let written: Vec<crate::AuditRecord> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(written, [record.clone(), record]);
+        // Nothing else was written beside the file.
+        let mut beside: Vec<_> =
+            std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        beside.sort();
+        assert_eq!(beside, [std::ffi::OsString::from(FILE_NAME), std::ffi::OsString::from("evidence")]);
     }
 
     #[test]
@@ -337,7 +374,9 @@ mod tests {
         std::fs::write(&file, "WHISPARR_URL=http://10.1.2.3:6969\n").unwrap();
         assert!(load(std::slice::from_ref(&file)).unwrap_err().contains("WHISPARR_URL"));
         std::fs::write(&file, "SONARR_URL=not a url\n").unwrap();
-        assert!(load(std::slice::from_ref(&file)).is_err());
+        let problem = load(std::slice::from_ref(&file)).unwrap_err();
+        assert!(problem.contains("SONARR_URL") && problem.contains(FILE_NAME), "{problem}");
+        assert!(!problem.contains("not a url"), "the value is not repeated: {problem}");
         std::fs::write(&file, "sonarr_url=http://10.1.2.3:8989\n").unwrap();
         assert!(load(std::slice::from_ref(&file)).unwrap_err().contains("sonarr_url"));
     }
@@ -360,18 +399,21 @@ mod tests {
         std::os::unix::fs::symlink(root.join("gone"), &file).unwrap();
         let problem = search().unwrap_err();
         assert!(problem.contains(FILE_NAME) && problem.contains("link"), "{problem}");
-        assert!(discover(Some(file.clone()), &[]).is_err(), "named explicitly");
+        let named = discover(Some(file.clone()), &[]).unwrap_err();
+        assert!(named.contains(VARIABLE), "named explicitly: {named}");
         std::fs::remove_file(&file).unwrap();
 
         // A link to itself.
         std::os::unix::fs::symlink(&file, &file).unwrap();
-        assert!(search().is_err());
+        let problem = search().unwrap_err();
+        assert!(problem.contains(FILE_NAME), "{problem}");
         std::fs::remove_file(&file).unwrap();
 
         // A directory, and a link to one.
         std::fs::create_dir(&file).unwrap();
         assert!(search().unwrap_err().contains("directory"));
-        assert!(discover(Some(file.clone()), &[]).is_err(), "named explicitly");
+        let named = discover(Some(file.clone()), &[]).unwrap_err();
+        assert!(named.contains(VARIABLE), "named explicitly: {named}");
         std::fs::remove_dir(&file).unwrap();
         std::os::unix::fs::symlink(&root, &file).unwrap();
         assert!(search().unwrap_err().contains("directory"));
@@ -386,25 +428,31 @@ mod tests {
         assert_eq!(load(&found).unwrap().unwrap().policy.guard_labels(), ["SONARR"]);
         std::fs::remove_file(&file).unwrap();
 
-        // A file that is there and may not be read (when this user is bound by permissions at all).
+        // A file that is there and may not be read. This, and the closed directory below, can
+        // only be shown by a user whom permission bits bind: the superuser reads the file all
+        // the same, and then nothing here would be tested.
         std::fs::write(&file, "SONARR_URL=http://10.1.2.3:8989\n").unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
-        if std::fs::read(&file).is_err() {
-            let found = search().unwrap();
-            assert_eq!(inside(found.clone()), 1, "the file is found");
-            let problem = load(&found).unwrap_err();
-            assert!(problem.contains(FILE_NAME) && !problem.contains("10.1.2.3"), "{problem}");
-        }
+        assert_eq!(
+            std::fs::read(&file).map(|_| ()).map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::PermissionDenied),
+            "this test must be run by a user who is bound by permission bits, not by the superuser"
+        );
+        let found = search().unwrap();
+        assert_eq!(inside(found.clone()), 1, "the file is found");
+        let problem = load(&found).unwrap_err();
+        assert!(problem.contains(FILE_NAME) && !problem.contains("10.1.2.3"), "{problem}");
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
 
         // A file that is not text.
         std::fs::write(&file, [0xff, 0xfe, b'S', 0x00]).unwrap();
-        assert!(load(&search().unwrap()).is_err());
+        let problem = load(&search().unwrap()).unwrap_err();
+        assert!(problem.contains(FILE_NAME), "{problem}");
 
         // A directory that may not be searched: whether the file is in it cannot be told.
         std::fs::write(&file, "").unwrap();
         std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let bound_by_permissions = file.symlink_metadata().is_err();
+        assert!(file.symlink_metadata().is_err(), "the closed directory can still be searched");
         let blind = discover(None, &[Start::Running(project.clone())]);
         // Where the program was only built, a closed directory is passed over and said so;
         // the directories above it are still searched.
@@ -414,15 +462,13 @@ mod tests {
             discover(None, &[Start::BuiltFrom(project.clone())])
         });
         std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o700)).unwrap();
-        if bound_by_permissions {
-            assert!(blind.unwrap_err().contains("cannot tell"));
-            assert_eq!(inside(built.unwrap()), 1, "the file above the closed directory is found");
-            assert!(
-                capture.lines().iter().any(|(_, text)| text.contains("closed to this user")),
-                "{:?}",
-                capture.lines()
-            );
-        }
+        assert!(blind.unwrap_err().contains("cannot tell"));
+        assert_eq!(inside(built.unwrap()), 1, "the file above the closed directory is found");
+        assert!(
+            capture.lines().iter().any(|(_, text)| text.contains("closed to this user")),
+            "{:?}",
+            capture.lines()
+        );
         // Anything else wrong where it was built is as much an error as anywhere.
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
@@ -486,12 +532,34 @@ mod tests {
 
     #[test]
     fn the_source_tree_this_was_built_from_is_always_searched() {
-        // The project's own file, if it exists, is found from the crate directory.
-        let found = discover(None, &[Start::BuiltFrom(PathBuf::from(BUILT_IN))]).unwrap();
-        let project_file = Path::new(BUILT_IN).ancestors().map(|d| d.join(FILE_NAME)).find(|f| f.is_file());
-        match project_file {
-            Some(file) => assert!(found.contains(&std::fs::canonicalize(file).unwrap())),
-            None => assert!(found.iter().all(|f| !f.starts_with(BUILT_IN))),
-        }
+        // The search that every client is built with starts in three places, and the source
+        // tree is one of them wherever the process runs.
+        let starts = starts();
+        let built_in = PathBuf::from(BUILT_IN);
+        assert!(built_in.join("Cargo.toml").is_file(), "{BUILT_IN} is not where this crate was built");
+        assert_eq!(starts.last(), Some(&Start::BuiltFrom(built_in)));
+        assert!(starts.contains(&Start::Running(std::env::current_dir().unwrap())), "{starts:?}");
+        let program = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+        assert!(starts.contains(&Start::Running(program)), "{starts:?}");
+        assert_eq!(starts.len(), 3, "{starts:?}");
+
+        // From such a start a file in the tree, or anywhere above it, is found. The tree is
+        // made here, so that this says the same on a machine with a project file and without.
+        let dir = tempfile::tempdir().unwrap();
+        let root = real(&dir);
+        let crate_dir = root.join("project/crates/gate");
+        std::fs::create_dir_all(&crate_dir).unwrap();
+        let search = || -> Vec<PathBuf> {
+            let found = discover(None, &[Start::BuiltFrom(crate_dir.clone())]).unwrap();
+            found.into_iter().filter(|p| p.starts_with(&root)).collect()
+        };
+        assert_eq!(search(), Vec::<PathBuf>::new());
+        let project_file = root.join("project").join(FILE_NAME);
+        std::fs::write(&project_file, "SONARR_URL=http://10.1.2.3:8989\n").unwrap();
+        assert_eq!(search(), std::slice::from_ref(&project_file));
+        std::fs::write(root.join(FILE_NAME), "RADARR_URL=http://10.1.2.3:7878\n").unwrap();
+        let both = search();
+        assert_eq!(both, [project_file, root.join(FILE_NAME)]);
+        assert_eq!(load(&both).unwrap().unwrap().policy.guard_labels(), ["SONARR", "RADARR"]);
     }
 }
