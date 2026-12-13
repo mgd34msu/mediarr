@@ -45,8 +45,12 @@ impl Paging {
     fn position(&self) -> Result<u64> {
         (self.page - 1)
             .checked_mul(self.page_size)
-            .filter(|offset| i64::try_from(*offset).is_ok_and(|o| o.checked_add(self.page_size as i64).is_some()))
-            .ok_or_else(|| Error::invalid(format!("there is no page {} of {} records", self.page, self.page_size)))
+            .filter(|offset| {
+                i64::try_from(*offset).is_ok_and(|o| o.checked_add(self.page_size as i64).is_some())
+            })
+            .ok_or_else(|| {
+                Error::invalid(format!("there is no page {} of {} records", self.page, self.page_size))
+            })
     }
 
     /// How many records come before the page.
@@ -121,7 +125,9 @@ mod tests {
             let last = Paging::new(MAX_PAGE, size).unwrap();
             assert_eq!(last.offset(), (MAX_PAGE - 1) * size.clamp(1, MAX_PAGE_SIZE));
             assert!(i64::try_from(last.offset() + last.page_size()).is_ok());
-            for page in [MAX_PAGE + 1, 368_934_881_474_191_032, i64::MAX as u64, u64::MAX / 1000 + 2, u64::MAX] {
+            for page in
+                [MAX_PAGE + 1, 368_934_881_474_191_032, i64::MAX as u64, u64::MAX / 1000 + 2, u64::MAX]
+            {
                 match Paging::new(page, size) {
                     Err(Error::Invalid(message)) => assert!(message.contains(&page.to_string()), "{message}"),
                     other => panic!("page {page} of {size}: {other:?}"),

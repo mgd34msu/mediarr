@@ -152,8 +152,10 @@ pub fn search_key(name: &str) -> String {
 /// article, runs of white space become one space, and the result is trimmed and lower-cased.
 /// A name of which nothing would be left keeps what it has.
 pub fn sort_name(name: &str) -> String {
-    let words: String =
-        name.chars().filter(|c| c.is_alphanumeric() || *c == '_' || is_combining_mark(*c) || c.is_whitespace()).collect();
+    let words: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '_' || is_combining_mark(*c) || c.is_whitespace())
+        .collect();
     let mut rest = words.as_str();
     for article in ["the", "an", "a"] {
         let Some(head) = rest.get(..article.len()) else { continue };
@@ -209,11 +211,15 @@ mod tests {
 
     #[test]
     fn control_characters_are_refused_in_a_line() {
-        for bad in ["nul\0name", "two\nlines", "tab\there", "bell\u{7}", "escape\u{1b}[0m", "c1\u{85}control"] {
+        for bad in ["nul\0name", "two\nlines", "tab\there", "bell\u{7}", "escape\u{1b}[0m", "c1\u{85}control"]
+        {
             let message = refusal(line("a name", bad, 100));
             assert!(message.starts_with("a name must not contain control characters (found U+"), "{message}");
         }
-        assert_eq!(refusal(line("a name", "a\0b", 100)), "a name must not contain control characters (found U+0000)");
+        assert_eq!(
+            refusal(line("a name", "a\0b", 100)),
+            "a name must not contain control characters (found U+0000)"
+        );
     }
 
     #[test]
@@ -308,15 +314,39 @@ mod tests {
     #[test]
     fn sort_keys_order_as_a_reader_would() {
         let mut names = vec![
-            "Zodiac", "Élite", "eagle", "Amélie", "The Élite Squad", "Über", "alien", "E.T.", "Wall-E", "WALL·E 2",
-            "Ça", "İstanbul", "ıslak", "Istanbul 2",
+            "Zodiac",
+            "Élite",
+            "eagle",
+            "Amélie",
+            "The Élite Squad",
+            "Über",
+            "alien",
+            "E.T.",
+            "Wall-E",
+            "WALL·E 2",
+            "Ça",
+            "İstanbul",
+            "ıslak",
+            "Istanbul 2",
         ];
         names.sort_by_key(|name| sort_key(&sort_name(name)));
         assert_eq!(
             names,
             [
-                "alien", "Amélie", "Ça", "eagle", "Élite", "The Élite Squad", "E.T.", "ıslak", "İstanbul",
-                "Istanbul 2", "Über", "Wall-E", "WALL·E 2", "Zodiac"
+                "alien",
+                "Amélie",
+                "Ça",
+                "eagle",
+                "Élite",
+                "The Élite Squad",
+                "E.T.",
+                "ıslak",
+                "İstanbul",
+                "Istanbul 2",
+                "Über",
+                "Wall-E",
+                "WALL·E 2",
+                "Zodiac"
             ]
         );
         assert_eq!(sort_key("  élite   squad "), b"elite squad");

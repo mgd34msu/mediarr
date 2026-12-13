@@ -1,7 +1,11 @@
+use std::io::Write;
 use std::process::ExitCode;
 
 use clap::Parser;
-use mediarr_server::{Cli, init_logging, media_modules, serve, stop_signal, write_openapi};
+use mediarr_server::cli::Command;
+use mediarr_server::{
+    Cli, finish_logging, init_logging, lift_safe_mode, media_modules, serve, stop_signal, write_openapi,
+};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -14,11 +18,37 @@ async fn main() -> ExitCode {
             Err(_) => ExitCode::FAILURE,
         };
     }
-    init_logging(&cli);
+    if let Some(Command::LiftSafeMode(_)) = &cli.command {
+        // The flag that confirms it is required by the command line itself. This runs on a
+        // stopped application and says what it did on the console only.
+        return match lift_safe_mode(&cli.overrides()).await {
+            Ok(lifted) => {
+                let said = match (lifted.data_dir || lifted.beside_database, lifted.database) {
+                    (false, false) => "there was no safe-mode mark to take away; nothing was changed",
+                    (true, false) => "the safe-mode mark was taken off the data directory",
+                    (false, true) => "the safe-mode mark was taken off the database",
+                    (true, true) => "the safe-mode mark was taken off the data directory and the database",
+                };
+                let _ = writeln!(std::io::stdout(), "mediarr: {said}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                let _ = writeln!(std::io::stderr(), "mediarr: safe mode was not lifted: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Err(e) = init_logging(&cli).await {
+        // Logging is what could not be set up, so this is said without it.
+        let _ = writeln!(std::io::stderr(), "mediarr: {e}");
+        return ExitCode::FAILURE;
+    }
     match serve(&cli, media_modules(), stop_signal()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!(error = %e, "mediarr stopped with an error");
+            // If the application got as far as having a stored log, the reason is in it too.
+            finish_logging().await;
             ExitCode::FAILURE
         }
     }

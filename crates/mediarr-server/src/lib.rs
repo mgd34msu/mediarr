@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use axum::Router;
 use mediarr_core::config::{Config, Overrides};
-use mediarr_core::logs::LogLayer;
+use mediarr_core::logs::{Console, ConsoleFilter, ProcessLog};
 use mediarr_core::media::MediaModule;
 use mediarr_core::{Background, Core};
 use mediarr_fs::Fs;
@@ -50,7 +50,7 @@ pub fn media_modules() -> Vec<Arc<dyn MediaModule>> {
 /// touches the disk or the network receives them from the core. Safe mode is on when it was
 /// asked for or when the data directory is marked as holding imported data (see
 /// [`SAFE_MODE_MARKER`]).
-async fn gates(overrides: &Overrides) -> Result<(Config, Fs, HttpClient), StartError> {
+pub(crate) async fn gates(overrides: &Overrides) -> Result<(Config, Fs, HttpClient), StartError> {
     // Reading needs no permission, so a gate that allows no change at all is enough to find
     // out what the real one must be.
     let reader = Fs::read_only();
@@ -86,6 +86,85 @@ pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> 
     Ok(Core::open(config, fs, http, modules).await?)
 }
 
+/// What `lift-safe-mode` found and took away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lifted {
+    /// The data directory carried the mark.
+    pub data_dir: bool,
+    /// A SQLite database outside the data directory had a mark beside it.
+    pub beside_database: bool,
+    /// The database carried the mark.
+    pub database: bool,
+}
+
+/// Takes the safe-mode mark off the data directory and the database `overrides` name: the
+/// `lift-safe-mode` command, which the user runs on a stopped application. Only the program's
+/// `main` calls this; nothing in the running application can reach it, and there is no way to
+/// it through the API (GOAL.md, hard rule 6: only the user lifts these rules).
+///
+/// It takes the data directory and the database for itself first, exactly as a starting
+/// application does, so it refuses while another process works on either. Nothing is
+/// migrated or restored, and a SQLite database that does not exist is not created.
+pub async fn lift_safe_mode(overrides: &Overrides) -> Result<Lifted, StartError> {
+    let (config, fs, _http) = gates(overrides).await?;
+    let database = config.database.to_db_config();
+    let lock = fs.app_data().join(mediarr_fs::INSTANCE_LOCK);
+    let held = match fs.lock_exclusive(&lock).await {
+        Ok(held) => held,
+        Err(e) if e.io_kind() == Some(std::io::ErrorKind::WouldBlock) => {
+            return Err(StartError::Core(mediarr_core::Error::AlreadyRunning(format!(
+                "the data directory {} is in use by a running Mediarr (its lock file {} is held); stop it first",
+                fs.app_data().display(),
+                lock.display()
+            ))));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let db_lock = match mediarr_db::lock_instance(&database, &fs).await {
+        Ok(held) => held,
+        Err(mediarr_db::Error::InUse(who)) => {
+            return Err(StartError::Core(mediarr_core::Error::AlreadyRunning(format!("{who}; stop it first"))));
+        }
+        Err(e) => return Err(StartError::Core(e.into())),
+    };
+    let lifted = async {
+        // A database that is not there carries no mark, and is not made just to look.
+        let exists = match &database {
+            mediarr_db::DbConfig::Sqlite { path } => fs.exists(&fs.database_file(path)?).await,
+            mediarr_db::DbConfig::Postgres { .. } => true,
+        };
+        let in_database = match exists {
+            true => {
+                let db = mediarr_db::Db::connect(&database, &fs).await.map_err(mediarr_core::Error::from)?;
+                let lifted = db.lift_safe_mode_mark().await.map_err(mediarr_core::Error::from);
+                if let Err(e) = db.close().await {
+                    tracing::warn!(error = %e, "the database did not close cleanly");
+                }
+                lifted?
+            }
+            false => false,
+        };
+        let data_dir = mediarr_fs::lift_safe_mode_mark(fs.app_data())?;
+        // The mark beside a SQLite database that lives in a directory of its own.
+        let beside_database = match &database {
+            mediarr_db::DbConfig::Sqlite { path } => match fs.database_file(path)?.parent() {
+                Some(folder)
+                    if mediarr_fs::resolve(folder).ok() != mediarr_fs::resolve(fs.app_data()).ok() =>
+                {
+                    mediarr_fs::lift_safe_mode_mark(folder)?
+                }
+                _ => false,
+            },
+            mediarr_db::DbConfig::Postgres { .. } => false,
+        };
+        Ok::<_, StartError>(Lifted { data_dir, beside_database, database: in_database })
+    }
+    .await;
+    db_lock.release().await;
+    drop(held);
+    lifted
+}
+
 /// The OpenAPI description of the HTTP API: what `GET /api/v1/openapi.json` serves.
 pub fn openapi() -> utoipa::openapi::OpenApi {
     api::openapi().clone()
@@ -107,7 +186,15 @@ pub fn router(core: Core) -> Router {
     } else {
         Router::new().fallback(below_base).with_state((Arc::<str>::from(base), app))
     };
+    guarded(core, app)
+}
+
+/// Puts what every request passes through around `app`: the check of where a request comes
+/// from, and outside it the answer for handling that panics, so that nothing a handler does
+/// can leave a caller without an answer or stop the server answering.
+pub fn guarded(core: Core, app: Router) -> Router {
     app.layer(axum::middleware::from_fn_with_state(core, guard::check))
+        .layer(axum::middleware::from_fn(api::answer_panics))
 }
 
 /// Serves the application below the URL base: the base is taken off the address and the rest
@@ -157,15 +244,19 @@ pub async fn serve(
     if fs.safe_mode() {
         fs.hold_process_to_safe_mode().map_err(StartError::SafeMode)?;
     }
-    // The data directory is the application's own, so this is allowed in safe mode too.
-    fs.create_dir_all(fs.app_data()).await?;
-    let core = Core::open(config, fs, http, modules).await?;
-    store_log_of(&core);
-    let config = core.config().clone();
+    // The socket comes first: a second process started with the same settings stops here,
+    // before it has created, migrated or restored anything.
     let address = SocketAddr::new(config.bind, config.port);
     #[allow(clippy::disallowed_types)] // The one socket the application listens on.
     let bound = tokio::net::TcpListener::bind(address).await;
     let listener = bound.map_err(|source| StartError::Listen { address, source })?;
+    // The data directory is the application's own, so this is allowed in safe mode too.
+    fs.create_dir_all(fs.app_data()).await?;
+    // Opening takes the data directory and the database for this process alone, and refuses
+    // data that carries the safe-mode mark unless safe mode is on.
+    let core = Core::open(config, fs, http, modules).await?;
+    store_log_of(&core);
+    let config = core.config().clone();
     core.start(&Background::default()).await?;
     tracing::info!(
         %address,
@@ -177,8 +268,14 @@ pub async fn serve(
         "mediarr listening"
     );
     let served = axum::serve(listener, router(core.clone())).with_graceful_shutdown(stop).await;
-    core.shutdown(Duration::from_secs(20)).await;
+    core.stop(Duration::from_secs(20)).await;
+    // The last things this run reports, said while the stored log still takes them: closing
+    // the core is what writes them out and ends the stored log.
+    if let Err(error) = &served {
+        tracing::error!(%error, "the server stopped serving on its own");
+    }
     tracing::info!("mediarr stopped");
+    core.close().await;
     served.map_err(StartError::Serve)
 }
 
@@ -208,36 +305,75 @@ pub async fn stop_signal() {
     }
 }
 
-/// Sends log lines to standard error at the level the command line asks for. The
-/// `MEDIARR_LOG` environment variable can set levels per component for troubleshooting.
-///
-/// The stored log (log files and the records shown in the interface) keeps its own levels,
-/// set in the settings; it starts receiving once the application is open, see [`serve`].
-pub fn init_logging(cli: &Cli) {
-    use tracing_subscriber::layer::{Layer, SubscriberExt};
-    use tracing_subscriber::util::SubscriberInitExt;
-
-    let level = cli.log_level.unwrap_or_default();
-    let filter = tracing_subscriber::EnvFilter::try_from_env("MEDIARR_LOG")
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(level.as_str()));
-    let (stored, slot) = tracing_subscriber::reload::Layer::new(None::<LogLayer>);
-    let console = tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_filter(filter);
-    tracing_subscriber::registry().with(stored).with(console).init();
-    // A process sets its logging up once; a second call would have failed above.
-    let _ = STORED_LOG.set(slot);
+/// Why logging could not be set up.
+#[derive(Debug, thiserror::Error)]
+pub enum LoggingError {
+    #[error(
+        "the MEDIARR_LOG environment variable is not understood: {0}. Write levels separated by commas, each for everything (debug) or for one component (mediarr_db=debug)"
+    )]
+    Filter(String),
+    #[error("logging is already set up in this process")]
+    AlreadySetUp,
 }
 
-/// Where the stored log is plugged into the process's logging, once there is one.
-static STORED_LOG: std::sync::OnceLock<
-    tracing_subscriber::reload::Handle<Option<LogLayer>, tracing_subscriber::Registry>,
-> = std::sync::OnceLock::new();
+/// Environment variable that sets console levels per component, for troubleshooting.
+pub const LOG_FILTER_VARIABLE: &str = "MEDIARR_LOG";
 
-/// Lets the stored log of `core` receive what the process reports from now on. Without
-/// [`init_logging`] there is nothing to plug into, and nothing happens.
+/// Sets up the process's logging: the console on standard error, and the place the stored
+/// log is connected to once the application is open (see [`serve`]).
+///
+/// The console level is the one the command line gives, else the environment, else `[log]
+/// level` in the configuration file, else `info`. The `MEDIARR_LOG` environment variable can
+/// add levels per component; one that is not understood is an error, not something to ignore.
+///
+/// Everything reported from here on is kept for the stored log (log files and the records
+/// shown in the interface), which has levels of its own, set in the settings: what is
+/// reported before the application is open waits and is stored first.
+pub async fn init_logging(cli: &Cli) -> Result<(), LoggingError> {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let level = match cli.log_level {
+        Some(level) => level,
+        // The file says it. A file that cannot be used is reported by `serve`, which reads it
+        // again; until then the console runs at the built-in level.
+        None => Config::load(&cli.overrides(), &Fs::read_only())
+            .await
+            .map(|config| config.log_level)
+            .unwrap_or_default(),
+    };
+    let mut filter = ConsoleFilter::new(level);
+    if let Some(text) = std::env::var_os(LOG_FILTER_VARIABLE) {
+        let text = text.to_str().ok_or_else(|| LoggingError::Filter("it is not text".to_string()))?;
+        filter = filter.with_directives(text).map_err(LoggingError::Filter)?;
+    }
+    let log = ProcessLog::new(Some(Console::stderr(filter)));
+    tracing_subscriber::registry().with(log.clone()).try_init().map_err(|_| LoggingError::AlreadySetUp)?;
+    // A process sets its logging up once; a second call has failed above.
+    let _ = PROCESS_LOG.set(log);
+    Ok(())
+}
+
+/// The log of this process, once [`init_logging`] has set it up.
+static PROCESS_LOG: std::sync::OnceLock<ProcessLog> = std::sync::OnceLock::new();
+
+/// Connects the stored log of `core` to the process's logging: what the process reported
+/// before now is stored first, then everything it reports from now on. Without
+/// [`init_logging`] there is nothing to connect to, and nothing happens.
 fn store_log_of(core: &Core) {
-    if let Some(slot) = STORED_LOG.get()
-        && let Err(error) = slot.reload(Some(core.log_layer()))
+    if let Some(log) = PROCESS_LOG.get() {
+        let earlier = log.connect(core.log_layer());
+        tracing::debug!(earlier, "the stored log is connected; it begins with what was reported before now");
+    }
+}
+
+/// Writes what the stored log was given and not yet written, for a run that ends without
+/// closing its core: a start that failed half way. The stored log takes nothing afterwards.
+/// After a run that ended in order, or without [`init_logging`], there is nothing to do.
+pub async fn finish_logging() {
+    if let Some(log) = PROCESS_LOG.get()
+        && let Some(stored) = log.disconnect()
     {
-        tracing::error!(%error, "the stored log could not be connected: only the console shows log lines");
+        stored.flush().await;
     }
 }
