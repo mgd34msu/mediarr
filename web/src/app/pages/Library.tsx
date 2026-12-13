@@ -3,10 +3,11 @@ import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { QueryView } from "@/app/QueryView";
 import { formatRelative } from "@/lib/format";
 import { libraryQuery, mediaTypesQuery, PAGE_SIZE } from "@/lib/queries";
+import { usePageWithinRange } from "@/lib/usePageWithinRange";
 import type { MediaTypeDescriptor, Title } from "@/lib/shapes";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { type Column, DataList } from "@/ui/DataList";
-import { Badge, EmptyState } from "@/ui/feedback";
+import { Badge, EmptyState, Loading } from "@/ui/feedback";
 import { PageHeader } from "@/ui/PageHeader";
 import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
@@ -57,7 +58,8 @@ export function LibraryPage() {
   const { type, known } = useArea(area);
 
   const list = useQuery({ ...libraryQuery(type?.id ?? "", { page: view.page, search: view.q }), enabled: type !== undefined });
-  usePageTitle(type?.plural);
+  usePageTitle(known && !type ? "Not found" : type?.plural);
+  usePageWithinRange(list, view.page, (page) => void navigate({ search: { page, q: view.q }, replace: true }));
 
   if (known && !type) return <NotFound />;
   if (!type) return null;
@@ -74,7 +76,10 @@ export function LibraryPage() {
       />
       <QueryView query={list} loading={`Loading ${type.plural.toLowerCase()}`} failure={`${type.plural} could not be loaded.`}>
         {(page) =>
-          page.records.length === 0 ? (
+          page.total > 0 && page.records.length === 0 ? (
+            // A page past the end; the last page there is is on its way.
+            <Loading label={`Loading ${type.plural.toLowerCase()}`} />
+          ) : page.records.length === 0 ? (
             view.q ? (
               <EmptyState icon="search" title={`Nothing matches “${view.q}”`}>
                 Check the spelling, or search for less.

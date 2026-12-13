@@ -273,6 +273,9 @@ async fn a_title_with_two_versions_lives_through_the_api() {
     let listed = app.get("/api/v1/library/series?search=show").await.expect(StatusCode::OK);
     assert_eq!(listed["total"], 1);
     assert_eq!(listed["records"][0]["id"], id);
+    // The whole name finds it, though it is sorted without its article.
+    let by_name = app.get("/api/v1/library/series?search=The%20Show").await.expect(StatusCode::OK);
+    assert_eq!((by_name["total"].as_i64(), by_name["records"][0]["id"].as_i64()), (Some(1), Some(id)));
     assert_eq!(app.get("/api/v1/library/series?search=100%25").await.expect(StatusCode::OK)["total"], 0);
     assert_eq!(app.get("/api/v1/library/movie").await.expect(StatusCode::OK)["total"], 0);
     assert_eq!(app.get("/api/v1/library/book").await.error(StatusCode::NOT_FOUND), "not_found");

@@ -381,6 +381,13 @@ async fn titles_are_listed_in_pages_sorted_and_searched_per_media_type() {
     let search = |text: &str| ListQuery { search: Some(text.into()), ..Default::default() };
     assert_eq!(names(&bed.library.list("film", &search("ALI")).await.unwrap()), ["Alien"]);
     assert_eq!(names(&bed.library.list("show", &search("ali")).await.unwrap()), ["Alien Nation"]);
+    // A title is found by its name as it is written, the article it is not sorted by included.
+    assert_eq!(names(&bed.library.list("film", &search("the matrix")).await.unwrap()), ["The Matrix"]);
+    assert_eq!(names(&bed.library.list("film", &search("THE MAT")).await.unwrap()), ["The Matrix"]);
+    assert_eq!(names(&bed.library.list("film", &search("e matrix")).await.unwrap()), ["The Matrix"]);
+    assert_eq!(names(&bed.library.list("film", &search("A Quiet Place")).await.unwrap()), ["A Quiet Place"]);
+    assert_eq!(names(&bed.library.list("film", &search("matrix")).await.unwrap()), ["The Matrix"]);
+    assert_eq!(bed.library.list("film", &search("the alien")).await.unwrap().total, 0);
     // The characters a pattern would treat specially are searched for as themselves.
     assert_eq!(names(&bed.library.list("film", &search("%")).await.unwrap()), ["100% Wolf"]);
     assert_eq!(names(&bed.library.list("film", &search("_")).await.unwrap()), ["Under_score"]);

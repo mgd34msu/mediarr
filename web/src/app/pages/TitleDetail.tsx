@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, useId, useMemo, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import { rootFoldersQuery, tagsQuery, titleQuery } from "@/lib/queries";
@@ -115,7 +115,9 @@ function VersionForm({
   onClose: () => void;
 }) {
   const [name, setName] = useState(version?.name ?? "");
-  const [folder, setFolder] = useState(folders[0] ? String(folders[0].id) : "");
+  // The first folder until another is chosen; the folders may arrive after the form opened.
+  const [picked, setPicked] = useState("");
+  const folder = picked || (folders[0] ? String(folders[0].id) : "");
   const taken = title.versions.some(
     (other) =>
       other.id !== version?.id &&
@@ -197,7 +199,7 @@ function VersionForm({
           <SelectField
             label="Root folder"
             value={folder}
-            onChange={(event) => setFolder(event.target.value)}
+            onChange={(event) => setPicked(event.target.value)}
           >
             {folders.map((root) => (
               <option key={root.id} value={root.id}>
@@ -348,53 +350,74 @@ function ItemRow({
       : (kind?.label ?? item.kind);
   // A numbered thing called nothing but its number is not named twice.
   const name = item.name && item.name !== label ? item.name : "";
-  const line = (
-    <span className="flex min-h-11 flex-1 items-center gap-3">
-      <span className="min-w-0 flex-1">
-        <span className="font-medium">{label}</span>
-        {name ? <span className="text-ink-muted"> · {name}</span> : null}
-      </span>
-      <label className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-sm text-ink-muted">
-        <input
-          type="checkbox"
-          className="size-5 accent-(--color-accent)"
-          checked={monitored}
-          disabled={busy}
-          onChange={(event) =>
-            onMonitor(item, event.target.checked, below.length > 0)
-          }
-          aria-label={`Monitor ${label}${name ? `, ${name},` : ""} in ${version.name}`}
-        />
-        <span aria-hidden="true">Monitor</span>
-      </label>
+  const what = (
+    <span className="min-w-0 flex-1">
+      <span className="font-medium">{label}</span>
+      {name ? <span className="text-ink-muted"> · {name}</span> : null}
     </span>
   );
+  const monitor = (
+    <label className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-sm text-ink-muted">
+      <input
+        type="checkbox"
+        className="size-5 accent-(--color-accent)"
+        checked={monitored}
+        disabled={busy}
+        onChange={(event) =>
+          onMonitor(item, event.target.checked, below.length > 0)
+        }
+        aria-label={`Monitor ${label}${name ? `, ${name},` : ""} in ${version.name}`}
+      />
+      <span aria-hidden="true">Monitor</span>
+    </label>
+  );
+  // A long list starts folded, so that the page is not all of it.
+  const [open, setOpen] = useState(below.length <= 30);
+  const belowId = useId();
   if (below.length === 0)
-    return <li className="flex items-center px-4">{line}</li>;
+    return (
+      <li className="flex min-h-11 items-center gap-3 px-4">
+        {what}
+        {monitor}
+      </li>
+    );
+  // The checkbox sits beside the button that folds the list, not inside it: a control inside
+  // another cannot be reached by everyone.
   return (
     <li>
-      <details className="group" open={below.length <= 30}>
-        <summary className="flex cursor-pointer list-none items-center gap-2 px-4 [&::-webkit-details-marker]:hidden">
+      <div className="flex items-center gap-3 px-4">
+        <button
+          type="button"
+          className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+          aria-expanded={open}
+          aria-controls={belowId}
+          onClick={() => setOpen(!open)}
+        >
           <Icon
             name="more"
-            className="size-4 shrink-0 text-ink-muted transition-transform group-open:rotate-90"
+            className={`size-4 shrink-0 text-ink-muted transition-transform ${open ? "rotate-90" : ""}`}
           />
-          {line}
-        </summary>
-        <ul className="ml-6 divide-y divide-line border-l border-line">
-          {below.map((child) => (
-            <ItemRow
-              key={child.id}
-              item={child}
-              tree={tree}
-              type={type}
-              version={version}
-              busy={busy}
-              onMonitor={onMonitor}
-            />
-          ))}
-        </ul>
-      </details>
+          {what}
+        </button>
+        {monitor}
+      </div>
+      <ul
+        id={belowId}
+        hidden={!open}
+        className="ml-6 divide-y divide-line border-l border-line"
+      >
+        {below.map((child) => (
+          <ItemRow
+            key={child.id}
+            item={child}
+            tree={tree}
+            type={type}
+            version={version}
+            busy={busy}
+            onMonitor={onMonitor}
+          />
+        ))}
+      </ul>
     </li>
   );
 }
@@ -609,9 +632,20 @@ export function TitleDetailPage() {
     title.error !== null &&
     "status" in title.error &&
     title.error.status === 404;
-  usePageTitle(missing ? "Not found" : title.data?.name, type?.plural);
+  // Nothing of this media type is at this address: no such area, no such number, or a title
+  // that lives in another area.
+  const nowhere =
+    !valid ||
+    (known && !type) ||
+    (title.data !== undefined &&
+      type !== undefined &&
+      title.data.mediaType !== type.id);
+  usePageTitle(
+    nowhere || missing ? "Not found" : title.data?.name,
+    nowhere ? undefined : type?.plural,
+  );
 
-  if (!valid || (known && !type)) return <NotFound />;
+  if (nowhere) return <NotFound />;
   if (!type) return null;
   if (missing) {
     return (
@@ -642,13 +676,7 @@ export function TitleDetailPage() {
       loading={`Loading the ${type.titleLabel.toLowerCase()}`}
       failure={`The ${type.titleLabel.toLowerCase()} could not be loaded.`}
     >
-      {(detail) =>
-        detail.mediaType === type.id ? (
-          <Detail title={detail} type={type} />
-        ) : (
-          <NotFound />
-        )
-      }
+      {(detail) => <Detail title={detail} type={type} />}
     </QueryView>
   );
 }

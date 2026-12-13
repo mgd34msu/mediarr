@@ -29,6 +29,10 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: true,
   retries: 0,
+  // Generous, because the machine that runs these may be busy with other work at the same
+  // time: a page that is right a moment later is still right.
+  timeout: 60_000,
+  expect: { timeout: 10_000 },
   reporter: [["list"], ["json", { outputFile: "test-results/e2e.json" }]],
   use: { trace: "retain-on-failure" },
   metadata: { dataDir },

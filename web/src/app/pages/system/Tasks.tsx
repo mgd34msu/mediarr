@@ -34,7 +34,7 @@ function IntervalForm({ task, onClose }: { task: Task; onClose: () => void }) {
   const tooShort = whole && seconds < task.minIntervalSecs;
   const save = useAction(() => apiPut<Task>(`/task/${encodeURIComponent(task.name)}`, { intervalSecs: seconds }), {
     refresh: ["task"],
-    done: () => `${task.label} now runs every ${formatInterval(seconds)}`,
+    done: () => `${task.label} now runs ${formatInterval(seconds).toLowerCase()}`,
     failed: "The interval was not changed.",
     onDone: onClose,
   });
@@ -63,7 +63,7 @@ function IntervalForm({ task, onClose }: { task: Task; onClose: () => void }) {
           inputMode="numeric"
           value={amount}
           onChange={(event) => setAmount(event.target.value)}
-          error={!whole ? "A whole number above zero." : tooShort ? `Not more often than every ${formatInterval(task.minIntervalSecs)}.` : undefined}
+          error={!whole ? "A whole number above zero." : tooShort ? `Not more often than ${formatInterval(task.minIntervalSecs).toLowerCase()}.` : undefined}
           required
         />
         <SelectField label="Unit" value={String(unit)} onChange={(event) => setUnit(Number(event.target.value))}>
@@ -98,8 +98,10 @@ export function TasksPage() {
 
   const columns: Column<Task>[] = [
     { id: "name", header: "Task", primary: true, cell: (task) => task.label },
-    { id: "interval", header: "Runs every", cell: (task) => formatInterval(task.intervalSecs) },
-    { id: "last", header: "Last run", cell: (task) => <When iso={task.lastExecution} none="Never" /> },
+    { id: "interval", header: "Runs", cell: (task) => formatInterval(task.intervalSecs) },
+    // When the last run began. A task that has not run yet has none, though its next run is
+    // already counted from the moment it was first seen.
+    { id: "last", header: "Last run", cell: (task) => <When iso={task.lastStart} none="Never" /> },
     { id: "took", header: "Took", wideOnly: true, cell: (task) => (task.lastDurationMs === null ? "" : formatDuration(task.lastDurationMs)) },
     { id: "next", header: "Next run", cell: (task) => <When iso={task.nextExecution} none="Not planned" /> },
   ];

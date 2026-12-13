@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::{DateTime, Utc};
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::sea_query::{Expr, Func, LikeExpr};
 use mediarr_db::sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, ModelTrait,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseTransaction, EntityTrait, ModelTrait,
     PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
 
@@ -672,10 +673,25 @@ impl Library {
         let page = query.page.max(1);
         let mut find = title::Entity::find().filter(title::Column::MediaType.eq(descriptor.id.clone()));
         if let Some(search) = query.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            // sort_name is stored in lower case, so this is case-insensitive on every database.
-            let needle = search.to_lowercase().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-            let pattern = mediarr_db::sea_orm::sea_query::LikeExpr::new(format!("%{needle}%")).escape('\\');
-            find = find.filter(title::Column::SortName.like(pattern));
+            // Brought in here only: its methods have the names of ordinary ones on numbers.
+            use mediarr_db::sea_orm::sea_query::ExprTrait as _;
+            let containing = |text: &str| {
+                let needle = text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+                LikeExpr::new(format!("%{needle}%")).escape('\\')
+            };
+            let folded = search.to_lowercase();
+            // The name is what is searched. It is compared in three ways because no single one
+            // ignores case everywhere: sort_name is stored in lower case, which ignores case in
+            // every alphabet on every database but lacks a leading article ("the matrix" must
+            // still find The Matrix); the database's own lower case of the name knows the
+            // article but, on SQLite, only the unaccented letters; and the name as it is finds
+            // whatever was typed exactly as it is written.
+            find = find.filter(
+                Condition::any()
+                    .add(title::Column::SortName.like(containing(&folded)))
+                    .add(Expr::expr(Func::lower(Expr::col(title::Column::Name))).like(containing(&folded)))
+                    .add(title::Column::Name.like(containing(search))),
+            );
         }
         let column = match query.sort_by {
             SortBy::Name => title::Column::SortName,

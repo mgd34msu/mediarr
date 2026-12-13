@@ -3,7 +3,7 @@ import { type FormEvent, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
-import { mediaTypesQuery, rootFoldersQuery } from "@/lib/queries";
+import { mediaTypesQuery, rootFolderQuery, rootFoldersQuery } from "@/lib/queries";
 import type { MediaTypeDescriptor, RootFolder } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
@@ -70,6 +70,8 @@ function AddForm({ types, initialType, onClose }: { types: MediaTypeDescriptor[]
 }
 
 function Folder({ folder, onRemove }: { folder: RootFolder; onRemove: () => void }) {
+  // The list of root folders does not say what is inside each; that is asked folder by folder.
+  const unmapped = useQuery(rootFolderQuery(folder.id)).data?.unmappedFolders ?? [];
   return (
     <li className="px-4 py-3" data-testid="root-folder">
       <div className="flex items-start justify-between gap-2">
@@ -90,16 +92,16 @@ function Folder({ folder, onRemove }: { folder: RootFolder; onRemove: () => void
         </div>
         <IconButton icon="trash" label={`Remove ${folder.path}`} onClick={onRemove} />
       </div>
-      {folder.unmappedFolders.length > 0 ? (
+      {unmapped.length > 0 ? (
         <details className="group mt-2">
           <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-sm text-accent [&::-webkit-details-marker]:hidden">
             <Icon name="more" className="size-4 transition-transform group-open:rotate-90" />
-            {folder.unmappedFolders.length === 1 ? "1 folder in it belongs to nothing in the library" : `${folder.unmappedFolders.length.toLocaleString()} folders in it belong to nothing in the library`}
+            {unmapped.length === 1 ? "1 folder in it belongs to nothing in the library" : `${unmapped.length.toLocaleString()} folders in it belong to nothing in the library`}
           </summary>
           <ul className="mt-1 ml-6 flex flex-col gap-1 text-sm text-ink-muted">
-            {folder.unmappedFolders.map((unmapped) => (
-              <li key={unmapped.path} className="wrap-anywhere">
-                {unmapped.name}
+            {unmapped.map((inside) => (
+              <li key={inside.path} className="wrap-anywhere">
+                {inside.name}
               </li>
             ))}
           </ul>
@@ -138,8 +140,10 @@ export function RootFoldersPage() {
                           <Icon name={type.icon} className="size-5 text-ink-muted" />
                           {type.plural}
                         </h2>
-                        <Button icon="plus" onClick={() => setAdding(type.id)} aria-label={`Add a root folder for ${type.plural.toLowerCase()}`}>
+                        <Button icon="plus" onClick={() => setAdding(type.id)}>
                           Add folder
+                          {/* Said after what the button shows, so that speaking what is seen finds it. */}
+                          <span className="sr-only"> for {type.plural.toLowerCase()}</span>
                         </Button>
                       </div>
                       {own.length === 0 ? (
