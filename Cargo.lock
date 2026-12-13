@@ -2074,6 +2074,7 @@ dependencies = [
  "mediarr-fs",
  "mediarr-http",
  "mediarr-testkit",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
@@ -2081,6 +2082,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "tracing-subscriber",
  "url",
 ]
 

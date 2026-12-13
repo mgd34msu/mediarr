@@ -1,0 +1,453 @@
+//! Removal of secrets from text before it is logged.
+//!
+//! Log files get attached to bug reports and read over shoulders. API keys, passwords,
+//! tracker passkeys, webhook addresses and the name in a home directory path must not be in
+//! them. The rules are those of Sonarr's `CleanseLogMessage`, in the same order, and its test
+//! corpus passes against them.
+//!
+//! The upstream rules are written for a pattern language with lookaround, which the `regex`
+//! crate leaves out to guarantee linear running time. Each such rule is expressed here with
+//! what the crate has:
+//!
+//! - text a rule only looks at before the match (`behind`) or after it (`ahead`) is a named
+//!   group, and matching resumes so that the next match may use that text again;
+//! - a condition in the middle of a rule is checked in code on each candidate match;
+//! - where upstream's `$` appears, the end of the text or a final line break is accepted, as
+//!   upstream's `$` does.
+
+use std::borrow::Cow;
+use std::ops::Range;
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
+
+/// What a secret is replaced by.
+pub const REMOVED: &str = "(removed)";
+
+/// A condition on a candidate match that the pattern itself cannot state.
+enum Check {
+    None,
+    /// The secret must not begin with `rss`: that is a feed address, handled by the next rule.
+    NotFeedPath,
+    /// A key ending in `token` is left alone when it reads `usetoken` or `get_token`.
+    TokenKey,
+    /// The match holds one or more `key=secret` pairs; the pattern here finds each secret.
+    Pairs(Regex),
+}
+
+struct Rule {
+    regex: Regex,
+    /// Indexes of the groups that hold a secret, in the order they appear in the pattern.
+    secrets: Vec<usize>,
+    /// Whether the pattern starts with a `behind` group.
+    behind: bool,
+    check: Check,
+    /// A byte every match contains; text without it is not searched at all.
+    needs: Option<u8>,
+}
+
+impl Rule {
+    fn new(pattern: &str, needs: Option<u8>, check: Check) -> Self {
+        let regex = compile(pattern);
+        let secrets = regex
+            .capture_names()
+            .enumerate()
+            .filter(|(_, name)| name.is_some_and(|n| n.starts_with("secret")))
+            .map(|(index, _)| index)
+            .collect();
+        let behind = regex.capture_names().flatten().any(|n| n == "behind");
+        Self { regex, secrets, behind, check, needs }
+    }
+
+    /// The text with this rule's secrets replaced, or `None` when the rule found nothing.
+    fn apply(&self, text: &str) -> Option<String> {
+        if let Some(byte) = self.needs
+            && !text.as_bytes().contains(&byte)
+        {
+            return None;
+        }
+        let mut out = String::new();
+        // Everything before this position is already in `out`.
+        let mut copied = 0;
+        // The next match may not begin before this position.
+        let mut resume = 0;
+        let mut spans: Vec<Range<usize>> = Vec::new();
+        while resume <= text.len() {
+            // The character a rule looks behind at may be the last one of the previous match.
+            let from = if self.behind && resume > 0 && text.is_char_boundary(resume - 1) {
+                resume - 1
+            } else {
+                resume
+            };
+            let Some(found) = self.regex.captures_at(text, from) else { break };
+            let Some(whole) = found.get(0) else { break };
+            spans.clear();
+            let next = if self.secrets_of(&found, text, &mut spans) {
+                for span in &spans {
+                    out.push_str(&text[copied..span.start]);
+                    out.push_str(REMOVED);
+                    copied = span.end;
+                }
+                found.name("ahead").map_or(whole.end(), |ahead| ahead.start())
+            } else {
+                following_boundary(text, whole.start())
+            };
+            // Every pattern consumes text past its `behind` group, so this always moves on;
+            // the comparison is here so that a mistake in a pattern cannot loop forever.
+            if next <= resume {
+                resume = following_boundary(text, resume);
+            } else {
+                resume = next;
+            }
+        }
+        if copied == 0 {
+            return None;
+        }
+        out.push_str(&text[copied..]);
+        Some(out)
+    }
+
+    /// Collects where the secrets of a candidate match are. False when the match does not
+    /// count after all.
+    fn secrets_of(&self, found: &Captures<'_>, text: &str, spans: &mut Vec<Range<usize>>) -> bool {
+        match &self.check {
+            Check::None => {}
+            Check::NotFeedPath => {
+                let secret = self.secrets.first().and_then(|index| found.get(*index));
+                if secret.is_some_and(|s| starts_with_ignoring_case(s.as_str(), "rss")) {
+                    return false;
+                }
+            }
+            Check::TokenKey => {
+                if let Some(token) = found.name("token") {
+                    let before = &text[..token.start()];
+                    if ends_with_ignoring_case(before, "use") || ends_with_ignoring_case(before, "get_") {
+                        return false;
+                    }
+                }
+            }
+            Check::Pairs(each) => {
+                let Some(pairs) = found.name("pairs") else { return false };
+                let inner = pairs.as_str();
+                let mut at = 0;
+                while at < inner.len() {
+                    let Some(pair) = each.captures_at(inner, at) else { break };
+                    let Some(secret) = pair.name("secret") else { break };
+                    spans.push(pairs.start() + secret.start()..pairs.start() + secret.end());
+                    at = pair.name("ahead").map_or(inner.len(), |ahead| ahead.start()).max(secret.end());
+                }
+                return !spans.is_empty();
+            }
+        }
+        spans.extend(self.secrets.iter().filter_map(|index| found.get(*index)).map(|group| group.range()));
+        !spans.is_empty()
+    }
+}
+
+fn compile(pattern: &str) -> Regex {
+    // The patterns are fixed text in this file, and every one of them is run by the tests.
+    Regex::new(pattern)
+        .unwrap_or_else(|error| panic!("log cleansing pattern {pattern:?} is invalid: {error}"))
+}
+
+/// The first character boundary after `index`.
+fn following_boundary(text: &str, index: usize) -> usize {
+    let mut next = index + 1;
+    while next < text.len() && !text.is_char_boundary(next) {
+        next += 1;
+    }
+    next
+}
+
+fn starts_with_ignoring_case(text: &str, prefix: &str) -> bool {
+    text.len() >= prefix.len() && text.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+fn ends_with_ignoring_case(text: &str, suffix: &str) -> bool {
+    text.len() >= suffix.len()
+        && text.as_bytes()[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+}
+
+static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
+    let rule = |pattern: &str, needs: u8| Rule::new(pattern, Some(needs), Check::None);
+    vec![
+        // Addresses: credentials in the query string.
+        rule(
+            r#"(?i)(?P<behind>[?&])(?:apikey|token|passkey|auth|authkey|user|uid|api|[a-z_]*apikey|account|passwd)=(?P<secret>[^&="]+?)(?P<ahead>[ "&=]|\n?\z)"#,
+            b'=',
+        ),
+        rule(
+            r"(?i)(?P<behind>[?&])[^=]*?(?:username|password)=(?P<secret>[^&=]+?)(?P<ahead>[ &]|\n?\z)",
+            b'=',
+        ),
+        // Addresses: credentials in the path.
+        Rule::new(
+            r"(?i)rss(?:24h)?\.torrentleech\.org/(?P<secret>[0-9a-z]+)",
+            Some(b'/'),
+            Check::NotFeedPath,
+        ),
+        rule(r"(?i)torrentleech\.org/rss/download/[0-9]+/(?P<secret>[0-9a-z]+)", b'/'),
+        Rule::new(
+            r"(?i)iptorrents\.com/[/a-z0-9?&;]*?(?P<pairs>(?:[?&;](?:u|tp)=[^&=;]+?)+)(?P<ahead>[ ;&]|\n?\z)",
+            Some(b'='),
+            Check::Pairs(compile(r"(?i)[?&;](?:u|tp)=(?P<secret>[^&=;]+?)(?P<ahead>[?&;](?:u|tp)=|\z)")),
+        ),
+        rule(r"/fetch/[a-z0-9]{32}/(?P<secret>[a-z0-9]{32})", b'/'),
+        rule(r"(?i)getnzb.*?[?&]r=(?P<secret>[^&=]+?)(?P<ahead>[ &]|\n?\z)", b'='),
+        // Any `…token=`, `…username=` or `…password=`, wherever it stands.
+        Rule::new(
+            r"(?i)\b\w*?(?:(?P<token>token)|username|passwo?rd)=(?P<secret>[^&=]+?)(?P<ahead>[ &;]|\n?\z)",
+            Some(b'='),
+            Check::TokenKey,
+        ),
+        rule(r"(?i)-hd.me/torrent/[a-z0-9-]\.[0-9]+\.(?P<secret>[0-9a-z]+)", b'/'),
+        // Tracker announce keys, plain or percent-encoded as download clients report them.
+        Rule::new(
+            r"(?i)announce(?:\.php)?(?:/|%2f|%3fpasskey%3d)(?P<secret>[a-z0-9]{16,})|(?P<secret2>[a-z0-9]{16,})(?:/|%2f)announce",
+            None,
+            Check::None,
+        ),
+        // The account name in a home directory path.
+        rule(r#"(?i)C:\\Users\\(?P<secret>[^"]+?)(?:\\|\n?\z)"#, b'\\'),
+        rule(r#"(?i)/(?:home|Users)/(?P<secret>[^/"]+?)(?:/|\n?\z)"#, b'/'),
+        // NZBGet configuration.
+        rule(
+            r#"(?i)"Name"\s*:\s*"[^"]*(?:username|password)"\s*,\s*"Value"\s*:\s*"(?P<secret>[^"]+?)""#,
+            b'"',
+        ),
+        // SABnzbd configuration.
+        rule(r#"(?i)"[^"]*(?:username|password|api_?key|nzb_key)"\s*:\s*"(?P<secret>[^"]+?)""#, b'"'),
+        rule(r#"(?i)"email_(?:account|to|from|pwd)"\s*:\s*"(?P<secret>[^"]+?)""#, b'"'),
+        // uTorrent settings.
+        rule(r#"(?i)\["[a-z._]*(?:username|password)",\d,"(?P<secret>[^"]+?)""#, b'"'),
+        rule(r#"(?i)\["(?:boss_key|boss_key_salt|proxy\.proxy)",\d,"(?P<secret>[^"]+?)""#, b'"'),
+        // Deluge login call.
+        rule(r#"(?i)auth.login\("(?P<secret>[^"]+?)""#, b'"'),
+        // BroadcastheNet calls and download addresses.
+        rule(r#"(?i)"?method"?\s*:\s*"(?:getTorrents)",\s*"?params"?\s*:\s*\[\s*"(?P<secret>[^"]+?)""#, b'"'),
+        rule(r#"(?i)getTorrents\("(?P<secret>[^"]+?)""#, b'"'),
+        rule(
+            r#"(?i)(?P<behind>[?&])(?:authkey|torrent_pass)=(?P<secret>[^&=]+?)(?P<ahead>["&]|\n?\z)"#,
+            b'=',
+        ),
+        // Plex.
+        rule(
+            r"(?i)(?P<behind>[?&])(?:X-Plex-Client-Identifier|X-Plex-Token)=(?P<secret>[^&=]+?)(?P<ahead>[ &]|\n?\z)",
+            b'=',
+        ),
+        // Notifiarr webhooks. Upstream names its own application in the path; this application
+        // stands in for all of them, so each of their names is accepted, and its own.
+        rule(
+            r"(?i)api/v[0-9]/notification/(?:sonarr|radarr|lidarr|prowlarr|mediarr)/(?P<secret>[\w-]+)",
+            b'/',
+        ),
+        // Discord webhooks.
+        rule(r"(?i)discord.com/api/webhooks/(?:(?P<secret>[\w-]+)/)?(?P<secret2>[\w-]+)", b'/'),
+        // Telegram bot addresses.
+        rule(r"(?i)api.telegram.org/bot(?P<id>[\d]+):(?P<secret>[\w-]+)/", b'/'),
+    ]
+});
+
+/// A remote address after `from` or after an authentication event other than a failed one.
+static REMOTE_ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+    compile(r"(?:Auth-(?P<kind>\w+) ip|from) (?P<address>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})")
+});
+
+/// Removes secrets from a log message.
+///
+/// Credentials are replaced by [`REMOVED`]. The middle of a public IPv4 address that follows
+/// `from` or a successful authentication event is replaced by `*.*`; addresses of failed
+/// attempts stay whole, because they are what a person reading the log is looking for.
+pub fn cleanse(text: &str) -> String {
+    if text.trim().is_empty() {
+        return text.to_string();
+    }
+    let mut current = Cow::Borrowed(text);
+    for rule in RULES.iter() {
+        if let Some(changed) = rule.apply(&current) {
+            current = Cow::Owned(changed);
+        }
+    }
+    if let Some(changed) = mask_remote_addresses(&current) {
+        current = Cow::Owned(changed);
+    }
+    current.into_owned()
+}
+
+/// Removes secrets from the value of a named field.
+///
+/// A value is cleansed as text of its own, which catches addresses and the like. A value can
+/// also be a secret only because of its name (`password = hunter2`): the rules see that when
+/// name and value are put to them the two ways they are written in messages, as a query
+/// parameter and as a JSON member. A value that the rules remove in either form is removed
+/// whole.
+pub(super) fn cleanse_field(name: &str, value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => {
+            let text = cleanse(&text);
+            if text.is_empty() {
+                return Value::String(text);
+            }
+            // The value on its own may hold something the rules replace on every pass. Only
+            // what the name adds counts, so the comparison is with the value cleansed alone.
+            let alone = cleanse(&text);
+            let by_name = cleanse(&format!("?{name}={text}")) != format!("?{name}={alone}")
+                || cleanse(&format!("\"{name}\":\"{text}\"")) != format!("\"{name}\":\"{alone}\"");
+            Value::String(if by_name { REMOVED.to_string() } else { text })
+        }
+        Value::Number(number) => {
+            let probe = format!("?{name}={number}");
+            if cleanse(&probe) == probe { Value::Number(number) } else { Value::String(REMOVED.to_string()) }
+        }
+        Value::Array(items) => {
+            Value::Array(items.into_iter().map(|item| cleanse_field(name, item)).collect())
+        }
+        Value::Object(members) => Value::Object(
+            members
+                .into_iter()
+                .map(|(key, member)| {
+                    let member = cleanse_field(&key, member);
+                    (key, member)
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn mask_remote_addresses(text: &str) -> Option<String> {
+    // An address is written with dots.
+    if !text.as_bytes().contains(&b'.') {
+        return None;
+    }
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut resume = 0;
+    while resume <= text.len() {
+        let Some(found) = REMOTE_ADDRESS.captures_at(text, resume) else { break };
+        let (Some(whole), Some(address)) = (found.get(0), found.name("address")) else { break };
+        let failed = found.name("kind").is_some_and(|kind| {
+            kind.as_str().ends_with("Failure") || kind.as_str().ends_with("Unauthorized")
+        });
+        if failed {
+            resume = following_boundary(text, whole.start());
+            continue;
+        }
+        let parts: Vec<&str> = address.as_str().split('.').collect();
+        if let Some(octets) = parse_ipv4(&parts)
+            && !is_local(octets)
+        {
+            out.push_str(&text[copied..address.start()]);
+            out.push_str(parts[0]);
+            out.push_str(".*.*.");
+            out.push_str(parts[3]);
+            copied = address.end();
+        }
+        resume = whole.end().max(following_boundary(text, resume));
+    }
+    if copied == 0 {
+        return None;
+    }
+    out.push_str(&text[copied..]);
+    Some(out)
+}
+
+/// Reads the four parts of a dotted address the way upstream's platform does: a part with a
+/// leading zero is octal. Anything that is not an address stays as it is in the message.
+fn parse_ipv4(parts: &[&str]) -> Option<[u8; 4]> {
+    if parts.len() != 4 {
+        return None;
+    }
+    let mut octets = [0u8; 4];
+    for (octet, part) in octets.iter_mut().zip(parts) {
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *octet = if part.len() > 1 && part.starts_with('0') {
+            u8::from_str_radix(part, 8).ok()?
+        } else {
+            part.parse().ok()?
+        };
+    }
+    Some(octets)
+}
+
+/// Loopback, link-local and private ranges: addresses that identify nobody outside the
+/// network the application runs in.
+fn is_local(octets: [u8; 4]) -> bool {
+    match octets {
+        [127, ..] | [10, ..] | [169, 254, ..] | [192, 168, ..] => true,
+        [172, second, ..] => (16..=31).contains(&second),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain(pattern: &str) -> Rule {
+        Rule::new(pattern, None, Check::None)
+    }
+
+    #[test]
+    fn text_a_rule_only_looks_ahead_at_can_begin_the_next_match() {
+        // Each `a` both ends one match and starts the next.
+        let rule = plain(r"a(?P<secret>b)(?P<ahead>a|\z)");
+        assert_eq!(rule.apply("ababab").as_deref(), Some("a(removed)a(removed)a(removed)"));
+        // Without the group the `a` is used up, and the match that needed it is missed.
+        let rule = plain(r"a(?P<secret>b)(?:a|\z)");
+        assert_eq!(rule.apply("ababab").as_deref(), Some("a(removed)aba(removed)"));
+    }
+
+    #[test]
+    fn a_rule_may_look_behind_at_the_last_character_of_the_previous_match() {
+        let rule = plain(r"(?P<behind>[?&])[^=]*?k=(?P<secret>[^&=]+?)(?P<ahead>[ &]|\z)");
+        // The first secret ends in `?`, which is what the second match has to follow.
+        assert_eq!(rule.apply("?k=one? k=two").as_deref(), Some("?k=(removed) k=(removed)"));
+        // The usual case: the separator after one secret is the one before the next key.
+        assert_eq!(rule.apply("?k=one&k=two&j=three").as_deref(), Some("?k=(removed)&k=(removed)&j=three"));
+        assert_eq!(rule.apply("k=one"), None);
+    }
+
+    #[test]
+    fn a_rule_is_not_run_on_text_without_the_byte_it_needs() {
+        let rule = Rule::new(r"(?P<secret>b)", Some(b'='), Check::None);
+        assert_eq!(rule.apply("abc"), None);
+        assert_eq!(rule.apply("abc=").as_deref(), Some("a(removed)c="));
+    }
+
+    #[test]
+    fn a_candidate_that_fails_its_check_does_not_hide_a_later_match() {
+        let rule = Rule::new(r"/(?P<secret>[a-z]+)", None, Check::NotFeedPath);
+        assert_eq!(
+            rule.apply("/rss/key /RSSfeed /other").as_deref(),
+            Some("/rss/(removed) /RSSfeed /(removed)")
+        );
+    }
+
+    #[test]
+    fn every_rule_compiles_and_replacing_never_splits_a_character() {
+        let text = "é?apikey=ключ&пароль é/home/жан/é \"password\":\"密码\" from 8.8.8.8 é";
+        assert_eq!(
+            cleanse(text),
+            "é?apikey=(removed)&пароль é/home/(removed)/é \"password\":\"(removed)\" from 8.*.*.8 é"
+        );
+        assert_eq!(RULES.len(), 25);
+    }
+
+    #[test]
+    fn dotted_numbers_are_read_as_addresses_the_way_upstream_reads_them() {
+        assert_eq!(parse_ipv4(&["8", "8", "4", "4"]), Some([8, 8, 4, 4]));
+        // A leading zero makes a part octal, so this is 8.x, not the private 10.x.
+        assert_eq!(parse_ipv4(&["010", "0", "0", "1"]), Some([8, 0, 0, 1]));
+        assert_eq!(cleanse("from 010.0.0.1"), "from 010.*.*.1");
+        assert_eq!(cleanse("from 10.0.0.1"), "from 10.0.0.1");
+        // Not addresses at all.
+        assert_eq!(parse_ipv4(&["256", "1", "1", "1"]), None);
+        assert_eq!(parse_ipv4(&["08", "1", "1", "1"]), None);
+        assert_eq!(parse_ipv4(&["1", "2", "3"]), None);
+        assert_eq!(cleanse("from 08.1.1.1"), "from 08.1.1.1");
+    }
+}

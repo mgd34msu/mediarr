@@ -20,7 +20,14 @@ macro_rules! migration {
 }
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Settings), Box::new(Tags), Box::new(RootFolders), Box::new(Library), Box::new(Commands)]
+    vec![
+        Box::new(Settings),
+        Box::new(Tags),
+        Box::new(RootFolders),
+        Box::new(Library),
+        Box::new(Commands),
+        Box::new(Logs),
+    ]
 }
 
 migration!(Settings, "core_0001_settings");
@@ -281,5 +288,27 @@ impl MigrationTrait for Commands {
                 .to_owned(),
         )
         .await
+    }
+}
+
+migration!(Logs, "core_0006_log");
+#[async_trait::async_trait]
+impl MigrationTrait for Logs {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(
+            Table::create()
+                .table("log")
+                .col(big_pk_auto("id"))
+                .col(timestamp_with_time_zone("time"))
+                .col(small_integer("level"))
+                .col(string_len("logger", 255))
+                .col(text("message"))
+                .col(json_binary("fields"))
+                .col(text("search"))
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(Index::create().name("ix_log_time").table("log").col("time").to_owned()).await?;
+        m.create_index(Index::create().name("ix_log_level").table("log").col("level").to_owned()).await
     }
 }

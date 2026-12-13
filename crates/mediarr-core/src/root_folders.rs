@@ -281,7 +281,7 @@ impl RootFolders {
                 }
                 unmapped_folders.push(UnmappedFolder { name, path: full });
             }
-            unmapped_folders.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            unmapped_folders.sort_by_key(|a| a.name.to_lowercase());
         }
         Ok(RootFolder {
             id: row.id,
