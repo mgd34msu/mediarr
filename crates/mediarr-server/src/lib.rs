@@ -93,9 +93,14 @@ impl AppState {
 
     /// The outbound HTTP client. In safe mode it sends a request only to a registered service,
     /// within that service's read allowlist, or with GET or HEAD to a host registered as web
-    /// content; nothing goes to a host nobody registered, public or private. That holds for
-    /// every client in the process once the process is held to safe mode, not only this one.
-    /// It always guards the hosts of the live environment file.
+    /// content; nothing goes to a host nobody registered, public or private, and such a host's
+    /// name is not looked up. That holds for every client in the process once the process is
+    /// held to safe mode, not only this one. It always guards the hosts of the live
+    /// environment file.
+    ///
+    /// The server registers nothing with this client yet: no service and no web content. Until
+    /// a later milestone does, the only services it knows are those of the live environment
+    /// file, and in safe mode without such a file it sends nothing at all.
     pub fn http(&self) -> &HttpClient {
         &self.inner.http
     }

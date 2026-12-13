@@ -28,6 +28,10 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+# The test switch of the HTTP gate: tests declare the servers they start as disposable, so that
+# what they show of safe mode is the same on a machine whose live environment file lists real
+# services. Only a test build of this crate has it.
+mediarr-http = { workspace = true, features = ["disposable"] }
 wiremock.workspace = true
 http-body-util.workspace = true
 tempfile.workspace = true
