@@ -327,12 +327,41 @@ mod tests {
         assert_eq!(env.configured_services(), ["SONARR"]);
     }
 
-    #[test]
-    fn services_from_the_file_turn_on_the_protection_of_unknown_private_destinations() {
-        assert!(!LiveEnv::parse("SONARR_URL=\n").unwrap().policy().unwrap().protects_live());
-        assert!(
-            LiveEnv::parse("SONARR_URL=http://10.0.0.5:8989\n").unwrap().policy().unwrap().protects_live()
-        );
+    #[tokio::test]
+    async fn services_from_the_file_turn_on_the_protection_of_unknown_private_destinations() {
+        use crate::{Decision, Method};
+        let ask = |policy: crate::Policy, method: Method, url: &'static str| async move {
+            policy.check(&method, &url.parse().unwrap(), &http::HeaderMap::new(), None).await
+        };
+        let unlisted = "http://10.0.0.99:8080/anything";
+
+        // A file that lists nothing protects nothing: the address is like any other.
+        let empty = || LiveEnv::parse("SONARR_URL=\n").unwrap().policy().unwrap();
+        assert!(!empty().protects_live());
+        assert_eq!(ask(empty(), Method::GET, unlisted).await, Decision::Unrestricted);
+        assert_eq!(ask(empty(), Method::POST, unlisted).await, Decision::Unrestricted);
+
+        // A file that lists a service: a private address it does not list is not contacted,
+        // not even to read, and the listed service is judged by its read allowlist.
+        let listed = || LiveEnv::parse("SONARR_URL=http://10.0.0.5:8989\n").unwrap().policy().unwrap();
+        assert!(listed().protects_live());
+        for method in [Method::GET, Method::POST] {
+            match ask(listed(), method, unlisted).await {
+                Decision::Rejected { guard, reason } => {
+                    assert_eq!(guard, "live-guard");
+                    assert!(
+                        reason.contains("a private address that the live environment file does not list")
+                    );
+                }
+                other => panic!("an unlisted private address must not be contacted: {other:?}"),
+            }
+        }
+        let read = ask(listed(), Method::GET, "http://10.0.0.5:8989/api/v3/series").await;
+        assert!(matches!(&read, Decision::Allowed { guard, .. } if guard == "SONARR"), "{read:?}");
+        let write = ask(listed(), Method::DELETE, "http://10.0.0.5:8989/api/v3/series/1").await;
+        assert!(matches!(&write, Decision::Rejected { guard, .. } if guard == "SONARR"), "{write:?}");
+        // A public address is not the file's business.
+        assert_eq!(ask(listed(), Method::POST, "http://93.184.216.34/hook").await, Decision::Unrestricted);
     }
 
     #[test]

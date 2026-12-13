@@ -51,5 +51,7 @@ async fn a_server_in_safe_mode_holds_every_gate_in_its_process() {
         Settings::try_parse_from(["mediarr", "--data-dir", other.to_str().unwrap(), "--safe-mode"]).unwrap(),
     )
     .unwrap();
-    assert!(second.hold_process().is_err());
+    let problem = second.hold_process().unwrap_err().to_string();
+    assert!(problem.contains("this process is already held to safe mode on"), "{problem}");
+    assert_eq!(mediarr_fs::process_safe_mode(), Some(data.as_path()));
 }

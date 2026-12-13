@@ -60,6 +60,23 @@ pub fn guarded_client(label: &str, url: &str, allow: ReadAllowlist) -> (HttpClie
     (client, audit)
 }
 
+/// A client in safe mode for which the given test bed service is registered with its read
+/// allowlist: what the application is for a download client or media server while safe mode
+/// is on. Nothing else is registered, so nothing else is contacted.
+pub fn safe_mode_client(label: &str, url: &str, allow: ReadAllowlist) -> (HttpClient, Arc<MemoryAudit>) {
+    let mut policy = Policy::new();
+    policy.guard_service(label, url, allow).expect("guard");
+    let audit = Arc::new(MemoryAudit::default());
+    let client = HttpClient::builder()
+        .policy(policy)
+        .safe_mode(true)
+        .audit(audit.clone())
+        .build()
+        .expect("http client");
+    assert!(client.policy().safe_mode(), "the client is not in safe mode");
+    (client, audit)
+}
+
 /// Sends a request and requires a success status, with a readable panic otherwise.
 pub async fn ok(client: &HttpClient, request: Request) -> Response {
     let what = format!("{} {}", request.method, request.url.path());

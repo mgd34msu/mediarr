@@ -27,8 +27,18 @@ async fn main() -> ExitCode {
 async fn run(settings: Settings) -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState::new(settings.clone())?;
     state.hold_process()?;
-    // The data directory is inside the application zone, so this is allowed in safe mode too.
-    state.fs().create_dir_all(state.fs().app_data()).await?;
+    // The data directory is inside the application zone, so making it is allowed in safe mode
+    // too. The directory that is to hold it is not: in safe mode it must be there already.
+    state.fs().create_dir_all(state.fs().app_data()).await.map_err(|e| {
+        if e.is_safe_mode() {
+            format!(
+                "the data directory {} cannot be made: the directory that is to hold it does not exist, and in safe mode nothing outside the data directory is created",
+                state.fs().app_data().display()
+            )
+        } else {
+            e.to_string()
+        }
+    })?;
 
     let addr = SocketAddr::new(settings.bind, settings.port);
     #[allow(clippy::disallowed_types)] // The one socket the application listens on.

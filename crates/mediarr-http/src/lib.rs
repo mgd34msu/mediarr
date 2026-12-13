@@ -32,7 +32,8 @@
 //! allowlist, or with GET or HEAD to a host registered as web content
 //! ([`Policy::allow_web_content`]). Nothing else is contacted, on this machine, on a private
 //! network or on the public internet: a download client changes state on GET, and a host
-//! nobody registered may be one.
+//! nobody registered may be one. A host name that no registration names is not even looked
+//! up. A client that was given no registrations therefore sends nothing at all in safe mode.
 //!
 //! Safe mode is on for a client built with [`HttpClientBuilder::safe_mode`], and for every
 //! client in the process, however and whenever it was built, from the moment the process is
@@ -50,13 +51,20 @@
 //!
 //! A request cannot name its own `Host`, proxies from the environment are not used, and a
 //! redirect to another origin carries none of the caller's headers but the harmless ones.
+//!
+//! A refused request cannot be sent: the one place where a request is handed to the transport
+//! ([`HttpClient::hand_over`]) takes a value that only exists for a hop the policy let pass.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This crate is the gate the lints point everyone else to.
 
 pub mod allowlist;
 mod ambient;
 pub mod audit;
+#[cfg(test)]
+mod client_tests;
 pub mod disposable;
+#[cfg(test)]
+mod guard_tests;
 pub mod live_env;
 pub mod policy;
 #[cfg(test)]
@@ -288,6 +296,16 @@ impl HttpClientBuilder {
         self.build_with(ambient::get())
     }
 
+    /// Builds a client apart from the live environment files of this machine: it guards what
+    /// it was given and nothing else. Only this crate's own tests can do that. They do it so
+    /// that each of them says the same thing on every machine, filled-in file or not. (In those
+    /// tests the process has no live environment guards at all, see `ambient::get`; this says
+    /// so where a client is built.)
+    #[cfg(test)]
+    pub(crate) fn build_apart(self) -> Result<HttpClient> {
+        self.build_with(&Ok(None))
+    }
+
     fn build_with(
         mut self,
         ambient: &std::result::Result<Option<ambient::Ambient>, String>,
@@ -295,6 +313,8 @@ impl HttpClientBuilder {
         match ambient {
             Err(message) => return Err(Error::LiveEnv(message.clone())),
             Ok(None) => {}
+            // This is what makes every client guard the user's real services: whatever
+            // policy it was given, the live environment files are added to it.
             Ok(Some(live)) => {
                 self.policy.merge(&live.policy);
                 self.audit.push(live.audit.clone());
@@ -314,9 +334,20 @@ impl HttpClientBuilder {
             .cookie_store(true)
             .danger_accept_invalid_certs(self.accept_invalid_certs)
             .build()?;
-        Ok(HttpClient { inner, policy, audit: self.audit, max_redirects: self.max_redirects })
+        Ok(HttpClient {
+            inner,
+            policy,
+            audit: self.audit,
+            max_redirects: self.max_redirects,
+            #[cfg(test)]
+            stand_in: None,
+        })
     }
 }
+
+/// Proof that the policy let one hop of a request pass. [`HttpClient::admit`] is the only
+/// place that makes one, and it makes none for a request it refuses.
+struct Cleared(());
 
 /// Resolves host names for connections through the policy, so a connection is made to the
 /// addresses the guard decision was based on.
@@ -345,6 +376,9 @@ pub struct HttpClient {
     policy: Arc<Policy>,
     audit: Vec<Arc<dyn AuditSink>>,
     max_redirects: usize,
+    /// In this crate's own tests: takes the place of the network (see `client_tests`).
+    #[cfg(test)]
+    stand_in: Option<Arc<client_tests::tests::StandIn>>,
 }
 
 impl HttpClient {
@@ -363,6 +397,8 @@ impl HttpClient {
         &self.policy
     }
 
+    /// Writes the record of one hop. `sent` says whether the hop is about to be handed to the
+    /// transport; see [`AuditRecord::sent`].
     async fn audit(&self, guard: &str, req: &Request, outcome: &str, detail: &str, sent: bool) {
         if self.audit.is_empty() {
             return;
@@ -389,6 +425,52 @@ impl HttpClient {
         self.policy.check(&req.method, &req.url, &req.headers, req.body.as_deref()).await
     }
 
+    /// Judges one hop of a request and records the outcome. The record is written here, before
+    /// the hop is handed to the transport, so that nothing can leave without a record.
+    ///
+    /// Only a hop the policy lets pass yields a [`Cleared`]; a refused one yields the refusal.
+    async fn admit(&self, req: &mut Request) -> Result<Cleared> {
+        match self.check(req).await {
+            // While real services are protected the record must show everything that was
+            // sent, so that a refused request can be shown never to have gone out some
+            // other way.
+            Decision::Unrestricted if self.policy.protects_live() => {
+                self.audit("none", req, "unrestricted", "not a protected destination", true).await;
+                Ok(Cleared(()))
+            }
+            Decision::Unrestricted => Ok(Cleared(())),
+            Decision::Allowed { guard, rule, body, .. } => {
+                // Send the bytes the guard judged, not a second reading of the caller's.
+                if let Some(body) = body {
+                    req.body = Some(Bytes::from(body));
+                    req.headers.remove(CONTENT_LENGTH);
+                }
+                self.audit(&guard, req, "allowed", rule, true).await;
+                Ok(Cleared(()))
+            }
+            Decision::Rejected { guard, reason } => {
+                self.audit(&guard, req, "rejected", &reason, false).await;
+                tracing::warn!(target: "mediarr::guard", %guard, method = %req.method, url = %audit::redact(&req.url), %reason, "outbound request refused");
+                Err(Error::Refused {
+                    guard,
+                    method: req.method.clone(),
+                    url: audit::redact(&req.url),
+                    reason,
+                })
+            }
+        }
+    }
+
+    /// Hands one hop to the transport. This is the only place a request leaves the process,
+    /// and it cannot be called without the proof that the policy let the hop pass.
+    async fn hand_over(&self, _cleared: Cleared, hop: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        #[cfg(test)]
+        if let Some(stand_in) = &self.stand_in {
+            return stand_in.answer(hop);
+        }
+        Ok(hop.send().await?)
+    }
+
     /// Sends a request, following redirects. Each hop is checked against the policy first.
     pub async fn execute(&self, mut req: Request) -> Result<Response> {
         let origin = audit::redact(&req.url);
@@ -396,33 +478,7 @@ impl HttpClient {
             if req.headers.contains_key(HOST) {
                 return Err(Error::InvalidHeader(HOST.to_string()));
             }
-            match self.check(&req).await {
-                // While real services are protected the record must show everything that was
-                // sent, so that a refused request can be shown never to have gone out some
-                // other way.
-                Decision::Unrestricted if self.policy.protects_live() => {
-                    self.audit("none", &req, "unrestricted", "not a protected destination", true).await;
-                }
-                Decision::Unrestricted => {}
-                Decision::Allowed { guard, rule, body, .. } => {
-                    // Send the bytes the guard judged, not a second reading of the caller's.
-                    if let Some(body) = body {
-                        req.body = Some(Bytes::from(body));
-                        req.headers.remove(CONTENT_LENGTH);
-                    }
-                    self.audit(&guard, &req, "allowed", rule, true).await;
-                }
-                Decision::Rejected { guard, reason } => {
-                    self.audit(&guard, &req, "rejected", &reason, false).await;
-                    tracing::warn!(target: "mediarr::guard", %guard, method = %req.method, url = %audit::redact(&req.url), %reason, "outbound request refused");
-                    return Err(Error::Refused {
-                        guard,
-                        method: req.method,
-                        url: audit::redact(&req.url),
-                        reason,
-                    });
-                }
-            }
+            let cleared = self.admit(&mut req).await?;
 
             let mut builder =
                 self.inner.request(req.method.clone(), req.url.clone()).headers(req.headers.clone());
@@ -432,7 +488,7 @@ impl HttpClient {
             if let Some(t) = req.timeout {
                 builder = builder.timeout(t);
             }
-            let response = builder.send().await?;
+            let response = self.hand_over(cleared, builder).await?;
 
             let status = response.status();
             let location = response.headers().get(LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string);

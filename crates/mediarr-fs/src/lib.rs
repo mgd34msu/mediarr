@@ -24,6 +24,11 @@
 //! `sandbox`). A disagreement between the decision and the disk, or a link swapped in after
 //! the decision, ends in an error, not in a write somewhere else.
 //!
+//! A data directory that does not exist yet is made by the first call that asks for it
+//! ([`Fs::create_dir_all`], [`Fs::mark_safe_mode`]). The directory that is to hold it must be
+//! there already: a directory above the data directory lies outside it, so in safe mode it is
+//! not made, and the call is refused with nothing created.
+//!
 //! Two further rules close the ways a file outside can be reached from inside:
 //!
 //! - a symbolic link may only be created when it leads to a place inside the data directory;
@@ -266,11 +271,12 @@ impl Fs {
         let fs = self.clone();
         tokio::task::spawn_blocking(move || {
             let root = Self::root_with(&fs.inner, true)?;
-            sandbox::ensure_file(&root, Path::new(SAFE_MODE_MARKER))
+            Ok(sandbox::ensure_file(&root, Path::new(SAFE_MODE_MARKER))?)
         })
         .await
-        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
-        .map_err(io("mark", &marker))
+        .unwrap_or_else(|e| Err(Stop::Io(std::io::Error::other(e.to_string()))))
+        // A refusal here is about the data directory: the directory to make it in is missing.
+        .map_err(|stop| self.stopped(stop, Mutation::CreateDir, "mark", &marker))
     }
 
     pub fn app_data(&self) -> &Path {
@@ -346,14 +352,23 @@ impl Fs {
         Ok(rel)
     }
 
+    /// The error a caller sees for what stopped a safe-mode operation.
+    fn stopped(&self, stop: Stop, op: Mutation, name: &'static str, path: &Path) -> FsError {
+        match stop {
+            Stop::Refused => self.refuse(op, path),
+            Stop::Io(e) => io(name, path)(e),
+        }
+    }
+
     /// The handle on the data directory of `rule`. Opened once and kept: after that the path
     /// of the data directory is never used again to reach it.
-    fn root_of(rule: &Inner) -> std::io::Result<Arc<cap_std::fs::Dir>> {
+    fn root_of(rule: &Inner) -> Outcome<Arc<cap_std::fs::Dir>> {
         Self::root_with(rule, false)
     }
 
-    /// As [`Fs::root_of`], creating the data directory first if it is not there yet.
-    fn root_with(rule: &Inner, create: bool) -> std::io::Result<Arc<cap_std::fs::Dir>> {
+    /// As [`Fs::root_of`], creating the data directory first if it is not there yet. The
+    /// directory that is to hold it is not created: when that is missing, this is a refusal.
+    fn root_with(rule: &Inner, create: bool) -> Outcome<Arc<cap_std::fs::Dir>> {
         if let Some(root) = rule.root.get() {
             return Ok(root.clone());
         }
@@ -378,7 +393,8 @@ impl Fs {
             Some(rel) if !rel.as_os_str().is_empty() && !is_marker(&rel) => rel,
             _ => return Err(self.refuse(Mutation::CreateFile, path)),
         };
-        let root = Self::root_of(rule).map_err(io("open", &rule.app_data))?;
+        let root = Self::root_of(rule)
+            .map_err(|stop| self.stopped(stop, Mutation::CreateFile, "open", &rule.app_data))?;
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let mut name = rel.as_os_str().to_owned();
             name.push(suffix);
@@ -405,11 +421,7 @@ impl Fs {
         })
         .await
         .unwrap_or_else(|e| Err(Stop::Io(std::io::Error::other(e.to_string()))));
-        match outcome {
-            Ok(value) => Ok(value),
-            Err(Stop::Refused) => Err(self.refuse(op, path)),
-            Err(Stop::Io(e)) => Err(io(name, path)(e)),
-        }
+        outcome.map_err(|stop| self.stopped(stop, op, name, path))
     }
 
     // ----- reads -------------------------------------------------------------------------------
@@ -578,15 +590,16 @@ impl Fs {
             return tokio::fs::create_dir_all(path).await.map_err(io("mkdir", path));
         };
         // The data directory itself may not exist yet. It is made on the way to taking the
-        // handle on it, one step at a time and never through a link.
+        // handle on it, and never through a link. The directory that is to hold it is not
+        // made: it is outside the data directory, so when it is missing the call is refused.
         let fs = self.clone();
         tokio::task::spawn_blocking(move || match fs.held() {
             Some(rule) => Self::root_with(rule, true).map(drop),
             None => Ok(()),
         })
         .await
-        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
-        .map_err(io("mkdir", path))?;
+        .unwrap_or_else(|e| Err(Stop::Io(std::io::Error::other(e.to_string()))))
+        .map_err(|stop| self.stopped(stop, Mutation::CreateDir, "mkdir", path))?;
         self.sandboxed(Mutation::CreateDir, "mkdir", path, move |dir| Ok(dir.create_dir_all(at(&rel))?)).await
     }
 
