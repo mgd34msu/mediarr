@@ -7,9 +7,10 @@ import { formatBytes, formatDateTime, formatRelative } from "@/lib/format";
 import { logFilesQuery, logQuery, PAGE_SIZE } from "@/lib/queries";
 import type { LogLevel, LogRecord } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
+import { usePageWithinRange } from "@/lib/usePageWithinRange";
 import { Button } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
-import { Badge, EmptyState, type Tone } from "@/ui/feedback";
+import { Badge, EmptyState, Loading, type Tone } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
@@ -89,6 +90,7 @@ export function LogsPage() {
   const navigate = useNavigate({ from: "/system/logs" });
   const [clearing, setClearing] = useState(false);
   const records = useQuery(logQuery({ page: view.page, minLevel: view.level, search: view.q }));
+  usePageWithinRange(records, view.page, (page) => void navigate({ search: { ...view, page }, replace: true }));
   const clear = useAction(() => apiDelete<{ removed: number }>("/log"), {
     refresh: ["log"],
     done: (result) => (result.removed === 1 ? "1 record was removed" : `${result.removed.toLocaleString()} records were removed`),
@@ -120,7 +122,10 @@ export function LogsPage() {
 
       <QueryView query={records} loading="Loading the log" failure="The log could not be loaded.">
         {(page) =>
-          page.records.length === 0 ? (
+          page.total > 0 && page.records.length === 0 ? (
+            // A page past the end; the last page there is is on its way.
+            <Loading label="Loading the log" />
+          ) : page.records.length === 0 ? (
             <EmptyState icon="logs" title={filtered ? "Nothing in the log matches" : "The log is empty"}>
               {filtered ? "Search for less, or show more levels." : "What the server reports is listed here."}
             </EmptyState>

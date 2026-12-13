@@ -115,7 +115,9 @@ function VersionForm({
   onClose: () => void;
 }) {
   const [name, setName] = useState(version?.name ?? "");
-  const [folder, setFolder] = useState(folders[0] ? String(folders[0].id) : "");
+  // The first folder until another is chosen; the folders may arrive after the form opened.
+  const [picked, setPicked] = useState("");
+  const folder = picked || (folders[0] ? String(folders[0].id) : "");
   const taken = title.versions.some(
     (other) =>
       other.id !== version?.id &&
@@ -197,7 +199,7 @@ function VersionForm({
           <SelectField
             label="Root folder"
             value={folder}
-            onChange={(event) => setFolder(event.target.value)}
+            onChange={(event) => setPicked(event.target.value)}
           >
             {folders.map((root) => (
               <option key={root.id} value={root.id}>
@@ -630,9 +632,20 @@ export function TitleDetailPage() {
     title.error !== null &&
     "status" in title.error &&
     title.error.status === 404;
-  usePageTitle(missing ? "Not found" : title.data?.name, type?.plural);
+  // Nothing of this media type is at this address: no such area, no such number, or a title
+  // that lives in another area.
+  const nowhere =
+    !valid ||
+    (known && !type) ||
+    (title.data !== undefined &&
+      type !== undefined &&
+      title.data.mediaType !== type.id);
+  usePageTitle(
+    nowhere || missing ? "Not found" : title.data?.name,
+    nowhere ? undefined : type?.plural,
+  );
 
-  if (!valid || (known && !type)) return <NotFound />;
+  if (nowhere) return <NotFound />;
   if (!type) return null;
   if (missing) {
     return (
@@ -663,13 +676,7 @@ export function TitleDetailPage() {
       loading={`Loading the ${type.titleLabel.toLowerCase()}`}
       failure={`The ${type.titleLabel.toLowerCase()} could not be loaded.`}
     >
-      {(detail) =>
-        detail.mediaType === type.id ? (
-          <Detail title={detail} type={type} />
-        ) : (
-          <NotFound />
-        )
-      }
+      {(detail) => <Detail title={detail} type={type} />}
     </QueryView>
   );
 }
