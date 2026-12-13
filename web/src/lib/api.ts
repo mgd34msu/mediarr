@@ -39,6 +39,8 @@ export interface SystemStatus {
   appName: string;
   version: string;
   safeMode: boolean;
+  /** Services this server may only read from, whatever its settings say. */
+  readOnlyServices: string[];
   startedAt: string;
   os: string;
   arch: string;

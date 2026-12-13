@@ -1,5 +1,7 @@
 //! The HTTP surface: API routes, error shape and the embedded web interface.
 
+#![allow(clippy::disallowed_methods)] // Tests build fixtures with std::fs directly.
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use clap::Parser;
@@ -12,7 +14,48 @@ fn app(extra: &[&str]) -> (axum::Router, tempfile::TempDir) {
     let mut args = vec!["mediarr", "--data-dir", dir.path().to_str().unwrap()];
     args.extend_from_slice(extra);
     let settings = Settings::try_parse_from(args).unwrap();
-    (router(AppState::new(settings)), dir)
+    (router(AppState::new(settings).unwrap()), dir)
+}
+
+fn state(extra: &[&str]) -> (AppState, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut args = vec!["mediarr", "--data-dir", dir.path().to_str().unwrap()];
+    args.extend_from_slice(extra);
+    (AppState::new(Settings::try_parse_from(args).unwrap()).unwrap(), dir)
+}
+
+/// Safe mode is one switch: the same flag closes the filesystem gate and the outbound client.
+#[tokio::test]
+async fn safe_mode_closes_the_filesystem_and_outbound_writes_together() {
+    let elsewhere = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(200))
+        .mount(&elsewhere)
+        .await;
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("library-file.mkv");
+    std::fs::write(&file, b"original").unwrap();
+    let post =
+        || mediarr_http::Request::post(&format!("{}/command", elsewhere.uri())).unwrap().json(&1).unwrap();
+
+    let (safe, _dir) = state(&["--safe-mode"]);
+    assert!(safe.fs().write(&file, b"changed").await.unwrap_err().is_safe_mode());
+    assert!(safe.fs().remove_file(&file).await.unwrap_err().is_safe_mode());
+    assert!(safe.http().execute(post()).await.unwrap_err().is_refused());
+    for method in ["PUT", "PATCH", "DELETE"] {
+        let request = mediarr_http::Request::new(method.parse().unwrap(), &elsewhere.uri()).unwrap();
+        assert!(safe.http().execute(request).await.unwrap_err().is_refused(), "{method}");
+    }
+    assert!(elsewhere.received_requests().await.unwrap().is_empty());
+    assert_eq!(std::fs::read(&file).unwrap(), b"original");
+    // Reading stays possible, and the application can still write its own data.
+    safe.http().get(&elsewhere.uri()).await.unwrap();
+    safe.fs().write(&safe.fs().app_data().join("own.txt"), b"ok").await.unwrap();
+
+    let (normal, _dir) = state(&[]);
+    normal.http().execute(post()).await.unwrap();
+    normal.fs().write(&file, b"changed").await.unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"changed");
 }
 
 async fn get(app: &axum::Router, path: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {

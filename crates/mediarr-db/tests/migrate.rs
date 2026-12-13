@@ -1,0 +1,177 @@
+//! Connection and migration behavior, on the backend under test.
+
+use mediarr_db::sea_orm::{ConnectionTrait, DbErr, Statement};
+use mediarr_db::sea_orm_migration::prelude::*;
+use mediarr_db::sea_orm_migration::schema::*;
+use mediarr_db::{Backend, Db, DbConfig, Error, MigrationSet};
+use mediarr_testkit::TestDb;
+
+struct CreateWidget;
+impl MigrationName for CreateWidget {
+    fn name(&self) -> &str {
+        "t_0001_create_widget"
+    }
+}
+#[async_trait::async_trait]
+impl MigrationTrait for CreateWidget {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(
+            Table::create()
+                .table("widget")
+                .col(big_pk_auto("id"))
+                .col(string_uniq("name"))
+                .col(timestamp_with_time_zone("created_at"))
+                .col(json_binary("data"))
+                .col(boolean("enabled"))
+                .to_owned(),
+        )
+        .await
+    }
+}
+
+struct AddColumn;
+impl MigrationName for AddColumn {
+    fn name(&self) -> &str {
+        "t_0002_widget_size"
+    }
+}
+#[async_trait::async_trait]
+impl MigrationTrait for AddColumn {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(Table::alter().table("widget").add_column(big_integer("size").default(7)).to_owned())
+            .await
+    }
+}
+
+/// Creates a table, then fails: the table must not survive.
+struct FailsHalfway;
+impl MigrationName for FailsHalfway {
+    fn name(&self) -> &str {
+        "t_0003_fails"
+    }
+}
+#[async_trait::async_trait]
+impl MigrationTrait for FailsHalfway {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(Table::create().table("leftover").col(big_pk_auto("id")).to_owned()).await?;
+        Err(DbErr::Custom("deliberate failure".into()))
+    }
+}
+
+fn set(list: Vec<Box<dyn MigrationTrait>>) -> MigrationSet {
+    MigrationSet::new().extend(list).unwrap()
+}
+
+async fn count(db: &Db, table: &str) -> Result<i64, DbErr> {
+    let row = db
+        .conn()
+        .query_one_raw(Statement::from_string(db.db_backend(), format!("SELECT COUNT(*) AS n FROM {table}")))
+        .await?
+        .expect("count row");
+    row.try_get::<i64>("", "n")
+}
+
+#[tokio::test]
+async fn migrations_apply_once_in_order_and_are_recorded() {
+    let db = TestDb::empty().await;
+    let ran = db.migrate(set(vec![Box::new(CreateWidget)])).await.unwrap();
+    assert_eq!(ran, ["t_0001_create_widget"]);
+    assert_eq!(count(&db, "widget").await.unwrap(), 0);
+
+    // A second start with one more migration applies only the new one.
+    let ran = db.migrate(set(vec![Box::new(CreateWidget), Box::new(AddColumn)])).await.unwrap();
+    assert_eq!(ran, ["t_0002_widget_size"]);
+    let ran = db.migrate(set(vec![Box::new(CreateWidget), Box::new(AddColumn)])).await.unwrap();
+    assert!(ran.is_empty());
+    assert_eq!(db.applied_migrations().await.unwrap(), ["t_0001_create_widget", "t_0002_widget_size"]);
+
+    db.conn()
+        .execute_unprepared(
+            "INSERT INTO widget (name, created_at, data, enabled) VALUES ('a', '2026-01-02T03:04:05Z', '{}', true)",
+        )
+        .await
+        .unwrap();
+    let row = db
+        .conn()
+        .query_one_raw(Statement::from_string(db.db_backend(), "SELECT size FROM widget"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.try_get::<i64>("", "size").unwrap(), 7);
+}
+
+#[tokio::test]
+async fn a_failed_migration_leaves_nothing_behind_and_is_not_recorded() {
+    let db = TestDb::empty().await;
+    let err = db
+        .migrate(set(vec![Box::new(CreateWidget), Box::new(FailsHalfway), Box::new(AddColumn)]))
+        .await
+        .unwrap_err();
+    assert!(matches!(&err, Error::Migration { name, .. } if name == "t_0003_fails"), "{err}");
+    // The migration before it stays applied; the failed one and those after it do not.
+    assert_eq!(db.applied_migrations().await.unwrap(), ["t_0001_create_widget"]);
+    assert!(count(&db, "leftover").await.is_err(), "the table created by the failed migration survived");
+    assert_eq!(count(&db, "widget").await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_database_from_a_newer_version_is_refused() {
+    let db = TestDb::empty().await;
+    db.migrate(set(vec![Box::new(CreateWidget), Box::new(AddColumn)])).await.unwrap();
+    let err = db.migrate(set(vec![Box::new(CreateWidget)])).await.unwrap_err();
+    assert!(matches!(&err, Error::NewerSchema(name) if name == "t_0002_widget_size"), "{err}");
+}
+
+#[tokio::test]
+async fn duplicate_migration_names_are_rejected() {
+    let err = MigrationSet::new().extend(vec![Box::new(CreateWidget), Box::new(CreateWidget)]).unwrap_err();
+    assert!(err.to_string().contains("t_0001_create_widget"));
+}
+
+#[tokio::test]
+async fn foreign_keys_are_enforced() {
+    let db = TestDb::empty().await;
+    db.conn().execute_unprepared("CREATE TABLE parent (id BIGINT PRIMARY KEY)").await.unwrap();
+    db.conn()
+        .execute_unprepared(
+            "CREATE TABLE child (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES parent(id))",
+        )
+        .await
+        .unwrap();
+    assert!(db.conn().execute_unprepared("INSERT INTO child (id, parent_id) VALUES (1, 99)").await.is_err());
+}
+
+#[tokio::test]
+async fn data_survives_reopening_the_database() {
+    let test = TestDb::empty().await;
+    test.migrate(set(vec![Box::new(CreateWidget)])).await.unwrap();
+    test.conn()
+        .execute_unprepared(
+            "INSERT INTO widget (name, created_at, data, enabled) VALUES ('kept', '2026-01-02T03:04:05Z', '{}', true)",
+        )
+        .await
+        .unwrap();
+    let again = Db::connect(test.config()).await.unwrap();
+    assert_eq!(count(&again, "widget").await.unwrap(), 1);
+    assert_eq!(again.backend(), mediarr_testkit::backend_under_test());
+    assert!(!again.server_version().await.unwrap().is_empty());
+    again.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn configuration_errors_are_reported_without_leaking_the_password() {
+    let config =
+        DbConfig::Postgres { url: "postgres://user:hunter2@db.example:6543/media".into(), schema: None };
+    assert_eq!(config.describe(), "postgres:db.example:6543/media");
+    assert!(!format!("{config:?}").contains("hunter2"));
+    let err = Db::connect(&DbConfig::Postgres { url: "mysql://x/y".into(), schema: None }).await.unwrap_err();
+    assert!(matches!(err, Error::Config(_)));
+    let err = Db::connect(&DbConfig::Postgres {
+        url: "postgres://u:p@127.0.0.1:1/x".into(),
+        schema: Some("bad name; drop".into()),
+    })
+    .await
+    .unwrap_err();
+    assert!(matches!(err, Error::Config(_)));
+    assert_eq!(DbConfig::Sqlite { path: "/tmp/x.db".into() }.backend(), Backend::Sqlite);
+}

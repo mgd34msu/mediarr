@@ -4,8 +4,11 @@
 
 use std::sync::Arc;
 
+use http::HeaderMap;
 use mediarr_http::allowlist::services;
-use mediarr_http::{Decision, Error, HttpClient, MemoryAudit, Method, Policy, ReadAllowlist, Request};
+use mediarr_http::{
+    Decision, Error, HttpClient, MemoryAudit, Method, NameResolver, Policy, ReadAllowlist, Request,
+};
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -17,9 +20,9 @@ async fn server() -> MockServer {
 
 async fn guarded(server_url: &str, allow: ReadAllowlist) -> (HttpClient, Arc<MemoryAudit>) {
     let mut policy = Policy::new();
-    policy.guard_service("LIVE", server_url, allow).await.unwrap();
+    policy.guard_service("LIVE", server_url, allow).unwrap();
     let audit = Arc::new(MemoryAudit::default());
-    let client = HttpClient::builder().policy(Arc::new(policy)).audit(audit.clone()).build().unwrap();
+    let client = HttpClient::builder().policy(policy).audit(audit.clone()).build().unwrap();
     (client, audit)
 }
 
@@ -352,7 +355,7 @@ async fn plex_tv_domain_guard_covers_subdomains() {
     policy.guard_domain("PLEX_TV", "plex.tv", services::plex_tv());
     let check = |m: Method, u: &'static str| {
         let policy = &policy;
-        async move { policy.check(&m, &u.parse().unwrap(), None).await }
+        async move { policy.check(&m, &u.parse().unwrap(), &HeaderMap::new(), None).await }
     };
     assert!(matches!(check(Method::GET, "https://plex.tv/api/v2/user").await, Decision::Allowed { .. }));
     assert!(matches!(check(Method::POST, "https://plex.tv/api/v2/pins").await, Decision::Allowed { .. }));
@@ -425,12 +428,9 @@ async fn url_base_is_honoured_and_paths_outside_it_are_refused() {
 async fn two_services_behind_one_address_get_their_own_rules() {
     let server = server().await;
     let mut policy = Policy::new();
-    policy.guard_service("SONARR", &format!("{}/sonarr", server.uri()), services::arr()).await.unwrap();
-    policy
-        .guard_service("PROWLARR", &format!("{}/prowlarr", server.uri()), services::prowlarr())
-        .await
-        .unwrap();
-    let client = HttpClient::builder().policy(Arc::new(policy)).build().unwrap();
+    policy.guard_service("SONARR", &format!("{}/sonarr", server.uri()), services::arr()).unwrap();
+    policy.guard_service("PROWLARR", &format!("{}/prowlarr", server.uri()), services::prowlarr()).unwrap();
+    let client = HttpClient::builder().policy(policy).build().unwrap();
     let check = |path: &str| {
         let client = client.clone();
         let url = format!("{}{}", server.uri(), path);
@@ -509,9 +509,9 @@ async fn audit_log_redacts_credentials_and_file_sink_persists() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("guard.jsonl");
     let mut policy = Policy::new();
-    policy.guard_service("SABNZBD", &server.uri(), services::sabnzbd()).await.unwrap();
+    policy.guard_service("SABNZBD", &server.uri(), services::sabnzbd()).unwrap();
     let client = HttpClient::builder()
-        .policy(Arc::new(policy))
+        .policy(policy)
         .audit(Arc::new(mediarr_http::FileAudit::new(&log)))
         .build()
         .unwrap();
@@ -526,4 +526,466 @@ async fn audit_log_redacts_credentials_and_file_sink_persists() {
     assert_eq!((records[0].outcome.as_str(), records[0].sent), ("allowed", true));
     assert_eq!((records[1].outcome.as_str(), records[1].sent), ("rejected", false));
     assert_eq!(records[1].guard, "SABNZBD");
+}
+
+// ----- every way of writing the address of a guarded machine ------------------------------------
+
+#[tokio::test]
+async fn other_spellings_of_a_guarded_address_are_still_guarded() {
+    let server = server().await; // listens on 127.0.0.1
+    let port = server.address().port();
+    let (client, _) = guarded(&format!("http://127.0.0.1:{port}"), services::arr()).await;
+    let mut hosts: Vec<String> = [
+        "127.0.0.1",
+        "[::ffff:127.0.0.1]",
+        "[::ffff:7f00:1]",
+        "0.0.0.0",
+        "[::]",
+        "[::1]",
+        "127.0.0.2",
+        "2130706433",
+        "0x7f.0.0.1",
+        "0177.0.0.1",
+        "127.1",
+        "localhost",
+        "LOCALHOST",
+        "localhost.",
+        "127.0.0.1.",
+    ]
+    .iter()
+    .map(|h| h.to_string())
+    .collect();
+    // Every address of this machine's network interfaces names the same machine.
+    for interface in if_addrs::get_if_addrs().unwrap() {
+        hosts.push(match interface.ip() {
+            std::net::IpAddr::V4(ip) => ip.to_string(),
+            std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+        });
+    }
+    for host in &hosts {
+        for (method, path, body) in [
+            ("POST", "/api/v3/command", Some(r#"{"name":"RssSync"}"#)),
+            ("DELETE", "/api/v3/series/1", None),
+            ("GET", "/api/v3/release?episodeId=1", None),
+        ] {
+            let url = format!("http://{host}:{port}{path}");
+            let request = req(method, &url, body);
+            let decision = client.check(&request).await;
+            assert!(matches!(decision, Decision::Rejected { .. }), "{method} {url}: {decision:?}");
+            assert!(
+                client.execute(request).await.unwrap_err().is_refused(),
+                "{method} {url} was not refused"
+            );
+        }
+        // Reads are still recognized as reads of the guarded service.
+        let read = req("GET", &format!("http://{host}:{port}/api/v3/series"), None);
+        assert!(matches!(client.check(&read).await, Decision::Allowed { .. }), "read via {host}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty(), "a refused request reached the server");
+}
+
+#[tokio::test]
+async fn a_remote_guarded_machine_is_recognized_by_address_and_closed_on_other_ports() {
+    // 203.0.113.0/24 is reserved for documentation; nothing is sent, decisions only.
+    let mut policy = Policy::new();
+    policy.guard_service("SONARR", "http://203.0.113.7:8989", services::arr()).unwrap();
+    policy.guard_service("SAB", "http://203.0.113.7:8080/sabnzbd", services::sabnzbd()).unwrap();
+    let check = |method: &'static str, url: &'static str| {
+        let policy = &policy;
+        async move {
+            let m = Method::from_bytes(method.as_bytes()).unwrap();
+            policy.check(&m, &url.parse().unwrap(), &HeaderMap::new(), None).await
+        }
+    };
+    assert!(matches!(check("GET", "http://203.0.113.7:8989/api/v3/series").await, Decision::Allowed { .. }));
+    for url in [
+        "http://203.0.113.7:8989/api/v3/command",
+        "http://[::ffff:203.0.113.7]:8989/api/v3/command",
+        "http://[::ffff:cb00:7107]:8989/api/v3/command",
+        "http://[64:ff9b::203.0.113.7]:8989/api/v3/command",
+        "http://[::203.0.113.7]:8989/api/v3/command",
+        "http://3405803783:8989/api/v3/command",
+        "http://203.0.113.7.:8989/api/v3/command",
+    ] {
+        let decision = check("POST", url).await;
+        assert!(
+            matches!(&decision, Decision::Rejected { guard, .. } if guard == "SONARR"),
+            "{url}: {decision:?}"
+        );
+    }
+    // The same machine on a port nobody registered: nothing is known about what answers there.
+    for (method, url) in [
+        ("GET", "http://203.0.113.7:9999/"),
+        ("GET", "https://203.0.113.7/sonarr/api/v3/release"),
+        ("POST", "http://[::ffff:203.0.113.7]:443/api/v3/command"),
+        ("GET", "http://203.0.113.7/sabnzbd/api?mode=pause"),
+    ] {
+        let decision = check(method, url).await;
+        assert!(
+            matches!(&decision, Decision::Rejected { reason, .. } if reason.contains("not a registered service")),
+            "{method} {url}: {decision:?}"
+        );
+    }
+    // A different machine is not affected.
+    assert_eq!(check("POST", "http://203.0.113.8:8989/api/v3/command").await, Decision::Unrestricted);
+}
+
+/// Answers from a script: the nth lookup of a name gets the nth entry, the last one repeating.
+#[derive(Debug, Default)]
+struct ScriptedResolver {
+    answers: std::sync::Mutex<std::collections::HashMap<String, Script>>,
+}
+
+/// Lookups made so far, and the answers to give.
+type Script = (usize, Vec<Vec<std::net::IpAddr>>);
+
+impl ScriptedResolver {
+    fn script(self, name: &str, answers: &[&[&str]]) -> Self {
+        let parsed = answers.iter().map(|a| a.iter().map(|ip| ip.parse().unwrap()).collect()).collect();
+        self.answers.lock().unwrap().insert(name.to_string(), (0, parsed));
+        self
+    }
+
+    fn lookups(&self, name: &str) -> usize {
+        self.answers.lock().unwrap().get(name).map(|(n, _)| *n).unwrap_or(0)
+    }
+}
+
+impl NameResolver for ScriptedResolver {
+    fn resolve<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<std::net::IpAddr>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut answers = self.answers.lock().unwrap();
+            let Some((count, list)) = answers.get_mut(name) else { return Vec::new() };
+            let answer = list[(*count).min(list.len() - 1)].clone();
+            *count += 1;
+            answer
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_name_that_points_at_a_guarded_machine_is_guarded() {
+    let server = server().await;
+    let port = server.address().port();
+    let resolver = Arc::new(
+        ScriptedResolver::default()
+            .script("sonarr.lan", &[&["127.0.0.1"]])
+            .script("alias.example", &[&["::ffff:127.0.0.1"]])
+            .script("elsewhere.example", &[&["198.51.100.9"]]),
+    );
+    let mut policy = Policy::new().with_resolver(resolver.clone(), std::time::Duration::from_secs(60));
+    policy.guard_service("SONARR", &format!("http://sonarr.lan:{port}"), services::arr()).unwrap();
+    let client = HttpClient::builder().policy(policy).build().unwrap();
+
+    for host in ["sonarr.lan", "SONARR.LAN.", "alias.example", "127.0.0.1", "[::1]"] {
+        let request = req("POST", &format!("http://{host}:{port}/api/v3/command"), Some("{}"));
+        assert!(client.execute(request).await.unwrap_err().is_refused(), "{host} bypassed the guard");
+    }
+    assert_eq!(
+        client
+            .check(&req("POST", &format!("http://elsewhere.example:{port}/api/v3/command"), Some("{}")))
+            .await,
+        Decision::Unrestricted
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    // A read through the alias is sent, to the address that was checked, with one lookup.
+    client.get(&format!("http://alias.example:{port}/api/v3/series")).await.unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert_eq!(resolver.lookups("alias.example"), 1, "check and connect must use the same answer");
+}
+
+#[tokio::test]
+async fn a_guard_whose_name_does_not_resolve_still_guards_that_name() {
+    let resolver = Arc::new(ScriptedResolver::default());
+    let mut policy = Policy::new().with_resolver(resolver, std::time::Duration::from_secs(60));
+    policy.guard_service("SONARR", "http://sonarr.internal:8989", services::arr()).unwrap();
+    let post = Method::POST;
+    let decision = policy
+        .check(&post, &"http://sonarr.internal:8989/api/v3/command".parse().unwrap(), &HeaderMap::new(), None)
+        .await;
+    assert!(matches!(decision, Decision::Rejected { .. }), "{decision:?}");
+    let decision =
+        policy.check(&post, &"http://sonarr.internal:9000/x".parse().unwrap(), &HeaderMap::new(), None).await;
+    assert!(matches!(decision, Decision::Rejected { .. }), "another port of a guarded name: {decision:?}");
+}
+
+#[tokio::test]
+async fn a_name_that_changes_to_a_guarded_address_after_the_check_cannot_connect() {
+    let server = server().await;
+    let port = server.address().port();
+    // First answer: an unrelated address. Every later answer: the guarded machine.
+    let resolver =
+        Arc::new(ScriptedResolver::default().script("rebind.example", &[&["198.51.100.9"], &["127.0.0.1"]]));
+    let mut policy = Policy::new().with_resolver(resolver.clone(), std::time::Duration::ZERO);
+    policy.guard_service("SONARR", &format!("http://127.0.0.1:{port}"), services::arr()).unwrap();
+    let client = HttpClient::builder().policy(policy).build().unwrap();
+
+    let url = format!("http://rebind.example:{port}/api/v3/command");
+    // The check sees the unrelated address and lets the request go; the connection then asks
+    // again, gets the guarded address, and must not be made.
+    let err = client.execute(req("POST", &url, Some(r#"{"name":"RssSync"}"#))).await.unwrap_err();
+    assert!(!err.is_refused(), "expected the connection, not the check, to fail: {err}");
+    assert!(server.received_requests().await.unwrap().is_empty(), "the request reached the guarded service");
+    assert!(resolver.lookups("rebind.example") >= 2);
+
+    // From now on the name is known to be guarded and requests are judged by the allowlist.
+    assert!(client.execute(req("POST", &url, Some("{}"))).await.unwrap_err().is_refused());
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+// ----- paths, queries, headers and bodies a server could read differently than the guard ---------
+
+#[tokio::test]
+async fn deny_rules_cannot_be_dodged_with_case_or_encoding() {
+    run_cases(
+        services::arr,
+        &[
+            ("GET", "/api/v3/series", None, true),
+            ("GET", "/API/V3/Series", None, true),
+            ("GET", "/api/v3/%73eries", None, true),
+            ("GET", "/api/v3/Release?episodeId=1", None, false),
+            ("GET", "/API/V3/RELEASE", None, false),
+            ("GET", "/api/V3/release/push", None, false),
+            ("GET", "/api/v3/%72elease?seriesId=1&seasonNumber=1", None, false),
+            ("GET", "/api/v3/%52elease", None, false),
+            ("GET", "/api/v3/Indexer/1/Newznab?t=search", None, false),
+            ("GET", "/api/v3/release%2f", None, false),
+            ("GET", "/api/v3/release;x=1", None, false),
+            ("GET", "/api//v3/release", None, false),
+            ("GET", "/api/v3/series%3bx", None, false),
+            ("GET", "/api/v3/%2572elease", None, false),
+            ("GET", "/api/v3/series%5c..%5crelease", None, false),
+            ("GET", "/api/v3/series/%00", None, false),
+        ],
+    )
+    .await;
+    run_cases(
+        services::prowlarr,
+        &[
+            ("GET", "/api/v1/indexer", None, true),
+            ("GET", "/api/v1/Search?query=x", None, false),
+            ("GET", "/api/V1/search?query=x", None, false),
+            ("GET", "/api/v1/%73earch?query=x", None, false),
+            ("GET", "/API/v1/SEARCH", None, false),
+            ("GET", "/1/Api?t=search&q=x", None, false),
+            ("GET", "/1/%61pi?t=search&q=x", None, false),
+            ("GET", "/api/v1/Indexer/3/Download?link=x", None, false),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn method_overrides_and_query_separators_are_refused() {
+    let server = server().await;
+    let (client, _) = guarded(&server.uri(), services::arr()).await;
+    let base = format!("{}/api/v3/series/1", server.uri());
+    for header in ["X-HTTP-Method-Override", "x-http-method", "X-Method-Override", "X-Original-Method"] {
+        let request = Request::get(&base).unwrap().header(header, "DELETE").unwrap();
+        assert!(client.execute(request).await.unwrap_err().is_refused(), "{header}");
+    }
+    for query in ["_method=DELETE", "_METHOD=delete", "X-HTTP-Method-Override=DELETE", "a=1;b=2", "a=1%3Bb"] {
+        let outcome = client.get(&format!("{base}?{query}")).await;
+        // An encoded `;` inside a value is data, not a separator.
+        if query == "a=1%3Bb" {
+            outcome.unwrap();
+        } else {
+            assert!(outcome.unwrap_err().is_refused(), "{query}");
+        }
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn json_rpc_bodies_are_read_one_way_only() {
+    run_cases(
+        services::nzbget,
+        &[
+            ("POST", "/jsonrpc", Some(r#"{"method":"version","params":[],"id":1,"jsonrpc":"2.0"}"#), true),
+            // The selector as a nested key: a parser that searches the text would act on it.
+            ("POST", "/jsonrpc", Some(r#"{"x":{"method":"pausedownload"},"method":"version"}"#), false),
+            (
+                "POST",
+                "/jsonrpc",
+                Some(r#"{"params":[{"method":"pausedownload"}],"method":"version"}"#),
+                false,
+            ),
+            // The selector twice: parsers disagree on which one counts.
+            ("POST", "/jsonrpc", Some(r#"{"method":"pausedownload","method":"version"}"#), false),
+            ("POST", "/jsonrpc", Some(r#"{"method":"version","method":"pausedownload"}"#), false),
+            ("POST", "/jsonrpc", Some(r#"{"method":"version","\u006dethod":"pausedownload"}"#), false),
+            ("POST", "/jsonrpc", Some(r#"{"method":"version","params":[{"a":1,"a":2}]}"#), false),
+            // Keys outside the envelope.
+            ("POST", "/jsonrpc", Some(r#"{"method":"version","Method":"pausedownload"}"#), false),
+            ("POST", "/jsonrpc", Some(r#"{"method":"version","extra":1}"#), false),
+            // The selector text inside a value.
+            ("POST", "/jsonrpc", Some(r#"{"method":"version","params":["method"]}"#), false),
+            // Not one JSON document.
+            ("POST", "/jsonrpc", Some(r#"{"method":"version"}{"method":"pausedownload"}"#), false),
+            ("POST", "/jsonrpc", Some(r#"{"method":"version"} trailing"#), false),
+            ("POST", "/jsonrpc", Some(r#"{"method":["version"]}"#), false),
+            ("POST", "/jsonrpc", Some(r#"{"method":"VERSION"}"#), false),
+        ],
+    )
+    .await;
+    run_cases(
+        services::transmission,
+        &[
+            (
+                "POST",
+                "/transmission/rpc",
+                Some(r#"{"arguments":{"fields":["id","name"]},"method":"torrent-get","tag":4}"#),
+                true,
+            ),
+            (
+                "POST",
+                "/transmission/rpc",
+                Some(r#"{"method":"torrent-get","arguments":{"method":"torrent-remove"}}"#),
+                false,
+            ),
+            ("POST", "/transmission/rpc", Some(r#"{"method":"session-get","method":"session-set"}"#), false),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_bytes_sent_are_the_bytes_the_guard_judged() {
+    let server = server().await;
+    let (client, _) = guarded(&server.uri(), services::nzbget()).await;
+    let sloppy = "  { \"params\" : [ false ] ,\n \"\\u006dethod\" : \"history\", \"id\": 7 }  ";
+    client.execute(req("POST", &format!("{}/jsonrpc", server.uri()), Some(sloppy))).await.unwrap();
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(String::from_utf8_lossy(&received[0].body), r#"{"method":"history","id":7,"params":[false]}"#);
+
+    // A password containing the selector text survives, escaped, and cannot be mistaken for it.
+    let (client, _) = guarded(&server.uri(), services::deluge()).await;
+    let login =
+        serde_json::json!({ "method": "auth.login", "params": ["pa\"method\":\"x"], "id": 1 }).to_string();
+    client.execute(req("POST", &format!("{}/json", server.uri()), Some(&login))).await.unwrap();
+    let received = server.received_requests().await.unwrap();
+    let sent: serde_json::Value = serde_json::from_slice(&received[1].body).unwrap();
+    assert_eq!(sent["params"][0], "pa\"method\":\"x");
+    assert!(String::from_utf8_lossy(&received[1].body).starts_with(r#"{"method":"auth.login","#));
+}
+
+#[tokio::test]
+async fn sabnzbd_only_accepts_parameters_known_to_be_harmless() {
+    run_cases(
+        services::sabnzbd,
+        &[
+            ("GET", "/api?mode=fullstatus&skip_dashboard=1&output=json&apikey=k", None, true),
+            ("GET", "/api?mode=fullstatus&calculate_performance=1&apikey=k", None, false),
+            ("GET", "/api?mode=fullstatus&CALCULATE_PERFORMANCE=1", None, false),
+            ("GET", "/api?mode=queue&anything_else=1", None, false),
+            ("GET", "/api?mode=queue&search=x&start=0&limit=5&cat=tv&nzo_ids=a,b", None, true),
+            ("GET", "/api?mode=queue&Name=delete&value=all", None, false),
+            ("GET", "/API?MODE=queue", None, true),
+            ("GET", "/api?mode=Queue", None, false),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn plex_reads_that_start_background_work_are_refused() {
+    run_cases(
+        services::plex,
+        &[
+            ("GET", "/library/metadata/42?includeChildren=1&includeExtras=1", None, true),
+            ("GET", "/library/metadata/42?asyncRefreshAnalysis=1", None, false),
+            ("GET", "/library/metadata/42?asyncAugmentMetadata=1", None, false),
+            ("GET", "/library/metadata/42?asyncRefreshLocalMediaAgent=1", None, false),
+            ("GET", "/library/metadata/42?checkFiles=1", None, false),
+            ("GET", "/library/metadata/42?asyncCheckFiles=1", None, false),
+            ("GET", "/library/sections/1/all?force=1", None, false),
+            ("GET", "/Library/Sections/1/Refresh", None, false),
+            ("GET", "/library/sections/1/analyze", None, false),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_trailing_dot_does_not_leave_a_guarded_domain() {
+    let mut policy = Policy::new();
+    policy.guard_domain("PLEX_TV", "plex.tv", services::plex_tv());
+    for url in [
+        "https://plex.tv./api/v2/user/privacy",
+        "https://PLEX.TV/api/v2/user/privacy",
+        "https://clients.plex.tv./api/v2/user/privacy",
+        "https://plex.tv../api/v2/user/privacy",
+    ] {
+        let decision = policy.check(&Method::POST, &url.parse().unwrap(), &HeaderMap::new(), None).await;
+        assert!(matches!(decision, Decision::Rejected { .. }), "{url}: {decision:?}");
+    }
+}
+
+// ----- safe mode -------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn safe_mode_sends_only_reads_to_hosts_that_are_not_registered() {
+    let unknown = server().await;
+    let provider = server().await;
+    let download_client = server().await;
+
+    let mut policy = Policy::new();
+    policy.allow_service("metadata provider", &provider.uri()).unwrap();
+    policy.guard_service("download client", &download_client.uri(), services::qbittorrent()).unwrap();
+    // Registering a guarded service as open as well must not open it.
+    policy.allow_service("mistake", &download_client.uri()).unwrap();
+    let audit = Arc::new(MemoryAudit::default());
+    let client = HttpClient::builder().policy(policy).safe_mode(true).audit(audit.clone()).build().unwrap();
+
+    // Not registered: reads only.
+    client.get(&format!("{}/feed", unknown.uri())).await.unwrap();
+    for method in ["POST", "PUT", "PATCH", "DELETE"] {
+        let err =
+            client.execute(req(method, &format!("{}/webhook", unknown.uri()), Some("{}"))).await.unwrap_err();
+        assert!(matches!(&err, Error::Refused { guard, .. } if guard == "safe-mode"), "{method}: {err}");
+    }
+    assert_eq!(unknown.received_requests().await.unwrap().len(), 1);
+
+    // Registered as open: everything.
+    client.execute(req("POST", &format!("{}/login", provider.uri()), Some("{}"))).await.unwrap();
+    assert_eq!(provider.received_requests().await.unwrap().len(), 1);
+
+    // Registered as guarded: its read allowlist, whatever else was registered for the address.
+    client.get(&format!("{}/api/v2/torrents/info", download_client.uri())).await.unwrap();
+    let delete = Request::post(&format!("{}/api/v2/torrents/delete", download_client.uri()))
+        .unwrap()
+        .form(&[("hashes", "all"), ("deleteFiles", "true")])
+        .unwrap();
+    assert!(client.execute(delete).await.unwrap_err().is_refused());
+    assert!(
+        client.get(&format!("{}/api/v2/torrents/delete?hashes=all", download_client.uri())).await.is_err()
+    );
+    assert_eq!(download_client.received_requests().await.unwrap().len(), 1);
+    assert_eq!(audit.records().iter().filter(|r| r.outcome == "rejected" && r.sent).count(), 0);
+
+    // Without safe mode the same unregistered host takes any request.
+    let open = HttpClient::builder().build().unwrap();
+    open.execute(req("POST", &format!("{}/webhook", unknown.uri()), Some("{}"))).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_safe_mode_redirect_cannot_become_a_write_elsewhere() {
+    let first = MockServer::start().await;
+    let second = server().await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(307).insert_header("location", format!("{}/hook", second.uri()).as_str()),
+        )
+        .mount(&first)
+        .await;
+    let mut policy = Policy::new();
+    policy.allow_service("provider", &first.uri()).unwrap();
+    let client = HttpClient::builder().policy(policy).safe_mode(true).build().unwrap();
+    let err = client.execute(req("POST", &format!("{}/start", first.uri()), Some("{}"))).await.unwrap_err();
+    assert!(err.is_refused(), "{err}");
+    assert!(second.received_requests().await.unwrap().is_empty());
 }

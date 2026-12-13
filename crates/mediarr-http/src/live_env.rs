@@ -108,7 +108,7 @@ impl LiveEnv {
     /// Builds the read-only guard policy covering every service in this file.
     ///
     /// A URL entry for a service without an allowlist is an error rather than an unguarded host.
-    pub async fn policy(&self) -> Result<Policy, LiveEnvError> {
+    pub fn policy(&self) -> Result<Policy, LiveEnvError> {
         let mut policy = Policy::new();
         let mut plex = self.get("PLEX_TOKEN").is_some();
         for (key, url, allow) in self.service_urls() {
@@ -119,7 +119,6 @@ impl LiveEnv {
             plex |= label.starts_with("PLEX");
             policy
                 .guard_service(label, url, allow())
-                .await
                 .map_err(|source| LiveEnvError::Guard { key: key.to_string(), source })?;
         }
         if plex {
@@ -145,23 +144,23 @@ mod tests {
         assert_eq!(env.configured_services(), ["RADARR_2", "SONARR"]);
     }
 
-    #[tokio::test]
-    async fn every_url_entry_becomes_a_guard() {
+    #[test]
+    fn every_url_entry_becomes_a_guard() {
         let env = LiveEnv::parse(
             "SONARR_URL=http://127.0.0.1:8989\nSONARR_2_URL=http://127.0.0.1:8990\nPLEX_URL=http://127.0.0.1:32400\nEMBY_URL=http://127.0.0.1:8096\n",
         );
-        let policy = env.policy().await.unwrap();
+        let policy = env.policy().unwrap();
         assert_eq!(policy.guard_labels(), ["EMBY", "PLEX", "SONARR_2", "SONARR", "PLEX_TV"]);
     }
 
-    #[tokio::test]
-    async fn unknown_service_is_an_error_not_an_unguarded_host() {
+    #[test]
+    fn unknown_service_is_an_error_not_an_unguarded_host() {
         let env = LiveEnv::parse("WHISPARR_URL=http://127.0.0.1:6969\n");
-        assert!(matches!(env.policy().await, Err(LiveEnvError::UnknownService { .. })));
+        assert!(matches!(env.policy(), Err(LiveEnvError::UnknownService { .. })));
     }
 
-    #[tokio::test]
-    async fn template_file_services_all_have_allowlists() {
+    #[test]
+    fn template_file_services_all_have_allowlists() {
         // Every *_URL key in the shipped template must map to an allowlist.
         let template = include_str!("../../../.env.live.example");
         let filled: String = template
@@ -170,6 +169,6 @@ mod tests {
             .collect();
         let env = LiveEnv::parse(&filled);
         assert!(env.configured_services().len() >= 14);
-        env.policy().await.unwrap();
+        env.policy().unwrap();
     }
 }

@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 bytes.workspace = true
 http.workspace = true
+if-addrs.workspace = true
 mediarr-fs.workspace = true
 regex.workspace = true
 reqwest.workspace = true

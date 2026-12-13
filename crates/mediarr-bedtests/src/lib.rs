@@ -27,19 +27,34 @@ pub fn service(name: &str) -> Service {
     serde_json::from_value(all[name].clone()).unwrap_or_else(|e| panic!("test bed service {name}: {e}"))
 }
 
-/// A client with no guard: stands for "anything else on the machine" and is used to observe and
-/// to set up state the guarded client must not be able to change.
+/// Names of every service in `testbed/credentials.json` that has a URL.
+pub fn service_names() -> Vec<String> {
+    let all: serde_json::Value = serde_json::from_str(include_str!("../../../testbed/credentials.json"))
+        .expect("testbed/credentials.json is valid JSON");
+    let map = all.as_object().expect("credentials are an object");
+    map.iter()
+        .filter(|(_, v)| v["url"].as_str().is_some_and(|u| u.starts_with("http")))
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+/// A client that treats the test bed as ordinary, writable services: it stands for "anything
+/// else on the machine" and is used to observe, and to set up state the guarded client must not
+/// be able to change.
 pub fn open_client() -> HttpClient {
-    HttpClient::builder().build().expect("http client")
+    let mut policy = Policy::new();
+    for name in service_names() {
+        policy.allow_service(name.clone(), &service(&name).url).expect("test bed url");
+    }
+    HttpClient::builder().policy(policy).build().expect("http client")
 }
 
 /// A client for which the given test bed service is a guarded, read-only host.
-pub async fn guarded_client(label: &str, url: &str, allow: ReadAllowlist) -> (HttpClient, Arc<MemoryAudit>) {
+pub fn guarded_client(label: &str, url: &str, allow: ReadAllowlist) -> (HttpClient, Arc<MemoryAudit>) {
     let mut policy = Policy::new();
-    policy.guard_service(label, url, allow).await.expect("guard");
+    policy.guard_service(label, url, allow).expect("guard");
     let audit = Arc::new(MemoryAudit::default());
-    let client =
-        HttpClient::builder().policy(Arc::new(policy)).audit(audit.clone()).build().expect("http client");
+    let client = HttpClient::builder().policy(policy).audit(audit.clone()).build().expect("http client");
     (client, audit)
 }
 

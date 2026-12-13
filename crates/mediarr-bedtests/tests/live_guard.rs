@@ -13,6 +13,10 @@ use mediarr_http::allowlist::services;
 use mediarr_http::{HttpClient, LiveEnv, Request};
 use serde_json::{Value, json};
 
+/// Tests that look at NZBGet's pause state take this, so one test's deliberate pause is never
+/// seen by another.
+static NZBGET: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn basic(user: &str, pass: &str) -> String {
     // Minimal base64 for the Authorization header; the credentials are ASCII.
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -46,7 +50,7 @@ fn arr_request(method: &str, base: &str, key: &str, path: &str) -> Request {
 async fn sonarr_reads_pass_and_writes_never_arrive() {
     let s = service("sonarr");
     let open = open_client();
-    let (guarded, audit) = guarded_client("SONARR", &s.url, services::arr()).await;
+    let (guarded, audit) = guarded_client("SONARR", &s.url, services::arr());
     let label = format!("guard-test-{}", std::process::id());
 
     // Reads work through the guard.
@@ -120,7 +124,7 @@ async fn radarr_lidarr_and_prowlarr_are_readable_and_prowlarr_searches_are_refus
         ("prowlarr", "v1", "Prowlarr", services::prowlarr),
     ] {
         let s = service(name);
-        let (guarded, _) = guarded_client(name, &s.url, allow()).await;
+        let (guarded, _) = guarded_client(name, &s.url, allow());
         let status: Value =
             ok(&guarded, arr_request("GET", &s.url, &s.api_key, &format!("/api/{api}/system/status")))
                 .await
@@ -144,7 +148,7 @@ async fn radarr_lidarr_and_prowlarr_are_readable_and_prowlarr_searches_are_refus
         .await;
     }
     let p = service("prowlarr");
-    let (guarded, _) = guarded_client("PROWLARR", &p.url, services::prowlarr()).await;
+    let (guarded, _) = guarded_client("PROWLARR", &p.url, services::prowlarr());
     refused(&guarded, arr_request("GET", &p.url, &p.api_key, "/api/v1/search?query=ubuntu&type=search"))
         .await;
     refused(&guarded, arr_request("GET", &p.url, &p.api_key, "/1/api?t=search&q=ubuntu")).await;
@@ -208,7 +212,7 @@ async fn safe_mode_guard_on_a_download_client_refuses_deletes_and_adds() {
     assert!(present, "qBittorrent did not register the torrent");
 
     // In safe mode the download client is a guarded host: logging in and reading still work.
-    let (guarded, audit) = guarded_client("safe-mode:qbittorrent", &s.url, services::qbittorrent()).await;
+    let (guarded, audit) = guarded_client("safe-mode:qbittorrent", &s.url, services::qbittorrent());
     qbit_login(&guarded, &s).await;
     let list: Vec<Value> = ok(&guarded, Request::get(&info_url).unwrap()).await.json().await.unwrap();
     assert_eq!(list.len(), 1);
@@ -246,7 +250,7 @@ async fn sabnzbd_get_requests_that_mutate_are_refused() {
     let api = |query: &str| {
         Request::get(&format!("{}/api?output=json&apikey={}&{query}", s.url, s.api_key)).unwrap()
     };
-    let (guarded, audit) = guarded_client("safe-mode:sabnzbd", &s.url, services::sabnzbd()).await;
+    let (guarded, audit) = guarded_client("safe-mode:sabnzbd", &s.url, services::sabnzbd());
 
     let queue: Value = ok(&guarded, api("mode=queue")).await.json().await.unwrap();
     assert_eq!(queue["queue"]["paused"], false);
@@ -268,6 +272,7 @@ async fn sabnzbd_get_requests_that_mutate_are_refused() {
 #[tokio::test]
 async fn json_rpc_download_clients_allow_reads_and_refuse_mutations() {
     // NZBGet
+    let nzbget_state = NZBGET.lock().await;
     let n = service("nzbget");
     let nzb = |method: &str| {
         Request::post(&format!("{}/jsonrpc", n.url))
@@ -277,7 +282,7 @@ async fn json_rpc_download_clients_allow_reads_and_refuse_mutations() {
             .json(&json!({ "method": method, "params": [] }))
             .unwrap()
     };
-    let (guarded, _) = guarded_client("safe-mode:nzbget", &n.url, services::nzbget()).await;
+    let (guarded, _) = guarded_client("safe-mode:nzbget", &n.url, services::nzbget());
     let version: Value = ok(&guarded, nzb("version")).await.json().await.unwrap();
     assert!(version["result"].is_string());
     let before: Value = ok(&guarded, nzb("status")).await.json().await.unwrap();
@@ -297,10 +302,11 @@ async fn json_rpc_download_clients_allow_reads_and_refuse_mutations() {
     assert_eq!(paused["result"]["DownloadPaused"], true);
     refused(&guarded, nzb("resumedownload")).await;
     ok(&open_client(), nzb("resumedownload")).await;
+    drop(nzbget_state);
 
     // Transmission: the first call returns 409 with the session id header, by design.
     let t = service("transmission");
-    let (guarded, _) = guarded_client("safe-mode:transmission", &t.url, services::transmission()).await;
+    let (guarded, _) = guarded_client("safe-mode:transmission", &t.url, services::transmission());
     let rpc = |sid: &str, body: Value| {
         Request::post(&format!("{}/transmission/rpc", t.url))
             .unwrap()
@@ -341,7 +347,7 @@ async fn json_rpc_download_clients_allow_reads_and_refuse_mutations() {
 
     // Deluge
     let d = service("deluge");
-    let (guarded, _) = guarded_client("safe-mode:deluge", &d.url, services::deluge()).await;
+    let (guarded, _) = guarded_client("safe-mode:deluge", &d.url, services::deluge());
     let call = |method: &str, params: Value| {
         Request::post(&format!("{}/json", d.url))
             .unwrap()
@@ -360,7 +366,7 @@ async fn json_rpc_download_clients_allow_reads_and_refuse_mutations() {
 #[tokio::test]
 async fn media_servers_are_readable_and_scans_are_refused() {
     let j = service("jellyfin");
-    let (guarded, _) = guarded_client("safe-mode:jellyfin", &j.url, services::jellyfin()).await;
+    let (guarded, _) = guarded_client("safe-mode:jellyfin", &j.url, services::jellyfin());
     let info: Value = ok(&guarded, Request::get(&format!("{}/System/Info/Public", j.url)).unwrap())
         .await
         .json()
@@ -373,7 +379,7 @@ async fn media_servers_are_readable_and_scans_are_refused() {
         .await;
 
     let e = service("emby");
-    let (guarded, _) = guarded_client("safe-mode:emby", &e.url, services::jellyfin()).await;
+    let (guarded, _) = guarded_client("safe-mode:emby", &e.url, services::jellyfin());
     let info: Value = ok(&guarded, Request::get(&format!("{}/emby/System/Info/Public", e.url)).unwrap())
         .await
         .json()
@@ -383,7 +389,7 @@ async fn media_servers_are_readable_and_scans_are_refused() {
     refused(&guarded, Request::post(&format!("{}/emby/Library/Refresh", e.url)).unwrap()).await;
 
     let p = service("plex");
-    let (guarded, _) = guarded_client("safe-mode:plex", &p.url, services::plex()).await;
+    let (guarded, _) = guarded_client("safe-mode:plex", &p.url, services::plex());
     let identity =
         Request::get(&format!("{}/identity", p.url)).unwrap().header("accept", "application/json").unwrap();
     let id: Value = ok(&guarded, identity).await.json().await.unwrap();
@@ -421,10 +427,9 @@ async fn a_live_env_file_guards_every_service_it_lists() {
 
     let env = LiveEnv::load(&path).unwrap();
     assert_eq!(env.configured_services().len(), names.len());
-    let policy = env.policy().await.unwrap();
+    let policy = env.policy().unwrap();
     let audit = std::sync::Arc::new(mediarr_http::MemoryAudit::default());
-    let client =
-        HttpClient::builder().policy(std::sync::Arc::new(policy)).audit(audit.clone()).build().unwrap();
+    let client = HttpClient::builder().policy(policy).audit(audit.clone()).build().unwrap();
 
     // A destructive request to every listed service is refused.
     for n in names {
@@ -453,4 +458,182 @@ async fn a_live_env_file_guards_every_service_it_lists() {
     let records = audit.records();
     assert_eq!(records.iter().filter(|r| r.outcome == "rejected").count(), names.len() * 4 + 2);
     assert!(records.iter().all(|r| r.outcome != "rejected" || !r.sent), "a rejected request was sent");
+}
+
+// ----- bypasses found by review, replayed against the running services ---------------------------
+
+async fn sonarr_commands(s: &mediarr_bedtests::Service) -> usize {
+    let list: Vec<Value> = ok(&open_client(), arr_request("GET", &s.url, &s.api_key, "/api/v3/command"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    list.len()
+}
+
+#[tokio::test]
+async fn other_spellings_of_the_sonarr_address_cannot_start_a_command() {
+    let s = service("sonarr");
+    let port = mediarr_http::Url::parse(&s.url).unwrap().port().unwrap();
+    // The guard is built the way `.env.live` builds it.
+    let policy = LiveEnv::parse(&format!("SONARR_URL={}\n", s.url)).policy().unwrap();
+    let client = HttpClient::builder().policy(policy).build().unwrap();
+    let before = sonarr_commands(&s).await;
+
+    for host in [
+        "127.0.0.1",
+        "[::ffff:127.0.0.1]",
+        "0.0.0.0",
+        "[::]",
+        "localhost",
+        "localhost.",
+        "2130706433",
+        "127.1",
+    ] {
+        let base = format!("http://{host}:{port}");
+        let command = arr_request("POST", &base, &s.api_key, "/api/v3/command")
+            .json(&json!({ "name": "RefreshMonitoredDownloads" }))
+            .unwrap();
+        refused(&client, command).await;
+        refused(&client, arr_request("DELETE", &base, &s.api_key, "/api/v3/tag/1")).await;
+        // Reads through the same spelling are recognized as Sonarr reads.
+        assert!(
+            matches!(
+                client.check(&arr_request("GET", &base, &s.api_key, "/api/v3/system/status")).await,
+                mediarr_http::Decision::Allowed { .. }
+            ),
+            "{host}"
+        );
+    }
+    assert_eq!(sonarr_commands(&s).await, before, "a refused command was queued in Sonarr");
+}
+
+#[tokio::test]
+async fn nzbget_acts_only_on_the_method_the_guard_judged() {
+    let _nzbget_state = NZBGET.lock().await;
+    let n = service("nzbget");
+    let auth = basic(&n.username, &n.password);
+    let raw = |body: &str| {
+        Request::post(&format!("{}/jsonrpc", n.url))
+            .unwrap()
+            .header("authorization", &auth)
+            .unwrap()
+            .body("application/json", body.to_string())
+            .unwrap()
+    };
+    let paused = || async {
+        let status: Value =
+            ok(&open_client(), raw(r#"{"method":"status","params":[]}"#)).await.json().await.unwrap();
+        status["result"]["DownloadPaused"] == true
+    };
+    assert!(!paused().await, "the test bed NZBGet should be running (scripts/testbed up)");
+    let (guarded, _) = guarded_client("safe-mode:nzbget", &n.url, services::nzbget());
+
+    for body in [
+        r#"{"x":{"method":"pausedownload"},"method":"version"}"#,
+        r#"{"method":"pausedownload","method":"version"}"#,
+        r#"{"method":"version","method":"pausedownload"}"#,
+        r#"{"params":[{"method":"pausedownload"}],"method":"version"}"#,
+        r#"{"method":"version","params":["\"method\":\"pausedownload\""],"Method":"pausedownload"}"#,
+    ] {
+        refused(&guarded, raw(body)).await;
+        assert!(!paused().await, "NZBGet was paused by {body}");
+    }
+
+    // What is allowed is sent in one unambiguous form and NZBGet answers the call that was judged.
+    let sloppy = "{ \"params\":[], \"\\u006dethod\" : \"version\" }";
+    let version: Value = ok(&guarded, raw(sloppy)).await.json().await.unwrap();
+    assert!(
+        version["result"].as_str().is_some_and(|v| v.chars().next().is_some_and(|c| c.is_ascii_digit())),
+        "{version}"
+    );
+    assert!(!paused().await);
+}
+
+#[tokio::test]
+async fn searches_cannot_be_reached_with_case_or_encoding_tricks() {
+    let p = service("prowlarr");
+    let (guarded, _) = guarded_client("PROWLARR", &p.url, services::prowlarr());
+    for path in [
+        "/api/v1/Search?query=mediarr-guard-probe&type=search",
+        "/api/V1/search?query=mediarr-guard-probe&type=search",
+        "/api/v1/%73earch?query=mediarr-guard-probe&type=search",
+        "/API/V1/SEARCH?query=mediarr-guard-probe",
+        "/1/Api?t=search&q=mediarr-guard-probe",
+        "/api/v1/search;x?query=mediarr-guard-probe",
+    ] {
+        refused(&guarded, arr_request("GET", &p.url, &p.api_key, path)).await;
+    }
+    let history: Value =
+        ok(&open_client(), arr_request("GET", &p.url, &p.api_key, "/api/v1/history?page=1&pageSize=100"))
+            .await
+            .json()
+            .await
+            .unwrap();
+    let hits = history["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["data"]["query"] == "mediarr-guard-probe")
+        .count();
+    assert_eq!(hits, 0, "a refused search reached Prowlarr");
+
+    let s = service("sonarr");
+    let (guarded, _) = guarded_client("SONARR", &s.url, services::arr());
+    for path in
+        ["/api/v3/Release?seriesId=1&seasonNumber=1", "/api/V3/release", "/api/v3/%72elease?episodeId=1"]
+    {
+        refused(&guarded, arr_request("GET", &s.url, &s.api_key, path)).await;
+    }
+    // The same spellings of an ordinary read are still served.
+    ok(&guarded, arr_request("GET", &s.url, &s.api_key, "/API/V3/System/Status")).await;
+}
+
+#[tokio::test]
+async fn sabnzbd_benchmark_and_unknown_parameters_are_refused() {
+    let s = service("sabnzbd");
+    let api = |query: &str| {
+        Request::get(&format!("{}/api?output=json&apikey={}&{query}", s.url, s.api_key)).unwrap()
+    };
+    let (guarded, _) = guarded_client("safe-mode:sabnzbd", &s.url, services::sabnzbd());
+    refused(&guarded, api("mode=fullstatus&calculate_performance=1")).await;
+    refused(&guarded, api("mode=fullstatus&Calculate_Performance=1")).await;
+    refused(&guarded, api("mode=queue&unknown=1")).await;
+    let status: Value = ok(&guarded, api("mode=fullstatus&skip_dashboard=1")).await.json().await.unwrap();
+    assert!(status["status"].is_object());
+}
+
+#[tokio::test]
+async fn safe_mode_refuses_writes_to_services_nobody_registered() {
+    // A safe-mode client that was never told about these services still cannot change them.
+    let client = HttpClient::builder().safe_mode(true).build().unwrap();
+    let s = service("sonarr");
+    let label = format!("safe-mode-test-{}", std::process::id());
+    refused(
+        &client,
+        arr_request("POST", &s.url, &s.api_key, "/api/v3/tag").json(&json!({ "label": label })).unwrap(),
+    )
+    .await;
+    refused(
+        &client,
+        arr_request("POST", &s.url, &s.api_key, "/api/v3/command")
+            .json(&json!({ "name": "RssSync" }))
+            .unwrap(),
+    )
+    .await;
+    refused(&client, arr_request("DELETE", &s.url, &s.api_key, "/api/v3/tag/1")).await;
+    let q = service("qbittorrent");
+    refused(
+        &client,
+        Request::post(&format!("{}/api/v2/torrents/delete", q.url))
+            .unwrap()
+            .form(&[("hashes", "all")])
+            .unwrap(),
+    )
+    .await;
+    // Reads still work.
+    ok(&client, arr_request("GET", &s.url, &s.api_key, "/api/v3/system/status")).await;
+    let tags: Vec<Value> =
+        ok(&open_client(), arr_request("GET", &s.url, &s.api_key, "/api/v3/tag")).await.json().await.unwrap();
+    assert!(tags.iter().all(|t| t["label"] != label.as_str()));
 }

@@ -21,15 +21,22 @@ pub enum Access {
 enum Matcher {
     /// GET or HEAD on a path, any query string.
     Get { path: Regex },
-    /// GET or HEAD where a query parameter selects the operation.
+    /// GET or HEAD where a query parameter selects the operation. Only the listed parameters
+    /// may appear at all: services of this kind turn reads into writes with extra parameters.
     GetWithQuery {
         path: Regex,
         param: &'static str,
         allowed: &'static [&'static str],
-        forbidden: &'static [&'static str],
+        allowed_params: &'static [&'static str],
     },
     /// POST with a JSON object body whose string field selects the operation (JSON-RPC style).
-    PostJsonField { path: Regex, field: &'static str, allowed: &'static [&'static str] },
+    PostJsonField {
+        path: Regex,
+        field: &'static str,
+        allowed: &'static [&'static str],
+        /// The only keys the top-level object may have.
+        envelope: &'static [&'static str],
+    },
     /// POST of a login request.
     PostAuth { path: Regex },
 }
@@ -45,10 +52,13 @@ struct Rule {
 pub struct ReadAllowlist {
     name: &'static str,
     deny: Vec<(&'static str, Regex)>,
+    /// Query parameter names that turn a read into something else on this service.
+    forbidden_params: Vec<(&'static str, Regex)>,
     rules: Vec<Rule>,
 }
 
-/// A request reduced to what rules can inspect. `path` is relative to the service base path.
+/// A request reduced to what rules can inspect. `path` is relative to the service base path,
+/// percent-decoded and free of anything ambiguous (see `policy::canonical_path`).
 #[derive(Debug)]
 pub struct Candidate<'a> {
     pub method: &'a Method,
@@ -61,16 +71,119 @@ pub struct Candidate<'a> {
 pub struct Allowed {
     pub rule: &'static str,
     pub access: Access,
+    /// Replacement body to send, when the rule re-encodes the body.
+    pub body: Option<Vec<u8>>,
 }
 
+/// Compiles a pattern that must match the whole path. Matching ignores letter case: the servers
+/// behind these lists route case-insensitively, so a rule must not be dodged by changing case.
 fn anchored(pattern: &str) -> Regex {
-    Regex::new(&format!("^(?:{pattern})$"))
+    Regex::new(&format!("(?i)^(?:{pattern})$"))
         .unwrap_or_else(|e| panic!("invalid allowlist pattern {pattern:?}: {e}"))
+}
+
+/// JSON parsing that refuses what lenient parsers disagree about.
+mod strict_json {
+    use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+    use serde_json::{Map, Number, Value};
+
+    struct Strict;
+
+    impl<'de> DeserializeSeed<'de> for Strict {
+        type Value = Value;
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+            d.deserialize_any(self)
+        }
+    }
+
+    impl<'de> Visitor<'de> for Strict {
+        type Value = Value;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON value")
+        }
+        fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+            Ok(Value::Bool(v))
+        }
+        fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+            Ok(Value::Number(v.into()))
+        }
+        fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+            Ok(Value::Number(v.into()))
+        }
+        fn visit_f64<E: Error>(self, v: f64) -> Result<Value, E> {
+            Number::from_f64(v).map(Value::Number).ok_or_else(|| E::custom("number is not finite"))
+        }
+        fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+            Ok(Value::String(v.to_string()))
+        }
+        fn visit_unit<E>(self) -> Result<Value, E> {
+            Ok(Value::Null)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(v) = seq.next_element_seed(Strict)? {
+                out.push(v);
+            }
+            Ok(Value::Array(out))
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+            let mut out = Map::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if out.contains_key(&key) {
+                    return Err(A::Error::custom(format!("key `{key}` appears twice")));
+                }
+                out.insert(key, map.next_value_seed(Strict)?);
+            }
+            Ok(Value::Object(out))
+        }
+    }
+
+    /// Parses a complete JSON document, refusing duplicate keys at any depth.
+    pub fn parse(bytes: &[u8]) -> Result<Value, String> {
+        let mut de = serde_json::Deserializer::from_slice(bytes);
+        let value =
+            Strict.deserialize(&mut de).map_err(|e| format!("request body is not acceptable JSON: {e}"))?;
+        de.end().map_err(|_| "request body has content after the JSON value".to_string())?;
+        Ok(value)
+    }
+
+    /// True if any object below the top level has a key equal to `field`.
+    pub fn nested_key(value: &Value, field: &str, top: bool) -> bool {
+        match value {
+            Value::Object(map) => {
+                map.iter().any(|(k, v)| (!top && k == field) || nested_key(v, field, false))
+            }
+            Value::Array(items) => items.iter().any(|v| nested_key(v, field, false)),
+            _ => false,
+        }
+    }
+
+    /// Writes the object with `field` first and the remaining keys in sorted order.
+    pub fn canonical(map: &Map<String, Value>, field: &str) -> Result<Vec<u8>, String> {
+        let encode = |v: &dyn Fn() -> serde_json::Result<String>| v().map_err(|e| e.to_string());
+        let mut keys: Vec<&String> = map.keys().filter(|k| k.as_str() != field).collect();
+        keys.sort();
+        let mut out = String::from("{");
+        out.push_str(&encode(&|| serde_json::to_string(field))?);
+        out.push(':');
+        out.push_str(&encode(&|| serde_json::to_string(&map[field]))?);
+        for key in keys {
+            out.push(',');
+            out.push_str(&encode(&|| serde_json::to_string(key))?);
+            out.push(':');
+            out.push_str(&encode(&|| serde_json::to_string(&map[key]))?);
+        }
+        out.push('}');
+        Ok(out.into_bytes())
+    }
 }
 
 impl ReadAllowlist {
     pub fn builder(name: &'static str) -> Builder {
-        Builder { list: ReadAllowlist { name, deny: Vec::new(), rules: Vec::new() } }
+        Builder {
+            list: ReadAllowlist { name, deny: Vec::new(), forbidden_params: Vec::new(), rules: Vec::new() },
+        }
     }
 
     pub fn name(&self) -> &'static str {
@@ -84,18 +197,33 @@ impl ReadAllowlist {
                 return Err(format!("path is on the {} deny list ({name})", self.name));
             }
         }
+        for (name, re) in &self.forbidden_params {
+            if let Some((k, _)) = c.query.iter().find(|(k, _)| re.is_match(k)) {
+                return Err(format!("query parameter `{k}` is refused on {} ({name})", self.name));
+            }
+        }
         let is_get = c.method == Method::GET || c.method == Method::HEAD;
         let is_post = c.method == Method::POST;
+        let read = |rule: &Rule| Ok(Allowed { rule: rule.name, access: Access::Read, body: None });
         for rule in &self.rules {
             match &rule.matcher {
                 Matcher::Get { path } => {
                     if is_get && path.is_match(c.path) {
-                        return Ok(Allowed { rule: rule.name, access: Access::Read });
+                        return read(rule);
                     }
                 }
-                Matcher::GetWithQuery { path, param, allowed, forbidden } => {
+                Matcher::GetWithQuery { path, param, allowed, allowed_params } => {
                     if !(is_get && path.is_match(c.path)) {
                         continue;
+                    }
+                    if let Some((k, _)) = c.query.iter().find(|(k, _)| {
+                        !k.eq_ignore_ascii_case(param)
+                            && !allowed_params.iter().any(|a| k.eq_ignore_ascii_case(a))
+                    }) {
+                        return Err(format!(
+                            "query parameter `{k}` is not known to be harmless on {}",
+                            self.name
+                        ));
                     }
                     let values: Vec<&str> = c
                         .query
@@ -109,42 +237,51 @@ impl ReadAllowlist {
                     if !allowed.contains(value) {
                         return Err(format!("`{param}={value}` is not a read operation"));
                     }
-                    if let Some((k, _)) =
-                        c.query.iter().find(|(k, _)| forbidden.iter().any(|f| k.eq_ignore_ascii_case(f)))
-                    {
-                        return Err(format!("query parameter `{k}` turns `{param}={value}` into a mutation"));
-                    }
-                    return Ok(Allowed { rule: rule.name, access: Access::Read });
+                    return read(rule);
                 }
-                Matcher::PostJsonField { path, field, allowed } => {
+                Matcher::PostJsonField { path, field, allowed, envelope } => {
                     if !(is_post && path.is_match(c.path)) {
                         continue;
                     }
                     let Some(body) = c.body else {
                         return Err("request body is required to classify this call".into());
                     };
-                    let json: serde_json::Value =
-                        serde_json::from_slice(body).map_err(|_| "request body is not JSON".to_string())?;
+                    let json = strict_json::parse(body)?;
                     // A JSON-RPC batch would let a mutation ride along with a read.
                     let Some(obj) = json.as_object() else {
                         return Err("request body must be a single JSON object".into());
                     };
+                    if let Some(key) = obj.keys().find(|k| !envelope.contains(&k.as_str())) {
+                        return Err(format!("request body has an unexpected key `{key}`"));
+                    }
                     let Some(value) = obj.get(*field).and_then(|v| v.as_str()) else {
                         return Err(format!("request body has no string `{field}`"));
                     };
                     if !allowed.contains(&value) {
                         return Err(format!("`{field}: {value}` is not a read operation"));
                     }
+                    // Some servers find the selector by searching the text instead of parsing
+                    // it, so it must be unmistakable: never as a nested key, and exactly once
+                    // in the bytes that are sent.
+                    if strict_json::nested_key(&json, field, true) {
+                        return Err(format!("request body uses `{field}` as a nested key"));
+                    }
+                    let canonical = strict_json::canonical(obj, field)?;
+                    let needle = format!("\"{field}\"");
+                    let text = String::from_utf8_lossy(&canonical);
+                    if text.matches(&needle).count() != 1 || !text.starts_with(&format!("{{{needle}:")) {
+                        return Err(format!("request body mentions `{field}` more than once"));
+                    }
                     let access = if value.contains("auth") || value.contains("login") {
                         Access::Auth
                     } else {
                         Access::Read
                     };
-                    return Ok(Allowed { rule: rule.name, access });
+                    return Ok(Allowed { rule: rule.name, access, body: Some(canonical) });
                 }
                 Matcher::PostAuth { path } => {
                     if is_post && path.is_match(c.path) {
-                        return Ok(Allowed { rule: rule.name, access: Access::Auth });
+                        return Ok(Allowed { rule: rule.name, access: Access::Auth, body: None });
                     }
                 }
             }
@@ -171,17 +308,24 @@ impl Builder {
         self
     }
 
+    /// Query parameter names (a regular expression matched against the whole name, ignoring
+    /// case) that are refused on every rule of this list.
+    pub fn forbid_query(mut self, name: &'static str, param: &str) -> Self {
+        self.list.forbidden_params.push((name, anchored(param)));
+        self
+    }
+
     pub fn get_with_query(
         mut self,
         name: &'static str,
         path: &str,
         param: &'static str,
         allowed: &'static [&'static str],
-        forbidden: &'static [&'static str],
+        allowed_params: &'static [&'static str],
     ) -> Self {
         self.list.rules.push(Rule {
             name,
-            matcher: Matcher::GetWithQuery { path: anchored(path), param, allowed, forbidden },
+            matcher: Matcher::GetWithQuery { path: anchored(path), param, allowed, allowed_params },
         });
         self
     }
@@ -192,10 +336,12 @@ impl Builder {
         path: &str,
         field: &'static str,
         allowed: &'static [&'static str],
+        envelope: &'static [&'static str],
     ) -> Self {
-        self.list
-            .rules
-            .push(Rule { name, matcher: Matcher::PostJsonField { path: anchored(path), field, allowed } });
+        self.list.rules.push(Rule {
+            name,
+            matcher: Matcher::PostJsonField { path: anchored(path), field, allowed, envelope },
+        });
         self
     }
 
@@ -281,9 +427,25 @@ pub mod services {
                     "warnings",
                     "status",
                 ],
-                // `name` selects a sub-action (delete, pause, purge, clear...); `value` and `search`
-                // deletions ride on it. Reads never need it.
-                &["name", "value", "value2", "del_files"],
+                // Everything else is refused. In particular `name` selects a sub-action
+                // (delete, pause, purge, clear), `value`/`value2`/`del_files` ride on it, and
+                // `calculate_performance` makes `fullstatus` run a disk and network benchmark.
+                &[
+                    "output",
+                    "apikey",
+                    "start",
+                    "limit",
+                    "cat",
+                    "category",
+                    "search",
+                    "nzo_ids",
+                    "failed_only",
+                    "last_history_update",
+                    "skip_dashboard",
+                    "section",
+                    "keyword",
+                    "archive",
+                ],
             )
             .build()
     }
@@ -307,6 +469,7 @@ pub mod services {
                     "loadlog",
                     "servervolumes",
                 ],
+                &["method", "params", "id", "jsonrpc", "version"],
             )
             .build()
     }
@@ -318,6 +481,7 @@ pub mod services {
                 r"/(transmission/)?rpc",
                 "method",
                 &["session-get", "session-stats", "torrent-get", "free-space", "group-get"],
+                &["method", "arguments", "tag", "jsonrpc", "id", "params"],
             )
             .build()
     }
@@ -352,6 +516,7 @@ pub mod services {
                     "daemon.get_version",
                     "daemon.get_method_list",
                 ],
+                &["method", "params", "id"],
             )
             .build()
     }
@@ -360,6 +525,12 @@ pub mod services {
     /// named read paths are allowed.
     pub fn plex() -> ReadAllowlist {
         ReadAllowlist::builder("plex")
+            // Plex starts metadata refreshes, media analysis and file checks from read URLs
+            // when these parameters are present.
+            .forbid_query(
+                "starts background work",
+                r"async.*|.*refresh.*|.*analy[sz].*|checkfiles|force|.*augment.*|includepreferences",
+            )
             .get("root", r"/|/identity|/servers|/accounts(/\d+)?|/media/providers|/:/prefs")
             .get("sections", r"/library/sections/?|/library/sections/\d+")
             .get(
@@ -391,19 +562,19 @@ pub mod services {
     /// Jellyfin and Emby (which also serves the same API under `/emby`).
     pub fn jellyfin() -> ReadAllowlist {
         ReadAllowlist::builder("jellyfin")
-            .post_auth("login", r"(?i)(/emby)?/Users/AuthenticateByName")
-            .get("system", r"(?i)(/emby)?/System/(Info(/Public)?|Ping|Endpoint)")
-            .get("users", r"(?i)(/emby)?/Users(/Me|/Public|/Query|/[0-9a-f-]+)?")
+            .post_auth("login", r"(/emby)?/Users/AuthenticateByName")
+            .get("system", r"(/emby)?/System/(Info(/Public)?|Ping|Endpoint)")
+            .get("users", r"(/emby)?/Users(/Me|/Public|/Query|/[0-9a-f-]+)?")
             .get(
                 "user items",
-                r"(?i)(/emby)?/Users/[0-9a-f-]+/(Views|Items(/Latest|/Resume|/[0-9a-f-]+)?|GroupingOptions)",
+                r"(/emby)?/Users/[0-9a-f-]+/(Views|Items(/Latest|/Resume|/[0-9a-f-]+)?|GroupingOptions)",
             )
-            .get("items", r"(?i)(/emby)?/Items(/Counts|/Filters2?|/[0-9a-f-]+(/(Ancestors|Similar|ThemeMedia|ExternalIdInfos))?)?")
-            .get("user data", r"(?i)(/emby)?/UserItems/[0-9a-f-]+/UserData|(/emby)?/UserViews")
-            .get("library", r"(?i)(/emby)?/Library/(VirtualFolders(/Query)?|MediaFolders|PhysicalPaths|SelectableMediaFolders)")
-            .get("shows", r"(?i)(/emby)?/Shows/([0-9a-f-]+/(Seasons|Episodes)|NextUp|Upcoming)")
-            .get("browse", r"(?i)(/emby)?/(Artists(/AlbumArtists|/[^/]+)?|Genres|MusicGenres|Studios|Persons|Years|Search/Hints)")
-            .get("artwork", r"(?i)(/emby)?/Items/[0-9a-f-]+/Images(/\w+(/\d+)?)?")
+            .get("items", r"(/emby)?/Items(/Counts|/Filters2?|/[0-9a-f-]+(/(Ancestors|Similar|ThemeMedia|ExternalIdInfos))?)?")
+            .get("user data", r"(/emby)?/UserItems/[0-9a-f-]+/UserData|(/emby)?/UserViews")
+            .get("library", r"(/emby)?/Library/(VirtualFolders(/Query)?|MediaFolders|PhysicalPaths|SelectableMediaFolders)")
+            .get("shows", r"(/emby)?/Shows/([0-9a-f-]+/(Seasons|Episodes)|NextUp|Upcoming)")
+            .get("browse", r"(/emby)?/(Artists(/AlbumArtists|/[^/]+)?|Genres|MusicGenres|Studios|Persons|Years|Search/Hints)")
+            .get("artwork", r"(/emby)?/Items/[0-9a-f-]+/Images(/\w+(/\d+)?)?")
             .build()
     }
 }

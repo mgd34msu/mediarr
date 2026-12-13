@@ -164,7 +164,9 @@ async fn safe_mode_cannot_be_escaped_through_a_symlink_inside_app_data() {
     assert!(fs.write(&via_link, b"changed").await.unwrap_err().is_safe_mode());
     assert!(fs.remove_file(&via_link).await.unwrap_err().is_safe_mode());
     assert!(fs.write(&w.app_data.join("escape/new/deep/file.bin"), b"x").await.unwrap_err().is_safe_mode());
-    assert!(fs.remove_dir_all(&w.app_data.join("escape")).await.unwrap_err().is_safe_mode());
+    // The link is an entry of the data directory, but it is never removed recursively.
+    assert!(fs.remove_dir_all(&w.app_data.join("escape")).await.is_err());
+    assert!(fs.remove_dir_all(&w.app_data.join("escape/dir")).await.unwrap_err().is_safe_mode());
     assert_eq!(before, snapshot(&w.library));
 }
 
@@ -205,4 +207,175 @@ async fn reads_work_in_safe_mode() {
     assert!(fs.metadata(&w.library.join("file.mkv")).await.unwrap().is_file());
     assert!(fs.exists(&w.library.join("dir")).await);
     assert_eq!(fs.refused_count(), 0);
+}
+
+/// Every way of naming a path that leads out of the data directory through a link inside it.
+#[cfg(unix)]
+#[tokio::test]
+async fn parent_components_after_a_link_reach_where_the_link_points_and_are_refused() {
+    let w = world();
+    // config/lib -> library/dir, so config/lib/.. is the library itself.
+    std::os::unix::fs::symlink(w.library.join("dir"), w.app_data.join("lib")).unwrap();
+    let fs = gate(&w, true);
+    let before = snapshot(&w.library);
+
+    let up = w.app_data.join("lib/..");
+    assert!(fs.write(&up.join("planted.txt"), b"x").await.unwrap_err().is_safe_mode());
+    assert!(fs.write_atomic(&up.join("planted.txt"), b"x").await.unwrap_err().is_safe_mode());
+    assert!(fs.create(&up.join("planted.bin")).await.unwrap_err().is_safe_mode());
+    assert!(fs.create_new(&up.join("planted.bin")).await.unwrap_err().is_safe_mode());
+    assert!(fs.open_append(&up.join("file.mkv")).await.unwrap_err().is_safe_mode());
+    assert!(fs.create_dir(&up.join("planted-dir")).await.unwrap_err().is_safe_mode());
+    assert!(fs.create_dir_all(&up.join("a/b")).await.unwrap_err().is_safe_mode());
+    assert!(fs.remove_file(&up.join("file.mkv")).await.unwrap_err().is_safe_mode());
+    assert!(fs.remove_dir(&up.join("dir")).await.unwrap_err().is_safe_mode());
+    assert!(fs.remove_dir_all(&up.join("dir")).await.unwrap_err().is_safe_mode());
+    assert!(fs.remove_dir_all(&up).await.unwrap_err().is_safe_mode());
+    assert!(fs.rename(&up.join("file.mkv"), &w.app_data.join("taken.mkv")).await.unwrap_err().is_safe_mode());
+    assert!(
+        fs.rename(&w.app_data.join("file.mkv"), &up.join("dropped.mkv")).await.unwrap_err().is_safe_mode()
+    );
+    assert!(fs.copy(&w.app_data.join("file.mkv"), &up.join("file.mkv")).await.unwrap_err().is_safe_mode());
+    assert!(fs.hard_link(&up.join("file.mkv"), &w.app_data.join("hl.mkv")).await.unwrap_err().is_safe_mode());
+    assert!(fs.symlink(&w.app_data.join("file.mkv"), &up.join("sl.mkv")).await.unwrap_err().is_safe_mode());
+    assert!(fs.set_mode(&up.join("file.mkv"), 0o600).await.unwrap_err().is_safe_mode());
+    assert!(fs.chown(&up.join("file.mkv"), None, None).await.unwrap_err().is_safe_mode());
+    assert!(fs.set_modified(&up.join("file.mkv"), SystemTime::UNIX_EPOCH).await.unwrap_err().is_safe_mode());
+
+    assert_eq!(before, snapshot(&w.library), "the library changed despite safe mode");
+    assert!(!fs.is_app_data(&up.join("file.mkv")));
+}
+
+/// A link in the library that points into the data directory is still a library entry:
+/// removing, renaming or replacing it would change the library.
+#[cfg(unix)]
+#[tokio::test]
+async fn library_entries_that_link_into_app_data_cannot_be_removed_or_replaced() {
+    let w = world();
+    let link = w.library.join("link-into-config");
+    let dir_link = w.library.join("dir-link-into-config");
+    std::os::unix::fs::symlink(w.app_data.join("file.mkv"), &link).unwrap();
+    std::os::unix::fs::symlink(w.app_data.join("dir"), &dir_link).unwrap();
+    let fs = gate(&w, true);
+    let before = snapshot(&w.library);
+
+    assert!(fs.remove_file(&link).await.unwrap_err().is_safe_mode());
+    assert!(fs.remove_dir(&dir_link).await.unwrap_err().is_safe_mode());
+    assert!(fs.remove_dir_all(&dir_link).await.unwrap_err().is_safe_mode());
+    assert!(fs.rename(&link, &w.app_data.join("moved-link")).await.unwrap_err().is_safe_mode());
+    assert!(fs.rename(&w.app_data.join("dir/inner.srt"), &link).await.unwrap_err().is_safe_mode());
+    assert!(fs.write_atomic(&link, b"replaced").await.unwrap_err().is_safe_mode());
+    assert!(fs.hard_link(&link, &w.app_data.join("hl")).await.unwrap_err().is_safe_mode());
+    assert!(fs.hard_link(&w.app_data.join("file.mkv"), &link).await.unwrap_err().is_safe_mode());
+    assert!(fs.symlink(&w.app_data.join("file.mkv"), &link).await.unwrap_err().is_safe_mode());
+    assert!(fs.create_new(&link).await.unwrap_err().is_safe_mode());
+
+    assert_eq!(before, snapshot(&w.library), "the library changed despite safe mode");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    // Writing through the link only changes the data directory, which is allowed.
+    fs.write(&link, b"through").await.unwrap();
+    assert_eq!(std::fs::read(w.app_data.join("file.mkv")).unwrap(), b"through");
+    assert_eq!(before, snapshot(&w.library));
+}
+
+/// Links inside the data directory can be managed, but never used to change their targets.
+#[cfg(unix)]
+#[tokio::test]
+async fn links_inside_app_data_can_be_removed_without_touching_their_targets() {
+    let w = world();
+    let file_link = w.app_data.join("file-link");
+    let dir_link = w.app_data.join("dir-link");
+    let dangling = w.app_data.join("dangling");
+    std::os::unix::fs::symlink(w.library.join("file.mkv"), &file_link).unwrap();
+    std::os::unix::fs::symlink(w.library.join("dir"), &dir_link).unwrap();
+    std::os::unix::fs::symlink(w.library.join("not-there.mkv"), &dangling).unwrap();
+    let fs = gate(&w, true);
+    let before = snapshot(&w.library);
+
+    // Everything that would follow the link is refused...
+    assert!(fs.write(&file_link, b"x").await.unwrap_err().is_safe_mode());
+    assert!(fs.append(&file_link, b"x").await.unwrap_err().is_safe_mode());
+    assert!(fs.create(&file_link).await.unwrap_err().is_safe_mode());
+    assert!(fs.copy(&w.app_data.join("file.mkv"), &file_link).await.unwrap_err().is_safe_mode());
+    assert!(fs.set_mode(&file_link, 0o600).await.unwrap_err().is_safe_mode());
+    assert!(fs.chown(&file_link, None, None).await.unwrap_err().is_safe_mode());
+    assert!(fs.set_modified(&file_link, SystemTime::UNIX_EPOCH).await.unwrap_err().is_safe_mode());
+    assert!(fs.hard_link(&file_link, &w.app_data.join("hl")).await.unwrap_err().is_safe_mode());
+    assert!(
+        fs.write(&dangling, b"x").await.unwrap_err().is_safe_mode(),
+        "a dangling link must not create its target"
+    );
+    assert!(fs.create(&dangling).await.unwrap_err().is_safe_mode());
+    assert!(fs.write(&dir_link.join("inner.srt"), b"x").await.unwrap_err().is_safe_mode());
+    assert!(fs.remove_file(&dir_link.join("inner.srt")).await.unwrap_err().is_safe_mode());
+    assert_eq!(before, snapshot(&w.library));
+
+    // ...a directory link is never removed recursively, in or out of safe mode...
+    assert!(!fs.remove_dir_all(&dir_link).await.unwrap_err().is_safe_mode());
+    assert!(gate(&w, false).remove_dir_all(&dir_link).await.is_err());
+    assert_eq!(before, snapshot(&w.library));
+
+    // ...and the links themselves, which live in the data directory, can be removed or replaced.
+    fs.remove_file(&file_link).await.unwrap();
+    fs.remove_file(&dir_link).await.unwrap();
+    fs.write_atomic(&dangling, b"now a file").await.unwrap();
+    assert!(std::fs::symlink_metadata(&dangling).unwrap().is_file());
+    assert_eq!(before, snapshot(&w.library), "removing a link changed its target");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unresolvable_paths_are_refused() {
+    let w = world();
+    std::os::unix::fs::symlink(w.app_data.join("loop-b"), w.app_data.join("loop-a")).unwrap();
+    std::os::unix::fs::symlink(w.app_data.join("loop-a"), w.app_data.join("loop-b")).unwrap();
+    let fs = gate(&w, true);
+    assert!(fs.write(&w.app_data.join("loop-a/x"), b"x").await.unwrap_err().is_safe_mode());
+    assert!(fs.write(&w.app_data.join("file.mkv/below"), b"x").await.unwrap_err().is_safe_mode());
+    assert!(!fs.is_app_data(&w.app_data.join("loop-a/x")));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_data_directory_that_is_itself_a_link_still_works() {
+    let w = world();
+    let alias = w.library.parent().unwrap().join("config-alias");
+    std::os::unix::fs::symlink(&w.app_data, &alias).unwrap();
+    let fs = Fs::new(FsConfig { safe_mode: true, app_data: alias.clone() });
+    assert_eq!(fs.app_data(), w.app_data);
+    fs.write(&alias.join("via-alias.txt"), b"ok").await.unwrap();
+    fs.write(&w.app_data.join("direct.txt"), b"ok").await.unwrap();
+    assert!(fs.write(&w.library.join("file.mkv"), b"x").await.unwrap_err().is_safe_mode());
+}
+
+#[tokio::test]
+async fn file_handles_read_and_write_only_what_the_gate_allowed() {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+    let w = world();
+    let fs = gate(&w, true);
+
+    let mut read = fs.open(&w.library.join("file.mkv")).await.unwrap();
+    let mut text = String::new();
+    read.read_to_string(&mut text).await.unwrap();
+    assert_eq!(text, "original");
+    assert_eq!(read.metadata().await.unwrap().len(), 8);
+
+    let target = w.app_data.join("stream.bin");
+    let mut out = fs.create(&target).await.unwrap();
+    out.write_all(b"hello world").await.unwrap();
+    out.seek(std::io::SeekFrom::Start(0)).await.unwrap();
+    out.write_all(b"J").await.unwrap();
+    out.flush().await.unwrap();
+    out.set_len(5).await.unwrap();
+    out.sync_all().await.unwrap();
+    drop(out);
+    assert_eq!(std::fs::read(&target).unwrap(), b"Jello");
+
+    let mut log = fs.open_append(&target).await.unwrap();
+    log.write_all(b"!").await.unwrap();
+    log.flush().await.unwrap();
+    drop(log);
+    assert_eq!(std::fs::read(&target).unwrap(), b"Jello!");
+    assert!(fs.create(&w.library.join("stream.bin")).await.unwrap_err().is_safe_mode());
+    assert!(fs.open_append(&w.library.join("file.mkv")).await.unwrap_err().is_safe_mode());
 }

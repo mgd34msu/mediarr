@@ -8,11 +8,27 @@
 //! A [`Policy`] lists hosts that are read-only: the user's real services during development and
 //! migration, and every download client and media server when the application runs in safe mode.
 //! Requests to a guarded host are refused before any byte is sent unless they are on that
-//! service's [`ReadAllowlist`]. Redirects are followed manually so each hop is checked again.
+//! service's [`ReadAllowlist`]. Redirects are followed manually so each hop is checked again,
+//! and connections are made to the addresses the check looked at.
+//!
+//! # Hosts that are always guarded
+//!
+//! Every client built in this process also guards the services listed in a live environment
+//! file: the file named by `MEDIARR_LIVE_ENV`, or else a `.env.live` found in the working
+//! directory, the directory of the executable, or any directory above either. There is no way
+//! to build a client without those guards; if the file is present but cannot be understood, no
+//! client can be built at all. Requests to those services are also written to
+//! `evidence/live-guard.jsonl` beside the file.
+//!
+//! # Safe mode
+//!
+//! [`HttpClientBuilder::safe_mode`] makes hosts that are not registered read-only as well:
+//! only GET and HEAD are sent to them.
 
-#![allow(clippy::disallowed_methods)] // This crate is the gate the lint points everyone else to.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This crate is the gate the lints point everyone else to.
 
 pub mod allowlist;
+mod ambient;
 pub mod audit;
 pub mod live_env;
 pub mod policy;
@@ -30,7 +46,7 @@ pub use url::Url;
 pub use allowlist::{Access, ReadAllowlist};
 pub use audit::{AuditRecord, AuditSink, FileAudit, MemoryAudit};
 pub use live_env::LiveEnv;
-pub use policy::{Decision, Policy};
+pub use policy::{Decision, DefaultAccess, NameResolver, Policy};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -45,6 +61,9 @@ pub enum Error {
     TooManyRedirects(String),
     #[error("cannot encode request body: {0}")]
     Encode(String),
+    /// The live environment file exists but cannot be turned into guards. No client is built.
+    #[error("live environment file: {0}")]
+    LiveEnv(String),
     #[error(transparent)]
     Transport(#[from] reqwest::Error),
 }
@@ -174,8 +193,8 @@ impl Response {
 
 #[derive(Debug)]
 pub struct HttpClientBuilder {
-    policy: Arc<Policy>,
-    audit: Option<Arc<dyn AuditSink>>,
+    policy: Policy,
+    audit: Vec<Arc<dyn AuditSink>>,
     user_agent: String,
     timeout: Duration,
     max_redirects: usize,
@@ -183,13 +202,27 @@ pub struct HttpClientBuilder {
 }
 
 impl HttpClientBuilder {
-    pub fn policy(mut self, policy: Arc<Policy>) -> Self {
+    /// The hosts this client treats as guarded, in addition to the live environment file.
+    pub fn policy(mut self, policy: Policy) -> Self {
+        let default = self.policy.default_access();
         self.policy = policy;
+        if default == DefaultAccess::ReadOnly {
+            self.policy.set_default(DefaultAccess::ReadOnly);
+        }
         self
     }
 
+    /// In safe mode, hosts that are not registered only receive GET and HEAD requests.
+    pub fn safe_mode(mut self, on: bool) -> Self {
+        if on {
+            self.policy.set_default(DefaultAccess::ReadOnly);
+        }
+        self
+    }
+
+    /// Adds a destination for the record of requests to guarded hosts.
     pub fn audit(mut self, sink: Arc<dyn AuditSink>) -> Self {
-        self.audit = Some(sink);
+        self.audit.push(sink);
         self
     }
 
@@ -214,15 +247,53 @@ impl HttpClientBuilder {
     }
 
     pub fn build(self) -> Result<HttpClient> {
+        self.build_with(ambient::get())
+    }
+
+    fn build_with(
+        mut self,
+        ambient: &std::result::Result<Option<ambient::Ambient>, String>,
+    ) -> Result<HttpClient> {
+        match ambient {
+            Err(message) => return Err(Error::LiveEnv(message.clone())),
+            Ok(None) => {}
+            Ok(Some(live)) => {
+                self.policy.merge(&live.policy);
+                self.audit.push(live.audit.clone());
+            }
+        }
+        let policy = Arc::new(self.policy);
         let inner = reqwest::Client::builder()
             .user_agent(self.user_agent)
             .timeout(self.timeout)
             // Redirects are followed by `HttpClient::execute` so each hop passes the guard.
             .redirect(reqwest::redirect::Policy::none())
+            // Connections go to the addresses the guard checked.
+            .dns_resolver(Arc::new(CheckedResolver { policy: policy.clone() }))
             .cookie_store(true)
             .danger_accept_invalid_certs(self.accept_invalid_certs)
             .build()?;
-        Ok(HttpClient { inner, policy: self.policy, audit: self.audit, max_redirects: self.max_redirects })
+        Ok(HttpClient { inner, policy, audit: self.audit, max_redirects: self.max_redirects })
+    }
+}
+
+/// Resolves host names for connections through the policy, so a connection is made to the
+/// addresses the guard decision was based on.
+struct CheckedResolver {
+    policy: Arc<Policy>,
+}
+
+impl reqwest::dns::Resolve for CheckedResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let policy = self.policy.clone();
+        Box::pin(async move {
+            let addrs = policy.connect_addresses(name.as_str()).await?;
+            if addrs.is_empty() {
+                return Err(format!("cannot resolve {}", name.as_str()).into());
+            }
+            let addrs: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(addrs)
+        })
     }
 }
 
@@ -231,15 +302,15 @@ impl HttpClientBuilder {
 pub struct HttpClient {
     inner: reqwest::Client,
     policy: Arc<Policy>,
-    audit: Option<Arc<dyn AuditSink>>,
+    audit: Vec<Arc<dyn AuditSink>>,
     max_redirects: usize,
 }
 
 impl HttpClient {
     pub fn builder() -> HttpClientBuilder {
         HttpClientBuilder {
-            policy: Arc::new(Policy::new()),
-            audit: None,
+            policy: Policy::new(),
+            audit: Vec::new(),
             user_agent: concat!("Mediarr/", env!("CARGO_PKG_VERSION")).to_string(),
             timeout: Duration::from_secs(100),
             max_redirects: 10,
@@ -252,7 +323,7 @@ impl HttpClient {
     }
 
     fn audit(&self, guard: &str, req: &Request, outcome: &str, detail: &str, sent: bool) {
-        if let Some(sink) = &self.audit {
+        for sink in &self.audit {
             sink.record(AuditRecord {
                 at: audit::now(),
                 guard: guard.to_string(),
@@ -267,7 +338,7 @@ impl HttpClient {
 
     /// Checks a request against the policy without sending it.
     pub async fn check(&self, req: &Request) -> Decision {
-        self.policy.check(&req.method, &req.url, req.body.as_deref()).await
+        self.policy.check(&req.method, &req.url, &req.headers, req.body.as_deref()).await
     }
 
     /// Sends a request, following redirects. Each hop is checked against the policy first.
@@ -276,7 +347,14 @@ impl HttpClient {
         for _ in 0..=self.max_redirects {
             match self.check(&req).await {
                 Decision::Unrestricted => {}
-                Decision::Allowed { guard, rule, .. } => self.audit(&guard, &req, "allowed", rule, true),
+                Decision::Allowed { guard, rule, body, .. } => {
+                    // Send the bytes the guard judged, not a second reading of the caller's.
+                    if let Some(body) = body {
+                        req.body = Some(Bytes::from(body));
+                        req.headers.remove(CONTENT_LENGTH);
+                    }
+                    self.audit(&guard, &req, "allowed", rule, true);
+                }
                 Decision::Rejected { guard, reason } => {
                     self.audit(&guard, &req, "rejected", &reason, false);
                     tracing::warn!(target: "mediarr::guard", %guard, method = %req.method, url = %audit::redact(&req.url), %reason, "outbound request refused");

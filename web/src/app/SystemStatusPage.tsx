@@ -51,6 +51,11 @@ export function SystemStatusPage() {
             <Row label="Application">{data.appName}</Row>
             <Row label="Version">{data.version}</Row>
             <Row label="Safe mode">{data.safeMode ? "On" : "Off"}</Row>
+            {data.readOnlyServices.length > 0 && (
+              <Row label="Read-only services">
+                <span data-testid="read-only-services">{data.readOnlyServices.join(", ")}</span>
+              </Row>
+            )}
             <Row label="Started">{new Date(data.startedAt).toLocaleString()}</Row>
             <Row label="Platform">
               {data.os} / {data.arch}

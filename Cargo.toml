@@ -11,13 +11,21 @@ repository = "https://localhost/mediarr"
 publish = false
 
 [workspace.dependencies]
+mediarr-core = { path = "crates/mediarr-core" }
+mediarr-db = { path = "crates/mediarr-db" }
 mediarr-fs = { path = "crates/mediarr-fs" }
 mediarr-http = { path = "crates/mediarr-http" }
+mediarr-testkit = { path = "crates/mediarr-testkit" }
+
+async-trait = "0.1"
+sea-orm = { version = "2", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls", "macros", "with-chrono", "with-json", "sqlite-use-returning-for-3_35"] }
+sea-orm-migration = { version = "2", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls"] }
 
 axum = { version = "0.8", features = ["ws", "macros"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 http-body-util = "0.1"
+if-addrs = "0.16"
 mime_guess = "2"
 rust-embed = { version = "8", features = ["interpolate-folder-path"] }
 tower = { version = "0.5", features = ["util"] }

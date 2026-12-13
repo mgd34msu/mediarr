@@ -1,18 +1,29 @@
 //! The only filesystem mutation path in Mediarr.
 //!
 //! Every write, create, rename, link, permission change and delete in the application goes through
-//! [`Fs`]. Direct use of `std::fs` / `tokio::fs` mutation APIs is rejected by clippy everywhere else
-//! in the workspace (see `clippy.toml`).
+//! [`Fs`]. Direct use of `std::fs` / `tokio::fs` is rejected everywhere else in the workspace, by
+//! clippy (see `clippy.toml`) and by the source scan in `tools/scan/`.
 //!
 //! # Safe mode
 //!
-//! When [`FsConfig::safe_mode`] is set, every mutation outside the application data directory fails
-//! with [`FsError::SafeMode`] before touching the disk. The application data directory (database,
-//! logs, caches, backups) stays writable so the process itself can run. Paths are resolved through
-//! symlinks before the check, so a link inside the data directory cannot be used to reach outside it.
+//! When [`FsConfig::safe_mode`] is set, every mutation that would change anything outside the
+//! application data directory fails with [`FsError::SafeMode`] before touching the disk. The
+//! application data directory (database, logs, caches, backups) stays writable so the process
+//! itself can run.
+//!
+//! The decision is made on the location the operating system would actually reach (see
+//! [`resolve`]): symbolic links are followed component by component and `..` is applied to the
+//! directory really arrived at. Operations that replace or remove a directory entry (remove,
+//! rename, link creation) are judged by where that entry lives; operations that open the path
+//! (write, truncate, chmod, chown, copy) are judged by where the path leads. A path whose
+//! location cannot be determined is refused.
+//!
+//! Safe mode guards against mistakes in this application. It does not defend against another
+//! process swapping links between the check and the operation.
 
-#![allow(clippy::disallowed_methods)] // This crate is the gate the lint points everyone else to.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This crate is the gate the lints point everyone else to.
 
+mod file;
 mod resolve;
 
 use std::path::{Path, PathBuf};
@@ -20,7 +31,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
-pub use resolve::resolve;
+pub use file::{ReadFile, WriteFile};
+pub use resolve::{Last, resolve, resolve_with};
 
 /// Configuration for the filesystem gate.
 #[derive(Debug, Clone)]
@@ -128,7 +140,8 @@ pub struct Entry {
 
 impl Fs {
     pub fn new(config: FsConfig) -> Self {
-        let app_data = resolve(&config.app_data);
+        // The data directory may not exist yet; what exists of it is resolved through links.
+        let app_data = resolve(&config.app_data).unwrap_or_else(|_| config.app_data.clone());
         Self { inner: Arc::new(Inner { safe_mode: config.safe_mode, app_data, refused: AtomicU64::new(0) }) }
     }
 
@@ -145,19 +158,43 @@ impl Fs {
         self.inner.refused.load(Ordering::Relaxed)
     }
 
-    /// True when `path`, after symlink resolution, lies inside the application data directory.
+    /// True when the file `path` leads to (following links) lies inside the application data
+    /// directory. False when that cannot be determined.
     pub fn is_app_data(&self, path: &Path) -> bool {
-        resolve(path).starts_with(&self.inner.app_data)
+        self.inside(path, Last::Follow)
     }
 
-    /// Decides whether a mutation may proceed. Every mutating method calls this first.
+    fn inside(&self, path: &Path, last: Last) -> bool {
+        resolve_with(path, last).is_ok_and(|real| real.starts_with(&self.inner.app_data))
+    }
+
+    fn refuse(&self, op: Mutation, path: &Path) -> FsError {
+        self.inner.refused.fetch_add(1, Ordering::Relaxed);
+        tracing::warn!(target: "mediarr::safe_mode", ?op, path = %path.display(), "filesystem mutation refused");
+        FsError::SafeMode { op, path: path.to_path_buf() }
+    }
+
+    /// Decides whether an operation that opens `path` (and so follows a final link) may proceed.
     pub fn check(&self, op: Mutation, path: &Path) -> Result<()> {
-        if self.inner.safe_mode && !self.is_app_data(path) {
-            self.inner.refused.fetch_add(1, Ordering::Relaxed);
-            tracing::warn!(target: "mediarr::safe_mode", ?op, path = %path.display(), "filesystem mutation refused");
-            return Err(FsError::SafeMode { op, path: path.to_path_buf() });
+        if self.inner.safe_mode && !self.inside(path, Last::Follow) {
+            return Err(self.refuse(op, path));
         }
         Ok(())
+    }
+
+    /// Decides whether an operation on the directory entry `path` itself (remove, rename, link
+    /// creation: a final link is not followed) may proceed.
+    pub fn check_entry(&self, op: Mutation, path: &Path) -> Result<()> {
+        if self.inner.safe_mode && !self.inside(path, Last::Keep) {
+            return Err(self.refuse(op, path));
+        }
+        Ok(())
+    }
+
+    /// Both of the above: for operations whose treatment of a final link differs by platform.
+    fn check_both(&self, op: Mutation, path: &Path) -> Result<()> {
+        self.check_entry(op, path)?;
+        self.check(op, path)
     }
 
     // ----- reads -------------------------------------------------------------------------------
@@ -170,8 +207,9 @@ impl Fs {
         tokio::fs::read_to_string(path).await.map_err(io("read", path))
     }
 
-    pub async fn open(&self, path: &Path) -> Result<tokio::fs::File> {
-        tokio::fs::File::open(path).await.map_err(io("open", path))
+    /// Opens a file for reading.
+    pub async fn open(&self, path: &Path) -> Result<ReadFile> {
+        tokio::fs::File::open(path).await.map(ReadFile::new).map_err(io("open", path))
     }
 
     pub async fn metadata(&self, path: &Path) -> Result<std::fs::Metadata> {
@@ -220,13 +258,13 @@ impl Fs {
     }
 
     /// Writes to a sibling temporary file and renames it over `path`, so readers never see a
-    /// partially written file.
+    /// partially written file. If `path` is a symbolic link, the link is replaced, not followed.
     pub async fn write_atomic(&self, path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
-        self.check(Mutation::Write, path)?;
+        self.check_entry(Mutation::Write, path)?;
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(format!(".tmp-{}", std::process::id()));
         let tmp = PathBuf::from(tmp);
-        self.check(Mutation::Write, &tmp)?;
+        self.check_both(Mutation::Write, &tmp)?;
         tokio::fs::write(&tmp, contents).await.map_err(io("write", &tmp))?;
         match tokio::fs::rename(&tmp, path).await {
             Ok(()) => Ok(()),
@@ -251,19 +289,31 @@ impl Fs {
     }
 
     /// Creates (or truncates) a file for streaming writes.
-    pub async fn create(&self, path: &Path) -> Result<tokio::fs::File> {
+    pub async fn create(&self, path: &Path) -> Result<WriteFile> {
         self.check(Mutation::CreateFile, path)?;
-        tokio::fs::File::create(path).await.map_err(io("create", path))
+        tokio::fs::File::create(path).await.map(WriteFile::new).map_err(io("create", path))
     }
 
-    /// Creates a file, failing if it already exists.
-    pub async fn create_new(&self, path: &Path) -> Result<tokio::fs::File> {
-        self.check(Mutation::CreateFile, path)?;
-        tokio::fs::File::create_new(path).await.map_err(io("create", path))
+    /// Creates a file, failing if anything (including a link) already exists at `path`.
+    pub async fn create_new(&self, path: &Path) -> Result<WriteFile> {
+        self.check_both(Mutation::CreateFile, path)?;
+        tokio::fs::File::create_new(path).await.map(WriteFile::new).map_err(io("create", path))
+    }
+
+    /// Opens an existing file for appending, creating it if needed.
+    pub async fn open_append(&self, path: &Path) -> Result<WriteFile> {
+        self.check(Mutation::Append, path)?;
+        tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .await
+            .map(WriteFile::new)
+            .map_err(io("append", path))
     }
 
     pub async fn create_dir(&self, path: &Path) -> Result<()> {
-        self.check(Mutation::CreateDir, path)?;
+        self.check_entry(Mutation::CreateDir, path)?;
         tokio::fs::create_dir(path).await.map_err(io("mkdir", path))
     }
 
@@ -272,24 +322,34 @@ impl Fs {
         tokio::fs::create_dir_all(path).await.map_err(io("mkdir", path))
     }
 
+    /// Removes a file or a symbolic link. A link is removed itself; its target is untouched.
     pub async fn remove_file(&self, path: &Path) -> Result<()> {
-        self.check(Mutation::RemoveFile, path)?;
+        self.check_entry(Mutation::RemoveFile, path)?;
         tokio::fs::remove_file(path).await.map_err(io("unlink", path))
     }
 
     pub async fn remove_dir(&self, path: &Path) -> Result<()> {
-        self.check(Mutation::RemoveDir, path)?;
+        self.check_entry(Mutation::RemoveDir, path)?;
         tokio::fs::remove_dir(path).await.map_err(io("rmdir", path))
     }
 
+    /// Removes a directory and everything below it. Links below it are removed, not followed.
     pub async fn remove_dir_all(&self, path: &Path) -> Result<()> {
-        self.check(Mutation::RemoveDirAll, path)?;
+        self.check_entry(Mutation::RemoveDirAll, path)?;
+        // `remove_dir_all` on a link to a directory is platform dependent; refuse to guess.
+        let meta = tokio::fs::symlink_metadata(path).await.map_err(io("rmdir", path))?;
+        if meta.file_type().is_symlink() {
+            return Err(io("rmdir", path)(std::io::Error::other(
+                "is a symbolic link; remove the link with remove_file",
+            )));
+        }
         tokio::fs::remove_dir_all(path).await.map_err(io("rmdir", path))
     }
 
+    /// Renames or moves an entry. Both the old and the new entry are changed, so both are checked.
     pub async fn rename(&self, from: &Path, to: &Path) -> Result<()> {
-        self.check(Mutation::Rename, from)?;
-        self.check(Mutation::Rename, to)?;
+        self.check_entry(Mutation::Rename, from)?;
+        self.check_entry(Mutation::Rename, to)?;
         tokio::fs::rename(from, to).await.map_err(io("rename", from))
     }
 
@@ -299,22 +359,23 @@ impl Fs {
         tokio::fs::copy(from, to).await.map_err(io("copy", from))
     }
 
-    /// Creates a hard link. Both ends are checked: linking changes the link count of the source.
+    /// Creates a hard link. Both ends are checked: linking changes the link count of the
+    /// original, and the new name gives write access to the original's contents.
     pub async fn hard_link(&self, original: &Path, link: &Path) -> Result<()> {
-        self.check(Mutation::HardLink, original)?;
-        self.check(Mutation::HardLink, link)?;
+        self.check_both(Mutation::HardLink, original)?;
+        self.check_entry(Mutation::HardLink, link)?;
         tokio::fs::hard_link(original, link).await.map_err(io("link", link))
     }
 
     #[cfg(unix)]
     pub async fn symlink(&self, original: &Path, link: &Path) -> Result<()> {
-        self.check(Mutation::Symlink, link)?;
+        self.check_entry(Mutation::Symlink, link)?;
         tokio::fs::symlink(original, link).await.map_err(io("symlink", link))
     }
 
     #[cfg(windows)]
     pub async fn symlink(&self, original: &Path, link: &Path) -> Result<()> {
-        self.check(Mutation::Symlink, link)?;
+        self.check_entry(Mutation::Symlink, link)?;
         let is_dir = tokio::fs::metadata(original).await.map(|m| m.is_dir()).unwrap_or(false);
         if is_dir {
             tokio::fs::symlink_dir(original, link).await.map_err(io("symlink", link))
