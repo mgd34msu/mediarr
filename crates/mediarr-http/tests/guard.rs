@@ -2191,3 +2191,234 @@ async fn proxies_from_the_environment_are_not_used() {
     assert!(proxy.received_requests().await.unwrap().is_empty(), "the request went through the proxy");
     assert_eq!(target.received_requests().await.unwrap().len(), 1);
 }
+
+/// Hosts the Servarr projects operate, as their applications name them, and other spellings
+/// of names under the same domains.
+const SERVARR_HOSTS: [&str; 16] = [
+    "skyhook.sonarr.tv",
+    "services.sonarr.tv",
+    "sentry.sonarr.tv",
+    "sonarr.tv",
+    "api.radarr.video",
+    "api-staging.radarr.video",
+    "radarr.servarr.com",
+    "api.lidarr.audio",
+    "lidarr.servarr.com",
+    "spotify.lidarr.audio",
+    "prowlarr.servarr.com",
+    "releases.servarr.com",
+    "auth.servarr.com",
+    "indexers.prowlarr.com",
+    "SkyHook.Sonarr.TV.",
+    "a.b.c.servarr.com",
+];
+
+#[tokio::test]
+async fn servarr_operated_hosts_are_refused_in_every_mode_before_any_name_lookup() {
+    let mut resolver = ScriptedResolver::default();
+    for host in SERVARR_HOSTS {
+        resolver = resolver.script(&host.trim_end_matches('.').to_ascii_lowercase(), &[&["93.184.216.50"]]);
+    }
+    let resolver = Arc::new(resolver.script("notsonarr.tv", &[&["93.184.216.51"]]));
+    let ttl = std::time::Duration::from_secs(60);
+
+    let open = Policy::new().with_resolver(resolver.clone(), ttl);
+    let mut registered = Policy::new().with_resolver(resolver.clone(), ttl);
+    registered.allow_service("mine", "https://skyhook.sonarr.tv").unwrap();
+    registered.guard_domain("TRACKER", "sonarr.tv", services::arr());
+    let safe = Policy::new()
+        .with_default(mediarr_http::DefaultAccess::RegisteredOnly)
+        .with_resolver(resolver.clone(), ttl);
+    let mut live = Policy::new().with_resolver(resolver.clone(), ttl);
+    live.guard_live_service("SONARR", "http://192.168.0.50:8989", services::arr()).unwrap();
+
+    let mut checked = 0;
+    for (mode, policy) in [("open", &open), ("registered", &registered), ("safe", &safe), ("live", &live)] {
+        for host in SERVARR_HOSTS {
+            for method in ["GET", "HEAD", "POST"] {
+                for scheme in ["https", "http"] {
+                    let decision =
+                        decide(policy, method, &format!("{scheme}://{host}/v1/tvdb/shows/en/1")).await;
+                    assert!(
+                        refused_by(&decision, mediarr_http::SERVARR_GUARD),
+                        "{mode} {method} {scheme} {host}: {decision:?}"
+                    );
+                    checked += 1;
+                }
+            }
+            // The addresses a connection would use are not handed out either.
+            assert!(policy.connect_addresses(host).await.is_err(), "{mode} {host}");
+        }
+    }
+    assert_eq!(checked, 4 * 16 * 3 * 2);
+    for host in SERVARR_HOSTS {
+        assert_eq!(
+            resolver.lookups(&host.trim_end_matches('.').to_ascii_lowercase()),
+            0,
+            "{host} was looked up"
+        );
+    }
+
+    // A name that only resembles one of them is an ordinary host.
+    for host in ["notsonarr.tv", "sonarr.tv.example", "servarr.com.example", "radarr.video.cdn.example"] {
+        assert_eq!(mediarr_http::servarr_domain(host), None, "{host}");
+    }
+    assert_eq!(decide(&open, "GET", "https://notsonarr.tv/x").await, Decision::Unrestricted);
+    assert_eq!(mediarr_http::servarr_domain("Indexers.Prowlarr.com."), Some("prowlarr.com"));
+    assert_eq!(mediarr_http::SERVARR_DOMAINS.len(), 5);
+
+    // No registration as web content opens one.
+    let mut policy = Policy::new();
+    for content in [
+        WebContent::host("skyhook.sonarr.tv"),
+        WebContent::host("servarr.com").and_subdomains(),
+        WebContent::host("api.radarr.video").under("/v1"),
+    ] {
+        let refused = policy.allow_web_content("metadata", content.clone());
+        assert!(
+            matches!(&refused, Err(mediarr_http::GuardError::NotWebContent { reason, .. }) if reason.contains("Servarr")),
+            "{content:?}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_request_for_a_servarr_host_is_never_sent_and_is_put_on_record() {
+    let elsewhere = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("location", "https://api.radarr.video/v1/movie/603"),
+        )
+        .mount(&elsewhere)
+        .await;
+    let audit = Arc::new(MemoryAudit::default());
+    // A client that restricts nothing: the refusal does not depend on a mode or a registration.
+    let client = HttpClient::builder().audit(audit.clone()).build().unwrap();
+
+    for (method, url) in [
+        ("GET", "https://skyhook.sonarr.tv/v1/tvdb/shows/en/267440?apikey=S3cret"),
+        ("POST", "https://services.sonarr.tv/v1/update/main"),
+        ("GET", "http://api.lidarr.audio/api/v0.4/artist/8f6bd1e4"),
+        ("GET", "https://indexers.prowlarr.com/master/11/package.zip"),
+    ] {
+        let err = client.execute(req(method, url, None)).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Refused { guard, reason, .. } if guard == mediarr_http::SERVARR_GUARD && reason.contains("Servarr")),
+            "{method} {url}: {err}"
+        );
+    }
+    // Also when another host answers with a redirect to one.
+    let err = client.get(&format!("{}/poster", elsewhere.uri())).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::Refused { guard, url, .. } if guard == mediarr_http::SERVARR_GUARD && url.contains("api.radarr.video")),
+        "{err}"
+    );
+    assert_eq!(elsewhere.received_requests().await.unwrap().len(), 1);
+
+    let records = audit.records();
+    assert_eq!(records.len(), 5);
+    for record in &records {
+        assert_eq!(
+            (record.guard.as_str(), record.outcome.as_str(), record.sent),
+            (mediarr_http::SERVARR_GUARD, "rejected", false),
+            "{record:?}"
+        );
+    }
+    assert!(records[0].url.contains("skyhook.sonarr.tv") && !records[0].url.contains("S3cret"));
+    assert_eq!(records[1].method, "POST");
+    assert!(records[4].url.contains("api.radarr.video"));
+}
+
+#[tokio::test]
+async fn a_registered_sign_in_is_the_only_post_safe_mode_sends_to_web_content() {
+    let mut policy = safe_policy();
+    policy
+        .allow_web_content("tvdb", WebContent::host("provider.example").under("/v4").login("/v4/login"))
+        .unwrap();
+    policy.allow_web_content("artwork", WebContent::host("cdn.example").and_subdomains()).unwrap();
+    policy.allow_web_content("inside", WebContent::host("inside.example").login("/login")).unwrap();
+    let post = |url: &'static str, headers: HeaderMap, body: Vec<u8>| {
+        let policy = &policy;
+        async move { policy.check(&Method::POST, &url.parse().unwrap(), &headers, Some(&body)).await }
+    };
+    let key = br#"{"apikey":"0123"}"#.to_vec();
+
+    let signed_in = post("https://provider.example/v4/login", HeaderMap::new(), key.clone()).await;
+    assert_eq!(
+        signed_in,
+        Decision::Allowed {
+            guard: "tvdb".into(),
+            rule: "web content login",
+            access: mediarr_http::Access::Auth,
+            body: None
+        }
+    );
+    // The body is counted, not read: anything up to the limit, nothing above it.
+    let limit = mediarr_http::WEB_LOGIN_BODY_LIMIT;
+    assert!(matches!(
+        post("https://provider.example/v4/login", HeaderMap::new(), vec![b'x'; limit]).await,
+        Decision::Allowed { .. }
+    ));
+    assert!(refused_by(
+        &post("https://provider.example/v4/login", HeaderMap::new(), vec![b'x'; limit + 1]).await,
+        "tvdb"
+    ));
+
+    // Any other path, spelling of the path, query, port or host.
+    let mut refused = 0;
+    for url in [
+        "https://provider.example/v4/login?next=1",
+        "https://provider.example/v4/login/",
+        "https://provider.example/v4/login/refresh",
+        "https://provider.example/v4/Login",
+        "https://provider.example/v4/%6cogin",
+        "https://provider.example/v4/login;x=1",
+        "https://provider.example/v4/series/1",
+        "https://provider.example/v4",
+        "https://provider.example/login",
+        "https://provider.example:8443/v4/login",
+        "https://cdn.example/v4/login",
+        "https://img.cdn.example/v4/login",
+    ] {
+        let decision = post(url, HeaderMap::new(), key.clone()).await;
+        assert!(matches!(decision, Decision::Rejected { .. }), "{url}: {decision:?}");
+        refused += 1;
+    }
+    assert_eq!(refused, 12);
+    // No other method, and no request that asks the server for another one.
+    for method in ["PUT", "PATCH", "DELETE", "OPTIONS"] {
+        assert!(
+            refused_by(&decide(&policy, method, "https://provider.example/v4/login").await, "tvdb"),
+            "{method}"
+        );
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert("x-http-method-override", "DELETE".parse().unwrap());
+    assert!(refused_by(&post("https://provider.example/v4/login", headers, key.clone()).await, "tvdb"));
+    // A sign-in is web content like the rest: a name that leads to a private network is refused.
+    assert!(refused_by(&post("https://inside.example/login", HeaderMap::new(), key.clone()).await, "inside"));
+    // Reading is unchanged.
+    assert!(matches!(
+        decide(&policy, "GET", "https://provider.example/v4/series/1").await,
+        Decision::Allowed { rule: "web content", .. }
+    ));
+
+    // What cannot be registered as a sign-in.
+    let mut other = Policy::new();
+    for content in [
+        WebContent::host("provider.example").and_subdomains().login("/login"),
+        WebContent::host("provider.example").under("/v4").login("/login"),
+        WebContent::host("provider.example").under("/v4").login("/v4"),
+        WebContent::host("provider.example").login("login"),
+        WebContent::host("provider.example").login("/login/"),
+        WebContent::host("provider.example").login("/login?x=1"),
+        WebContent::host("provider.example").login("/a/../login"),
+        WebContent::host("provider.example").login("/log%69n"),
+    ] {
+        let result = other.allow_web_content("tvdb", content.clone());
+        assert!(
+            matches!(result, Err(mediarr_http::GuardError::NotWebContent { .. })),
+            "{content:?}: {result:?}"
+        );
+    }
+}

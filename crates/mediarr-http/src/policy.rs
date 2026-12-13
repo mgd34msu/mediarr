@@ -78,6 +78,21 @@
 //!
 //! The last point is a second line of defence, not a complete list: what keeps a download
 //! client out is that it is registered as a service, with its allowlist.
+//!
+//! One provider hands out its reading token in exchange for the user's key in the body of a
+//! POST. A registration can name that one sign-in ([`WebContent::login`]): a POST to exactly
+//! that path of exactly that host, without a query and with a body of at most
+//! [`WEB_LOGIN_BODY_LIMIT`] bytes, is then sent in safe mode as well. The body is not read by
+//! the guard. Every other POST to web content stays refused.
+//!
+//! # Hosts that are never contacted
+//!
+//! The Servarr projects run servers that their applications call for metadata, updates,
+//! indexer definitions and error reports. Mediarr resolves everything through the user's own
+//! provider accounts, so a request for a host under one of [`SERVARR_DOMAINS`] is a mistake
+//! wherever it comes from. It is refused in every mode, before anything else is looked at and
+//! before the name is looked up, under the guard name [`SERVARR_GUARD`]; like every refusal it
+//! is logged and written to the audit record. No registration opens such a host.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -90,6 +105,27 @@ use http::{HeaderMap, Method};
 use url::{Host, Url};
 
 use crate::allowlist::{Access, Candidate, ReadAllowlist};
+
+/// The registrable domains of the hosts the Servarr projects operate. Every name under one of
+/// them is refused in every mode (see the module documentation).
+pub const SERVARR_DOMAINS: [&str; 5] =
+    ["sonarr.tv", "radarr.video", "lidarr.audio", "servarr.com", "prowlarr.com"];
+
+/// The guard name under which a request for a Servarr-operated host is refused.
+pub const SERVARR_GUARD: &str = "servarr-hosts";
+
+/// The most bytes the body of a web content sign-in may have.
+pub const WEB_LOGIN_BODY_LIMIT: usize = 4096;
+
+/// The Servarr-operated domain that `host` is or lies under, however the name is written.
+pub fn servarr_domain(host: &str) -> Option<&'static str> {
+    let name = clean_name(host);
+    SERVARR_DOMAINS.into_iter().find(|domain| under(&name, domain))
+}
+
+fn servarr_reason(domain: &str) -> String {
+    format!("{domain} is operated by the Servarr projects, and Mediarr never contacts their hosts")
+}
 
 /// Where an address is, as far as the default rule is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -254,8 +290,9 @@ enum Rule {
     /// Any request passes, where the rules for unregistered destinations would let the
     /// destination be vouched for. Never in safe mode.
     Open,
-    /// GET and HEAD pass in safe mode (see the module documentation on web content).
-    Web,
+    /// GET and HEAD pass in safe mode (see the module documentation on web content), and a
+    /// POST to `login` when the registration names a sign-in.
+    Web { login: Option<String> },
 }
 
 /// A registered host.
@@ -319,12 +356,13 @@ pub struct WebContent {
     host: String,
     subdomains: bool,
     path: String,
+    login: Option<String>,
 }
 
 impl WebContent {
     /// Content served by the host with this DNS name, on the default port of http or https.
     pub fn host(name: &str) -> Self {
-        Self { host: name.to_string(), subdomains: false, path: String::new() }
+        Self { host: name.to_string(), subdomains: false, path: String::new(), login: None }
     }
 
     /// Also covers every subdomain of the host (content delivery networks hand out many).
@@ -336,6 +374,14 @@ impl WebContent {
     /// Covers only paths under `prefix`, which starts with `/`.
     pub fn under(mut self, prefix: &str) -> Self {
         self.path = prefix.to_string();
+        self
+    }
+
+    /// The one sign-in of this host: a POST to exactly `path` is sent in safe mode too, so
+    /// that the user's key can be exchanged for a reading token. The registration must then
+    /// be of the host alone, without its subdomains.
+    pub fn login(mut self, path: &str) -> Self {
+        self.login = Some(path.to_string());
         self
     }
 }
@@ -460,6 +506,9 @@ pub struct Policy {
     dns_ttl: Duration,
     dns: Mutex<HashMap<String, Resolved>>,
     local: Mutex<Option<(Instant, Vec<IpAddr>)>>,
+    /// Servers of a test that answer in place of public hosts. Always empty in a build of
+    /// the application (see [`crate::disposable`]).
+    pub(crate) stand_ins: crate::disposable::Slot,
 }
 
 impl Default for Policy {
@@ -472,6 +521,7 @@ impl Default for Policy {
             dns_ttl: DNS_TTL,
             dns: Mutex::new(HashMap::new()),
             local: Mutex::new(None),
+            stand_ins: crate::disposable::Slot::default(),
         }
     }
 }
@@ -779,13 +829,28 @@ impl Policy {
                 "it is a name of this machine or a private network, where services live, not web content",
             ));
         }
-        let path = trim_base(&content.path);
-        let plain_path = path.is_empty()
-            || (path.starts_with('/')
+        if let Some(domain) = servarr_domain(&name) {
+            return Err(refuse(&servarr_reason(domain)));
+        }
+        let plain = |path: &str| {
+            path.starts_with('/')
                 && !path.contains(['%', '?', '#'])
-                && canonical_path(&path).is_ok_and(|p| p == path));
-        if !plain_path {
+                && canonical_path(path).is_ok_and(|p| p == path)
+        };
+        let path = trim_base(&content.path);
+        if !path.is_empty() && !plain(&path) {
             return Err(refuse("the path prefix must start with `/` and be written plainly"));
+        }
+        if let Some(login) = &content.login {
+            if content.subdomains {
+                return Err(refuse("a sign-in is registered for one host, not for its subdomains"));
+            }
+            let inside = path.is_empty() || login.starts_with(&format!("{path}/"));
+            if !plain(login) || login.ends_with('/') || !inside {
+                return Err(refuse(
+                    "the sign-in must be one path under the registered prefix, written plainly",
+                ));
+            }
         }
         let covers = |other: &str| name == other || (content.subdomains && under(other, &name));
         for entry in self.live_entries().chain(self.entries.iter().filter(|e| !e.live)) {
@@ -797,7 +862,7 @@ impl Policy {
             if same && entry.live {
                 return Err(GuardError::LiveGuarded { host: name, guard: entry.label.clone() });
             }
-            if same && !matches!(entry.rule, Rule::Web) {
+            if same && !matches!(entry.rule, Rule::Web { .. }) {
                 return Err(refuse(&format!("it is registered as the service {}", entry.label)));
             }
         }
@@ -805,7 +870,7 @@ impl Policy {
             label: label.into(),
             matcher: Matcher::Web { name, subdomains: content.subdomains },
             base_path: path,
-            rule: Rule::Web,
+            rule: Rule::Web { login: content.login },
             live: false,
         });
         Ok(())
@@ -953,7 +1018,12 @@ impl Policy {
         {
             return r.clone();
         }
-        let ips = self.lookup(name).await;
+        // While a test has servers standing in for public hosts, the names of requests are
+        // answered from its list and the resolver is not asked.
+        let ips = match self.stand_ins.lookup(name) {
+            Some(ips) => ips,
+            None => self.lookup(name).await,
+        };
         if ips.is_empty() {
             // Not an answer: nothing is learned, and the last real answer stays on record.
             return Resolved { at: Instant::now(), ips, class: (Vec::new(), None), changed: false };
@@ -974,6 +1044,9 @@ impl Policy {
     /// never be checked against one answer and connected to another.
     pub async fn connect_addresses(&self, name: &str) -> Result<Vec<SocketAddr>, String> {
         let name = clean_name(name);
+        if let Some(domain) = servarr_domain(&name) {
+            return Err(servarr_reason(domain));
+        }
         let registered = self.registered().await;
         let resolved = self.resolve_request_name(&name, &registered).await;
         if resolved.changed {
@@ -1018,6 +1091,10 @@ impl Policy {
         headers: &HeaderMap,
         body: Option<&[u8]>,
     ) -> Decision {
+        // Before everything else, and before the name is looked up.
+        if let Some(domain) = url.host_str().and_then(servarr_domain) {
+            return Decision::Rejected { guard: SERVARR_GUARD.into(), reason: servarr_reason(domain) };
+        }
         let safe = self.safe_mode();
         if self.entries.is_empty() && !safe && !self.protects_live {
             return Decision::Unrestricted;
@@ -1227,6 +1304,30 @@ impl Policy {
         }
         if !matches!((url.scheme(), url.port_or_known_default()), ("http", Some(80)) | ("https", Some(443))) {
             return reject("web content is read on the default port of http or https only".into());
+        }
+        // The one sign-in a registration may name: this exact path, as it is written.
+        let signs_in =
+            |site: &&&Entry| matches!(&site.rule, Rule::Web { login: Some(login) } if url.path() == login);
+        if method == Method::POST
+            && let Some(site) = sites.iter().find(signs_in)
+        {
+            if url.query().is_some() {
+                return reject("the sign-in of web content takes no query".into());
+            }
+            if let Err(reason) = Self::plain_request(url, headers) {
+                return reject(reason);
+            }
+            if body.is_some_and(|b| b.len() > WEB_LOGIN_BODY_LIMIT) {
+                return reject(format!(
+                    "the body of a web content sign-in is at most {WEB_LOGIN_BODY_LIMIT} bytes"
+                ));
+            }
+            return Decision::Allowed {
+                guard: site.label.clone(),
+                rule: "web content login",
+                access: Access::Auth,
+                body: None,
+            };
         }
         if method != Method::GET && method != Method::HEAD {
             return reject(format!("{method} is not sent to web content, only GET and HEAD"));

@@ -76,7 +76,10 @@ pub use url::Url;
 pub use allowlist::{Access, ReadAllowlist};
 pub use audit::{AuditRecord, AuditSink, FileAudit, MemoryAudit};
 pub use live_env::LiveEnv;
-pub use policy::{Decision, DefaultAccess, GuardError, NameResolver, Policy, WebContent};
+pub use policy::{
+    Decision, DefaultAccess, GuardError, NameResolver, Policy, SERVARR_DOMAINS, SERVARR_GUARD,
+    WEB_LOGIN_BODY_LIMIT, WebContent, servarr_domain,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -413,6 +416,7 @@ impl HttpClient {
                     self.audit(&guard, &req, "allowed", rule, true).await;
                 }
                 Decision::Rejected { guard, reason } => {
+                    self.policy.stand_ins.record(&req.method, &req.url, false);
                     self.audit(&guard, &req, "rejected", &reason, false).await;
                     tracing::warn!(target: "mediarr::guard", %guard, method = %req.method, url = %audit::redact(&req.url), %reason, "outbound request refused");
                     return Err(Error::Refused {
@@ -424,8 +428,12 @@ impl HttpClient {
                 }
             }
 
-            let mut builder =
-                self.inner.request(req.method.clone(), req.url.clone()).headers(req.headers.clone());
+            // In a test build a server of the test may answer for this host; the request was
+            // judged under the name it was written with. A build of the application always
+            // sends to the URL as written.
+            self.policy.stand_ins.record(&req.method, &req.url, true);
+            let to = self.policy.stand_ins.transport(&req.url).unwrap_or_else(|| req.url.clone());
+            let mut builder = self.inner.request(req.method.clone(), to).headers(req.headers.clone());
             if let Some(body) = &req.body {
                 builder = builder.body(body.clone());
             }
