@@ -129,7 +129,7 @@ async fn its_settings_command_task_health_check_and_housekeeping_run_inside_the_
     // Settings.
     assert_eq!(
         app.get("/api/v1/settings").await.expect(StatusCode::OK),
-        json!(["audiobooks", "history", "logs"])
+        json!(["audiobooks", "backup", "history", "logs"])
     );
     assert_eq!(
         app.get("/api/v1/settings/audiobooks").await.expect(StatusCode::OK),

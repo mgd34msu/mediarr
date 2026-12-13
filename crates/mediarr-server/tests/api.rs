@@ -356,7 +356,7 @@ async fn scheduled_tasks_run_on_their_own_and_on_request() {
         })
         .await;
     let names: Vec<&str> = tasks.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, vec!["CheckHealth", "Housekeeping", "TrimLogs"]);
+    assert_eq!(names, vec!["Backup", "CheckHealth", "Housekeeping", "TrimLogs"]);
     let housekeeping = app.get("/api/v1/task/Housekeeping").await.expect(StatusCode::OK);
     assert_eq!(housekeeping["intervalSecs"], 24 * 3600);
     // A task that is new counts from now: a fresh install does not run everything at once.
@@ -387,7 +387,10 @@ async fn scheduled_tasks_run_on_their_own_and_on_request() {
 #[tokio::test]
 async fn settings_are_read_and_changed_by_section() {
     let app = App::start().await;
-    assert_eq!(app.get("/api/v1/settings").await.expect(StatusCode::OK), json!(["history", "logs"]));
+    assert_eq!(
+        app.get("/api/v1/settings").await.expect(StatusCode::OK),
+        json!(["backup", "history", "logs"])
+    );
     assert_eq!(
         app.get("/api/v1/settings/history").await.expect(StatusCode::OK),
         json!({ "commandHistoryDays": 7 })

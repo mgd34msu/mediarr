@@ -3,6 +3,7 @@
 //! Every endpoint answers with JSON. Errors have one shape, [`ErrorBody`], with a stable
 //! `code` for programs and a `message` for people.
 
+pub mod backups;
 pub mod commands;
 pub mod events;
 pub mod library;
@@ -39,6 +40,11 @@ pub fn router() -> Router<Core> {
         .route("/task", get(commands::tasks))
         .route("/task/{name}", get(commands::task).put(commands::set_task))
         .route("/task/{name}/run", post(commands::run_task))
+        .route("/backup", get(backups::list).post(backups::upload))
+        .route("/backup/restore", get(backups::pending_restore).delete(backups::cancel_restore))
+        .route("/backup/{id}", get(backups::get).delete(backups::delete))
+        .route("/backup/{id}/download", get(backups::download))
+        .route("/backup/{id}/restore", post(backups::restore))
         .route("/log", get(logs::list).delete(logs::clear))
         .route("/log/file", get(logs::files))
         .route("/log/file/{name}", get(logs::file))

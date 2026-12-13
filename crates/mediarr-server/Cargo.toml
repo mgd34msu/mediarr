@@ -16,6 +16,7 @@ path = "src/main.rs"
 axum.workspace = true
 chrono.workspace = true
 clap.workspace = true
+futures-util.workspace = true
 mediarr-core.workspace = true
 mediarr-db.workspace = true
 mediarr-fs.workspace = true
@@ -35,7 +36,6 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 mediarr-apptest.workspace = true
-futures-util.workspace = true
 mediarr-testkit.workspace = true
 tokio-tungstenite.workspace = true
 wiremock.workspace = true

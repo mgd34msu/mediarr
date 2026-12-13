@@ -9,10 +9,12 @@ use mediarr_db::{Db, MigrationSet};
 use mediarr_fs::Fs;
 use mediarr_http::HttpClient;
 
+use crate::backups::{BackupSettings, Backups, StartupRestore};
 use crate::commands::CommandQueue;
 use crate::config::Config;
 use crate::error::Result;
 use crate::events::EventBus;
+use crate::events::Received;
 use crate::health::{AppDataCheck, CHECK_HEALTH, CheckHealthCommand, Health, RootFolderCheck, SafeModeCheck};
 use crate::housekeeping::{CommandHistoryJob, HOUSEKEEPING, HistorySettings, Housekeeping};
 use crate::logs::{LogLayer, LogSettings, Logs, TRIM_LOGS, TrimLogsCommand};
@@ -56,7 +58,20 @@ struct Inner {
     housekeeping: Housekeeping,
     logs: Logs,
     log_layer: LogLayer,
+    backups: Backups,
+    /// Tasks that follow events for as long as the core runs; ended at shutdown.
+    followers: std::sync::Mutex<Vec<tokio::task::AbortHandle>>,
     started_at: DateTime<Utc>,
+}
+
+/// The migrations of this build, the core's and then each module's, in the order they are
+/// applied.
+fn migration_set(registry: &MediaRegistry) -> Result<MigrationSet> {
+    let mut migrations = MigrationSet::new().extend(crate::migrations::all())?;
+    for module in registry.modules() {
+        migrations = migrations.extend(module.migrations())?;
+    }
+    Ok(migrations)
 }
 
 #[derive(Clone)]
@@ -86,18 +101,44 @@ impl Core {
         modules: Vec<Arc<dyn MediaModule>>,
     ) -> Result<Self> {
         let registry = MediaRegistry::new(modules)?;
-        let db = Db::connect(&config.database.to_db_config(), &fs).await?;
-        let mut migrations = MigrationSet::new().extend(crate::migrations::all())?;
-        for module in registry.modules() {
-            migrations = migrations.extend(module.migrations())?;
+        let database = config.database.to_db_config();
+        // A restore asked for before the last stop takes effect now, before anything reads
+        // the database it replaces.
+        match Backups::apply_pending_restore(&fs, &database).await? {
+            StartupRestore::Nothing => {}
+            StartupRestore::Applied { backup, previous } => tracing::warn!(
+                %backup,
+                kept = ?previous,
+                "the database was replaced by the restored backup; the one it replaced was kept"
+            ),
+            StartupRestore::NothingStaged { backup } => {
+                tracing::warn!(%backup, "a restore was asked for, but its data was gone; nothing was changed");
+            }
+            StartupRestore::Discarded { backup, reason } => {
+                tracing::error!(%backup, %reason, "the restore that was waiting could not be used; nothing was changed");
+            }
         }
-        db.migrate(migrations).await?;
+        let db = Db::connect(&database, &fs).await?;
+        db.migrate(migration_set(&registry)?).await?;
 
         let events = EventBus::default();
         let settings = SettingsStore::load(db.clone(), events.clone()).await?;
         settings.register::<HistorySettings>();
         settings.register::<LogSettings>();
         let (log_layer, logs) = Logs::start(db.clone(), fs.clone(), events.clone(), settings.clone());
+        settings.register::<BackupSettings>();
+        let backups = {
+            let registry = registry.clone();
+            Backups::new(db.clone(), fs.clone(), settings.clone(), events.clone(), move || {
+                // The same set was built, and found sound, when the database was opened. Should
+                // it not build now, an empty set makes every backup unfit to restore, which
+                // is the safe answer.
+                migration_set(&registry).unwrap_or_else(|error| {
+                    tracing::error!(%error, "the list of migrations could not be built");
+                    MigrationSet::new()
+                })
+            })
+        };
         let tags = Tags::new(db.clone(), events.clone());
         let library = Library::new(db.clone(), events.clone(), tags.clone(), registry.clone());
         let root_folders =
@@ -115,6 +156,7 @@ impl Core {
         commands.register(Arc::new(CheckHealthCommand(health.clone())))?;
         commands.register(Arc::new(housekeeping.clone()))?;
         commands.register(Arc::new(TrimLogsCommand(logs.clone())))?;
+        commands.register(backups.command())?;
         scheduler.register(
             TaskDefinition::every(CHECK_HEALTH, Duration::from_secs(6 * 3600))
                 .min(Duration::from_secs(300))
@@ -127,6 +169,7 @@ impl Core {
         scheduler.register(
             TaskDefinition::every(TRIM_LOGS, Duration::from_secs(24 * 3600)).min(Duration::from_secs(3600)),
         )?;
+        scheduler.register(backups.task())?;
 
         let core = Self {
             inner: Arc::new(Inner {
@@ -146,6 +189,8 @@ impl Core {
                 housekeeping,
                 logs,
                 log_layer,
+                backups,
+                followers: std::sync::Mutex::new(Vec::new()),
                 started_at: mediarr_db::now(),
             }),
         };
@@ -172,12 +217,38 @@ impl Core {
         self.inner.commands.start().await?;
         self.inner.scheduler.start(background.scheduler_tick).await?;
         self.inner.health.start();
+        self.inner.backups.sync_schedule(&self.inner.scheduler).await?;
+        self.follow_backup_settings();
         Ok(())
+    }
+
+    /// Keeps the backup task's interval in step with the backup settings.
+    fn follow_backup_settings(&self) {
+        let (backups, scheduler) = (self.inner.backups.clone(), self.inner.scheduler.clone());
+        let mut events = self.inner.events.subscribe();
+        let watched = format!("settings/{}", <BackupSettings as crate::settings::Section>::KEY);
+        let follower = tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Received::Event(event) if event.resource != watched => continue,
+                    // Events were missed: the settings may be among them.
+                    Received::Event(_) | Received::Skipped(_) => {}
+                    Received::Closed => return,
+                }
+                if let Err(error) = backups.sync_schedule(&scheduler).await {
+                    tracing::error!(%error, "the backup schedule could not be brought in line with the settings");
+                }
+            }
+        });
+        self.inner.followers.lock().unwrap_or_else(|e| e.into_inner()).push(follower.abort_handle());
     }
 
     /// Stops background work, giving running commands up to `grace` to end, and closes the
     /// database.
     pub async fn shutdown(&self, grace: Duration) {
+        for follower in self.inner.followers.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            follower.abort();
+        }
         self.inner.scheduler.shutdown();
         self.inner.health.shutdown();
         self.inner.commands.shutdown(grace).await;
@@ -244,6 +315,10 @@ impl Core {
 
     pub fn housekeeping(&self) -> &Housekeeping {
         &self.inner.housekeeping
+    }
+
+    pub fn backups(&self) -> &Backups {
+        &self.inner.backups
     }
 
     /// The stored log: records in the database and the log files.

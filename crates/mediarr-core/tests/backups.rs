@@ -1163,7 +1163,7 @@ async fn a_backup_archive_holds_a_manifest_the_configuration_file_and_all_the_da
     assert_eq!(manifest.created_at.timestamp(), backup.time.timestamp());
     let counted: BTreeMap<String, u64> = rows.iter().map(|(t, r)| (t.clone(), r.len() as u64)).collect();
     assert_eq!(manifest.tables, counted);
-    assert_eq!(manifest.tables["schema_migration"], 5);
+    assert_eq!(manifest.tables["schema_migration"], core_migrations().names().len() as u64);
 
     match backend_under_test() {
         Backend::Postgres => {
