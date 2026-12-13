@@ -70,22 +70,29 @@ export function BackupsPage() {
 
   return (
     <>
-      {waiting.data ? (
+      {/* No banner means that no restore is waiting, so it must not also be what is shown before that is known. */}
+      {waiting.data === null && !waiting.isError ? null : (
         <div className="mb-4">
-          <Banner
-            tone="warn"
-            title="A restore is waiting for a restart"
-            testId="pending-restore"
-            action={
-              <Button busy={giveUp.isPending} onClick={() => giveUp.mutate(undefined)}>
-                Call it off
-              </Button>
+          <QueryView query={waiting} loading="Looking for a restore that is waiting" failure="Whether a restore is waiting for a restart could not be read." compact>
+            {(pending) =>
+              pending ? (
+                <Banner
+                  tone="warn"
+                  title="A restore is waiting for a restart"
+                  testId="pending-restore"
+                  action={
+                    <Button busy={giveUp.isPending} onClick={() => giveUp.mutate(undefined)} className="self-center">
+                      Call it off
+                    </Button>
+                  }
+                >
+                  The data from {pending.backup} replaces the current data the next time Mediarr starts. Until then nothing has changed.
+                </Banner>
+              ) : null
             }
-          >
-            The data from {waiting.data.backup} replaces the current data the next time Mediarr starts. Until then nothing has changed.
-          </Banner>
+          </QueryView>
         </div>
-      ) : null}
+      )}
 
       <div className="mb-4 flex flex-wrap justify-end gap-2">
         <input
@@ -165,7 +172,17 @@ export function BackupsPage() {
       >
         {removing?.name} is deleted from the backup folder. This cannot be undone.
       </ConfirmDialog>
-      <Dialog open={restored !== null} title={restored?.pending ? "Restart Mediarr to finish the restore" : "Restored. Restart Mediarr now"} onClose={() => setRestored(null)} footer={<Button onClick={() => setRestored(null)}>Close</Button>}>
+      <Dialog
+        open={restored !== null}
+        title={restored?.pending ? "Restart Mediarr to finish the restore" : "Restored. Restart Mediarr now"}
+        onClose={() => setRestored(null)}
+        // Not "Close": the cross in the corner is called that, and two buttons of one name cannot be told apart by ear.
+        footer={
+          <Button variant="primary" onClick={() => setRestored(null)}>
+            Understood
+          </Button>
+        }
+      >
         <p data-testid="restore-outcome">{restored?.message}</p>
       </Dialog>
     </>

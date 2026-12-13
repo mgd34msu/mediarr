@@ -2,8 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
-import { mediaTypesQuery, tagsQuery } from "@/lib/queries";
-import type { MediaTypeDescriptor, Tag, TagDetail } from "@/lib/shapes";
+import { tagsQuery } from "@/lib/queries";
+import type { Tag, TagDetail } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
 import { type Column, DataList } from "@/ui/DataList";
@@ -74,7 +74,6 @@ function TagForm({ tag, others, onClose }: { tag: Tag | undefined; others: Tag[]
 
 export function TagsPage() {
   const tags = useQuery(tagsQuery());
-  const types: MediaTypeDescriptor[] = useQuery(mediaTypesQuery()).data ?? [];
   const [editing, setEditing] = useState<Tag | "new" | null>(null);
   const [removing, setRemoving] = useState<TagDetail | null>(null);
   const remove = useAction((tag: TagDetail) => apiDelete(`/tag/${tag.id}`), {
@@ -100,7 +99,7 @@ export function TagsPage() {
         {(list) =>
           list.length === 0 ? (
             <EmptyState icon="tag" title="No tags yet">
-              A tag ties {types.length > 0 ? types.map((type) => type.titlePlural.toLowerCase()).join(", ") : "titles"} to the settings that should apply to them.
+              A tag ties titles in the library to the settings that should apply to them.
             </EmptyState>
           ) : (
             <DataList

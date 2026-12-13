@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { DiskMeter } from "@/app/pages/Dashboard";
+import { Disks } from "@/app/pages/Dashboard";
 import { QueryView } from "@/app/QueryView";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { diskSpaceQuery, statusQuery } from "@/lib/queries";
@@ -64,17 +64,7 @@ export function StatusPage() {
         <h2 id="status-disks" className="mb-3 text-lg font-semibold">
           Disk space
         </h2>
-        <QueryView query={disks} loading="Measuring disks" failure="Disk space could not be read.">
-          {(list) => (
-            <ul className={`${card} flex flex-col gap-4 p-4`}>
-              {list.map((disk) => (
-                <li key={disk.path}>
-                  <DiskMeter disk={disk} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </QueryView>
+        <Disks disks={disks} />
       </section>
     </div>
   );
