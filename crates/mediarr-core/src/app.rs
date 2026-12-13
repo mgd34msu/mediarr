@@ -15,6 +15,7 @@ use crate::error::Result;
 use crate::events::EventBus;
 use crate::health::{AppDataCheck, CHECK_HEALTH, CheckHealthCommand, Health, RootFolderCheck, SafeModeCheck};
 use crate::housekeeping::{CommandHistoryJob, HOUSEKEEPING, HistorySettings, Housekeeping};
+use crate::logs::{LogLayer, LogSettings, Logs, TRIM_LOGS, TrimLogsCommand};
 use crate::media::library::Library;
 use crate::media::{MediaModule, MediaRegistry};
 use crate::root_folders::RootFolders;
@@ -53,6 +54,8 @@ struct Inner {
     scheduler: Scheduler,
     health: Health,
     housekeeping: Housekeeping,
+    logs: Logs,
+    log_layer: LogLayer,
     started_at: DateTime<Utc>,
 }
 
@@ -93,6 +96,8 @@ impl Core {
         let events = EventBus::default();
         let settings = SettingsStore::load(db.clone(), events.clone()).await?;
         settings.register::<HistorySettings>();
+        settings.register::<LogSettings>();
+        let (log_layer, logs) = Logs::start(db.clone(), fs.clone(), events.clone(), settings.clone());
         let tags = Tags::new(db.clone(), events.clone());
         let library = Library::new(db.clone(), events.clone(), tags.clone(), registry.clone());
         let root_folders =
@@ -109,6 +114,7 @@ impl Core {
             .register(Arc::new(CommandHistoryJob { commands: commands.clone(), settings: settings.clone() }));
         commands.register(Arc::new(CheckHealthCommand(health.clone())))?;
         commands.register(Arc::new(housekeeping.clone()))?;
+        commands.register(Arc::new(TrimLogsCommand(logs.clone())))?;
         scheduler.register(
             TaskDefinition::every(CHECK_HEALTH, Duration::from_secs(6 * 3600))
                 .min(Duration::from_secs(300))
@@ -117,6 +123,9 @@ impl Core {
         scheduler.register(
             TaskDefinition::every(HOUSEKEEPING, Duration::from_secs(24 * 3600))
                 .min(Duration::from_secs(3600)),
+        )?;
+        scheduler.register(
+            TaskDefinition::every(TRIM_LOGS, Duration::from_secs(24 * 3600)).min(Duration::from_secs(3600)),
         )?;
 
         let core = Self {
@@ -135,6 +144,8 @@ impl Core {
                 scheduler,
                 health,
                 housekeeping,
+                logs,
+                log_layer,
                 started_at: mediarr_db::now(),
             }),
         };
@@ -170,6 +181,8 @@ impl Core {
         self.inner.scheduler.shutdown();
         self.inner.health.shutdown();
         self.inner.commands.shutdown(grace).await;
+        // Last, so that what the others reported while stopping is written too.
+        self.inner.logs.shutdown().await;
         if let Err(e) = self.inner.db.close().await {
             tracing::warn!(error = %e, "the database did not close cleanly");
         }
@@ -231,6 +244,18 @@ impl Core {
 
     pub fn housekeeping(&self) -> &Housekeeping {
         &self.inner.housekeeping
+    }
+
+    /// The stored log: records in the database and the log files.
+    pub fn logs(&self) -> &Logs {
+        &self.inner.logs
+    }
+
+    /// What feeds the stored log. Nothing is recorded until the process adds this layer to
+    /// its `tracing` subscriber; the core does not install it, because a process has one
+    /// subscriber and may hold several cores (tests do).
+    pub fn log_layer(&self) -> LogLayer {
+        self.inner.log_layer.clone()
     }
 
     pub fn started_at(&self) -> DateTime<Utc> {

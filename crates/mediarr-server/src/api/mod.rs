@@ -6,6 +6,7 @@
 pub mod commands;
 pub mod events;
 pub mod library;
+pub mod logs;
 pub mod resources;
 pub mod system;
 
@@ -38,6 +39,9 @@ pub fn router() -> Router<Core> {
         .route("/task", get(commands::tasks))
         .route("/task/{name}", get(commands::task).put(commands::set_task))
         .route("/task/{name}/run", post(commands::run_task))
+        .route("/log", get(logs::list).delete(logs::clear))
+        .route("/log/file", get(logs::files))
+        .route("/log/file/{name}", get(logs::file))
         .route("/library/counts", get(library::counts))
         .route("/library/{media_type}", get(library::list))
         .route("/title", post(library::add_title))

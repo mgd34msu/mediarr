@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use axum::Router;
 use mediarr_core::config::{Config, Overrides};
+use mediarr_core::logs::LogLayer;
 use mediarr_core::media::MediaModule;
 use mediarr_core::{Background, Core};
 use mediarr_fs::Fs;
@@ -132,6 +133,7 @@ pub async fn serve(
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), StartError> {
     let core = open(&cli.overrides(), modules).await?;
+    store_log_of(&core);
     let config = core.config().clone();
     let address = SocketAddr::new(config.bind, config.port);
     let listener = tokio::net::TcpListener::bind(address)
@@ -181,9 +183,34 @@ pub async fn stop_signal() {
 
 /// Sends log lines to standard error at the level the command line asks for. The
 /// `MEDIARR_LOG` environment variable can set levels per component for troubleshooting.
+///
+/// The stored log (log files and the records shown in the interface) keeps its own levels,
+/// set in the settings; it starts receiving once the application is open, see [`serve`].
 pub fn init_logging(cli: &Cli) {
+    use tracing_subscriber::layer::{Layer, SubscriberExt};
+    use tracing_subscriber::util::SubscriberInitExt;
+
     let level = cli.log_level.unwrap_or_default();
     let filter = tracing_subscriber::EnvFilter::try_from_env("MEDIARR_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(level.as_str()));
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
+    let (stored, slot) = tracing_subscriber::reload::Layer::new(None::<LogLayer>);
+    let console = tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_filter(filter);
+    tracing_subscriber::registry().with(stored).with(console).init();
+    // A process sets its logging up once; a second call would have failed above.
+    let _ = STORED_LOG.set(slot);
+}
+
+/// Where the stored log is plugged into the process's logging, once there is one.
+static STORED_LOG: std::sync::OnceLock<
+    tracing_subscriber::reload::Handle<Option<LogLayer>, tracing_subscriber::Registry>,
+> = std::sync::OnceLock::new();
+
+/// Lets the stored log of `core` receive what the process reports from now on. Without
+/// [`init_logging`] there is nothing to plug into, and nothing happens.
+fn store_log_of(core: &Core) {
+    if let Some(slot) = STORED_LOG.get()
+        && let Err(error) = slot.reload(Some(core.log_layer()))
+    {
+        tracing::error!(%error, "the stored log could not be connected: only the console shows log lines");
+    }
 }
