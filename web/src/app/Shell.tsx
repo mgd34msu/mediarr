@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { healthQuery, mediaTypesQuery, statusQuery } from "@/lib/queries";
 import type { ConnectionState } from "@/lib/realtime";
 import type { HealthIssue, MediaTypeDescriptor } from "@/lib/shapes";
+import { keepKeyboard } from "@/lib/keepKeyboard";
 import { chooseTheme, type Theme, useTheme } from "@/lib/theme";
 import { useRealtimeSync } from "@/lib/useRealtimeSync";
 import { Button, IconButton, Spinner } from "@/ui/Button";
@@ -304,6 +305,8 @@ export function Shell() {
     arrivedAt.current = pathname;
     content.current?.focus({ preventScroll: true });
   }, [pathname]);
+  // And when what had the keyboard is taken away, the keyboard comes back to the content.
+  useEffect(() => keepKeyboard(() => content.current), []);
 
   return (
     <div className="flex min-h-dvh flex-col md:flex-row">
@@ -361,7 +364,17 @@ export function SectionTabs({ label, tabs }: { label: string; tabs: SectionTab[]
     if (current && typeof current.scrollIntoView === "function") current.scrollIntoView({ block: "nearest", inline: "center" });
   }, [pathname]);
   return (
-    <nav ref={strip} aria-label={label} data-scrolls-sideways="" className="-mx-4 mb-6 overflow-x-auto border-b border-line px-4 sm:-mx-6 sm:px-6">
+    <nav
+      ref={strip}
+      aria-label={label}
+      data-scrolls-sideways=""
+      className="-mx-4 mb-6 scroll-px-4 overflow-x-auto border-b border-line px-4 sm:-mx-6 sm:scroll-px-6 sm:px-6"
+      // A tab reached with the keyboard is brought wholly into sight; the browser stops at
+      // any part of it, and the rest may be past the edge of the window.
+      onFocus={(event) => {
+        if (typeof event.target.scrollIntoView === "function") event.target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }}
+    >
       <ul className="flex gap-1">
         {tabs.map((tab) => (
           <li key={tab.to}>

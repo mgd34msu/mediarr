@@ -61,7 +61,7 @@ export function QueuePage() {
             rowKey={(command) => command.id}
             actions={(command) =>
               command.status === "queued" || command.status === "started" ? (
-                <IconButton icon="close" label={`Cancel ${command.label}`} disabled={cancel.isPending} onClick={() => cancel.mutate(command)} />
+                <IconButton icon="close" label={`Cancel ${command.label}`} busy={cancel.isPending} onClick={() => cancel.mutate(command)} />
               ) : null
             }
           />

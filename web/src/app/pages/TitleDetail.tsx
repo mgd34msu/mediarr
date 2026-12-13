@@ -334,7 +334,7 @@ function Versions({
                 label="Monitored"
                 help={`New ${type.itemKinds.at(-1)?.plural.toLowerCase() ?? "releases"} are looked for`}
                 checked={version.monitored}
-                disabled={monitor.isPending}
+                busy={monitor.isPending}
                 onChange={(monitored) => monitor.mutate({ version, monitored })}
               />
             </div>
@@ -408,12 +408,14 @@ function ItemRow({
     <label className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-sm text-ink-muted">
       <input
         type="checkbox"
-        className="size-5 accent-(--color-accent)"
+        className="size-5 shrink-0 accent-(--color-accent) aria-disabled:opacity-50"
         checked={monitored}
-        disabled={busy}
-        onChange={(event) =>
-          onMonitor(item, event.target.checked, below.length > 0)
-        }
+        // Not switched off while a change is made, which would take the keyboard from it:
+        // the change is not taken, and the box shows what it showed before.
+        aria-disabled={busy || undefined}
+        onChange={(event) => {
+          if (!busy) onMonitor(item, event.target.checked, below.length > 0);
+        }}
         aria-label={`Monitor ${label}${name ? `, ${name},` : ""} in ${version.name}`}
       />
       <span aria-hidden="true">Monitor</span>
@@ -704,12 +706,21 @@ export function TitleDetailPage() {
     );
   }
   return (
-    <QueryView
-      query={title}
-      loading={`Loading the ${type.titleLabel.toLowerCase()}`}
-      failure={`The ${type.titleLabel.toLowerCase()} could not be loaded.`}
-    >
-      {(detail) => <Detail title={detail} type={type} />}
-    </QueryView>
+    <>
+      {title.data === undefined ? (
+        // Until the title is here its name is not known: the heading says what kind of page
+        // this is, for those who find their way by headings.
+        <div data-unknown="">
+          <PageHeader title={type.titleLabel} />
+        </div>
+      ) : null}
+      <QueryView
+        query={title}
+        loading={`Loading the ${type.titleLabel.toLowerCase()}`}
+        failure={`The ${type.titleLabel.toLowerCase()} could not be loaded.`}
+      >
+        {(detail) => <Detail title={detail} type={type} />}
+      </QueryView>
+    </>
   );
 }

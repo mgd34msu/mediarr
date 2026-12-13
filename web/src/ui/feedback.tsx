@@ -20,9 +20,11 @@ const badgeTones: Record<Tone, string> = {
 export function Badge({ tone = "neutral", children }: { tone?: Tone; children: ReactNode }) {
   return (
     // Two limits, each its own element's: never wider than the room there is, and never
-    // wider than a pill should be however much room there is.
+    // wider than a pill should be however much room there is. The pill is also where words
+    // kept for screen readers are placed: left to the page, they would sit at the end of the
+    // whole name, past what is cut off, and widen the page.
     <span className="inline-flex max-w-full shrink-0 align-middle">
-      <span className={cn("max-w-64 min-w-0 truncate rounded-full border px-2 py-0.5 text-xs font-medium", badgeTones[tone])}>{children}</span>
+      <span className={cn("relative max-w-64 min-w-0 truncate rounded-full border px-2 py-0.5 text-xs font-medium", badgeTones[tone])}>{children}</span>
     </span>
   );
 }

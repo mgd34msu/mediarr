@@ -325,6 +325,7 @@ async function check(address: string): Promise<Checked> {
   expect(byRegion("alert"), `${address} with every answer`).toEqual({ page: [], frame: [] });
   expect(byRegion("status"), `${address} with every answer`).toEqual({ page: [], frame: [] });
   expect(pageRegion().textContent, `${address} with every answer`).not.toBe("");
+  expect(screen.getAllByRole("heading", { level: 1 }), `${address} with every answer: one heading names the page`).toHaveLength(1);
   const truth = claims();
   const reads = [...new Set(all.requests)];
   cleanup();
@@ -341,6 +342,8 @@ async function check(address: string): Promise<Checked> {
       const needs = { frame: ofFrame > 0, page: ofAll > ofFrame };
 
       expect(pageRegion().textContent, `${where}: the page is not blank`).not.toBe("");
+      // Someone who finds their way by headings still finds the page.
+      expect(screen.getAllByRole("heading", { level: 1 }), `${where}: one heading names the page`).toHaveLength(1);
       const invented = [...claims()].filter((text) => !truth.has(text));
       expect(invented, `${where}: the screen says what it does not know`).toEqual([]);
 

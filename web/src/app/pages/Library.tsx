@@ -25,9 +25,16 @@ export function useArea(area: string): { type: MediaTypeDescriptor | undefined; 
 /** What a page of an area shows for as long as it is not known which media type the area is: that it is loading, or that it failed. */
 export function AreaUnknown({ types }: { types: UseQueryResult<MediaTypeDescriptor[]> }) {
   return (
-    <QueryView query={types} loading="Loading the library" failure="The media types could not be loaded, so this part of the library cannot be shown.">
-      {() => null}
-    </QueryView>
+    <>
+      {/* The page still has its heading, for those who find their way by headings; it names
+          no more than the library, because which part of it this is is not known yet. */}
+      <div data-unknown="">
+        <PageHeader title="Library" />
+      </div>
+      <QueryView query={types} loading="Loading the library" failure="The media types could not be loaded, so this part of the library cannot be shown.">
+        {() => null}
+      </QueryView>
+    </>
   );
 }
 
