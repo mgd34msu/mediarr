@@ -11,9 +11,11 @@ const variants: Record<Variant, string> = {
   danger: "bg-danger text-on-danger hover:opacity-90",
 };
 
-// 44 pixels is the smallest target a finger hits reliably; the default size keeps to it.
+// 44 pixels is the smallest target a finger hits reliably; the default size keeps to it. A
+// button is as wide as what it says and is not squeezed by what stands beside it, but never
+// wider than the room it is in: words too long for that go onto more lines.
 const base =
-  "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-sm font-medium select-none disabled:cursor-not-allowed disabled:opacity-50";
+  "inline-flex min-h-11 max-w-full shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-1.5 text-sm font-medium select-none disabled:cursor-not-allowed disabled:opacity-50";
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: Variant;
