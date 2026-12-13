@@ -14,6 +14,8 @@
 //! list, and [`Db::migrate`] applies the combined list in order, so a module can add tables
 //! without any change to the crates below it.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This crate is the gate the lints point everyone else to.
+
 mod time;
 
 use std::path::{Path, PathBuf};

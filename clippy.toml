@@ -1,6 +1,13 @@
-# Hard rule enforcement. Every filesystem mutation goes through mediarr-fs (safe mode), and every
-# outbound HTTP request goes through mediarr-http (live read-only guard, safe mode). Only those two
-# crates may allow these lints; scripts/verify checks that no other crate does.
+# Hard rule enforcement. Every filesystem mutation goes through mediarr-fs (safe mode), every
+# outbound HTTP request through mediarr-http (live read-only guard, safe mode), and every
+# database connection and every piece of SQL written as text through mediarr-db. Clippy resolves
+# names, so an entry here holds however the item is imported, renamed or aliased.
+#
+# Only the gate crates, three statements of the server (the two that build the gates and the one
+# that binds its listening socket) and test code may allow these lints; the source scan
+# (tools/scan/no-stubs.ts) checks where they are allowed, and that this file lists exactly the
+# entries in tools/scan/gate-apis.ts. The lint probe (tools/scan/lint-probe.ts) proves that
+# clippy rejects every entry.
 disallowed-methods = [
   { path = "std::fs::write", reason = "use mediarr_fs::Fs" },
   { path = "std::fs::create_dir", reason = "use mediarr_fs::Fs" },
@@ -48,6 +55,121 @@ disallowed-methods = [
   { path = "reqwest::Client::new", reason = "use mediarr_http::HttpClient" },
   { path = "reqwest::Client::builder", reason = "use mediarr_http::HttpClient" },
   { path = "reqwest::ClientBuilder::new", reason = "use mediarr_http::HttpClient" },
+  # Opening an existing file, and the calls that act on an already built handle or builder.
+  { path = "std::fs::File::open", reason = "use mediarr_fs::Fs" },
+  { path = "std::fs::OpenOptions::open", reason = "use mediarr_fs::Fs" },
+  { path = "std::fs::DirBuilder::create", reason = "use mediarr_fs::Fs" },
+  { path = "std::os::unix::fs::FileExt::write_at", reason = "use mediarr_fs::Fs" },
+  { path = "std::os::unix::fs::FileExt::write_all_at", reason = "use mediarr_fs::Fs" },
+  { path = "tokio::fs::File::open", reason = "use mediarr_fs::Fs" },
+  { path = "tokio::fs::File::from_std", reason = "use mediarr_fs::Fs" },
+  { path = "tokio::fs::OpenOptions::open", reason = "use mediarr_fs::Fs" },
+  { path = "tokio::fs::DirBuilder::create", reason = "use mediarr_fs::Fs" },
+  # Process-wide state that every path and both gates depend on.
+  { path = "std::os::unix::fs::chroot", reason = "changes what every path means, for the filesystem gate too" },
+  { path = "std::env::set_current_dir", reason = "changes what every relative path means, for the filesystem gate too" },
+  { path = "std::env::set_var", reason = "the gates read their configuration from the environment" },
+  { path = "std::env::remove_var", reason = "the gates read their configuration from the environment" },
+  # Name lookups are network traffic.
+  { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "name lookups go through mediarr_http, which checks the addresses" },
+  { path = "tokio::net::lookup_host", reason = "name lookups go through mediarr_http, which checks the addresses" },
+  # The gates themselves: built once, by the server at startup, from one safe mode setting.
+  { path = "mediarr_fs::Fs::new", reason = "the filesystem gate is built once, at server startup; take it from the application state" },
+  { path = "mediarr_http::HttpClient::builder", reason = "the HTTP client is built once, at server startup; take it from the application state" },
+  { path = "mediarr_http::HttpClientBuilder::build", reason = "the HTTP client is built once, at server startup; take it from the application state" },
+  { path = "mediarr_http::FileAudit::new", reason = "writes a file outside the filesystem gate; only the HTTP gate creates its audit log" },
+  { path = "mediarr_http::disposable::declare", reason = "opens a service on this machine to writes; tests only" },
+  # Database connections: a connection string names a file to create or a server to talk to.
+  { path = "sea_orm::Database::connect", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sea_orm::ConnectOptions::new", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sea_orm::SqlxSqliteConnector::connect", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sea_orm::SqlxSqliteConnector::from_sqlx_sqlite_pool", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sea_orm::SqlxPostgresConnector::connect", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sea_orm::SqlxPostgresConnector::from_sqlx_postgres_pool", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sea_orm::DatabaseConnection::get_sqlite_connection_pool", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sea_orm::DatabaseConnection::get_postgres_connection_pool", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::Pool::connect", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::Pool::connect_with", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::Pool::connect_lazy", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::Pool::connect_lazy_with", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::Pool::set_connect_options", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::pool::PoolOptions::new", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::pool::PoolOptions::connect", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::pool::PoolOptions::connect_with", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::pool::PoolOptions::connect_lazy", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::pool::PoolOptions::connect_lazy_with", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::Connection::connect", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::Connection::connect_with", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::ConnectOptions::connect", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::ConnectOptions::from_url", reason = "connections are opened by mediarr_db::Db::connect only" },
+  # SQL written as text: VACUUM INTO, ATTACH and COPY write wherever they are told.
+  { path = "sea_orm::Statement::from_string", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::Statement::from_sql_and_values", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::ConnectionTrait::execute_unprepared", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::ConnectionTrait::execute_raw", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::ConnectionTrait::query_one_raw", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::ConnectionTrait::query_all_raw", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::StreamTrait::stream_raw", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::Select::from_raw_sql", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::SelectorRaw::from_statement", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::FromQueryResult::find_by_statement", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::TryGetableMany::find_by_statement", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::SqlxSqlitePoolConnection::execute", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::SqlxSqlitePoolConnection::execute_unprepared", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::SqlxSqlitePoolConnection::query_one", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::SqlxSqlitePoolConnection::query_all", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::SqlxSqlitePoolConnection::stream", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::SqlxPostgresPoolConnection::execute", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::SqlxPostgresPoolConnection::execute_unprepared", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::SqlxPostgresPoolConnection::query_one", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::SqlxPostgresPoolConnection::query_all", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::SqlxPostgresPoolConnection::stream", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::query", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::query_with", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::query_as", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::query_as_with", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::query_scalar", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::query_scalar_with", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::raw_sql", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::Executor::execute", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::Executor::execute_many", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::Executor::fetch", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::Executor::fetch_many", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::Executor::fetch_all", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::Executor::fetch_one", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::Executor::fetch_optional", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::Executor::prepare", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::Executor::prepare_with", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::postgres::PgPoolCopyExt::copy_in_raw", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::postgres::PgPoolCopyExt::copy_out_raw", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::PgConnection::copy_in_raw", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::PgConnection::copy_out_raw", reason = "SQL written as text belongs in mediarr-db" },
+  # The query builder's ways of splicing text into a statement it builds.
+  { path = "sea_query::Expr::cust", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::Expr::cust_with_values", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::Expr::cust_with_expr", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::Expr::cust_with_exprs", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::Expr::custom_keyword", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::Expr::Custom", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::Expr::CustomWithExpr", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::Func::cust", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::Func::Custom", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::BinOper::Custom", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::Keyword::Custom", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::ColumnType::custom", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::ColumnType::Custom", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::ColumnDef::custom", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::ColumnDef::extra", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::TableCreateStatement::extra", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::TableCreateStatement::engine", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::TableCreateStatement::collate", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::TableCreateStatement::character_set", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::IndexType::Custom", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::extension::postgres::Extension::create", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::extension::postgres::Extension::drop", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::raw_sql::RawSqlQueryBuilder::new", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::raw_sql::seaql::query", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::raw_sql::seaql::debug", reason = "SQL written as text belongs in mediarr-db" },
 ]
 disallowed-types = [
   # Raw file handles and open options can change files without passing the gate again.
@@ -67,8 +189,11 @@ disallowed-types = [
   { path = "std::os::unix::net::UnixStream", reason = "outbound connections go through mediarr_http" },
   { path = "tokio::net::UnixStream", reason = "outbound connections go through mediarr_http" },
   # Listening sockets: binding a Unix socket creates a file; any of them is a channel that
-  # passes neither gate. The server's own TCP listener is the one exception (source scan).
+  # passes neither gate. The one exception is the statement in the server's main function that
+  # binds its listener; the source scan allows the lint there and nowhere else.
   { path = "std::net::TcpListener", reason = "only the server listens, with tokio::net::TcpListener" },
+  { path = "tokio::net::TcpListener", reason = "only the server listens, on the one socket its main function binds" },
+  { path = "tokio::net::UnixSocket", reason = "binding creates a socket file outside the filesystem gate" },
   { path = "std::os::unix::net::UnixListener", reason = "binding creates a socket file outside the filesystem gate" },
   { path = "std::os::unix::net::UnixDatagram", reason = "binding creates a socket file outside the filesystem gate" },
   { path = "tokio::net::UnixListener", reason = "binding creates a socket file outside the filesystem gate" },
@@ -76,4 +201,33 @@ disallowed-types = [
   # A child process can change files and talk to the network without passing either gate.
   { path = "std::process::Command", reason = "external programs need a safe-mode aware gate; none exists yet" },
   { path = "tokio::process::Command", reason = "external programs need a safe-mode aware gate; none exists yet" },
+  # Named pipes are files that are opened for writing.
+  { path = "tokio::net::unix::pipe::OpenOptions", reason = "use mediarr_fs::Fs" },
+  { path = "tokio::net::unix::pipe::Sender", reason = "use mediarr_fs::Fs" },
+  { path = "tokio::net::unix::pipe::Receiver", reason = "use mediarr_fs::Fs" },
+  # The HTTP client builder: see mediarr_http::HttpClient::builder above.
+  { path = "mediarr_http::HttpClientBuilder", reason = "the HTTP client is built once, at server startup; take it from the application state" },
+  # Database connections and SQL written as text: see the methods above.
+  { path = "sea_orm::Database", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sea_orm::ConnectOptions", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sea_orm::SqlxSqliteConnector", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sea_orm::SqlxPostgresConnector", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::Pool", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::SqlitePool", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::PgPool", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::pool::PoolOptions", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::sqlite::SqlitePoolOptions", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::postgres::PgPoolOptions", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::sqlite::SqliteConnectOptions", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::postgres::PgConnectOptions", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::SqliteConnection", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::PgConnection", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sqlx::postgres::PgListener", reason = "connections are opened by mediarr_db::Db::connect only" },
+  { path = "sea_orm::Statement", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::SqlxSqlitePoolConnection", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_orm::SqlxPostgresPoolConnection", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::QueryBuilder", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::RawSql", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sqlx::AssertSqlSafe", reason = "SQL written as text belongs in mediarr-db" },
+  { path = "sea_query::raw_sql::RawSqlQueryBuilder", reason = "SQL written as text belongs in mediarr-db" },
 ]

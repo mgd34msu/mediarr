@@ -1,6 +1,6 @@
 //! Connection and migration behavior, on the backend under test.
 
-#![allow(clippy::disallowed_methods)] // Tests build fixtures with std::fs directly.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // Tests build fixtures with std::fs and inspect the database with SQL written as text.
 
 use mediarr_db::sea_orm::{ConnectionTrait, DbErr, Statement};
 use mediarr_db::sea_orm_migration::prelude::*;

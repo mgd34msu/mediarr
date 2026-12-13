@@ -31,6 +31,7 @@ async fn run(settings: Settings) -> Result<(), Box<dyn std::error::Error>> {
     state.fs().create_dir_all(state.fs().app_data()).await?;
 
     let addr = SocketAddr::new(settings.bind, settings.port);
+    #[allow(clippy::disallowed_types)] // The one socket the application listens on.
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(
         address = %listener.local_addr()?,

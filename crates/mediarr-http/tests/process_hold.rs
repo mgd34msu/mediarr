@@ -2,6 +2,8 @@
 //! in it applies the safe mode rules, however and whenever it was built. The hold cannot be
 //! undone, so this is the only test in its program.
 
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // The test builds clients and a gate of its own.
+
 use std::sync::Arc;
 
 use mediarr_fs::{Fs, FsConfig};
