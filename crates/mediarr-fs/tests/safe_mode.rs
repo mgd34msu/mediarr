@@ -864,7 +864,8 @@ async fn safe_mode_only_creates_links_that_lead_inside_app_data() {
     {
         let link = w.app_data.join("out");
         assert!(fs.symlink(&target, &link).await.unwrap_err().is_safe_mode(), "{}", target.display());
-        assert!(std::fs::symlink_metadata(&link).is_err(), "{}", target.display());
+        let left = std::fs::symlink_metadata(&link).map(|_| ()).map_err(|e| e.kind());
+        assert_eq!(left, Err(std::io::ErrorKind::NotFound), "a link was left for {}", target.display());
     }
     // A link to a link that leads outside leads outside.
     std::os::unix::fs::symlink(&w.library, w.app_data.join("old-escape")).unwrap();
