@@ -1,7 +1,10 @@
 //! What a process does with the live environment files it finds when it starts, and with the
 //! variable that declares disposable test services. Each case is a copy of this program started
 //! with its own environment and working directory. The files of the machine that runs the tests
-//! count as well, as they do for every process; no case here depends on what they list.
+//! are found as well, as by every process, and nothing can leave them out of one. The cases are
+//! written so that services such a file lists on other machines do not change their outcome. A
+//! file that lists a real service on this machine itself changes one: the test of the switch,
+//! whose server runs on this machine, where no port can then be opened or declared disposable.
 //!
 //! The tests of the guard itself are in `src/guard_tests.rs`: they build their clients apart
 //! from the files of the machine, which only the crate's own tests can do.

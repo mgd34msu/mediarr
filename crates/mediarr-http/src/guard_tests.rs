@@ -3,7 +3,8 @@
 //! actually arrived on the wire.
 //!
 //! Every client here is built apart from the live environment files of the machine that runs
-//! the tests ([`crate::HttpClientBuilder::build_apart`]), so that a test says the same thing
+//! the tests ([`crate::HttpClientBuilder::build_apart`]), and registrations and declarations
+//! in this crate's tests do not consult those files either, so that a test says the same thing
 //! whether or not such a file is filled in above the build tree. What a process does with the
 //! files it finds is tested in `tests/guard.rs`, by starting processes.
 
@@ -656,7 +657,12 @@ pub(crate) mod tests {
     async fn other_spellings_of_a_guarded_address_are_still_guarded() {
         let server = server().await; // listens on 127.0.0.1
         let port = server.address().port();
-        let (client, _) = guarded(&format!("http://127.0.0.1:{port}"), services::arr()).await;
+        // The name `localhost` is answered as this machine's own name service answers it, by a
+        // stand-in: no test asks the name service of the machine that runs it.
+        let names = Arc::new(ScriptedResolver::default().script("localhost", &[&["127.0.0.1", "::1"]]));
+        let mut policy = Policy::new().with_resolver(names.clone(), std::time::Duration::from_secs(60));
+        policy.guard_service("LIVE", &format!("http://127.0.0.1:{port}"), services::arr()).unwrap();
+        let client = HttpClient::builder().policy(policy).build_apart().unwrap();
         let mut hosts: Vec<String> = [
             "127.0.0.1",
             "[::ffff:127.0.0.1]",
@@ -705,6 +711,9 @@ pub(crate) mod tests {
             assert!(matches!(client.check(&read).await, Decision::Allowed { .. }), "read via {host}");
         }
         assert!(server.received_requests().await.unwrap().is_empty(), "a refused request reached the server");
+        // The three spellings of the name are one name, and it was the only one looked up.
+        assert!(names.lookups("localhost") > 0);
+        assert!(names.asked().iter().all(|name| name == "localhost"), "{:?}", names.asked());
     }
 
     #[tokio::test]

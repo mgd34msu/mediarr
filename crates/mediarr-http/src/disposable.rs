@@ -192,10 +192,13 @@ mod tests {
 
     #[test]
     fn a_list_from_the_environment_is_taken_whole_or_not_at_all_and_held_for_the_process() {
-        assert!(declare_list("127.0.0.1:603, 10.0.0.5:604", None).is_err());
+        let problem = declare_list("127.0.0.1:603, 10.0.0.5:604", None).unwrap_err();
+        assert!(problem.contains("10.0.0.5:604 is not a loopback address with a port"), "{problem}");
         assert!(!is_declared(603), "nothing is declared from a list with a bad entry");
-        assert!(declare_list("127.0.0.1:603,localhost:605", None).is_err());
-        assert!(declare_list("127.0.0.1:603,127.0.0.1:0", None).is_err());
+        let problem = declare_list("127.0.0.1:603,localhost:605", None).unwrap_err();
+        assert!(problem.contains("\"localhost:605\" is not an address like"), "{problem}");
+        let problem = declare_list("127.0.0.1:603,127.0.0.1:0", None).unwrap_err();
+        assert!(problem.contains("127.0.0.1:0 is not a loopback address with a port"), "{problem}");
         assert!(!is_declared(603));
         assert_eq!(declare_list(" 127.0.0.1:603 ,, [::1]:606 ", None).unwrap().len(), 2);
         assert!(is_declared(603) && is_declared(606));
@@ -216,7 +219,11 @@ mod tests {
                 assert!(refused.is_err_and(|e| e.contains("SONARR")), "{url} {port}");
                 assert!(!is_declared(port), "{url} {port}");
             }
-            assert!(declare_list("127.0.0.1:621", Some(&live)).is_err(), "{url}");
+            let problem = declare_list("127.0.0.1:621", Some(&live)).unwrap_err();
+            assert!(
+                problem.contains("SONARR, a real service from the live environment file"),
+                "{url}: {problem}"
+            );
             assert!(!is_declared(621), "{url}");
         }
         // A real service somewhere else does not stand in the way.
@@ -331,7 +338,8 @@ mod tests {
         let audit = Arc::new(MemoryAudit::default());
         let client = HttpClient::builder().policy(policy).audit(audit.clone()).build_apart().unwrap();
         client.execute(post(&format!("{}/x?apikey=S3cret", disposable.uri()))).await.unwrap();
-        assert!(client.execute(post(&format!("{}/x", undeclared.uri()))).await.unwrap_err().is_refused());
+        let err = client.execute(post(&format!("{}/x", undeclared.uri()))).await.unwrap_err();
+        assert!(matches!(&err, Error::Refused { guard, .. } if guard == "live-guard"), "{err}");
         assert_eq!(disposable.received_requests().await.unwrap().len(), 1);
         assert!(undeclared.received_requests().await.unwrap().is_empty());
         let records = audit.records();
@@ -351,7 +359,8 @@ mod tests {
         let client = HttpClient::builder().policy(policy).build_apart().unwrap();
 
         // Not declared yet: closed.
-        assert!(client.execute(post(&url)).await.unwrap_err().is_refused());
+        let err = client.execute(post(&url)).await.unwrap_err();
+        assert!(matches!(&err, Error::Refused { guard, .. } if guard == "live-guard"), "{err}");
 
         let held = declare(*disposable.address()).unwrap();
         client.execute(post(&url)).await.unwrap();
@@ -379,7 +388,8 @@ mod tests {
             let _again = declare(*disposable.address()).unwrap();
             client.execute(post(&url)).await.unwrap();
         }
-        assert!(client.execute(post(&url)).await.unwrap_err().is_refused());
+        let err = client.execute(post(&url)).await.unwrap_err();
+        assert!(matches!(&err, Error::Refused { guard, .. } if guard == "live-guard"), "{err}");
         assert_eq!(disposable.received_requests().await.unwrap().len(), 2);
     }
 

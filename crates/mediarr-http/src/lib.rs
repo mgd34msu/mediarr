@@ -298,7 +298,9 @@ impl HttpClientBuilder {
 
     /// Builds a client apart from the live environment files of this machine: it guards what
     /// it was given and nothing else. Only this crate's own tests can do that. They do it so
-    /// that each of them says the same thing on every machine, filled-in file or not.
+    /// that each of them says the same thing on every machine, filled-in file or not. (In those
+    /// tests the process has no live environment guards at all, see `ambient::get`; this says
+    /// so where a client is built.)
     #[cfg(test)]
     pub(crate) fn build_apart(self) -> Result<HttpClient> {
         self.build_with(&Ok(None))

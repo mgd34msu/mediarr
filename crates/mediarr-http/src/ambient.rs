@@ -243,7 +243,19 @@ fn starts() -> Vec<Start> {
 }
 
 /// The process-wide live environment guards.
+///
+/// In this crate's own unit tests there are none: a test that needs a live environment file
+/// writes its own and loads it ([`load`]), so that each test says the same on every machine,
+/// whether or not a filled-in file lies above the build tree. That holds for the registrations
+/// that consult the real services ([`Policy::allow_service`], [`Policy::allow_web_content`])
+/// and for declaring a disposable service as well as for building a client. Every other
+/// program, the tests in `tests/` and every program that uses this crate included, finds its
+/// files as described above.
 pub(crate) fn get() -> &'static Result<Option<Ambient>, String> {
+    if cfg!(test) {
+        static APART: Result<Option<Ambient>, String> = Ok(None);
+        return &APART;
+    }
     static AMBIENT: OnceLock<Result<Option<Ambient>, String>> = OnceLock::new();
     AMBIENT.get_or_init(|| {
         let explicit = std::env::var_os(VARIABLE).filter(|v| !v.is_empty()).map(PathBuf::from);
