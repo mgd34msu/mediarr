@@ -145,6 +145,13 @@ pub struct Fs {
 }
 
 /// One entry of a directory listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskSpace {
+    /// Bytes available to the user the application runs as.
+    pub free: u64,
+    pub total: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub path: PathBuf,
@@ -299,6 +306,20 @@ impl Fs {
 
     pub async fn exists(&self, path: &Path) -> bool {
         tokio::fs::try_exists(path).await.unwrap_or(false)
+    }
+
+    /// Free and total bytes of the filesystem that holds `path`.
+    pub async fn disk_space(&self, path: &Path) -> Result<DiskSpace> {
+        let owned = path.to_path_buf();
+        let stats = tokio::task::spawn_blocking(move || {
+            Ok::<_, std::io::Error>(DiskSpace {
+                free: fs4::available_space(&owned)?,
+                total: fs4::total_space(&owned)?,
+            })
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        stats.map_err(io("disk space", path))
     }
 
     pub async fn read_link(&self, path: &Path) -> Result<PathBuf> {

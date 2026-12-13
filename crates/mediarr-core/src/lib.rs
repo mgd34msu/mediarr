@@ -1,0 +1,17 @@
+//! Mediarr application core.
+//!
+//! Everything that is the same for every media type lives here: configuration, the event bus,
+//! settings, tags, root folders, the command queue, the scheduler, health checks, logs, backups
+//! and the model of titles and their tracked versions. Media types (movies, series, music and
+//! any later addition) plug into it through the traits in [`media`]; nothing in this crate
+//! names a particular media type.
+
+pub mod entity;
+pub mod error;
+pub mod events;
+pub mod migrations;
+pub mod settings;
+pub mod tags;
+
+pub use error::{Error, Result};
+pub use events::{Action, Event, EventBus};

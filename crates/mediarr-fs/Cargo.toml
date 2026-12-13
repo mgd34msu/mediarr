@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 cap-fs-ext.workspace = true
 cap-std.workspace = true
+fs4.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
