@@ -2,10 +2,8 @@
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // Tests build fixtures with std::fs.
 
-mod common;
-
 use axum::http::{Method, StatusCode, header};
-use common::{App, shown};
+use mediarr_apptest::{App, shown};
 use mediarr_db::Backend;
 use serde_json::{Value, json};
 

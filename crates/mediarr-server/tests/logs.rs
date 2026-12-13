@@ -2,13 +2,11 @@
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // Tests inspect files with std::fs, start the program and talk to it over a local socket.
 
-mod common;
-
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
-use common::App;
+use mediarr_apptest::App;
 use mediarr_db::{Backend, DbConfig};
 use mediarr_testkit::TestDb;
 use serde_json::{Value, json};

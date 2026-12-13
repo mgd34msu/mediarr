@@ -136,9 +136,14 @@ impl Health {
 
     /// Runs the checks that asked to be run again after a change to `resource`.
     pub async fn run_triggered_by(&self, resource: &str) {
+        self.run_where(|check| check.triggers().contains(&resource)).await;
+    }
+
+    /// Runs the checks `wanted` picks, each once, and announces the issues if they changed.
+    async fn run_where(&self, wanted: impl Fn(&Arc<dyn HealthCheck>) -> bool) {
         let mut changed = false;
         for check in self.checks() {
-            if check.triggers().contains(&resource) {
+            if wanted(&check) {
                 changed |= self.run_check(&check).await;
             }
         }
@@ -156,19 +161,26 @@ impl Health {
         let mut events = self.inner.events.subscribe();
         tokio::spawn(async move {
             loop {
-                let resource = match events.recv().await {
-                    Received::Event(event) if event.resource != "health" => event.resource.clone(),
-                    Received::Event(_) | Received::Skipped(_) => continue,
-                    Received::Closed => return,
-                };
+                let mut burst = Burst::default();
+                if !burst.take(events.recv().await) {
+                    return;
+                }
                 if health.inner.stopping.load(Ordering::SeqCst) {
                     return;
                 }
-                if health.checks().iter().any(|c| c.triggers().contains(&resource.as_str())) {
-                    // Changes often come in bursts; let them settle and check once.
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    while events.try_recv().is_some() {}
-                    health.run_triggered_by(&resource).await;
+                if !burst.concerns(&health.checks()) {
+                    continue;
+                }
+                // Changes often come in bursts; let them settle and check once. Everything
+                // that changed in the burst counts, not only what changed first.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let mut open = true;
+                while let Some(next) = events.try_recv() {
+                    open &= burst.take(next);
+                }
+                health.run_where(|check| burst.triggers(check)).await;
+                if !open {
+                    return;
                 }
             }
         });
@@ -176,6 +188,39 @@ impl Health {
 
     pub fn shutdown(&self) {
         self.inner.stopping.store(true, Ordering::SeqCst);
+    }
+}
+
+/// What changed since the checks last ran.
+#[derive(Default)]
+struct Burst {
+    resources: std::collections::BTreeSet<String>,
+    /// Events were missed, so anything may have changed.
+    unknown: bool,
+}
+
+impl Burst {
+    /// Notes what was received; false once there will be no more events.
+    fn take(&mut self, received: Received) -> bool {
+        match received {
+            // The health service's own announcements are not changes to check after.
+            Received::Event(event) if event.resource == "health" => {}
+            Received::Event(event) => {
+                self.resources.insert(event.resource.clone());
+            }
+            Received::Skipped(_) => self.unknown = true,
+            Received::Closed => return false,
+        }
+        true
+    }
+
+    fn triggers(&self, check: &Arc<dyn HealthCheck>) -> bool {
+        let watched = check.triggers();
+        !watched.is_empty() && (self.unknown || watched.iter().any(|w| self.resources.contains(*w)))
+    }
+
+    fn concerns(&self, checks: &[Arc<dyn HealthCheck>]) -> bool {
+        checks.iter().any(|check| self.triggers(check))
     }
 }
 

@@ -1,7 +1,7 @@
 //! A whole application for a test: real database on the engine under test, real files in a
-//! temporary directory, the same router the binary serves.
+//! temporary directory, the same router the binary serves. Test support only; never part of
+//! the shipped program.
 
-#![allow(dead_code)] // Each test program uses its own part of this.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // Tests build fixtures with std::fs and open local sockets.
 
 use std::net::SocketAddr;
@@ -32,6 +32,13 @@ pub struct App {
     database: Option<TestDb>,
 }
 
+impl std::fmt::Debug for App {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("App").field("core", &self.core).field("dir", &self.dir.path()).finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
 pub struct Reply {
     pub status: StatusCode,
     pub headers: HeaderMap,

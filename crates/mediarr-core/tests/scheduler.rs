@@ -406,6 +406,56 @@ async fn health_issues_are_listed_most_severe_first_and_announced_when_they_chan
     assert!(events.try_recv().is_none());
 }
 
+/// Waits until `done`, failing after a generous time.
+async fn eventually(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + LONG;
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "never happened: {what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn every_change_in_a_burst_reaches_the_checks_that_watch_it() {
+    let bed = Bed::new().await;
+    let health = Health::new(bed.events.clone());
+    let counter = || Arc::new(AtomicUsize::new(0));
+    let (indexers, disks, both, neither) = (counter(), counter(), counter(), counter());
+    for (name, watches, runs) in [
+        ("IndexerCheck", vec!["indexer"], &indexers),
+        ("DiskCheck", vec!["disk"], &disks),
+        ("BothCheck", vec!["indexer", "disk"], &both),
+        ("QuietCheck", vec![], &neither),
+    ] {
+        health.register(Arc::new(Scripted {
+            name,
+            findings: Arc::new(Mutex::new(Vec::new())),
+            crashes: false,
+            watches,
+            runs: runs.clone(),
+        }));
+    }
+    health.start();
+    let ran = |c: &Arc<AtomicUsize>| c.load(Ordering::SeqCst);
+
+    // Two different things change one right after the other.
+    bed.events.publish("indexer", Action::Updated, Some(1), &serde_json::json!({}));
+    bed.events.publish("disk", Action::Updated, Some(1), &serde_json::json!({}));
+    eventually("the check that watches what changed second ran", || ran(&disks) == 1).await;
+    eventually("the check that watches what changed first ran", || ran(&indexers) == 1).await;
+    eventually("the check that watches both ran", || ran(&both) >= 1).await;
+
+    // Something nobody watches, then something watched: the first does not hide the second.
+    bed.events.publish("somethingElse", Action::Updated, Some(1), &serde_json::json!({}));
+    bed.events.publish("disk", Action::Updated, Some(2), &serde_json::json!({}));
+    eventually("a watched change after an unwatched one was noticed", || ran(&disks) == 2).await;
+    eventually("the checks came to rest", || ran(&both) == 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!((ran(&indexers), ran(&disks), ran(&both)), (1, 2, 2), "one run per burst for each check");
+    assert_eq!(ran(&neither), 0, "a check that watches nothing only runs with all the others");
+    health.shutdown();
+}
+
 #[tokio::test]
 async fn the_built_in_checks_report_lost_root_folders_low_space_and_safe_mode() {
     let bed = Bed::new().await;

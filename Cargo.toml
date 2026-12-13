@@ -18,6 +18,8 @@ mediarr-http = { path = "crates/mediarr-http" }
 mediarr-movies = { path = "crates/mediarr-movies" }
 mediarr-music = { path = "crates/mediarr-music" }
 mediarr-tv = { path = "crates/mediarr-tv" }
+mediarr-apptest = { path = "crates/mediarr-apptest" }
+mediarr-server = { path = "crates/mediarr-server" }
 mediarr-testkit = { path = "crates/mediarr-testkit" }
 
 async-trait = "0.1"

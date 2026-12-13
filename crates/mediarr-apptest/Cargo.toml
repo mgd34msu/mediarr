@@ -1,0 +1,23 @@
+[package]
+name = "mediarr-apptest"
+description = "Test support for Mediarr crates: a whole application, on the database under test, driven through its API."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+http-body-util.workspace = true
+mediarr-core.workspace = true
+mediarr-db.workspace = true
+mediarr-server.workspace = true
+mediarr-testkit.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tower.workspace = true
+
+[lints]
+workspace = true

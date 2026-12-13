@@ -2,13 +2,11 @@
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // Tests open local sockets.
 
-mod common;
-
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use common::App;
 use futures_util::StreamExt;
+use mediarr_apptest::App;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
