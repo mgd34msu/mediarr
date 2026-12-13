@@ -411,20 +411,19 @@ impl CommandQueue {
     /// finished ones, newest first.
     pub async fn list(&self, finished_limit: u64) -> Result<Vec<Command>> {
         let conn = self.inner.db.conn();
+        // One read for everything unfinished: read separately, a command that starts between
+        // the two reads would be in neither.
         let mut rows = command::Entity::find()
-            .filter(command::Column::Status.eq(Status::Started.as_str()))
-            .order_by_asc(command::Column::StartedAt)
-            .order_by_asc(command::Column::Id)
+            .filter(command::Column::Status.is_in([Status::Queued.as_str(), Status::Started.as_str()]))
             .all(conn)
             .await?;
-        rows.extend(
-            command::Entity::find()
-                .filter(command::Column::Status.eq(Status::Queued.as_str()))
-                .order_by_asc(command::Column::Priority)
-                .order_by_asc(command::Column::Id)
-                .all(conn)
-                .await?,
-        );
+        rows.sort_by(|a, b| {
+            let running = |row: &command::Model| row.status == Status::Started.as_str();
+            running(b).cmp(&running(a)).then_with(|| match running(a) {
+                true => a.started_at.cmp(&b.started_at).then(a.id.cmp(&b.id)),
+                false => a.priority.cmp(&b.priority).then(a.id.cmp(&b.id)),
+            })
+        });
         if finished_limit > 0 {
             rows.extend(
                 command::Entity::find()
@@ -544,7 +543,12 @@ impl CommandQueue {
 
     /// Stops starting new commands, asks running ones to stop and waits for them up to `grace`.
     pub async fn shutdown(&self, grace: Duration) {
-        self.inner.stopping.store(true, Ordering::SeqCst);
+        {
+            // Under the gate, so that no decision to start a command is half made while the
+            // queue stops: whatever was started before this point is in `running` below.
+            let _gate = self.inner.gate.lock().await;
+            self.inner.stopping.store(true, Ordering::SeqCst);
+        }
         self.inner.wake.notify_waiters();
         {
             let running = self.inner.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -570,6 +574,24 @@ impl CommandQueue {
             .exec(self.inner.db.conn())
             .await?;
         Ok(result.rows_affected)
+    }
+
+    /// The most recently ended run of a command in its plain form (queued without parameters),
+    /// whether it completed, failed or was cancelled. Interrupted runs do not count.
+    pub async fn last_ended(&self, name: &str) -> Result<Option<Command>> {
+        let row = command::Entity::find()
+            .filter(command::Column::Name.eq(name))
+            .filter(command::Column::BodyKey.eq("{}"))
+            .filter(command::Column::Status.is_in([
+                Status::Completed.as_str(),
+                Status::Failed.as_str(),
+                Status::Cancelled.as_str(),
+            ]))
+            .order_by_desc(command::Column::EndedAt)
+            .order_by_desc(command::Column::Id)
+            .one(self.inner.db.conn())
+            .await?;
+        Ok(row.map(|r| self.view(r)))
     }
 
     /// Number of commands waiting or running.
@@ -603,6 +625,9 @@ impl CommandQueue {
     /// Starts the first waiting command that may run now. Returns whether one was started.
     async fn start_runnable(&self) -> Result<bool> {
         let _gate = self.inner.gate.lock().await;
+        if self.inner.stopping.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
         let queued = command::Entity::find()
             .filter(command::Column::Status.eq(Status::Queued.as_str()))
             .order_by_asc(command::Column::Priority)

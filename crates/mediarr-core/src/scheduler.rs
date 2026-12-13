@@ -209,8 +209,21 @@ impl Scheduler {
         self.inner.commands.push(name, serde_json::json!({}), Priority::Normal, Trigger::Manual).await
     }
 
+    /// Brings every task's last run in line with the command history. Runs are recorded as
+    /// their commands end; this catches the ones whose end went unnoticed, for example because
+    /// the application stopped at that moment, so that the work is not done again at once.
+    pub async fn reconcile(&self) -> Result<()> {
+        for definition in self.definitions() {
+            if let Some(command) = self.inner.commands.last_ended(definition.command).await? {
+                self.record(&command).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Queues every task that is due at `now`. Returns the names queued.
     pub async fn tick(&self, now: DateTime<Utc>) -> Result<Vec<String>> {
+        self.reconcile().await?;
         let mut queued = Vec::new();
         for task in self.list().await? {
             let due = task.next_execution.is_some_and(|next| next <= now);
@@ -228,11 +241,16 @@ impl Scheduler {
         Ok(queued)
     }
 
-    /// Records the end of a task's command so the next run is counted from it.
+    /// Records the end of a task's command so the next run is counted from it. A run the user
+    /// cancelled counts as well, or it would start again at the next look; a run interrupted by
+    /// the application stopping does not, so that it is made up for.
     async fn record(&self, command: &Command) -> Result<()> {
-        if !matches!(command.status, Status::Completed | Status::Failed) {
+        if !matches!(command.status, Status::Completed | Status::Failed | Status::Cancelled) {
             return Ok(());
         }
+        let Some(ended_at) = command.ended_at else {
+            return Ok(());
+        };
         let Some(definition) = self.definitions().into_iter().find(|d| d.command == command.name) else {
             return Ok(());
         };
@@ -248,8 +266,12 @@ impl Scheduler {
         else {
             return Ok(());
         };
+        // Already recorded, or older than what is recorded.
+        if row.last_execution.is_some_and(|last| last >= ended_at) {
+            return Ok(());
+        }
         let mut active = row.into_active_model();
-        active.last_execution = Set(command.ended_at);
+        active.last_execution = Set(Some(ended_at));
         active.last_start = Set(command.started_at);
         active.last_duration_ms = Set(command.duration_ms);
         let row = active.update(self.inner.db.conn()).await?;
