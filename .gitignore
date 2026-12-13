@@ -3,6 +3,8 @@
 /reference/
 /scratch/
 /target/
+# Build output of any crate outside the workspace, such as the lint probe.
+target/
 node_modules/
 dist/
 .goodvibes/
