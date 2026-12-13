@@ -34,7 +34,9 @@ use sea_orm::{
 use sea_orm_migration::{MigrationTrait, SchemaManager};
 
 pub use backup::{Contents, Exported, Incoming};
-pub use instance::{InstanceLock, SAFE_MODE_TABLE, SafeModeMark, lock_instance, safe_mode_marked, sqlite_lock_file};
+pub use instance::{
+    InstanceLock, SAFE_MODE_TABLE, SafeModeMark, lock_instance, safe_mode_marked, sqlite_lock_file,
+};
 pub use sea_orm;
 pub use sea_orm_migration;
 pub use time::{Timestamp, now};
@@ -153,6 +155,9 @@ pub enum Error {
     /// Another process is working on the database.
     #[error("{0}")]
     InUse(String),
+    /// The database server cannot be reached.
+    #[error("{0}")]
+    Unreachable(String),
     #[error("{path} is not a usable database file: {reason}")]
     Damaged { path: PathBuf, reason: String },
     #[error("the database has no table named {0}")]
@@ -166,7 +171,7 @@ pub enum Error {
 }
 
 /// Environment variable naming a file in which every connection is recorded.
-pub const CONNECT_LOG: &str = "MEDIARR_DB_CONNECT_LOG";
+pub const CONNECT_LOG: &str = mediarr_fs::CONNECT_RECORD;
 
 /// A test program's file name without the hash cargo appends (`migrate-0123456789abcdef`).
 fn program_name(file_name: &str) -> &str {
@@ -181,26 +186,100 @@ fn connect_log() -> Option<std::ffi::OsString> {
     std::env::var_os(CONNECT_LOG).filter(|v| !v.is_empty())
 }
 
+/// The line the connection record gets for one connection: `<program>\t<engine>\t<version>`.
+fn connection_line(program: &str, engine: Backend, version: &str) -> String {
+    format!("{}\t{}\t{}", program_name(program), engine.name(), version.replace(['\t', '\n', '\r'], " "))
+}
+
 /// Adds a line to the connection record, if there is one. Every place in this crate that
 /// opens a connection calls this, so the record shows each engine a program really used.
+///
+/// The line goes through the one write of the filesystem gate that safe mode does not judge
+/// ([`Fs::append_connect_record`]): a test that opens a database through a gate in safe mode
+/// is recorded like any other, so it cannot pass a run of one engine on the other unseen.
 async fn record_connection(fs: &Fs, engine: Backend, version: &str) -> Result<(), Error> {
-    let Some(log) = connect_log() else { return Ok(()) };
+    if connect_log().is_none() {
+        return Ok(());
+    }
     let program = std::env::current_exe()
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_default();
-    let line =
-        format!("{}\t{}\t{}\n", program_name(&program), engine.name(), version.replace(['\t', '\n'], " "));
-    match fs.append(Path::new(&log), line).await {
-        Ok(()) => Ok(()),
-        // The record is an aid for the test runner. In safe mode a file outside the data
-        // directory is not written for it, and connecting goes on without.
-        Err(e) if e.is_safe_mode() => {
-            tracing::warn!(log = %Path::new(&log).display(), "safe mode: the connection was not recorded");
-            Ok(())
-        }
-        Err(e) => Err(e.into()),
+    fs.append_connect_record(&connection_line(&program, engine, version)).await?;
+    Ok(())
+}
+
+/// How long the first connection to a PostgreSQL server may take before Mediarr says the
+/// server cannot be reached.
+pub const POSTGRES_REACH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Opens one connection of its own to the PostgreSQL server `url` names, makes sure `schema`
+/// exists when one is given, and records the connection. The session's search path is left
+/// as the server sets it. A server that does not answer within
+/// [`POSTGRES_REACH_TIMEOUT`], one that refuses, and a schema that does not exist are each
+/// reported as what they are, before anything else is tried.
+pub(crate) async fn reach_postgres(
+    url: &str,
+    schema: Option<&str>,
+    fs: &Fs,
+) -> Result<sea_orm::sqlx::postgres::PgConnection, Error> {
+    use sea_orm::sqlx::Connection as _;
+    let parsed = url::Url::parse(url).map_err(|e| Error::Config(format!("PostgreSQL URL: {e}")))?;
+    if !matches!(parsed.scheme(), "postgres" | "postgresql") {
+        return Err(Error::Config(format!(
+            "PostgreSQL URL must start with postgres:// (found {}://)",
+            parsed.scheme()
+        )));
     }
+    if let Some(schema) = schema
+        && !is_plain_identifier(schema)
+    {
+        return Err(Error::Config(format!("schema name {schema:?} must be letters, digits and _")));
+    }
+    let server = DbConfig::Postgres { url: url.to_string(), schema: None }.describe();
+    let mut session = match tokio::time::timeout(
+        POSTGRES_REACH_TIMEOUT,
+        sea_orm::sqlx::postgres::PgConnection::connect(url),
+    )
+    .await
+    {
+        Err(_) => {
+            return Err(Error::Unreachable(format!(
+                "the PostgreSQL server {server} did not answer within {} seconds; check that it is running and that the host and port are right",
+                POSTGRES_REACH_TIMEOUT.as_secs()
+            )));
+        }
+        Ok(Err(e)) => {
+            return Err(Error::Unreachable(format!("the PostgreSQL server {server} could not be used: {e}")));
+        }
+        Ok(Ok(session)) => session,
+    };
+    let asked = async {
+        let version: String = sea_orm::sqlx::query_scalar("SELECT version()").fetch_one(&mut session).await?;
+        let exists = match schema {
+            Some(schema) => {
+                sea_orm::sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)",
+                )
+                .bind(schema)
+                .fetch_one(&mut session)
+                .await?
+            }
+            None => true,
+        };
+        Ok::<_, sea_orm::sqlx::Error>((version, exists))
+    };
+    let (version, exists) =
+        asked.await.map_err(|e| Error::Db(DbErr::Query(sea_orm::RuntimeErr::SqlxError(e.into()))))?;
+    record_connection(fs, Backend::Postgres, &version).await?;
+    if !exists {
+        let _ = session.close().await;
+        let schema = schema.unwrap_or_default();
+        return Err(Error::Config(format!(
+            "the schema {schema} does not exist in {server}; create it (CREATE SCHEMA {schema}) or name one that exists"
+        )));
+    }
+    Ok(session)
 }
 
 /// A connection pool to the application database. Cheap to clone.
@@ -247,13 +326,13 @@ impl Db {
                 options
             }
             DbConfig::Postgres { url, schema } => {
-                let parsed =
-                    url::Url::parse(url).map_err(|e| Error::Config(format!("PostgreSQL URL: {e}")))?;
-                if !matches!(parsed.scheme(), "postgres" | "postgresql") {
-                    return Err(Error::Config(format!(
-                        "PostgreSQL URL must start with postgres:// (found {}://)",
-                        parsed.scheme()
-                    )));
+                // One connection first, with a short wait: a server that cannot be reached
+                // and a schema that is not there are reported as such, instead of as a pool
+                // that ran out of time or a table that could not be created.
+                use sea_orm::sqlx::Connection as _;
+                let first = reach_postgres(url, schema.as_deref(), fs).await?;
+                if let Err(e) = first.close().await {
+                    tracing::debug!(error = %e, "the first connection to PostgreSQL did not close cleanly");
                 }
                 let mut options = ConnectOptions::new(url.clone());
                 if let Some(schema) = schema {
@@ -341,7 +420,17 @@ impl Db {
     /// migrations this build does not know: that database belongs to a newer version and
     /// running against it could corrupt it.
     pub async fn migrate(&self, migrations: MigrationSet) -> Result<Vec<String>, Error> {
+        // On PostgreSQL the tables a migration makes are marked as Mediarr's (see the backup
+        // module): a schema may hold tables of others, which backups and restores leave alone.
+        let postgres = self.backend == Backend::Postgres;
+        let found = match postgres {
+            true => Some(backup::record_table(&self.conn).await?),
+            false => None,
+        };
         self.conn.execute_unprepared(CREATE_SCHEMA_MIGRATION).await?;
+        if let Some(found) = found {
+            backup::claim_tables(&self.conn, found).await?;
+        }
         let applied = self.applied_migrations().await?;
         let known = migrations.names();
         if let Some(unknown) = applied.iter().find(|a| !known.contains(a)) {
@@ -356,7 +445,14 @@ impl Db {
             tracing::info!(migration = %name, "applying database migration");
             let wrap = |source| Error::Migration { name: name.clone(), source };
             let txn = self.conn.begin().await.map_err(wrap)?;
+            let before = match postgres {
+                true => Some(backup::tables_before(&txn).await.map_err(wrap)?),
+                false => None,
+            };
             migration.up(&SchemaManager::new(&txn)).await.map_err(wrap)?;
+            if let Some(before) = &before {
+                backup::mark_tables_made_since(&txn, before).await.map_err(wrap)?;
+            }
             txn.execute_raw(Statement::from_sql_and_values(
                 self.db_backend(),
                 match self.backend {

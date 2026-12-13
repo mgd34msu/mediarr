@@ -60,7 +60,9 @@ fn db_backend(backend: Backend) -> DbBackend {
 
 async fn marked_in(conn: &DatabaseConnection, backend: Backend) -> Result<bool, Error> {
     let exists = match backend {
-        Backend::Sqlite => "SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'safe_mode_mark'",
+        Backend::Sqlite => {
+            "SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'safe_mode_mark'"
+        }
         Backend::Postgres => {
             "SELECT 1 AS found FROM pg_catalog.pg_class c \
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -89,7 +91,10 @@ pub async fn safe_mode_marked(config: &DbConfig, fs: &Fs) -> Result<bool, Error>
             }
             let mut options = ConnectOptions::new("sqlite://unused");
             options.map_sqlx_sqlite_opts(move |o| {
-                o.filename(&real).create_if_missing(false).foreign_keys(true).busy_timeout(Duration::from_secs(30))
+                o.filename(&real)
+                    .create_if_missing(false)
+                    .foreign_keys(true)
+                    .busy_timeout(Duration::from_secs(30))
             });
             options
         }
@@ -97,7 +102,9 @@ pub async fn safe_mode_marked(config: &DbConfig, fs: &Fs) -> Result<bool, Error>
             let mut options = ConnectOptions::new(url.clone());
             if let Some(schema) = schema {
                 if !crate::is_plain_identifier(schema) {
-                    return Err(Error::Config(format!("schema name {schema:?} must be letters, digits and _")));
+                    return Err(Error::Config(format!(
+                        "schema name {schema:?} must be letters, digits and _"
+                    )));
                 }
                 options.set_schema_search_path(schema.clone());
             }
@@ -113,7 +120,16 @@ pub async fn safe_mode_marked(config: &DbConfig, fs: &Fs) -> Result<bool, Error>
         .connect_timeout(Duration::from_secs(15))
         .acquire_timeout(Duration::from_secs(30));
     let conn = Database::connect(options).await?;
-    let marked = marked_in(&conn, config.backend()).await;
+    let marked = async {
+        if crate::connect_log().is_some() {
+            let opened =
+                Db { conn: conn.clone(), backend: config.backend(), config: config.clone(), fs: fs.clone() };
+            let (engine, version) = opened.server().await?;
+            crate::record_connection(fs, engine, &version).await?;
+        }
+        marked_in(&conn, config.backend()).await
+    }
+    .await;
     if let Err(e) = conn.close().await {
         tracing::warn!(error = %e, "the connection that read the safe-mode mark did not close cleanly");
     }
@@ -222,17 +238,9 @@ pub async fn lock_instance(config: &DbConfig, fs: &Fs) -> Result<InstanceLock, E
             }
         }
         DbConfig::Postgres { url, schema } => {
-            if let Some(schema) = schema
-                && !crate::is_plain_identifier(schema)
-            {
-                return Err(Error::Config(format!("schema name {schema:?} must be letters, digits and _")));
-            }
-            let connecting = PgConnection::connect(url);
-            let mut session = tokio::time::timeout(Duration::from_secs(15), connecting)
-                .await
-                .map_err(|_| Error::Config("the PostgreSQL server did not answer within 15 seconds".into()))?
-                .map_err(|e| Error::Db(DbErr::Conn(sea_orm::RuntimeErr::SqlxError(e.into()))))?;
-            let run = |e: sea_orm::sqlx::Error| Error::Db(DbErr::Query(sea_orm::RuntimeErr::SqlxError(e.into())));
+            let mut session = crate::reach_postgres(url, schema.as_deref(), fs).await?;
+            let run =
+                |e: sea_orm::sqlx::Error| Error::Db(DbErr::Query(sea_orm::RuntimeErr::SqlxError(e.into())));
             let schema = match schema {
                 Some(schema) => schema.clone(),
                 // The schema new tables go to when none is configured.

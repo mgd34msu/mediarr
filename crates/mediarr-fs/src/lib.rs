@@ -29,6 +29,9 @@
 //! - a symbolic link may only be created when it leads to a place inside the data directory;
 //! - a file inside the data directory that has another name (a hard link) is not changed in
 //!   place, replaced or removed, because the other name may be in a library.
+//!
+//! One write is outside these rules: the line a test run records for each database connection,
+//! in the file its environment names (see [`Fs::append_connect_record`]).
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This crate is the gate the lints point everyone else to.
 
@@ -140,6 +143,12 @@ pub const SAFE_MODE_MARKER: &str = "safe-mode";
 /// Name of the file in the data directory that a running application holds locked, so that a
 /// second process cannot use the same data directory.
 pub const INSTANCE_LOCK: &str = "mediarr.lock";
+
+/// The environment variable in which a test run names the file its database connections are
+/// recorded in. The verify script sets it for the test programs it starts and reads the file
+/// afterwards, to show which database engine each program really used. An installation has no
+/// use for it.
+pub const CONNECT_RECORD: &str = "MEDIARR_DB_CONNECT_LOG";
 
 /// A file held under an exclusive lock for as long as this value lives. The lock belongs to
 /// this handle: another handle on the same file cannot take it, in this process or another,
@@ -678,6 +687,52 @@ impl Fs {
             sandbox::write(dir, &at(&rel), &contents, Open::Append)
         })
         .await
+    }
+
+    /// Adds `line` to the record of database connections that a test run keeps, and says
+    /// whether the environment asks for one (see [`CONNECT_RECORD`]).
+    ///
+    /// This is the one write that safe mode does not judge, and every gate answers it the
+    /// same way. The record is evidence about a test run: the test runner reads it to see
+    /// which database engine each program used, and a connection opened through a gate in
+    /// safe mode has to show there like any other. So that this cannot be used to write
+    /// anywhere else, it takes no path: the file is the one the environment of the process
+    /// names, which only whoever started the process chooses. The file is only ever added
+    /// to, one line at a time, and nothing is written through something that is not a
+    /// regular file.
+    pub async fn append_connect_record(&self, line: &str) -> Result<bool> {
+        let Some(named) = std::env::var_os(CONNECT_RECORD).filter(|v| !v.is_empty()) else {
+            return Ok(false);
+        };
+        let path = PathBuf::from(named);
+        if line.contains(['\n', '\r']) {
+            return Err(io("record", &path)(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a record is one line",
+            )));
+        }
+        let mut text = line.as_bytes().to_vec();
+        text.push(b'\n');
+        let target = path.clone();
+        tokio::task::spawn_blocking(move || {
+            use std::io::Write as _;
+            match std::fs::symlink_metadata(&target) {
+                Ok(meta) if !meta.is_file() => {
+                    return Err(std::io::Error::other("not a regular file; nothing is written through it"));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            // One write of a whole line to a file opened for appending: lines of programs that
+            // run at the same time do not mix.
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&target)?;
+            file.write_all(&text)
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+        .map_err(io("record", &path))?;
+        Ok(true)
     }
 
     /// Creates (or truncates) a file for streaming writes.

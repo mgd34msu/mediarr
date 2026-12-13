@@ -13,6 +13,21 @@
 //! Columns where that is not possible (arrays of JSON values, and types defined on top of
 //! `json`) are refused by name instead of being copied wrongly.
 //!
+//! A PostgreSQL schema is not always Mediarr's alone: another application, or the person who
+//! runs the server, may keep tables in it. Mediarr's tables are the ones its migrations made,
+//! and each is marked as such when it is made, with a comment on the table (see
+//! [`OWNED_MARK`]). An export reads only those, and an import empties, drops and loads only
+//! those; every other table in the schema is left exactly as it is and is no reason to refuse.
+//! A SQLite database is a file that is Mediarr's as a whole, and is copied and replaced as a
+//! whole.
+//!
+//! A row copy would also lose the place each sequence has reached, which is what keeps the id
+//! of a deleted row from being handed out again. A SQLite file holds that place itself (the
+//! tables are made with `AUTOINCREMENT`). For PostgreSQL the export sends it along: the first
+//! row of the migration record carries, under the key [`SEQUENCES_KEY`], the state of every
+//! sequence that feeds a column of Mediarr's tables, and the import puts each sequence back
+//! in that state.
+//!
 //! Everything here sends SQL written as text, which is why it lives in this crate. Table,
 //! column and constraint names in that text come from the database's own catalog and are
 //! always quoted; values travel as bound parameters. Nothing a caller passes in is ever made
@@ -37,6 +52,137 @@ use crate::{Backend, Db, Error, MigrationSet, SCHEMA_MIGRATION_TABLE, settle};
 /// Rows fetched from PostgreSQL at a time while exporting a table.
 const EXPORT_FETCH_ROWS: u32 = 500;
 
+/// The comment a PostgreSQL table carries when a Mediarr migration made it. Tables are told
+/// apart by this text, so it must never change, and it holds no quote character because it is
+/// written into the statement that sets it.
+pub(crate) const OWNED_MARK: &str = "Made by Mediarr: its backups hold this table and a restore replaces it.";
+
+/// The key under which the first exported row of the migration record carries the state of
+/// the sequences: an array with, for each sequence that feeds a column, `table`, `column`,
+/// `last_value` and `is_called` as PostgreSQL keeps them. It is not a column, so loading the
+/// row ignores it, and a copy made before sequences were carried simply does not have it.
+pub(crate) const SEQUENCES_KEY: &str = "sequences";
+
+/// The tables of the schema that carry [`OWNED_MARK`], by name. `$1` is the mark.
+const OWNED_TABLES: &str = "SELECT c.relname::text AS name FROM pg_catalog.pg_class c \
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+     WHERE n.nspname = current_schema() AND c.relkind = 'r' \
+       AND pg_catalog.obj_description(c.oid, 'pg_class') = $1 \
+     ORDER BY c.relname";
+
+/// Every table of the schema, whoever made it. `$1` is the mark.
+const SCHEMA_TABLES: &str = "SELECT c.oid::bigint AS id, c.relname::text AS name, \
+            COALESCE(pg_catalog.obj_description(c.oid, 'pg_class') = $1, FALSE) AS marked, \
+            pg_catalog.pg_has_role(c.relowner, 'USAGE') AS held \
+     FROM pg_catalog.pg_class c \
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+     WHERE n.nspname = current_schema() AND c.relkind = 'r' \
+     ORDER BY c.relname";
+
+/// A table of the schema the connection works in.
+struct SchemaTable {
+    /// The number PostgreSQL knows the table by. A table that is dropped and made again
+    /// under the same name has a new one.
+    id: i64,
+    name: String,
+    /// Carries [`OWNED_MARK`].
+    marked: bool,
+    /// Belongs to the role of this connection, which may therefore mark it.
+    held: bool,
+}
+
+async fn schema_tables<C: ConnectionTrait>(conn: &C) -> Result<Vec<SchemaTable>, DbErr> {
+    let rows = conn
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            SCHEMA_TABLES,
+            [OWNED_MARK.into()],
+        ))
+        .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(SchemaTable {
+                id: row.try_get("", "id")?,
+                name: row.try_get("", "name")?,
+                marked: row.try_get("", "marked")?,
+                held: row.try_get("", "held")?,
+            })
+        })
+        .collect()
+}
+
+async fn mark<C: ConnectionTrait>(conn: &C, table: &str) -> Result<(), DbErr> {
+    // A comment cannot be sent as a bound value; the mark is a constant without a quote in it.
+    conn.execute_unprepared(&format!("COMMENT ON TABLE {} IS '{OWNED_MARK}'", quoted(table))).await.map(drop)
+}
+
+/// The tables that exist in the PostgreSQL schema right now, to compare against later with
+/// [`mark_tables_made_since`].
+pub(crate) async fn tables_before<C: ConnectionTrait>(conn: &C) -> Result<BTreeSet<i64>, DbErr> {
+    Ok(schema_tables(conn).await?.into_iter().map(|t| t.id).collect())
+}
+
+/// Marks as Mediarr's every table of the PostgreSQL schema that was not there `before`. Run
+/// in the transaction of a migration, right after it, this marks what the migration made: a
+/// table it made under a name that was in use before is new all the same, and a table it
+/// only renamed keeps the mark it had.
+pub(crate) async fn mark_tables_made_since<C: ConnectionTrait>(
+    conn: &C,
+    before: &BTreeSet<i64>,
+) -> Result<(), DbErr> {
+    for table in schema_tables(conn).await? {
+        if !before.contains(&table.id) && !table.marked {
+            mark(conn, &table.name).await?;
+        }
+    }
+    Ok(())
+}
+
+/// What a PostgreSQL schema says about the migration record table before migrations run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecordTable {
+    /// There is none: nothing of Mediarr's is in the schema yet.
+    Absent,
+    /// It is there and marked.
+    Marked,
+    /// It is there without a mark: the schema was made before tables were marked.
+    Unmarked,
+}
+
+pub(crate) async fn record_table<C: ConnectionTrait>(conn: &C) -> Result<RecordTable, DbErr> {
+    let tables = schema_tables(conn).await?;
+    Ok(match tables.iter().find(|t| t.name == SCHEMA_MIGRATION_TABLE) {
+        None => RecordTable::Absent,
+        Some(table) if table.marked => RecordTable::Marked,
+        Some(_) => RecordTable::Unmarked,
+    })
+}
+
+/// Marks what is Mediarr's in a PostgreSQL schema once the migration record table exists,
+/// given what was `found` before it was made sure of.
+///
+/// In a schema that had no record table, only that table is Mediarr's so far. A schema whose
+/// record table has no mark was made by a version that did not mark tables and took every
+/// table in the schema for its own; the tables that are there now, and that the role of this
+/// connection owns, are marked once, and from then on only what migrations make is added.
+pub(crate) async fn claim_tables<C: ConnectionTrait>(conn: &C, found: RecordTable) -> Result<(), DbErr> {
+    match found {
+        RecordTable::Marked => Ok(()),
+        RecordTable::Absent => mark(conn, SCHEMA_MIGRATION_TABLE).await,
+        RecordTable::Unmarked => {
+            let mut claimed = Vec::new();
+            for table in schema_tables(conn).await? {
+                if table.held && !table.marked {
+                    mark(conn, &table.name).await?;
+                    claimed.push(table.name);
+                }
+            }
+            tracing::info!(tables = ?claimed, "the tables of this schema were not yet marked as Mediarr's and are now");
+            Ok(())
+        }
+    }
+}
+
 /// What a database holds: which migrations made its schema and how many rows each table has.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Contents {
@@ -52,7 +198,9 @@ pub enum Exported {
     /// The rows that follow belong to this table. Sent once per table, also for empty ones.
     Table(String),
     /// One row as a JSON object on a single line, as PostgreSQL wrote it: a key per column
-    /// that takes a value, with `json` and `jsonb` values inside a one-element array.
+    /// that takes a value, with `json` and `jsonb` values inside a one-element array. The
+    /// first row of the migration record table has one more key, `sequences`, which holds the
+    /// state of the sequences and is not a column.
     Row(String),
 }
 
@@ -67,7 +215,7 @@ pub enum Incoming {
 }
 
 /// `name` as a quoted SQL identifier. Works for both engines.
-fn quoted(name: &str) -> String {
+pub(crate) fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
@@ -100,20 +248,19 @@ fn single_line(json: String) -> String {
     out
 }
 
+/// Names of Mediarr's tables, sorted: every table of a SQLite file, and the tables of a
+/// PostgreSQL schema that carry [`OWNED_MARK`].
 async fn table_names<C: ConnectionTrait>(conn: &C, backend: Backend) -> Result<Vec<String>, Error> {
-    let (dialect, sql) = match backend {
-        Backend::Sqlite => (
+    let statement = match backend {
+        Backend::Sqlite => Statement::from_string(
             DbBackend::Sqlite,
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
         ),
-        Backend::Postgres => (
-            DbBackend::Postgres,
-            "SELECT c.relname::text AS name FROM pg_catalog.pg_class c \
-             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = current_schema() AND c.relkind = 'r' ORDER BY c.relname",
-        ),
+        Backend::Postgres => {
+            Statement::from_sql_and_values(DbBackend::Postgres, OWNED_TABLES, [OWNED_MARK.into()])
+        }
     };
-    let rows = conn.query_all_raw(Statement::from_string(dialect, sql)).await?;
+    let rows = conn.query_all_raw(statement).await?;
     rows.into_iter().map(|r| r.try_get::<String>("", "name").map_err(Error::from)).collect()
 }
 
@@ -202,8 +349,10 @@ impl Db {
         }
     }
 
-    /// Names of the application's tables, sorted: every table of the SQLite file, or of the
-    /// schema the PostgreSQL connection works in. The migration record table is one of them.
+    /// Names of the application's tables, sorted: every table of the SQLite file, or the
+    /// tables that migrations made in the schema the PostgreSQL connection works in. The
+    /// migration record table is one of them. A table that something else keeps in the same
+    /// PostgreSQL schema is not.
     pub async fn tables(&self) -> Result<Vec<String>, Error> {
         table_names(&self.conn, self.backend).await
     }
@@ -286,9 +435,14 @@ impl Db {
         }
     }
 
-    /// Reads every table of the PostgreSQL schema and sends it to `out`: for each table, in
-    /// name order, [`Exported::Table`] followed by one [`Exported::Row`] per row. Returns what
-    /// was sent: the applied migrations and the number of rows of each table.
+    /// Reads every table of Mediarr's in the PostgreSQL schema and sends it to `out`: for each
+    /// table, in name order, [`Exported::Table`] followed by one [`Exported::Row`] per row.
+    /// Returns what was sent: the applied migrations and the number of rows of each table.
+    /// Tables in the schema that no migration made are not read.
+    ///
+    /// The first row of the migration record also carries the state of every sequence that
+    /// feeds a column, read once the export has its view of the tables, so no id in the rows
+    /// is ahead of it.
     ///
     /// Everything is read in one repeatable-read transaction, so the tables fit together as
     /// they did at one moment, whatever is written meanwhile. Rows are fetched a few hundred
@@ -304,22 +458,33 @@ impl Db {
         settle(txn, outcome).await
     }
 
-    /// Replaces the contents of every table of the PostgreSQL schema with the rows received
-    /// from `incoming`, in one transaction: either all of it happens or none of it.
+    /// Replaces the contents of every table of Mediarr's in the PostgreSQL schema with the
+    /// rows received from `incoming`, in one transaction: either all of it happens or none of
+    /// it.
     ///
-    /// `expected` is what the rows are supposed to amount to. Its tables must be exactly the
-    /// schema's tables, each must end up with exactly the stated number of rows, and the
+    /// `expected` is what the rows are supposed to amount to. Its tables must be exactly
+    /// Mediarr's tables, each must end up with exactly the stated number of rows, and the
     /// migration record table must end up naming exactly the stated migrations; otherwise
-    /// the import fails. A table named by the sender that the schema does not have is an
-    /// error too.
+    /// the import fails. A table named by the sender that the schema does not have, or has
+    /// but no migration made, is an error too.
     ///
-    /// When `rebuild` is given, the schema is first dropped and made again by running those
-    /// migrations, without recording them: the rows bring their own record. This is how a
-    /// copy of an older schema is loaded; the migrations it lacks run at the next start.
+    /// Tables in the schema that no migration made are not Mediarr's: they are not emptied,
+    /// not dropped and not a reason to refuse, and their sequences stay where they are. A
+    /// foreign key from such a table to one of Mediarr's is taken off for the load and put
+    /// back afterwards, which fails the import, and changes nothing, if the loaded rows no
+    /// longer satisfy it.
+    ///
+    /// When `rebuild` is given, Mediarr's tables are first dropped and made again by running
+    /// those migrations, without recording them: the rows bring their own record. This is how
+    /// a copy of an older schema is loaded; the migrations it lacks run at the next start.
     ///
     /// Foreign keys are dropped while the rows are loaded and created again afterwards, which
-    /// checks every row, so tables can arrive in any order. Sequences that feed a column are
-    /// then restarted just past the largest value the column holds.
+    /// checks every row, so tables can arrive in any order. Every sequence that feeds a column
+    /// is then put in the state the rows carry for it, so that an id that was handed out before
+    /// the copy was made is never handed out again, also when its row had been deleted by
+    /// then. For a copy that carries no sequence state, which is every copy made before they
+    /// were carried, the sequence continues just past the largest value the column holds, and
+    /// the id of a row that was deleted from the top can come again.
     pub async fn postgres_import(
         &self,
         rebuild: Option<MigrationSet>,
@@ -408,6 +573,9 @@ async fn export_in(txn: &DatabaseTransaction, out: &mpsc::Sender<Exported>) -> R
         Vec::new()
     };
     let columns = stored_columns(txn).await?;
+    // Read after the statements above gave this transaction its view of the tables: a
+    // sequence is always read as it is now, so it is at or past every id in that view.
+    let mut sequences = Some(sequence_states(txn).await?);
     let mut tables = BTreeMap::new();
     for name in names {
         let list: Vec<String> = columns
@@ -450,7 +618,14 @@ async fn export_in(txn: &DatabaseTransaction, out: &mpsc::Sender<Exported>) -> R
                 break;
             }
             for row in rows {
-                let json = single_line(row.try_get::<String>("", "r")?);
+                let mut json = single_line(row.try_get::<String>("", "r")?);
+                if name == SCHEMA_MIGRATION_TABLE
+                    && let Some(states) = sequences.take()
+                {
+                    json = with_sequences(&json, &states).ok_or_else(|| {
+                        Error::Mismatch(format!("PostgreSQL wrote a row of {name} that is not a JSON object"))
+                    })?;
+                }
                 out.send(Exported::Row(json)).await.map_err(|_| Error::Abandoned)?;
                 count += 1;
             }
@@ -461,30 +636,205 @@ async fn export_in(txn: &DatabaseTransaction, out: &mpsc::Sender<Exported>) -> R
     Ok(Contents { migrations, tables })
 }
 
+/// `row` with the state of the sequences added under [`SEQUENCES_KEY`]. `None` when `row` is
+/// not a JSON object as PostgreSQL writes one.
+fn with_sequences(row: &str, states: &str) -> Option<String> {
+    let body = row.trim_end().strip_suffix('}')?.trim_end();
+    if !body.starts_with('{') {
+        return None;
+    }
+    let comma = if body.ends_with('{') { "" } else { "," };
+    Some(format!("{body}{comma}\"{SEQUENCES_KEY}\":{states}}}"))
+}
+
+/// A sequence that feeds a column of one of Mediarr's tables.
+struct OwnedSequence {
+    schema: String,
+    name: String,
+    lowest: i64,
+    highest: i64,
+    /// What the sequence moves by. Negative for one that counts down.
+    step: i64,
+    table: String,
+    column: String,
+}
+
+impl OwnedSequence {
+    fn quoted(&self) -> String {
+        format!("{}.{}", quoted(&self.schema), quoted(&self.name))
+    }
+}
+
+/// The sequences that feed a column of Mediarr's tables, whether the column was declared
+/// `serial` or as an identity. Sequences of other tables in the schema are not among them.
+async fn owned_sequences(txn: &DatabaseTransaction) -> Result<Vec<OwnedSequence>, Error> {
+    let rows = txn
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT sn.nspname::text AS seq_schema, s.relname::text AS seq, q.seqmin AS lowest, \
+                    q.seqmax AS highest, q.seqincrement AS step, \
+                    t.relname::text AS tbl, a.attname::text AS col \
+             FROM pg_catalog.pg_class s \
+             JOIN pg_catalog.pg_sequence q ON q.seqrelid = s.oid \
+             JOIN pg_catalog.pg_namespace sn ON sn.oid = s.relnamespace \
+             JOIN pg_catalog.pg_depend d ON d.objid = s.oid \
+               AND d.classid = 'pg_catalog.pg_class'::regclass \
+               AND d.refclassid = 'pg_catalog.pg_class'::regclass \
+               AND d.deptype IN ('a', 'i') \
+             JOIN pg_catalog.pg_class t ON t.oid = d.refobjid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
+             JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid \
+             WHERE s.relkind = 'S' AND t.relkind = 'r' AND n.nspname = current_schema() \
+               AND pg_catalog.obj_description(t.oid, 'pg_class') = $1 \
+             ORDER BY t.relname, a.attnum",
+            [OWNED_MARK.into()],
+        ))
+        .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(OwnedSequence {
+                schema: row.try_get("", "seq_schema")?,
+                name: row.try_get("", "seq")?,
+                lowest: row.try_get("", "lowest")?,
+                highest: row.try_get("", "highest")?,
+                step: row.try_get("", "step")?,
+                table: row.try_get("", "tbl")?,
+                column: row.try_get("", "col")?,
+            })
+        })
+        .collect()
+}
+
+/// The state of every sequence of Mediarr's tables as a JSON array, each element written by
+/// PostgreSQL: the table and column the sequence feeds, the value it holds and whether that
+/// value has been handed out.
+async fn sequence_states(txn: &DatabaseTransaction) -> Result<String, Error> {
+    let mut states = Vec::new();
+    for sequence in owned_sequences(txn).await? {
+        let row = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                format!(
+                    "SELECT json_build_object('table', $1::text, 'column', $2::text, \
+                            'last_value', last_value, 'is_called', is_called)::text AS state FROM {}",
+                    sequence.quoted()
+                ),
+                [sequence.table.clone().into(), sequence.column.clone().into()],
+            ))
+            .await?;
+        if let Some(row) = row {
+            states.push(single_line(row.try_get::<String>("", "state")?));
+        }
+    }
+    Ok(format!("[{}]", states.join(",")))
+}
+
+/// The state of a sequence: the value it holds, and whether that value has been handed out.
+type SequenceState = (i64, bool);
+
+/// The value a sequence in `state` hands out next.
+fn next_value((value, called): SequenceState, step: i64) -> i128 {
+    if called { i128::from(value) + i128::from(step) } else { i128::from(value) }
+}
+
+/// The state to put a sequence in after its table was loaded: the one the copy carries for
+/// it, unless the column holds a value at or past what that state would hand out next (or
+/// the copy carries none), in which case the sequence continues after the column's furthest
+/// value. `furthest` is the column's largest value for a sequence that counts up and its
+/// smallest for one that counts down. `None` leaves the sequence at its start.
+fn state_after_load(
+    sequence: &OwnedSequence,
+    carried: Option<SequenceState>,
+    furthest: Option<i64>,
+) -> Option<SequenceState> {
+    let up = sequence.step > 0;
+    // A column that only holds values before the sequence's range does not move it, and one
+    // that holds values past the range leaves it used up.
+    let from_column = furthest
+        .filter(|v| if up { *v >= sequence.lowest } else { *v <= sequence.highest })
+        .map(|v| (v.clamp(sequence.lowest, sequence.highest), true));
+    match (carried, from_column) {
+        (Some(carried), Some(column)) => {
+            let (ahead_of_carried, ahead_of_column) =
+                (next_value(carried, sequence.step), next_value(column, sequence.step));
+            let column_is_further =
+                if up { ahead_of_column > ahead_of_carried } else { ahead_of_column < ahead_of_carried };
+            Some(if column_is_further { column } else { carried })
+        }
+        (carried, column) => carried.or(column),
+    }
+}
+
+/// A foreign key that has one of Mediarr's tables on at least one side.
 struct ForeignKey {
+    /// Schema and name of the table the constraint is on.
+    schema: String,
     table: String,
     name: String,
     definition: String,
+    /// The table the constraint is on is one of Mediarr's. When it is not, the constraint
+    /// belongs to something else and points at one of Mediarr's tables.
+    ours: bool,
 }
 
+impl ForeignKey {
+    async fn drop_from(&self, txn: &DatabaseTransaction) -> Result<(), Error> {
+        txn.execute_unprepared(&format!(
+            "ALTER TABLE {}.{} DROP CONSTRAINT {}",
+            quoted(&self.schema),
+            quoted(&self.table),
+            quoted(&self.name)
+        ))
+        .await?;
+        Ok(())
+    }
+
+    /// Creating a foreign key checks every row against it.
+    async fn add_to(&self, txn: &DatabaseTransaction) -> Result<(), Error> {
+        txn.execute_unprepared(&format!(
+            "ALTER TABLE {}.{} ADD CONSTRAINT {} {}",
+            quoted(&self.schema),
+            quoted(&self.table),
+            quoted(&self.name),
+            self.definition
+        ))
+        .await?;
+        Ok(())
+    }
+}
+
+/// The foreign keys on Mediarr's tables, and those that other tables, in any schema, have to
+/// Mediarr's tables.
 async fn foreign_keys(txn: &DatabaseTransaction) -> Result<Vec<ForeignKey>, Error> {
     let rows = txn
-        .query_all_raw(Statement::from_string(
+        .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "SELECT r.relname::text AS tbl, c.conname::text AS name, pg_catalog.pg_get_constraintdef(c.oid) AS def \
+            "WITH ours AS ( \
+                 SELECT c.oid FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = current_schema() AND c.relkind = 'r' \
+                   AND pg_catalog.obj_description(c.oid, 'pg_class') = $1 \
+             ) \
+             SELECT n.nspname::text AS sch, r.relname::text AS tbl, c.conname::text AS name, \
+                    pg_catalog.pg_get_constraintdef(c.oid) AS def, \
+                    c.conrelid IN (SELECT oid FROM ours) AS ours \
              FROM pg_catalog.pg_constraint c \
              JOIN pg_catalog.pg_class r ON r.oid = c.conrelid \
              JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace \
-             WHERE c.contype = 'f' AND n.nspname = current_schema() \
-             ORDER BY r.relname, c.conname",
+             WHERE c.contype = 'f' \
+               AND (c.conrelid IN (SELECT oid FROM ours) OR c.confrelid IN (SELECT oid FROM ours)) \
+             ORDER BY n.nspname, r.relname, c.conname",
+            [OWNED_MARK.into()],
         ))
         .await?;
     rows.into_iter()
         .map(|row| {
             Ok(ForeignKey {
+                schema: row.try_get("", "sch")?,
                 table: row.try_get("", "tbl")?,
                 name: row.try_get("", "name")?,
                 definition: row.try_get("", "def")?,
+                ours: row.try_get("", "ours")?,
             })
         })
         .collect()
@@ -497,11 +847,13 @@ struct StoredColumn {
     json: bool,
 }
 
-/// The columns of every table that take a value on insert, in table order. Columns computed
-/// from others are left out: PostgreSQL fills them in and refuses a value for them.
+/// The columns of each of Mediarr's tables that take a value on insert, in table order.
+/// Columns computed from others are left out: PostgreSQL fills them in and refuses a value
+/// for them. Tables that are not Mediarr's are not looked at, so a column of theirs that
+/// could not be copied is no obstacle.
 async fn stored_columns(txn: &DatabaseTransaction) -> Result<BTreeMap<String, Vec<StoredColumn>>, Error> {
     let rows = txn
-        .query_all_raw(Statement::from_string(
+        .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             // `kind` follows a type defined on top of another down to the type underneath.
             "WITH RECURSIVE kind(oid, base) AS ( \
@@ -520,8 +872,10 @@ async fn stored_columns(txn: &DatabaseTransaction) -> Result<BTreeMap<String, Ve
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
              JOIN kind k ON k.oid = a.atttypid \
              WHERE n.nspname = current_schema() AND c.relkind = 'r' \
+               AND pg_catalog.obj_description(c.oid, 'pg_class') = $1 \
                AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = '' \
              ORDER BY c.relname, a.attnum",
+            [OWNED_MARK.into()],
         ))
         .await?;
     let mut columns: BTreeMap<String, Vec<StoredColumn>> = BTreeMap::new();
@@ -549,12 +903,24 @@ async fn import_in(
     // long, give up and change nothing rather than wait without end.
     txn.execute_unprepared("SET LOCAL lock_timeout = '60s'").await?;
 
+    // Everything below acts on Mediarr's tables only: the ones that carry the mark. Foreign
+    // keys that tables of others have to them come off first, so that Mediarr's tables can be
+    // dropped and emptied, and go back on at the end, when they are checked against the
+    // loaded rows.
+    let from_outside: Vec<ForeignKey> = foreign_keys(txn).await?.into_iter().filter(|fk| !fk.ours).collect();
+    for fk in &from_outside {
+        fk.drop_from(txn).await?;
+    }
+
     if let Some(migrations) = rebuild {
         let existing = table_names(txn, Backend::Postgres).await?;
         if !existing.is_empty() {
+            // Without CASCADE: if something else still depends on one of these tables, a view
+            // of someone's for one, it is not Mediarr's to drop, and the import ends here.
             let list: Vec<String> = existing.iter().map(|t| quoted(t)).collect();
-            txn.execute_unprepared(&format!("DROP TABLE {} CASCADE", list.join(", "))).await?;
+            txn.execute_unprepared(&format!("DROP TABLE {}", list.join(", "))).await?;
         }
+        let before = tables_before(txn).await?;
         txn.execute_unprepared(crate::CREATE_SCHEMA_MIGRATION).await?;
         for migration in migrations.list {
             let name = migration.name().to_string();
@@ -563,26 +929,27 @@ async fn import_in(
                 .await
                 .map_err(|source| Error::Migration { name, source })?;
         }
+        mark_tables_made_since(txn, &before).await?;
     }
 
     let tables = table_names(txn, Backend::Postgres).await?;
     let present: BTreeSet<&str> = tables.iter().map(String::as_str).collect();
     let stated: BTreeSet<&str> = expected.tables.keys().map(String::as_str).collect();
     if let Some(extra) = stated.difference(&present).next() {
+        if schema_tables(txn).await?.iter().any(|t| t.name == *extra) {
+            return Err(Error::Mismatch(format!(
+                "the table {extra} is in the schema but no Mediarr migration made it, so rows are not loaded into it"
+            )));
+        }
         return Err(Error::UnknownTable((*extra).to_string()));
     }
     if let Some(missing) = present.difference(&stated).next() {
         return Err(Error::Mismatch(format!("there are no rows for the table {missing}")));
     }
 
-    let constraints = foreign_keys(txn).await?;
+    let constraints: Vec<ForeignKey> = foreign_keys(txn).await?.into_iter().filter(|fk| fk.ours).collect();
     for fk in &constraints {
-        txn.execute_unprepared(&format!(
-            "ALTER TABLE {} DROP CONSTRAINT {}",
-            quoted(&fk.table),
-            quoted(&fk.name)
-        ))
-        .await?;
+        fk.drop_from(txn).await?;
     }
     if !tables.is_empty() {
         let list: Vec<String> = tables.iter().map(|t| quoted(t)).collect();
@@ -591,6 +958,8 @@ async fn import_in(
 
     let columns = stored_columns(txn).await?;
     let mut loaded: BTreeMap<String, u64> = tables.iter().map(|t| (t.clone(), 0)).collect();
+    // The state the rows carry for each sequence, by the table and column it feeds.
+    let mut carried: BTreeMap<(String, String), SequenceState> = BTreeMap::new();
     loop {
         match incoming.recv().await {
             Some(Incoming::Rows { table, rows }) => {
@@ -611,6 +980,11 @@ async fn import_in(
                     array.push_str(row);
                 }
                 array.push(']');
+                // Looking for the key in the text first spares PostgreSQL reading the rows
+                // twice when none of them can have it.
+                if name == SCHEMA_MIGRATION_TABLE && rows.iter().any(|row| row.contains(SEQUENCES_KEY)) {
+                    carried_sequence_states(txn, &array, &mut carried).await?;
+                }
                 let targets: Vec<String> = cols.iter().map(|c| quoted(&c.name)).collect();
                 // A JSON value arrives inside a one-element array; `-> 0` takes it out, and
                 // leaves a column that holds nothing as it is.
@@ -655,15 +1029,10 @@ async fn import_in(
         }
     }
 
-    // Creating a foreign key checks every row against it.
-    for fk in &constraints {
-        txn.execute_unprepared(&format!(
-            "ALTER TABLE {} ADD CONSTRAINT {} {}",
-            quoted(&fk.table),
-            quoted(&fk.name),
-            fk.definition
-        ))
-        .await?;
+    // Mediarr's own first, then the ones other tables have to Mediarr's tables: each is
+    // checked against the rows that are there now.
+    for fk in constraints.iter().chain(&from_outside) {
+        fk.add_to(txn).await?;
     }
 
     if present.contains(SCHEMA_MIGRATION_TABLE) || !expected.migrations.is_empty() {
@@ -677,54 +1046,80 @@ async fn import_in(
     }
 
     // Rows arrived with their ids, which does not move the sequences that hand out new ones.
-    // They are restarted rather than set: a restart is undone with the transaction, a set
-    // value would stay even if the import failed after it.
-    let sequences = txn
-        .query_all_raw(Statement::from_string(
-            DbBackend::Postgres,
-            "SELECT sn.nspname::text AS seq_schema, s.relname::text AS seq, q.seqmin AS lowest, \
-                    t.relname::text AS tbl, a.attname::text AS col \
-             FROM pg_catalog.pg_class s \
-             JOIN pg_catalog.pg_sequence q ON q.seqrelid = s.oid \
-             JOIN pg_catalog.pg_namespace sn ON sn.oid = s.relnamespace \
-             JOIN pg_catalog.pg_depend d ON d.objid = s.oid \
-               AND d.classid = 'pg_catalog.pg_class'::regclass \
-               AND d.refclassid = 'pg_catalog.pg_class'::regclass \
-               AND d.deptype IN ('a', 'i') \
-             JOIN pg_catalog.pg_class t ON t.oid = d.refobjid \
-             JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
-             JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid \
-             WHERE s.relkind = 'S' AND t.relkind = 'r' AND n.nspname = current_schema() \
-             ORDER BY t.relname, a.attnum",
-        ))
-        .await?;
-    for row in sequences {
-        let schema: String = row.try_get("", "seq_schema")?;
-        let sequence: String = row.try_get("", "seq")?;
-        let lowest: i64 = row.try_get("", "lowest")?;
-        let table: String = row.try_get("", "tbl")?;
-        let column: String = row.try_get("", "col")?;
-        let largest = txn
+    // Each sequence is restarted and then set. The restart gives it new storage, which is
+    // undone with the transaction, and the value set after it goes the same way; a value set
+    // without the restart would stay even if the import failed after it.
+    for sequence in owned_sequences(txn).await? {
+        let furthest = txn
             .query_one_raw(Statement::from_string(
                 DbBackend::Postgres,
-                format!("SELECT MAX({})::bigint AS v FROM {}", quoted(&column), quoted(&table)),
+                format!(
+                    "SELECT {}({})::bigint AS v FROM {}",
+                    if sequence.step > 0 { "MAX" } else { "MIN" },
+                    quoted(&sequence.column),
+                    quoted(&sequence.table)
+                ),
             ))
             .await?
             .map(|row| row.try_get::<Option<i64>>("", "v"))
             .transpose()?
             .flatten();
-        // One past the largest value stored; for an empty table, or one that only holds
-        // values below the sequence's range, the sequence starts over.
-        let restart = match largest.and_then(|v| v.checked_add(1)) {
-            Some(next) if next > lowest => format!(" WITH {next}"),
-            _ => String::new(),
-        };
-        txn.execute_unprepared(&format!(
-            "ALTER SEQUENCE {}.{} RESTART{restart}",
-            quoted(&schema),
-            quoted(&sequence)
+        let key = (sequence.table.clone(), sequence.column.clone());
+        let state = state_after_load(&sequence, carried.get(&key).copied(), furthest);
+        txn.execute_unprepared(&format!("ALTER SEQUENCE {} RESTART", sequence.quoted())).await?;
+        if let Some((value, called)) = state {
+            // A state outside the sequence's range is refused here, and the import with it.
+            txn.execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT pg_catalog.setval($1::regclass, $2, $3)",
+                [sequence.quoted().into(), value.into(), called.into()],
+            ))
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads the sequence states that rows of the migration record carry (see [`SEQUENCES_KEY`])
+/// out of `rows`, a JSON array of rows, into `carried`. PostgreSQL does the reading. Rows
+/// without the key add nothing; a state that is there but cannot be read fails the import.
+async fn carried_sequence_states(
+    txn: &DatabaseTransaction,
+    rows: &str,
+    carried: &mut BTreeMap<(String, String), SequenceState>,
+) -> Result<(), Error> {
+    let states = txn
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT s ->> 'table' AS tbl, s ->> 'column' AS col, \
+                    (s ->> 'last_value')::bigint AS last_value, (s ->> 'is_called')::boolean AS is_called \
+             FROM json_array_elements($1::json) AS r \
+             CROSS JOIN LATERAL json_array_elements( \
+                 CASE WHEN json_typeof(r -> $2) = 'array' THEN r -> $2 ELSE '[]'::json END) AS s",
+            [rows.into(), SEQUENCES_KEY.into()],
         ))
         .await?;
+    for row in states {
+        let table: Option<String> = row.try_get("", "tbl")?;
+        let column: Option<String> = row.try_get("", "col")?;
+        let value: Option<i64> = row.try_get("", "last_value")?;
+        let called: Option<bool> = row.try_get("", "is_called")?;
+        let (Some(table), Some(column), Some(value), Some(called)) = (table, column, value, called) else {
+            return Err(Error::Mismatch("the state of a sequence that the rows carry is incomplete".into()));
+        };
+        // Said twice, the state that is further along counts. Which way that is depends on
+        // the sequence, so both are kept apart by comparing what each would hand out next in
+        // the direction most sequences run; a sequence that counts down is rare and is then
+        // settled by its column.
+        let state = (value, called);
+        carried
+            .entry((table, column))
+            .and_modify(|known| {
+                if next_value(state, 1) > next_value(*known, 1) {
+                    *known = state;
+                }
+            })
+            .or_insert(state);
     }
     Ok(())
 }
