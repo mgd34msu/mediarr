@@ -1,0 +1,74 @@
+import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { cn } from "./cn";
+import { Icon } from "./Icon";
+
+type Variant = "primary" | "secondary" | "quiet" | "danger";
+
+const variants: Record<Variant, string> = {
+  primary: "bg-accent text-on-accent hover:bg-accent-strong",
+  secondary: "border border-line bg-surface-raised text-ink hover:bg-line",
+  quiet: "text-ink hover:bg-surface-raised",
+  danger: "bg-danger text-on-danger hover:opacity-90",
+};
+
+// 44 pixels is the smallest target a finger hits reliably; the default size keeps to it.
+const base =
+  "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-sm font-medium select-none disabled:cursor-not-allowed disabled:opacity-50";
+
+export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: Variant;
+  icon?: string;
+  /** Shows that the action is under way and keeps it from being started twice. */
+  busy?: boolean;
+  children: ReactNode;
+}
+
+export function Button({ variant = "secondary", icon, busy = false, disabled, className, children, ...rest }: ButtonProps) {
+  return (
+    <button
+      type="button"
+      {...rest}
+      disabled={disabled === true || busy}
+      aria-busy={busy || undefined}
+      className={cn(base, variants[variant], className)}
+    >
+      {busy ? <Spinner /> : icon ? <Icon name={icon} /> : null}
+      {children}
+    </button>
+  );
+}
+
+export interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  icon: string;
+  /** What the button does; read by screen readers and shown as a tooltip. */
+  label: string;
+  variant?: Variant;
+}
+
+/** A button that shows only an icon. It still has a name. */
+export function IconButton({ icon, label, variant = "quiet", className, ...rest }: IconButtonProps) {
+  return (
+    <button
+      type="button"
+      {...rest}
+      aria-label={label}
+      title={label}
+      className={cn(
+        "inline-flex size-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50",
+        variants[variant],
+        className,
+      )}
+    >
+      <Icon name={icon} />
+    </button>
+  );
+}
+
+export function Spinner({ className }: { className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("inline-block size-4 animate-spin rounded-full border-2 border-current border-r-transparent", className)}
+    />
+  );
+}
