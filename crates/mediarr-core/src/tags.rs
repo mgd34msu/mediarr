@@ -13,7 +13,7 @@ use crate::entity::{tag, tag_link};
 use crate::error::{Error, Result, unique_as_conflict};
 use crate::events::{Action, EventBus};
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Tag {
     pub id: i64,
@@ -21,7 +21,7 @@ pub struct Tag {
 }
 
 /// A tag with the resources it is attached to, grouped by kind.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TagDetail {
     pub id: i64,

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Regenerates what the web interface knows about the HTTP API, after the API has changed:
+#
+#   web/src/lib/openapi.json     the description, as the server itself prints it
+#   web/src/lib/api-schema.d.ts  every path, operation and schema as TypeScript
+#   web/src/lib/api-types.ts     one alias per schema, for importing by name
+#
+# All three are checked in. Tests on both sides fail when they are not what this script would
+# write: tests/openapi.rs in mediarr-server for the description, src/lib/api-schema.test.ts
+# in web for the TypeScript. Run this from anywhere and commit what it changes.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+description=web/src/lib/openapi.json
+# Written beside the real file first, so that a failed run leaves the old description alone.
+fresh="$description.fresh"
+trap 'rm -f "$fresh"' EXIT
+
+cargo build --locked -p mediarr-server
+target/debug/mediarr --openapi > "$fresh"
+mv "$fresh" "$description"
+
+cd web
+[ -d node_modules ] || bun install --frozen-lockfile
+bun tools/gen-api.ts

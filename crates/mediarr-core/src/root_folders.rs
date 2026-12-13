@@ -14,14 +14,14 @@ use crate::events::{Action, EventBus};
 use crate::media::MediaRegistry;
 use crate::media::library::Library;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UnmappedFolder {
     pub name: String,
     pub path: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RootFolder {
     pub id: i64,
@@ -31,13 +31,17 @@ pub struct RootFolder {
     pub created_at: DateTime<Utc>,
     /// Whether the directory can be read right now.
     pub accessible: bool,
+    // Written as null when there is none, never left out; the same goes for the other
+    // optional fields here.
+    #[schema(required = true)]
     pub free_space: Option<u64>,
+    #[schema(required = true)]
     pub total_space: Option<u64>,
     /// Folders inside the root folder that no tracked version uses. Filled only when asked for.
     pub unmapped_folders: Vec<UnmappedFolder>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NewRootFolder {
     pub media_type: String,
@@ -47,7 +51,7 @@ pub struct NewRootFolder {
 }
 
 /// Free space of one filesystem in use by the application.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DiskSpace {
     pub path: String,

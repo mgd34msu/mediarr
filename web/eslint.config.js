@@ -5,7 +5,8 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["dist", "test-results", "playwright-report"] },
+  // The generated description of the API is written by a tool and checked by the compiler; its style is the tool's.
+  { ignores: ["dist", "test-results", "playwright-report", "src/lib/api-schema.d.ts"] },
   js.configs.recommended,
   ...tseslint.configs.strict,
   jsxA11y.flatConfigs.recommended,
@@ -22,5 +23,5 @@ export default tseslint.config(
       "@typescript-eslint/consistent-type-imports": "error",
     },
   },
-  { files: ["*.config.{js,ts}", "e2e/**"], languageOptions: { globals: { ...globals.node } } },
+  { files: ["*.config.{js,ts}", "e2e/**", "tools/**"], languageOptions: { globals: { ...globals.node } } },
 );

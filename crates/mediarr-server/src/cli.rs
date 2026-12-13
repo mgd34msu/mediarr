@@ -62,6 +62,11 @@ pub struct Cli {
     /// How many background commands may run at once [default: 4].
     #[arg(long, env = "MEDIARR_WORKERS", value_name = "N")]
     pub workers: Option<usize>,
+
+    /// Print the description of the HTTP API (OpenAPI 3.1, as JSON) and exit, without starting
+    /// anything.
+    #[arg(long)]
+    pub openapi: bool,
 }
 
 impl Cli {

@@ -7,26 +7,74 @@ use mediarr_core::Core;
 use mediarr_core::root_folders::{DiskSpace, NewRootFolder, RootFolder};
 use mediarr_core::tags::{Tag, TagDetail};
 
-use super::{ApiError, ApiResult, Body, Path, Query};
+use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TagInput {
+    /// Letters, digits and dashes, at most 100 characters; stored in lower case.
     pub label: String,
 }
 
+/// Every tag, by label.
+#[utoipa::path(
+    get,
+    path = "/tag",
+    operation_id = "listTags",
+    tag = "Tags",
+    responses((status = 200, description = "The tags", body = [Tag]), answers::Internal)
+)]
 pub async fn list_tags(State(core): State<Core>) -> ApiResult<Vec<Tag>> {
     Ok(Json(core.tags().list().await?))
 }
 
+/// Every tag with the resources it is attached to.
+#[utoipa::path(
+    get,
+    path = "/tag/detail",
+    operation_id = "listTagDetails",
+    tag = "Tags",
+    responses((status = 200, description = "The tags and their use", body = [TagDetail]), answers::Internal)
+)]
 pub async fn tag_details(State(core): State<Core>) -> ApiResult<Vec<TagDetail>> {
     Ok(Json(core.tags().details().await?))
 }
 
+/// One tag with the resources it is attached to.
+#[utoipa::path(
+    get,
+    path = "/tag/{id}",
+    operation_id = "getTag",
+    tag = "Tags",
+    params(("id", description = "Id of the tag")),
+    responses(
+        (status = 200, description = "The tag and its use", body = TagDetail),
+        answers::NotFound,
+        answers::Internal
+    )
+)]
 pub async fn get_tag(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<TagDetail> {
     Ok(Json(core.tags().detail(id).await?))
 }
 
+/// Creates a tag.
+#[utoipa::path(
+    post,
+    path = "/tag",
+    operation_id = "createTag",
+    tag = "Tags",
+    request_body = TagInput,
+    responses(
+        (status = 201, description = "The new tag", body = Tag),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::Conflict,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
 pub async fn create_tag(
     State(core): State<Core>,
     Body(input): Body<TagInput>,
@@ -34,6 +82,26 @@ pub async fn create_tag(
     Ok((StatusCode::CREATED, Json(core.tags().create(&input.label).await?)))
 }
 
+/// Gives a tag another label.
+#[utoipa::path(
+    put,
+    path = "/tag/{id}",
+    operation_id = "renameTag",
+    tag = "Tags",
+    params(("id", description = "Id of the tag")),
+    request_body = TagInput,
+    responses(
+        (status = 200, description = "The tag with its new label", body = Tag),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::Conflict,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
 pub async fn rename_tag(
     State(core): State<Core>,
     Path(id): Path<i64>,
@@ -42,17 +110,48 @@ pub async fn rename_tag(
     Ok(Json(core.tags().rename(id, &input.label).await?))
 }
 
+/// Deletes a tag and detaches it from everything that carried it.
+#[utoipa::path(
+    delete,
+    path = "/tag/{id}",
+    operation_id = "deleteTag",
+    tag = "Tags",
+    params(("id", description = "Id of the tag")),
+    responses(
+        (status = 204, description = "The tag is gone"),
+        answers::OtherSite,
+        answers::NotFound,
+        answers::Internal
+    )
+)]
 pub async fn delete_tag(State(core): State<Core>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
     core.tags().delete(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Debug, Default, serde::Deserialize)]
+#[derive(Debug, Default, serde::Deserialize, utoipa::IntoParams)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
 pub struct RootFolderQuery {
+    /// Only the root folders of this media type, by its id (for example `movie`).
+    // An address has no way to say null: the parameter is given or it is not.
+    #[param(value_type = String, required = false)]
     pub media_type: Option<String>,
 }
 
+/// Every root folder with its free space.
+#[utoipa::path(
+    get,
+    path = "/rootfolder",
+    operation_id = "listRootFolders",
+    tag = "Root folders",
+    params(RootFolderQuery),
+    responses(
+        (status = 200, description = "The root folders, without their unmapped folders", body = [RootFolder]),
+        answers::Invalid,
+        answers::Internal
+    )
+)]
 pub async fn list_root_folders(
     State(core): State<Core>,
     Query(query): Query<RootFolderQuery>,
@@ -60,10 +159,44 @@ pub async fn list_root_folders(
     Ok(Json(core.root_folders().list(query.media_type.as_deref()).await?))
 }
 
+/// One root folder with the folders in it that no tracked version uses.
+#[utoipa::path(
+    get,
+    path = "/rootfolder/{id}",
+    operation_id = "getRootFolder",
+    tag = "Root folders",
+    params(("id", description = "Id of the root folder")),
+    responses(
+        (status = 200, description = "The root folder", body = RootFolder),
+        answers::NotFound,
+        answers::Internal
+    )
+)]
 pub async fn get_root_folder(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<RootFolder> {
     Ok(Json(core.root_folders().get(id).await?))
 }
 
+/// Makes an existing directory the home of a media type's library.
+///
+/// The directory must exist, be readable and, outside safe mode, writable. Nothing in it is
+/// changed.
+#[utoipa::path(
+    post,
+    path = "/rootfolder",
+    operation_id = "addRootFolder",
+    tag = "Root folders",
+    request_body = NewRootFolder,
+    responses(
+        (status = 201, description = "The new root folder", body = RootFolder),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::Conflict,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
 pub async fn add_root_folder(
     State(core): State<Core>,
     Body(new): Body<NewRootFolder>,
@@ -71,6 +204,22 @@ pub async fn add_root_folder(
     Ok((StatusCode::CREATED, Json(core.root_folders().add(new).await?)))
 }
 
+/// Removes a root folder from the configuration.
+///
+/// Nothing on disk is touched, and versions that lived under it keep their paths.
+#[utoipa::path(
+    delete,
+    path = "/rootfolder/{id}",
+    operation_id = "deleteRootFolder",
+    tag = "Root folders",
+    params(("id", description = "Id of the root folder")),
+    responses(
+        (status = 204, description = "The root folder is no longer configured"),
+        answers::OtherSite,
+        answers::NotFound,
+        answers::Internal
+    )
+)]
 pub async fn delete_root_folder(
     State(core): State<Core>,
     Path(id): Path<i64>,
@@ -79,25 +228,85 @@ pub async fn delete_root_folder(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Free space of every filesystem in use: the data directory and each root folder.
+#[utoipa::path(
+    get,
+    path = "/diskspace",
+    operation_id = "listDiskSpace",
+    tag = "Root folders",
+    responses((status = 200, description = "One entry per filesystem", body = [DiskSpace]), answers::Internal)
+)]
 pub async fn disk_space(State(core): State<Core>) -> ApiResult<Vec<DiskSpace>> {
     Ok(Json(core.root_folders().disk_space().await?))
 }
 
+/// One section of settings, as a document.
+///
+/// What is in it depends on the section: each section has a schema of its own among the
+/// components (`history` is a `HistorySettings`, `logs` a `LogSettings`), and media types
+/// bring sections of their own. A field left out when saving gets its default.
+#[derive(Debug, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(transparent)]
+#[schema(value_type = std::collections::BTreeMap<String, serde_json::Value>)]
+pub struct SettingsDocument(pub serde_json::Value);
+
+/// Names of the sections of settings.
+#[utoipa::path(
+    get,
+    path = "/settings",
+    operation_id = "listSettingsSections",
+    tag = "Settings",
+    responses((status = 200, description = "The section names, sorted", body = [String]))
+)]
 pub async fn settings_sections(State(core): State<Core>) -> Json<Vec<&'static str>> {
     Json(core.settings().sections())
 }
 
+/// One section of settings: what is saved, with defaults for anything missing.
+#[utoipa::path(
+    get,
+    path = "/settings/{section}",
+    operation_id = "getSettings",
+    tag = "Settings",
+    params(("section", description = "Name of the section, for example `history`")),
+    responses(
+        (status = 200, description = "The section", body = SettingsDocument),
+        answers::NotFound,
+        answers::Internal
+    )
+)]
 pub async fn get_settings(
     State(core): State<Core>,
     Path(section): Path<String>,
-) -> ApiResult<serde_json::Value> {
-    Ok(Json(core.settings().get_named(&section)?))
+) -> ApiResult<SettingsDocument> {
+    Ok(Json(SettingsDocument(core.settings().get_named(&section)?)))
 }
 
+/// Saves one section of settings.
+///
+/// Fields that are left out get their defaults; a field of the wrong type or a value the
+/// section refuses is an error and nothing is saved.
+#[utoipa::path(
+    put,
+    path = "/settings/{section}",
+    operation_id = "putSettings",
+    tag = "Settings",
+    params(("section", description = "Name of the section, for example `history`")),
+    request_body = SettingsDocument,
+    responses(
+        (status = 200, description = "The section as saved, complete", body = SettingsDocument),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::Internal
+    )
+)]
 pub async fn put_settings(
     State(core): State<Core>,
     Path(section): Path<String>,
-    Body(value): Body<serde_json::Value>,
-) -> ApiResult<serde_json::Value> {
-    Ok(Json(core.settings().set_named(&section, value).await?))
+    Body(SettingsDocument(value)): Body<SettingsDocument>,
+) -> ApiResult<SettingsDocument> {
+    Ok(Json(SettingsDocument(core.settings().set_named(&section, value).await?)))
 }

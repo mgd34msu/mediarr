@@ -14,7 +14,7 @@ use mediarr_db::sea_orm_migration::MigrationTrait;
 use crate::error::{Error, Result};
 
 /// One level of the items below a title, for example `season` or `episode`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemKind {
     pub id: String,
@@ -32,7 +32,7 @@ impl ItemKind {
 
 /// How a media type presents itself. Everything the interface needs to give the type its own
 /// area comes from here.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaTypeDescriptor {
     /// Stable identifier stored with every title, for example `movie`.

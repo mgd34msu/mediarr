@@ -48,7 +48,7 @@ impl TaskDefinition {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
     pub name: String,
@@ -56,9 +56,15 @@ pub struct Task {
     /// Seconds between runs; 0 when the task only runs by hand.
     pub interval_secs: i64,
     pub min_interval_secs: i64,
+    // Written as null when there is none, never left out; the same goes for the other
+    // optional fields here.
+    #[schema(required = true)]
     pub last_execution: Option<DateTime<Utc>>,
+    #[schema(required = true)]
     pub last_start: Option<DateTime<Utc>>,
+    #[schema(required = true)]
     pub last_duration_ms: Option<i64>,
+    #[schema(required = true)]
     pub next_execution: Option<DateTime<Utc>>,
 }
 

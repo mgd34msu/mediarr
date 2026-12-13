@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use chrono::{DateTime, Utc};
 use tokio::sync::broadcast;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Action {
     Created,
@@ -19,7 +19,7 @@ pub enum Action {
     Sync,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
     /// Position of the event in this process's stream; strictly increasing.
@@ -29,6 +29,8 @@ pub struct Event {
     pub resource: String,
     pub action: Action,
     /// The changed resource's id, when it has one.
+    // Written as null when there is none, never left out.
+    #[schema(required = true)]
     pub id: Option<i64>,
     /// The resource after the change, as the API returns it; null when deleted.
     pub body: serde_json::Value,

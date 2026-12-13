@@ -98,7 +98,19 @@ const LIMITS: Limits = Limits {
 };
 
 /// Why a backup was made, which decides its folder and whether it is removed with age.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    utoipa::ToSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum BackupKind {
     /// Asked for by a person, or uploaded. Never removed automatically.
@@ -123,8 +135,9 @@ impl BackupKind {
 }
 
 /// Where backups go and how long they are kept.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", default)]
+#[schema(default)]
 pub struct BackupSettings {
     /// The backup folder. A relative path is inside the data directory; an absolute path may
     /// be anywhere the application can write (in safe mode: nowhere outside the data directory).
@@ -169,7 +182,7 @@ impl Section for BackupSettings {
 }
 
 /// One backup archive in the backup folder.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupInfo {
     /// Derived from kind and file name: the same archive has the same id after a restart and
@@ -186,7 +199,7 @@ pub struct BackupInfo {
 }
 
 /// What an archive says about itself, stored in it as `backup.json`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
     /// Version of the archive layout.
@@ -203,7 +216,7 @@ pub struct Manifest {
 }
 
 /// How a restore ended.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreOutcome {
     pub backup: BackupInfo,
@@ -217,7 +230,7 @@ pub struct RestoreOutcome {
 }
 
 /// A SQLite restore that waits for the next start.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingRestore {
     /// File name of the backup the waiting database came from.

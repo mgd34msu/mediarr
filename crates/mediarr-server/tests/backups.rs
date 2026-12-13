@@ -287,3 +287,54 @@ async fn in_safe_mode_backups_are_made_inside_the_data_directory_and_nowhere_els
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     app.stop().await;
 }
+
+/// Something that does not pack small: text that looks random, the same every run.
+fn noise(seed: u64, length: usize) -> String {
+    let mut state = seed | 1;
+    let mut text = String::with_capacity(length);
+    while text.len() < length {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        text.push_str(&format!("{state:016x}"));
+    }
+    text
+}
+
+#[tokio::test]
+async fn an_archive_far_larger_than_any_json_body_is_uploaded_and_downloaded_whole() {
+    let app = App::start().await;
+    let shelf = app.folder("films");
+    let root = app
+        .post("/api/v1/rootfolder", json!({ "mediaType": "movie", "path": shown(&shelf) }))
+        .await
+        .expect(StatusCode::CREATED);
+    for number in 0..48u64 {
+        app.post(
+            "/api/v1/title",
+            json!({
+                "mediaType": "movie",
+                "foreignId": format!("tmdb:{number}"),
+                "name": format!("Film {number}"),
+                "overview": noise(number + 1, 200 * 1024),
+                "versions": [{ "name": "Standard", "rootFolderId": root["id"] }],
+            }),
+        )
+        .await
+        .expect(StatusCode::CREATED);
+    }
+    let backup = make_backup(&app).await;
+    let size = backup["size"].as_u64().unwrap();
+    // JSON bodies are read up to 2 MiB; this is several times that.
+    assert!(size > 4 * 1024 * 1024, "the archive is only {size} bytes");
+
+    let archive = app.get(&format!("/api/v1/backup/{}/download", backup["id"])).await;
+    assert_eq!(archive.status, StatusCode::OK);
+    assert_eq!(archive.body.len() as u64, size);
+    let again = upload(&app, "large.zip", archive.body.clone()).await.expect(StatusCode::CREATED);
+    assert_eq!(again["size"], size);
+    let kept = app.get(&format!("/api/v1/backup/{}", again["id"])).await.expect(StatusCode::OK);
+    assert_eq!(kept["manifest"]["tables"]["title"], 48);
+    assert_eq!(app.get(&format!("/api/v1/backup/{}/download", again["id"])).await.body, archive.body);
+    app.stop().await;
+}
