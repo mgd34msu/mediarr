@@ -37,6 +37,9 @@ pub struct SettingsStore {
     cache: Arc<RwLock<HashMap<String, serde_json::Value>>>,
     /// The sections that can be read and written by name.
     known: Arc<RwLock<HashMap<&'static str, Check>>>,
+    /// Held while a section is saved: the write to the database and the change of the copy in
+    /// memory are one step, so two saves at once cannot leave the two holding different values.
+    saving: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl std::fmt::Debug for SettingsStore {
@@ -50,7 +53,13 @@ impl SettingsStore {
     pub async fn load(db: Db, events: EventBus) -> Result<Self> {
         let rows = setting::Entity::find().order_by_asc(setting::Column::Key).all(db.conn()).await?;
         let cache = rows.into_iter().map(|r| (r.key, r.value)).collect();
-        Ok(Self { db, events, cache: Arc::new(RwLock::new(cache)), known: Arc::default() })
+        Ok(Self {
+            db,
+            events,
+            cache: Arc::new(RwLock::new(cache)),
+            known: Arc::default(),
+            saving: Arc::default(),
+        })
     }
 
     /// The section as saved, with defaults for anything missing.
@@ -107,6 +116,11 @@ impl SettingsStore {
         check(stored).or_else(|_| check(serde_json::json!({}))).map_err(Error::Internal)
     }
 
+    /// The document a registered section has when nothing was ever saved for it.
+    pub fn defaults_named(&self, key: &str) -> Result<serde_json::Value> {
+        self.check(key)?(serde_json::json!({})).map_err(Error::Internal)
+    }
+
     /// Validates and saves a registered section given as a document. Fields that are left
     /// out get their defaults; a field of the wrong type or a value the section refuses is an
     /// error and nothing is saved.
@@ -129,20 +143,31 @@ impl SettingsStore {
         if key.is_empty() || key.len() > 190 {
             return Err(Error::invalid("a settings key must be 1 to 190 characters"));
         }
-        let row = setting::ActiveModel {
-            key: Set(key.to_string()),
-            value: Set(value.clone()),
-            updated_at: Set(mediarr_db::now()),
-        };
-        setting::Entity::insert(row)
-            .on_conflict(
-                OnConflict::column(setting::Column::Key)
-                    .update_columns([setting::Column::Value, setting::Column::UpdatedAt])
-                    .to_owned(),
-            )
-            .exec(self.db.conn())
+        crate::text::json("a settings document", &value)?;
+        // One save at a time per store, from the write to the database to the copy in
+        // memory: whichever save reaches the database last is also the one the memory holds.
+        let saving = self.saving.lock().await;
+        let stored = &value;
+        self.db
+            .write(|txn| async move {
+                let row = setting::ActiveModel {
+                    key: Set(key.to_string()),
+                    value: Set(stored.clone()),
+                    updated_at: Set(mediarr_db::now()),
+                };
+                setting::Entity::insert(row)
+                    .on_conflict(
+                        OnConflict::column(setting::Column::Key)
+                            .update_columns([setting::Column::Value, setting::Column::UpdatedAt])
+                            .to_owned(),
+                    )
+                    .exec(&*txn)
+                    .await?;
+                Ok::<(), Error>(())
+            })
             .await?;
         self.cache.write().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), value.clone());
+        drop(saving);
         self.events.publish(&format!("settings/{key}"), Action::Updated, None, &value);
         Ok(())
     }

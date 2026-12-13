@@ -27,8 +27,12 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(Library),
         Box::new(Commands),
         Box::new(Logs),
+        Box::new(mediarr_db::SafeModeMark),
+        Box::new(library_keys::LibraryKeys),
     ]
 }
+
+mod library_keys;
 
 migration!(Settings, "core_0001_settings");
 #[async_trait::async_trait]

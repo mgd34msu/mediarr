@@ -204,6 +204,33 @@ impl IntoResponse for ApiError {
 
 pub type ApiResult<T> = Result<Json<T>, ApiError>;
 
+/// Answers a request whose handling panicked. Without this the connection would be closed
+/// with no answer at all; with it the caller gets the same `internal` error as for any other
+/// failure inside, the panic is in the log with the request it belongs to, and the server
+/// goes on answering.
+pub async fn answer_panics(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    use futures_util::FutureExt;
+
+    let (method, path) = (request.method().clone(), request.uri().path().to_string());
+    match std::panic::AssertUnwindSafe(next.run(request)).catch_unwind().await {
+        Ok(response) => response,
+        Err(panic) => {
+            let said = panic
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "nothing that can be shown".to_string());
+            tracing::error!(%method, %path, panic = %said, "handling a request panicked");
+            ApiError {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                code: "internal",
+                message: "Something went wrong on the server; the log has the details".to_string(),
+            }
+            .into_response()
+        }
+    }
+}
+
 /// A JSON request body; anything that does not fit is answered in the API's error shape.
 #[derive(Debug, FromRequest)]
 #[from_request(via(Json), rejection(ApiError))]

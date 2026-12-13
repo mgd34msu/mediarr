@@ -58,7 +58,10 @@ pub async fn list(
 
 /// Adds a title with its items and at least one version to track.
 ///
-/// No folder is created: that happens when something is imported.
+/// No folder is created: that happens when something is imported. A title whose foreign id
+/// the media type already has (in any case) is a conflict, and so are two items with the
+/// same number beside each other, two items with the same foreign id, and two versions with
+/// the same name.
 #[utoipa::path(
     post,
     path = "/title",
@@ -158,7 +161,8 @@ pub async fn set_tags(
 
 /// Adds another tracked version to a title.
 ///
-/// Every item starts in the version's monitored state.
+/// Every item starts in the version's monitored state, except items of an exclusive kind: of
+/// those the version starts with the same ones monitored as the title's first version.
 #[utoipa::path(
     post,
     path = "/title/{id}/version",
@@ -197,7 +201,9 @@ pub struct ItemsInput {
 
 /// Adds items to a title, below one of its items or directly below the title.
 ///
-/// They start in each version's own monitored state.
+/// They start in each version's own monitored state. An item whose number another item of
+/// its kind already has below the same parent, or whose foreign id another item of the title
+/// has, is a conflict, and then none of the items is added.
 #[utoipa::path(
     post,
     path = "/title/{id}/items",
@@ -210,6 +216,7 @@ pub struct ItemsInput {
         answers::Invalid,
         answers::OtherSite,
         answers::NotFound,
+        answers::Conflict,
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
@@ -225,9 +232,12 @@ pub async fn add_items(
     Ok((StatusCode::CREATED, Json(core.library().get_title(id).await?)))
 }
 
-/// Changes a version's name, profile or monitored state.
+/// Changes a version.
 ///
-/// What is left out stays as it is.
+/// Its name, where it lives, whether it is monitored, its settings and its tags can change;
+/// what is left out stays as it is. Nothing on disk is moved: giving a root folder or a
+/// folder tells the application where the version's folder is. The folder must lie inside a
+/// root folder of the title's media type.
 #[utoipa::path(
     put,
     path = "/version/{id}",
@@ -290,6 +300,11 @@ pub struct MonitoredInput {
 }
 
 /// Sets whether items are monitored in one version.
+///
+/// Some kinds of item are exclusive (see the media type): of those below one parent, exactly
+/// one is the monitored one. Monitoring one of them takes the place of the one that was;
+/// asking for one of them not to be monitored is a conflict; and they keep their state when
+/// a change is carried down to descendants.
 #[utoipa::path(
     put,
     path = "/version/{id}/monitored",
@@ -302,6 +317,7 @@ pub struct MonitoredInput {
         answers::Invalid,
         answers::OtherSite,
         answers::NotFound,
+        answers::Conflict,
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,

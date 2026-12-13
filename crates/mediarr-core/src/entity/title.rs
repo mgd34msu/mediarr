@@ -12,8 +12,15 @@ pub struct Model {
     pub media_type: String,
     /// Identity at the metadata source, for example `tmdb:603`. Unique within a media type.
     pub foreign_id: String,
+    /// The foreign id as it is compared (`text::id_key`): unique within a media type. Null
+    /// only for a title that was already a duplicate when the rule was introduced.
+    pub foreign_key: Option<String>,
     pub name: String,
     pub sort_name: String,
+    /// What the name is searched by (`text::search_key`).
+    pub search_key: String,
+    /// What the list is ordered by when sorted by name (`text::sort_key`), compared as bytes.
+    pub sort_key: Vec<u8>,
     pub year: Option<i32>,
     pub overview: Option<String>,
     /// Fields that only this media type has.

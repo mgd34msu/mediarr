@@ -2163,6 +2163,7 @@ name = "mediarr-movies"
 version = "0.1.0"
 dependencies = [
  "mediarr-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -2170,6 +2171,7 @@ name = "mediarr-music"
 version = "0.1.0"
 dependencies = [
  "mediarr-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -2240,6 +2242,7 @@ name = "mediarr-tv"
 version = "0.1.0"
 dependencies = [
  "mediarr-core",
+ "serde_json",
 ]
 
 [[package]]

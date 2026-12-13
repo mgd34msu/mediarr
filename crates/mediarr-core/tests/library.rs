@@ -7,7 +7,7 @@ mod common;
 use common::{Bed, episode, film, season, show, text, version};
 use mediarr_core::Error;
 use mediarr_core::events::{Action, Received};
-use mediarr_core::media::library::{ListQuery, NewItem, NewVersion, SortBy, VersionChange};
+use mediarr_core::media::library::{ListQuery, NewItem, NewVersion, VersionChange};
 use mediarr_core::root_folders::NewRootFolder;
 
 fn invalid(result: Result<impl std::fmt::Debug, Error>, needle: &str) {
@@ -53,24 +53,22 @@ async fn a_title_is_tracked_in_several_versions_each_with_its_own_folder_profile
             "Mission: Impossible",
             1996,
             "tmdb:954",
-            vec![
-                NewVersion { profile_id: Some(1), ..version("1080p", hd.id) },
-                NewVersion { profile_id: Some(2), monitored: false, ..version("4K", uhd.id) },
-            ],
+            vec![version("1080p", hd.id), NewVersion { monitored: false, ..version("4K", uhd.id) }],
         ))
         .await
         .unwrap();
     let title = &added.title;
-    assert_eq!(title.sort_name, "mission: impossible");
+    // Sorted as upstream sorts: lower case, without punctuation or a leading article.
+    assert_eq!(title.sort_name, "mission impossible");
     assert_eq!(title.versions.len(), 2);
     let (first, second) = (&title.versions[0], &title.versions[1]);
     assert_eq!(
         (first.name.as_str(), first.position, first.profile_id, first.monitored),
-        ("1080p", 0, Some(1), true)
+        ("1080p", 0, None, true)
     );
     assert_eq!(
         (second.name.as_str(), second.position, second.profile_id, second.monitored),
-        ("4K", 1, Some(2), false)
+        ("4K", 1, None, false)
     );
     assert_eq!(first.path, format!("{}/Mission - Impossible (1996)", hd.path));
     assert_eq!(second.path, format!("{}/Mission - Impossible (1996) [4K]", uhd.path));
@@ -100,16 +98,13 @@ async fn a_title_is_tracked_in_several_versions_each_with_its_own_folder_profile
         .library
         .update_version(
             second.id,
-            VersionChange { name: Some("UHD".into()), profile_id: Some(None), monitored: Some(true) },
+            VersionChange { name: Some("UHD".into()), monitored: Some(true), ..Default::default() },
         )
         .await
         .unwrap();
     assert_eq!((changed.name.as_str(), changed.profile_id, changed.monitored), ("UHD", None, true));
     let unchanged = bed.library.update_version(first.id, VersionChange::default()).await.unwrap();
-    assert_eq!(
-        (unchanged.name.as_str(), unchanged.profile_id, unchanged.monitored),
-        ("1080p", Some(1), true)
-    );
+    assert_eq!((unchanged.name.as_str(), unchanged.profile_id, unchanged.monitored), ("1080p", None, true));
     conflict(
         bed.library
             .update_version(first.id, VersionChange { name: Some("uhd".into()), ..Default::default() })
@@ -370,12 +365,12 @@ async fn titles_are_listed_in_pages_sorted_and_searched_per_media_type() {
 
     let by_year = bed
         .library
-        .list("film", &ListQuery { sort_by: SortBy::Year, descending: true, ..Default::default() })
+        .list("film", &ListQuery { sort_by: "year".into(), descending: true, ..Default::default() })
         .await
         .unwrap();
     assert_eq!(names(&by_year)[..3], ["100% Wolf", "A Quiet Place", "Zodiac"]);
     let by_added =
-        bed.library.list("film", &ListQuery { sort_by: SortBy::Added, ..Default::default() }).await.unwrap();
+        bed.library.list("film", &ListQuery { sort_by: "added".into(), ..Default::default() }).await.unwrap();
     assert_eq!(names(&by_added)[0], "The Matrix");
 
     let search = |text: &str| ListQuery { search: Some(text.into()), ..Default::default() };

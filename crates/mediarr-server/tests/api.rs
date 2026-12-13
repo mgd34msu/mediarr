@@ -46,7 +46,11 @@ async fn status_describes_the_running_application() {
         vec![
             ("movie".to_string(), "movies".to_string(), vec![]),
             ("series".to_string(), "tv".to_string(), vec!["season".to_string(), "episode".to_string()]),
-            ("artist".to_string(), "music".to_string(), vec!["album".to_string(), "track".to_string()]),
+            (
+                "artist".to_string(),
+                "music".to_string(),
+                vec!["album".to_string(), "release".to_string(), "track".to_string()]
+            ),
         ]
     );
     app.stop().await;

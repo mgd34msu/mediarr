@@ -73,7 +73,21 @@ async fn the_fourth_media_type_is_served_like_the_three_that_ship() {
     assert_eq!(described["icon"], "headphones");
     assert_eq!(
         described["itemKinds"],
-        json!([{ "id": "chapter", "label": "Chapter", "plural": "Chapters", "numbered": true }])
+        json!([{
+            "id": "chapter",
+            "label": "Chapter",
+            "plural": "Chapters",
+            "numbered": true,
+            "exclusive": false,
+            "fields": [{
+                "key": "minutes",
+                "label": "Minutes",
+                "kind": "integer",
+                "inList": true,
+                "inDetail": true,
+                "sortable": true
+            }]
+        }])
     );
 
     // Titles, items, versions, tags, root folders and counts: the core's own, unchanged.

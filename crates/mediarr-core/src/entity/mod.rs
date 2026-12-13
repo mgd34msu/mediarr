@@ -9,5 +9,6 @@ pub mod setting;
 pub mod tag;
 pub mod tag_link;
 pub mod title;
+pub mod title_sort;
 pub mod title_version;
 pub mod version_item;

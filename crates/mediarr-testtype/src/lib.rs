@@ -13,7 +13,9 @@ use mediarr_core::commands::{CommandContext, CommandHandler};
 use mediarr_core::health::{HealthCheck, HealthIssue, Level};
 use mediarr_core::housekeeping::HousekeepingJob;
 use mediarr_core::media::library::{Library, ListQuery};
-use mediarr_core::media::{ItemKind, MediaModule, MediaTypeDescriptor};
+use mediarr_core::media::{
+    DataField, DataKind, ItemKind, MediaModule, MediaTypeDescriptor, SettingField, SettingsSection, SortKey,
+};
 use mediarr_core::scheduler::TaskDefinition;
 use mediarr_core::settings::{Section, SettingsStore};
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
@@ -40,9 +42,77 @@ impl MediaModule for Audiobooks {
             title_label: "Audiobook".into(),
             title_plural: "Audiobooks".into(),
             icon: "headphones".into(),
-            item_kinds: vec![ItemKind::new("chapter", "Chapter", "Chapters", true)],
+            icon_path: "M4 14v-2a8 8 0 0 1 16 0v2 M4 14h3v6H5a1 1 0 0 1-1-1z M20 14h-3v6h2a1 1 0 0 0 1-1z"
+                .into(),
+            item_kinds: vec![
+                ItemKind::new("chapter", "Chapter", "Chapters", true).fields(vec![
+                    DataField::new("minutes", "Minutes", DataKind::Integer).in_list().sortable(),
+                ]),
+            ],
             default_version_name: "Unabridged".into(),
+            title_fields: vec![
+                DataField::new("narrator", "Narrator", DataKind::Text).in_list().sortable(),
+                DataField::new("hours", "Hours", DataKind::Integer).in_list().sortable(),
+                DataField::new("published", "Published", DataKind::Date),
+                DataField::new("dramatised", "Dramatised", DataKind::Boolean),
+            ],
+            version_fields: vec![
+                SettingField::boolean(
+                    "abridged",
+                    "Abridged",
+                    "Whether this version is the shortened reading.",
+                    false,
+                ),
+                SettingField::one_of(
+                    "format",
+                    "Format",
+                    "The kind of file this version is kept as.",
+                    &[("m4b", "One file with chapters"), ("mp3", "One file per chapter")],
+                    "m4b",
+                ),
+                SettingField::integer(
+                    "speedPercent",
+                    "Speed",
+                    "How fast the reading is played, in percent.",
+                    50..=300,
+                    100,
+                ),
+                SettingField::text("shelf", "Shelf", "A name for where this version is kept.", 40, ""),
+            ],
+            settings: vec![SettingsSection {
+                key: AudiobookSettings::KEY.into(),
+                label: "Audiobooks".into(),
+                fields: vec![SettingField::integer(
+                    "checkHistoryDays",
+                    "Check history",
+                    "Days the record of a check is kept.",
+                    1..=365,
+                    30,
+                )],
+            }],
+            sort_keys: vec![
+                SortKey::new("name", "Name"),
+                SortKey::new("added", "Added"),
+                SortKey::new("year", "Year"),
+                SortKey::new("data.narrator", "Narrator"),
+                SortKey::new("data.hours", "Hours"),
+            ],
         }
+    }
+
+    fn check_title_data(&self, data: &serde_json::Value) -> std::result::Result<(), String> {
+        match data.get("hours").and_then(serde_json::Value::as_i64) {
+            Some(hours) if hours < 0 => Err(format!("an audiobook cannot last {hours} hours")),
+            _ => Ok(()),
+        }
+    }
+
+    fn check_version_data(&self, data: &serde_json::Value) -> std::result::Result<(), String> {
+        // Two settings that do not go together: the shortened reading comes as one file.
+        if data["abridged"] == true && data["format"] == "mp3" {
+            return Err("an abridged version is kept as one file with chapters".into());
+        }
+        Ok(())
     }
 
     fn migrations(&self) -> Vec<Box<dyn MigrationTrait>> {
@@ -249,9 +319,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_descriptor_is_one_the_core_accepts() {
+    fn the_fourth_type_declares_one_of_everything_a_descriptor_can_hold() {
         let descriptor = Audiobooks.descriptor();
         descriptor.validate().unwrap();
-        assert_eq!(descriptor.id, MEDIA_TYPE);
+        assert_eq!((descriptor.id.as_str(), descriptor.area.as_str()), ("audiobook", "audiobooks"));
+        let kinds: Vec<_> = descriptor.item_kinds.iter().map(|k| (k.id.as_str(), k.numbered)).collect();
+        assert_eq!(kinds, [("chapter", true)]);
+        // Every kind of data field and every kind of setting occurs, so that an interface
+        // which shows this type from its descriptor alone has shown them all.
+        let data: std::collections::BTreeSet<_> =
+            descriptor.title_fields.iter().map(|f| format!("{:?}", f.kind)).collect();
+        assert_eq!(data.into_iter().collect::<Vec<_>>(), ["Boolean", "Date", "Integer", "Text"]);
+        let settings: Vec<_> = descriptor
+            .version_fields
+            .iter()
+            .map(|f| serde_json::to_value(&f.kind).unwrap()["type"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(settings, ["boolean", "oneOf", "integer", "text"]);
+        assert_eq!(descriptor.settings.len(), 1);
+        assert_eq!(descriptor.settings[0].key, AudiobookSettings::KEY);
+        // The declared default is the section's own.
+        assert_eq!(
+            descriptor.settings[0].fields[0].default,
+            serde_json::json!(AudiobookSettings::default().check_history_days)
+        );
+    }
+
+    #[test]
+    fn the_module_checks_what_only_it_can_know() {
+        use serde_json::json;
+        Audiobooks.check_title_data(&json!({ "hours": 12 })).unwrap();
+        assert_eq!(
+            Audiobooks.check_title_data(&json!({ "hours": -1 })).unwrap_err(),
+            "an audiobook cannot last -1 hours"
+        );
+        Audiobooks.check_version_data(&json!({ "abridged": true, "format": "m4b" })).unwrap();
+        Audiobooks.check_version_data(&json!({ "abridged": false, "format": "mp3" })).unwrap();
+        assert_eq!(
+            Audiobooks.check_version_data(&json!({ "abridged": true, "format": "mp3" })).unwrap_err(),
+            "an abridged version is kept as one file with chapters"
+        );
     }
 }

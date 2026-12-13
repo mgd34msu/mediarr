@@ -21,6 +21,8 @@ pub struct Model {
     #[sea_orm(unique)]
     pub path: String,
     pub monitored: bool,
+    /// The settings of this version that only its media type has.
+    pub data: Json,
     pub added_at: DateTimeUtc,
 }
 

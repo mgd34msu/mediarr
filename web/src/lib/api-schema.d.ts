@@ -581,7 +581,10 @@ export interface paths {
         put?: never;
         /**
          * Adds a title with its items and at least one version to track.
-         * @description No folder is created: that happens when something is imported.
+         * @description No folder is created: that happens when something is imported. A title whose foreign id
+         *     the media type already has (in any case) is a conflict, and so are two items with the
+         *     same number beside each other, two items with the same foreign id, and two versions with
+         *     the same name.
          */
         post: operations["addTitle"];
         delete?: never;
@@ -622,7 +625,9 @@ export interface paths {
         put?: never;
         /**
          * Adds items to a title, below one of its items or directly below the title.
-         * @description They start in each version's own monitored state.
+         * @description They start in each version's own monitored state. An item whose number another item of
+         *     its kind already has below the same parent, or whose foreign id another item of the title
+         *     has, is a conflict, and then none of the items is added.
          */
         post: operations["addItems"];
         delete?: never;
@@ -659,7 +664,8 @@ export interface paths {
         put?: never;
         /**
          * Adds another tracked version to a title.
-         * @description Every item starts in the version's monitored state.
+         * @description Every item starts in the version's monitored state, except items of an exclusive kind: of
+         *     those the version starts with the same ones monitored as the title's first version.
          */
         post: operations["addVersion"];
         delete?: never;
@@ -677,8 +683,11 @@ export interface paths {
         };
         get?: never;
         /**
-         * Changes a version's name, profile or monitored state.
-         * @description What is left out stays as it is.
+         * Changes a version.
+         * @description Its name, where it lives, whether it is monitored, its settings and its tags can change;
+         *     what is left out stays as it is. Nothing on disk is moved: giving a root folder or a
+         *     folder tells the application where the version's folder is. The folder must lie inside a
+         *     root folder of the title's media type.
          */
         put: operations["updateVersion"];
         post?: never;
@@ -701,7 +710,13 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Sets whether items are monitored in one version. */
+        /**
+         * Sets whether items are monitored in one version.
+         * @description Some kinds of item are exclusive (see the media type): of those below one parent, exactly
+         *     one is the monitored one. Monitoring one of them takes the place of the one that was;
+         *     asking for one of them not to be monitored is a conflict; and they keep their state when
+         *     a change is carried down to descendants.
+         */
         put: operations["setItemsMonitored"];
         post?: never;
         delete?: never;
@@ -794,6 +809,13 @@ export interface components {
             /** @description Whether a restore was waiting. */
             cancelled: boolean;
         };
+        /** @description One choice of a setting that takes one of a fixed set of values. */
+        Choice: {
+            /** @description What is stored. */
+            value: string;
+            /** @description What is shown. */
+            label: string;
+        };
         Cleared: {
             /**
              * Format: int64
@@ -822,6 +844,29 @@ export interface components {
              */
             durationMs: number | null;
             message: string | null;
+        };
+        /** @description One field of the data a title or an item carries, as the interface should show it. */
+        DataField: {
+            /** @description Name of the property inside `data`. */
+            key: string;
+            label: string;
+            /**
+             * @description What kind of value a field of `title.data` or `item.data` holds.
+             * @enum {string}
+             */
+            kind: "text" | "integer" | "boolean" | "date";
+            /** @description Whether the field is a column where titles, or the items of a title, are listed. */
+            inList: boolean;
+            /**
+             * @description Whether the field is shown on the page of the title, or with the item when it is
+             *     looked at on its own.
+             */
+            inDetail: boolean;
+            /**
+             * @description Whether lists can be ordered by this field. For a field of a title this makes
+             *     `data.<key>` one of the list's sort keys.
+             */
+            sortable: boolean;
         };
         /** @description Free space of one filesystem in use by the application. */
         DiskSpace: {
@@ -914,6 +959,14 @@ export interface components {
             plural: string;
             /** @description Whether items of this kind are ordered by number (seasons, episodes, tracks). */
             numbered: boolean;
+            /**
+             * @description Whether exactly one item of this kind below the same parent is the monitored one, in
+             *     each version: the release of an album that is wanted, out of the releases there are.
+             *     Monitoring another one takes the place of the one before; the last cannot be given up.
+             */
+            exclusive: boolean;
+            /** @description The fields of the data an item of this kind carries (`item.data`). */
+            fields: components["schemas"]["DataField"][];
         };
         ItemsInput: {
             /**
@@ -1006,7 +1059,7 @@ export interface components {
         };
         /**
          * @description How a media type presents itself. Everything the interface needs to give the type its own
-         *     area comes from here.
+         *     area comes from here: nothing about a media type is written into the interface.
          */
         MediaTypeDescriptor: {
             /** @description Stable identifier stored with every title, for example `movie`. */
@@ -1018,8 +1071,13 @@ export interface components {
             /** @description What one title is called, for example `Series` or `Artist`. */
             titleLabel: string;
             titlePlural: string;
-            /** @description Name of an icon in the interface's icon set. */
+            /** @description Name of the icon, for interfaces that have a drawing of their own under that name. */
             icon: string;
+            /**
+             * @description The icon itself: SVG path data for a drawing 24 units wide and high, drawn as an
+             *     outline (stroked, not filled). Path commands and numbers only.
+             */
+            iconPath: string;
             /**
              * @description The levels of items below a title, outermost first. Empty when the title itself is the
              *     only thing tracked, as with movies.
@@ -1027,6 +1085,14 @@ export interface components {
             itemKinds: components["schemas"]["ItemKind"][];
             /** @description Name given to a title's first version. */
             defaultVersionName: string;
+            /** @description The fields of the data a title carries (`title.data`). */
+            titleFields: components["schemas"]["DataField"][];
+            /** @description The settings each version of a title has (`version.data`). */
+            versionFields: components["schemas"]["SettingField"][];
+            /** @description The sections of settings the media type owns, as the settings API serves them. */
+            settings: components["schemas"]["SettingsSection"][];
+            /** @description What the list of titles can be ordered by; the first is the usual order. */
+            sortKeys: components["schemas"]["SortKey"][];
         };
         MonitoredInput: {
             /** @description Items of the version's title. */
@@ -1044,9 +1110,14 @@ export interface components {
         };
         NewItem: {
             kind: string;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Unique among the items of the same kind below the same parent.
+             */
             number?: number | null;
+            /** @description At most 500 characters. An item needs a name or a number. */
             name: string;
+            /** @description At most 190 characters; unique within the title, without regard to case. */
             foreignId?: string | null;
             data?: unknown;
             children?: components["schemas"]["NewItem"][];
@@ -1058,26 +1129,45 @@ export interface components {
         };
         NewTitle: {
             mediaType: string;
+            /**
+             * @description The id the title has at its metadata source, at most 190 characters. Compared without
+             *     regard to case.
+             */
             foreignId: string;
+            /** @description At most 500 characters. */
             name: string;
+            /** @description The name the title is sorted by. Derived from the name when left out. */
             sortName?: string | null;
             /** Format: int32 */
             year?: number | null;
+            /** @description At most 20000 characters. */
             overview?: string | null;
+            /**
+             * @description What only this media type knows about the title. The fields the media type declares
+             *     (`titleFields`) must be of their kinds.
+             */
             data?: unknown;
             items?: components["schemas"]["NewItem"][];
             versions: components["schemas"]["NewVersion"][];
             tags?: number[];
         };
         NewVersion: {
+            /** @description At most 100 characters; unique within the title, without regard to case. */
             name: string;
             /** Format: int64 */
             rootFolderId: number;
             /** @description Folder name inside the root folder. Derived from the title when left out. */
             folder?: string | null;
-            /** Format: int64 */
-            profileId?: number | null;
+            /** @description Profiles do not exist yet: leave this out, or give null. */
+            profileId?: null;
             monitored?: boolean;
+            /**
+             * @description The settings of this version that its media type declares (`versionFields`). Those
+             *     left out get their defaults.
+             */
+            data?: unknown;
+            /** @description Tags of this version alone, besides the tags of its title. */
+            tags?: number[];
         };
         /** @description One page of a longer list. */
         Page_LogRecord: {
@@ -1142,6 +1232,37 @@ export interface components {
             /** @description Folders inside the root folder that no tracked version uses. Filled only when asked for. */
             unmappedFolders: components["schemas"]["UnmappedFolder"][];
         };
+        /** @description One setting, as the interface should offer it. */
+        SettingField: {
+            /** @description Name of the property in the settings document. */
+            key: string;
+            label: string;
+            /** @description A sentence or two for whoever is about to change the setting. */
+            help: string;
+            /** @description What kind of value a setting takes, with its limits. */
+            kind: {
+                /** @enum {string} */
+                type: "boolean";
+            } | {
+                /** Format: int64 */
+                min: number;
+                /** Format: int64 */
+                max: number;
+                /** @enum {string} */
+                type: "integer";
+            } | {
+                /** Format: int32 */
+                maxLength: number;
+                /** @enum {string} */
+                type: "text";
+            } | {
+                options: components["schemas"]["Choice"][];
+                /** @enum {string} */
+                type: "oneOf";
+            };
+            /** @description The value the setting has until it is changed. */
+            default: unknown;
+        };
         /**
          * @description One section of settings, as a document.
          *
@@ -1151,6 +1272,22 @@ export interface components {
          */
         SettingsDocument: {
             [key: string]: unknown;
+        };
+        /** @description A section of settings a module owns, with the fields the interface offers for it. */
+        SettingsSection: {
+            /** @description Name of the section in the settings API. */
+            key: string;
+            label: string;
+            fields: components["schemas"]["SettingField"][];
+        };
+        /** @description Something the list of a media type's titles can be ordered by. */
+        SortKey: {
+            /**
+             * @description What is given as `sortBy`: `name`, `added`, `year`, or `data.<key>` for a sortable
+             *     field of the title's data.
+             */
+            id: string;
+            label: string;
         };
         /** @enum {string} */
         Status: "queued" | "started" | "completed" | "failed" | "cancelled" | "orphaned";
@@ -1263,10 +1400,18 @@ export interface components {
             position: number;
             /** Format: int64 */
             profileId: number | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Null when the root folder was removed; it comes back when a root folder that contains
+             *     the path is added again.
+             */
             rootFolderId: number | null;
             path: string;
             monitored: boolean;
+            /** @description The settings of this version, every one its media type declares. */
+            data: unknown;
+            /** @description Tags of this version alone. */
+            tags: number[];
             /** Format: date-time */
             addedAt: string;
         };
@@ -1274,10 +1419,26 @@ export interface components {
             name?: string | null;
             /**
              * Format: int64
-             * @description Left out: the profile stays as it is. Null clears it. (`Some(None)` clears the profile.)
+             * @description The root folder the version lives under from now on. Without `folder`, the version
+             *     keeps its folder name and moves to this root folder.
              */
-            profileId?: number | null;
+            rootFolderId?: number | null;
+            /**
+             * @description The folder of the version: a name inside the root folder, or a whole path, which must
+             *     lie inside the root folder (the one given, else the one of this media type that
+             *     contains the path).
+             */
+            folder?: string | null;
+            /** @description Profiles do not exist yet: leave this out, or give null. */
+            profileId?: null;
             monitored?: boolean | null;
+            /**
+             * @description Settings to change. Those given replace the stored ones of the same name; the others
+             *     stay as they are.
+             */
+            data?: unknown;
+            /** @description The tags the version carries from now on. */
+            tags?: number[] | null;
         };
     };
     responses: never;
@@ -2038,13 +2199,18 @@ export interface operations {
     listTitles: {
         parameters: {
             query?: {
-                /** @description Page to return, counted from 1. */
+                /** @description Page to return, counted from 1; 0 counts as 1. There is no page above the maximum. */
                 page?: number;
-                /** @description Titles per page, at most 1000. */
+                /** @description Titles per page. 0 counts as 1, and anything above 1000 as 1000. */
                 pageSize?: number;
-                sortBy?: "name" | "added" | "year";
+                /**
+                 * @description One of the media type's sort keys (`sortKeys` of the media type): `name`, `added`,
+                 *     `year`, or `data.<key>` for a sortable field of the title's data. Titles without a
+                 *     value for the key come first, and last when descending.
+                 */
+                sortBy?: string;
                 descending?: boolean;
-                /** @description Case-insensitive text the name must contain. */
+                /** @description Text the name must contain. Case, accents and punctuation make no difference. */
                 search?: string;
             };
             header?: never;
@@ -2100,9 +2266,9 @@ export interface operations {
     listLogRecords: {
         parameters: {
             query?: {
-                /** @description Page to return, counted from 1. */
+                /** @description Page to return, counted from 1; 0 counts as 1. There is no page above the maximum. */
                 page?: number;
-                /** @description Records per page, at most 1000. */
+                /** @description Records per page. 0 counts as 1, and anything above 1000 as 1000. */
                 pageSize?: number;
                 /** @description Only records at this level or above. */
                 minLevel?: "trace" | "debug" | "info" | "warn" | "error";
@@ -3544,6 +3710,18 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `invalid`: the body is larger than the server reads (2 MiB). */
             413: {
                 headers: {
@@ -4007,6 +4185,18 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

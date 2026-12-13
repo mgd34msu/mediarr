@@ -87,10 +87,13 @@ impl Checker<'_> {
                 }
                 "format" => self.format(rule, value, at, found),
                 "minimum" => {
-                    if let (Some(least), Some(number)) = (rule.as_f64(), value.as_f64())
-                        && number < least
-                    {
+                    if compare(value, rule).is_some_and(|order| order.is_lt()) {
                         found.push(format!("{at}: {value} is below {rule}"));
+                    }
+                }
+                "maximum" => {
+                    if compare(value, rule).is_some_and(|order| order.is_gt()) {
+                        found.push(format!("{at}: {value} is above {rule}"));
                     }
                 }
                 "required" => {
@@ -235,6 +238,16 @@ impl Checker<'_> {
         if !fits {
             found.push(format!("{at}: {value} is not a {rule}"));
         }
+    }
+}
+
+/// How a number compares with a limit: exactly for whole numbers, however large, and as
+/// fractions otherwise. `None` when either is not a number.
+fn compare(value: &Value, limit: &Value) -> Option<std::cmp::Ordering> {
+    let whole = |v: &Value| v.as_i64().map(i128::from).or_else(|| v.as_u64().map(i128::from));
+    match (whole(value), whole(limit)) {
+        (Some(value), Some(limit)) => Some(value.cmp(&limit)),
+        _ => value.as_f64()?.partial_cmp(&limit.as_f64()?),
     }
 }
 

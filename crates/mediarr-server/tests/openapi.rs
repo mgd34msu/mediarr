@@ -611,12 +611,24 @@ async fn every_operation_answers_as_described() {
         invalid,
     )
     .await;
-    let second = api
+    // Profiles do not exist yet: a number for one is refused, so none is stored that would
+    // later point at nothing.
+    let refused = api
         .call(
             "addVersion",
             post.clone(),
             &format!("{title_at}/version"),
             Some(json!({ "name": "4K", "rootFolderId": root["id"], "profileId": 4 })),
+            misshapen,
+        )
+        .await;
+    assert!(refused["message"].as_str().unwrap().contains("profiles do not exist yet"), "{refused}");
+    let second = api
+        .call(
+            "addVersion",
+            post.clone(),
+            &format!("{title_at}/version"),
+            Some(json!({ "name": "4K", "rootFolderId": root["id"], "profileId": null })),
             created,
         )
         .await;
@@ -650,12 +662,9 @@ async fn every_operation_answers_as_described() {
         (&changed["name"], &changed["profileId"], &changed["monitored"]),
         (&json!("UHD"), &Value::Null, &json!(false))
     );
-    // Nothing given changes nothing, and a profile left out is not a profile cleared.
-    api.call("updateVersion", put.clone(), &version_at, Some(json!({ "profileId": 9 })), ok).await;
-    assert_eq!(
-        api.call("updateVersion", put.clone(), &version_at, Some(json!({})), ok).await["profileId"],
-        9
-    );
+    // Nothing given changes nothing; a profile cannot be given yet.
+    api.call("updateVersion", put.clone(), &version_at, Some(json!({ "profileId": 9 })), misshapen).await;
+    assert_eq!(api.call("updateVersion", put.clone(), &version_at, Some(json!({})), ok).await, changed);
     api.call("updateVersion", put.clone(), &version_at, Some(json!({ "name": "HD" })), conflict).await;
     let season =
         title["items"].as_array().unwrap().iter().find(|i| i["kind"] == "season").unwrap()["id"].clone();
@@ -1208,8 +1217,12 @@ fn the_description_is_complete_and_consistent() {
         "NewCommand.body",
         "NewItem.data",
         "NewTitle.data",
+        "NewVersion.data",
+        "SettingField.default",
         "SettingsDocument.*",
         "Title.data",
+        "Version.data",
+        "VersionChange.data",
         "getOpenApi 200 application/json.*",
     ];
     says_nothing.sort();
@@ -1463,7 +1476,7 @@ fn the_validator_refuses_what_does_not_fit() {
 
     let wrong = |name: &str, value: Value| !fits(&document, &schema(name), &value);
     // Through a flattened type, a list, a map, a choice of shapes and a nested reference.
-    let version = json!({ "id": 1, "titleId": 1, "name": "HD", "position": 0, "profileId": null, "rootFolderId": 1, "path": "/tv/x", "monitored": true, "addedAt": "2026-12-13T10:00:00Z" });
+    let version = json!({ "id": 1, "titleId": 1, "name": "HD", "position": 0, "profileId": null, "rootFolderId": 1, "path": "/tv/x", "monitored": true, "data": {}, "tags": [], "addedAt": "2026-12-13T10:00:00Z" });
     let title = json!({
         "id": 1, "mediaType": "series", "foreignId": "x", "name": "X", "sortName": "x", "year": null, "overview": null,
         "data": {}, "addedAt": "2026-12-13T10:00:00Z", "updatedAt": "2026-12-13T10:00:00Z", "tags": [1], "versions": [version], "items": [],

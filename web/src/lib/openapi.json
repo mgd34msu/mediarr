@@ -912,18 +912,19 @@
           {
             "name": "page",
             "in": "query",
-            "description": "Page to return, counted from 1.",
+            "description": "Page to return, counted from 1; 0 counts as 1. There is no page above the maximum.",
             "required": false,
             "schema": {
               "type": "integer",
               "format": "int64",
+              "maximum": 1000000000000,
               "minimum": 0
             }
           },
           {
             "name": "pageSize",
             "in": "query",
-            "description": "Titles per page, at most 1000.",
+            "description": "Titles per page. 0 counts as 1, and anything above 1000 as 1000.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -934,14 +935,10 @@
           {
             "name": "sortBy",
             "in": "query",
+            "description": "One of the media type's sort keys (`sortKeys` of the media type): `name`, `added`,\n`year`, or `data.<key>` for a sortable field of the title's data. Titles without a\nvalue for the key come first, and last when descending.",
             "required": false,
             "schema": {
-              "type": "string",
-              "enum": [
-                "name",
-                "added",
-                "year"
-              ]
+              "type": "string"
             }
           },
           {
@@ -955,7 +952,7 @@
           {
             "name": "search",
             "in": "query",
-            "description": "Case-insensitive text the name must contain.",
+            "description": "Text the name must contain. Case, accents and punctuation make no difference.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1017,18 +1014,19 @@
           {
             "name": "page",
             "in": "query",
-            "description": "Page to return, counted from 1.",
+            "description": "Page to return, counted from 1; 0 counts as 1. There is no page above the maximum.",
             "required": false,
             "schema": {
               "type": "integer",
               "format": "int64",
+              "maximum": 1000000000000,
               "minimum": 0
             }
           },
           {
             "name": "pageSize",
             "in": "query",
-            "description": "Records per page, at most 1000.",
+            "description": "Records per page. 0 counts as 1, and anything above 1000 as 1000.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -2433,7 +2431,7 @@
           "Library"
         ],
         "summary": "Adds a title with its items and at least one version to track.",
-        "description": "No folder is created: that happens when something is imported.",
+        "description": "No folder is created: that happens when something is imported. A title whose foreign id\nthe media type already has (in any case) is a conflict, and so are two items with the\nsame number beside each other, two items with the same foreign id, and two versions with\nthe same name.",
         "operationId": "addTitle",
         "requestBody": {
           "content": {
@@ -2643,7 +2641,7 @@
           "Library"
         ],
         "summary": "Adds items to a title, below one of its items or directly below the title.",
-        "description": "They start in each version's own monitored state.",
+        "description": "They start in each version's own monitored state. An item whose number another item of\nits kind already has below the same parent, or whose foreign id another item of the title\nhas, is a conflict, and then none of the items is added.",
         "operationId": "addItems",
         "parameters": [
           {
@@ -2700,6 +2698,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2870,7 +2878,7 @@
           "Library"
         ],
         "summary": "Adds another tracked version to a title.",
-        "description": "Every item starts in the version's monitored state.",
+        "description": "Every item starts in the version's monitored state, except items of an exclusive kind: of\nthose the version starts with the same ones monitored as the title's first version.",
         "operationId": "addVersion",
         "parameters": [
           {
@@ -2993,8 +3001,8 @@
         "tags": [
           "Library"
         ],
-        "summary": "Changes a version's name, profile or monitored state.",
-        "description": "What is left out stays as it is.",
+        "summary": "Changes a version.",
+        "description": "Its name, where it lives, whether it is monitored, its settings and its tags can change;\nwhat is left out stays as it is. Nothing on disk is moved: giving a root folder or a\nfolder tells the application where the version's folder is. The folder must lie inside a\nroot folder of the title's media type.",
         "operationId": "updateVersion",
         "parameters": [
           {
@@ -3183,6 +3191,7 @@
           "Library"
         ],
         "summary": "Sets whether items are monitored in one version.",
+        "description": "Some kinds of item are exclusive (see the media type): of those below one parent, exactly\none is the monitored one. Monitoring one of them takes the place of the one that was;\nasking for one of them not to be monitored is a conflict; and they keep their state when\na change is carried down to descendants.",
         "operationId": "setItemsMonitored",
         "parameters": [
           {
@@ -3232,6 +3241,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3422,6 +3441,24 @@
           }
         }
       },
+      "Choice": {
+        "type": "object",
+        "description": "One choice of a setting that takes one of a fixed set of values.",
+        "required": [
+          "value",
+          "label"
+        ],
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "What is stored."
+          },
+          "label": {
+            "type": "string",
+            "description": "What is shown."
+          }
+        }
+      },
       "Cleared": {
         "type": "object",
         "required": [
@@ -3504,6 +3541,49 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "DataField": {
+        "type": "object",
+        "description": "One field of the data a title or an item carries, as the interface should show it.",
+        "required": [
+          "key",
+          "label",
+          "kind",
+          "inList",
+          "inDetail",
+          "sortable"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Name of the property inside `data`."
+          },
+          "label": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "What kind of value a field of `title.data` or `item.data` holds.",
+            "enum": [
+              "text",
+              "integer",
+              "boolean",
+              "date"
+            ]
+          },
+          "inList": {
+            "type": "boolean",
+            "description": "Whether the field is a column where titles, or the items of a title, are listed."
+          },
+          "inDetail": {
+            "type": "boolean",
+            "description": "Whether the field is shown on the page of the title, or with the item when it is\nlooked at on its own."
+          },
+          "sortable": {
+            "type": "boolean",
+            "description": "Whether lists can be ordered by this field. For a field of a title this makes\n`data.<key>` one of the list's sort keys."
           }
         }
       },
@@ -3765,7 +3845,9 @@
           "id",
           "label",
           "plural",
-          "numbered"
+          "numbered",
+          "exclusive",
+          "fields"
         ],
         "properties": {
           "id": {
@@ -3780,6 +3862,17 @@
           "numbered": {
             "type": "boolean",
             "description": "Whether items of this kind are ordered by number (seasons, episodes, tracks)."
+          },
+          "exclusive": {
+            "type": "boolean",
+            "description": "Whether exactly one item of this kind below the same parent is the monitored one, in\neach version: the release of an album that is wanted, out of the releases there are.\nMonitoring another one takes the place of the one before; the last cannot be given up."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DataField"
+            },
+            "description": "The fields of the data an item of this kind carries (`item.data`)."
           }
         }
       },
@@ -3978,7 +4071,7 @@
       },
       "MediaTypeDescriptor": {
         "type": "object",
-        "description": "How a media type presents itself. Everything the interface needs to give the type its own\narea comes from here.",
+        "description": "How a media type presents itself. Everything the interface needs to give the type its own\narea comes from here: nothing about a media type is written into the interface.",
         "required": [
           "id",
           "area",
@@ -3987,8 +4080,13 @@
           "titleLabel",
           "titlePlural",
           "icon",
+          "iconPath",
           "itemKinds",
-          "defaultVersionName"
+          "defaultVersionName",
+          "titleFields",
+          "versionFields",
+          "settings",
+          "sortKeys"
         ],
         "properties": {
           "id": {
@@ -4014,7 +4112,11 @@
           },
           "icon": {
             "type": "string",
-            "description": "Name of an icon in the interface's icon set."
+            "description": "Name of the icon, for interfaces that have a drawing of their own under that name."
+          },
+          "iconPath": {
+            "type": "string",
+            "description": "The icon itself: SVG path data for a drawing 24 units wide and high, drawn as an\noutline (stroked, not filled). Path commands and numbers only."
           },
           "itemKinds": {
             "type": "array",
@@ -4026,6 +4128,34 @@
           "defaultVersionName": {
             "type": "string",
             "description": "Name given to a title's first version."
+          },
+          "titleFields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DataField"
+            },
+            "description": "The fields of the data a title carries (`title.data`)."
+          },
+          "versionFields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingField"
+            },
+            "description": "The settings each version of a title has (`version.data`)."
+          },
+          "settings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingsSection"
+            },
+            "description": "The sections of settings the media type owns, as the settings API serves them."
+          },
+          "sortKeys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SortKey"
+            },
+            "description": "What the list of titles can be ordered by; the first is the usual order."
           }
         }
       },
@@ -4088,16 +4218,20 @@
               "integer",
               "null"
             ],
-            "format": "int32"
+            "format": "int32",
+            "description": "Unique among the items of the same kind below the same parent.",
+            "minimum": 0
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "At most 500 characters. An item needs a name or a number."
           },
           "foreignId": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "At most 190 characters; unique within the title, without regard to case."
           },
           "data": {},
           "children": {
@@ -4106,7 +4240,8 @@
               "$ref": "#/components/schemas/NewItem"
             }
           }
-        }
+        },
+        "additionalProperties": false
       },
       "NewRootFolder": {
         "type": "object",
@@ -4142,31 +4277,39 @@
             "type": "string"
           },
           "foreignId": {
-            "type": "string"
+            "type": "string",
+            "description": "The id the title has at its metadata source, at most 190 characters. Compared without\nregard to case."
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "At most 500 characters."
           },
           "sortName": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The name the title is sorted by. Derived from the name when left out."
           },
           "year": {
             "type": [
               "integer",
               "null"
             ],
-            "format": "int32"
+            "format": "int32",
+            "maximum": 9999,
+            "minimum": 1
           },
           "overview": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "At most 20000 characters."
           },
-          "data": {},
+          "data": {
+            "description": "What only this media type knows about the title. The fields the media type declares\n(`titleFields`) must be of their kinds."
+          },
           "items": {
             "type": "array",
             "items": {
@@ -4186,7 +4329,8 @@
               "format": "int64"
             }
           }
-        }
+        },
+        "additionalProperties": false
       },
       "NewVersion": {
         "type": "object",
@@ -4196,7 +4340,8 @@
         ],
         "properties": {
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "At most 100 characters; unique within the title, without regard to case."
           },
           "rootFolderId": {
             "type": "integer",
@@ -4210,16 +4355,25 @@
             "description": "Folder name inside the root folder. Derived from the title when left out."
           },
           "profileId": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64"
+            "type": "null",
+            "description": "Profiles do not exist yet: leave this out, or give null."
           },
           "monitored": {
             "type": "boolean"
+          },
+          "data": {
+            "description": "The settings of this version that its media type declares (`versionFields`). Those\nleft out get their defaults."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Tags of this version alone, besides the tags of its title."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "Page_LogRecord": {
         "type": "object",
@@ -4415,12 +4569,167 @@
           }
         }
       },
+      "SettingField": {
+        "type": "object",
+        "description": "One setting, as the interface should offer it.",
+        "required": [
+          "key",
+          "label",
+          "help",
+          "kind",
+          "default"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Name of the property in the settings document."
+          },
+          "label": {
+            "type": "string"
+          },
+          "help": {
+            "type": "string",
+            "description": "A sentence or two for whoever is about to change the setting."
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "boolean"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "description": "A whole number from `min` to `max`.",
+                "required": [
+                  "min",
+                  "max",
+                  "type"
+                ],
+                "properties": {
+                  "min": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "max": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "integer"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "description": "One line of text of at most `maxLength` characters.",
+                "required": [
+                  "maxLength",
+                  "type"
+                ],
+                "properties": {
+                  "maxLength": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "text"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "description": "One of the listed values.",
+                "required": [
+                  "options",
+                  "type"
+                ],
+                "properties": {
+                  "options": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Choice"
+                    }
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "oneOf"
+                    ]
+                  }
+                }
+              }
+            ],
+            "description": "What kind of value a setting takes, with its limits."
+          },
+          "default": {
+            "description": "The value the setting has until it is changed."
+          }
+        }
+      },
       "SettingsDocument": {
         "type": "object",
         "description": "One section of settings, as a document.\n\nWhat is in it depends on the section: each section has a schema of its own among the\ncomponents (`history` is a `HistorySettings`, `logs` a `LogSettings`), and media types\nbring sections of their own. A field left out when saving gets its default.",
         "additionalProperties": {},
         "propertyNames": {
           "type": "string"
+        }
+      },
+      "SettingsSection": {
+        "type": "object",
+        "description": "A section of settings a module owns, with the fields the interface offers for it.",
+        "required": [
+          "key",
+          "label",
+          "fields"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Name of the section in the settings API."
+          },
+          "label": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingField"
+            }
+          }
+        }
+      },
+      "SortKey": {
+        "type": "object",
+        "description": "Something the list of a media type's titles can be ordered by.",
+        "required": [
+          "id",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "What is given as `sortBy`: `name`, `added`, `year`, or `data.<key>` for a sortable\nfield of the title's data."
+          },
+          "label": {
+            "type": "string"
+          }
         }
       },
       "Status": {
@@ -4779,6 +5088,8 @@
           "rootFolderId",
           "path",
           "monitored",
+          "data",
+          "tags",
           "addedAt"
         ],
         "properties": {
@@ -4809,13 +5120,25 @@
               "integer",
               "null"
             ],
-            "format": "int64"
+            "format": "int64",
+            "description": "Null when the root folder was removed; it comes back when a root folder that contains\nthe path is added again."
           },
           "path": {
             "type": "string"
           },
           "monitored": {
             "type": "boolean"
+          },
+          "data": {
+            "description": "The settings of this version, every one its media type declares."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Tags of this version alone."
           },
           "addedAt": {
             "type": "string",
@@ -4832,21 +5155,47 @@
               "null"
             ]
           },
-          "profileId": {
+          "rootFolderId": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int64",
-            "description": "Left out: the profile stays as it is. Null clears it. (`Some(None)` clears the profile.)"
+            "description": "The root folder the version lives under from now on. Without `folder`, the version\nkeeps its folder name and moves to this root folder."
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder of the version: a name inside the root folder, or a whole path, which must\nlie inside the root folder (the one given, else the one of this media type that\ncontains the path)."
+          },
+          "profileId": {
+            "type": "null",
+            "description": "Profiles do not exist yet: leave this out, or give null."
           },
           "monitored": {
             "type": [
               "boolean",
               "null"
             ]
+          },
+          "data": {
+            "description": "Settings to change. Those given replace the stored ones of the same name; the others\nstay as they are."
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The tags the version carries from now on."
           }
-        }
+        },
+        "additionalProperties": false
       }
     }
   },

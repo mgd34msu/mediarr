@@ -309,14 +309,18 @@ async fn an_archive_far_larger_than_any_json_body_is_uploaded_and_downloaded_who
         .post("/api/v1/rootfolder", json!({ "mediaType": "movie", "path": shown(&shelf) }))
         .await
         .expect(StatusCode::CREATED);
-    for number in 0..48u64 {
+    // About 9.6 MB of text that does not pack small, in overviews of the longest length
+    // there is.
+    for number in 0..480u64 {
         app.post(
             "/api/v1/title",
             json!({
                 "mediaType": "movie",
                 "foreignId": format!("tmdb:{number}"),
                 "name": format!("Film {number}"),
-                "overview": noise(number + 1, 200 * 1024),
+                // Odd seeds: the generator would make the same text of two seeds that differ
+                // only in the lowest bit.
+                "overview": noise(2 * number + 1, 20_000),
                 "versions": [{ "name": "Standard", "rootFolderId": root["id"] }],
             }),
         )
@@ -334,7 +338,7 @@ async fn an_archive_far_larger_than_any_json_body_is_uploaded_and_downloaded_who
     let again = upload(&app, "large.zip", archive.body.clone()).await.expect(StatusCode::CREATED);
     assert_eq!(again["size"], size);
     let kept = app.get(&format!("/api/v1/backup/{}", again["id"])).await.expect(StatusCode::OK);
-    assert_eq!(kept["manifest"]["tables"]["title"], 48);
+    assert_eq!(kept["manifest"]["tables"]["title"], 480);
     assert_eq!(app.get(&format!("/api/v1/backup/{}/download", again["id"])).await.body, archive.body);
     app.stop().await;
 }
