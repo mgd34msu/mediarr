@@ -1,0 +1,337 @@
+//! Process configuration: where to listen, where to keep data, which database to use.
+//!
+//! Values come from three places. The command line wins over the environment, the environment
+//! over the configuration file, and the file over the built-in defaults. The command line and
+//! the environment arrive here already combined as [`Overrides`]; the file is `config.toml` in
+//! the data directory unless another one is named.
+//!
+//! Everything that can be changed while the application runs is a setting stored in the
+//! database (see [`crate::settings`]), not configuration.
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::{Path, PathBuf};
+
+use mediarr_db::DbConfig;
+use mediarr_fs::Fs;
+
+use crate::error::{Error, Result};
+
+pub const DEFAULT_PORT: u16 = 7979;
+pub const CONFIG_FILE: &str = "config.toml";
+pub const DATABASE_FILE: &str = "mediarr.db";
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Trace,
+    Debug,
+    #[default]
+    Info,
+    Warn,
+    Error,
+}
+
+impl LogLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LogLevel::Trace => "trace",
+            LogLevel::Debug => "debug",
+            LogLevel::Info => "info",
+            LogLevel::Warn => "warn",
+            LogLevel::Error => "error",
+        }
+    }
+}
+
+impl std::str::FromStr for LogLevel {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "trace" => Ok(LogLevel::Trace),
+            "debug" => Ok(LogLevel::Debug),
+            "info" => Ok(LogLevel::Info),
+            "warn" | "warning" => Ok(LogLevel::Warn),
+            "error" => Ok(LogLevel::Error),
+            other => Err(format!("{other:?} is not a log level; use trace, debug, info, warn or error")),
+        }
+    }
+}
+
+/// The configuration the application runs with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    pub bind: IpAddr,
+    pub port: u16,
+    /// Path prefix the application is served under behind a reverse proxy: empty, or a path
+    /// that starts with `/` and does not end with one.
+    pub url_base: String,
+    pub data_dir: PathBuf,
+    pub database: DatabaseChoice,
+    pub log_level: LogLevel,
+    pub safe_mode: bool,
+    /// How many commands may run at once.
+    pub workers: usize,
+}
+
+/// Which database holds the application's data.
+#[derive(Clone, PartialEq, Eq)]
+pub enum DatabaseChoice {
+    /// A SQLite file; relative paths are inside the data directory.
+    Sqlite {
+        path: PathBuf,
+    },
+    Postgres {
+        url: String,
+        schema: Option<String>,
+    },
+}
+
+impl std::fmt::Debug for DatabaseChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never the connection URL: it carries the password.
+        write!(f, "{}", self.to_db_config().describe())
+    }
+}
+
+impl DatabaseChoice {
+    pub fn to_db_config(&self) -> DbConfig {
+        match self {
+            DatabaseChoice::Sqlite { path } => DbConfig::Sqlite { path: path.clone() },
+            DatabaseChoice::Postgres { url, schema } => {
+                DbConfig::Postgres { url: url.clone(), schema: schema.clone() }
+            }
+        }
+    }
+}
+
+/// Values given on the command line or in the environment. `None` means not given.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Overrides {
+    pub config_file: Option<PathBuf>,
+    pub bind: Option<IpAddr>,
+    pub port: Option<u16>,
+    pub url_base: Option<String>,
+    pub data_dir: Option<PathBuf>,
+    pub postgres_url: Option<String>,
+    pub postgres_schema: Option<String>,
+    pub sqlite_path: Option<PathBuf>,
+    pub log_level: Option<LogLevel>,
+    pub safe_mode: Option<bool>,
+    pub workers: Option<usize>,
+}
+
+/// The configuration file. Every key is optional; a key that is not known is an error, so a
+/// misspelled setting is noticed instead of silently ignored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct FileConfig {
+    pub data_dir: Option<PathBuf>,
+    pub safe_mode: Option<bool>,
+    pub workers: Option<usize>,
+    #[serde(default)]
+    pub server: ServerSection,
+    #[serde(default)]
+    pub database: DatabaseSection,
+    #[serde(default)]
+    pub log: LogSection,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ServerSection {
+    pub bind: Option<IpAddr>,
+    pub port: Option<u16>,
+    pub url_base: Option<String>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct DatabaseSection {
+    pub postgres_url: Option<String>,
+    pub postgres_schema: Option<String>,
+    pub sqlite_path: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for DatabaseSection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DatabaseSection")
+            .field("postgres_url", &self.postgres_url.as_ref().map(|_| "(set)"))
+            .field("postgres_schema", &self.postgres_schema)
+            .field("sqlite_path", &self.sqlite_path)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct LogSection {
+    pub level: Option<LogLevel>,
+}
+
+impl FileConfig {
+    /// Parses the text of a configuration file. `name` is used in error messages.
+    pub fn parse(text: &str, name: &str) -> Result<Self> {
+        // The parser's message names the line and the key; it never includes other lines, so a
+        // password elsewhere in the file is not repeated.
+        toml::from_str(text).map_err(|e| Error::invalid(format!("{name}: {}", e.message())))
+    }
+}
+
+/// `sonarr/`, `/sonarr` and `/sonarr/` all mean `/sonarr`; nothing or `/` means no prefix.
+pub fn normalize_url_base(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let ok = trimmed.split('/').all(|segment| {
+        !segment.is_empty()
+            && segment.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~'))
+            && segment != "."
+            && segment != ".."
+    });
+    if !ok {
+        return Err(Error::invalid(format!(
+            "url base {raw:?} must be a path of letters, digits, dashes, underscores and dots, such as /mediarr"
+        )));
+    }
+    Ok(format!("/{trimmed}"))
+}
+
+impl Config {
+    /// Combines overrides, file and defaults. Relative paths in the file are taken from the
+    /// directory the file is in; a relative SQLite path is inside the data directory.
+    pub fn resolve(overrides: &Overrides, file: Option<(&FileConfig, &Path)>) -> Result<Self> {
+        let empty = FileConfig::default();
+        let (from_file, file_dir) = match file {
+            Some((config, path)) => (config, path.parent().map(Path::to_path_buf)),
+            None => (&empty, None),
+        };
+        let beside_file = |path: &Path| match (&file_dir, path.is_absolute()) {
+            (Some(dir), false) => dir.join(path),
+            _ => path.to_path_buf(),
+        };
+
+        let data_dir = match (&overrides.data_dir, &from_file.data_dir) {
+            (Some(dir), _) => dir.clone(),
+            (None, Some(dir)) => beside_file(dir),
+            (None, None) => PathBuf::from("./data"),
+        };
+        if data_dir.as_os_str().is_empty() {
+            return Err(Error::invalid("the data directory must not be empty"));
+        }
+
+        let port = overrides.port.or(from_file.server.port).unwrap_or(DEFAULT_PORT);
+        if port == 0 {
+            return Err(Error::invalid("port 0 is not a port to listen on"));
+        }
+        let workers = overrides.workers.or(from_file.workers).unwrap_or(4);
+        if !(1..=64).contains(&workers) {
+            return Err(Error::invalid(format!("workers must be between 1 and 64, not {workers}")));
+        }
+        let url_base = normalize_url_base(
+            overrides.url_base.as_deref().or(from_file.server.url_base.as_deref()).unwrap_or(""),
+        )?;
+
+        // The database: the most specific source that names one wins as a whole, so that a
+        // PostgreSQL URL in the environment is not combined with a SQLite path from the file.
+        let named = |url: &Option<String>,
+                     schema: &Option<String>,
+                     sqlite: &Option<PathBuf>|
+         -> Result<Option<DatabaseChoice>> {
+            let url = url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+            match (url, sqlite) {
+                (Some(_), Some(_)) => Err(Error::invalid(
+                    "both a PostgreSQL URL and a SQLite path are set; choose one database",
+                )),
+                (Some(url), None) => {
+                    check_postgres_url(url)?;
+                    let schema =
+                        schema.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+                    Ok(Some(DatabaseChoice::Postgres { url: url.to_string(), schema }))
+                }
+                (None, Some(path)) => Ok(Some(DatabaseChoice::Sqlite { path: path.clone() })),
+                (None, None) if schema.is_some() => {
+                    Err(Error::invalid("a PostgreSQL schema is set without a PostgreSQL URL"))
+                }
+                (None, None) => Ok(None),
+            }
+        };
+        let database =
+            match named(&overrides.postgres_url, &overrides.postgres_schema, &overrides.sqlite_path)? {
+                Some(choice) => choice,
+                None => named(
+                    &from_file.database.postgres_url,
+                    &from_file.database.postgres_schema,
+                    &from_file.database.sqlite_path,
+                )?
+                .unwrap_or(DatabaseChoice::Sqlite { path: PathBuf::from(DATABASE_FILE) }),
+            };
+        let database = match database {
+            DatabaseChoice::Sqlite { path } if path.is_relative() => {
+                DatabaseChoice::Sqlite { path: data_dir.join(path) }
+            }
+            other => other,
+        };
+
+        Ok(Config {
+            bind: overrides.bind.or(from_file.server.bind).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+            port,
+            url_base,
+            data_dir,
+            database,
+            log_level: overrides.log_level.or(from_file.log.level).unwrap_or_default(),
+            safe_mode: overrides.safe_mode.or(from_file.safe_mode).unwrap_or(false),
+            workers,
+        })
+    }
+
+    /// Reads the configuration file, if there is one, and resolves the configuration.
+    ///
+    /// A file named explicitly must exist. Otherwise `config.toml` in the data directory is
+    /// used when present; it cannot move the data directory it was found in.
+    pub async fn load(overrides: &Overrides, fs: &Fs) -> Result<Self> {
+        let (path, required) = match &overrides.config_file {
+            Some(path) => (path.clone(), true),
+            None => (
+                overrides.data_dir.clone().unwrap_or_else(|| PathBuf::from("./data")).join(CONFIG_FILE),
+                false,
+            ),
+        };
+        let shown = path.display().to_string();
+        let text = match fs.read_to_string(&path).await {
+            Ok(text) => Some(text),
+            Err(e) if !required && e.io_kind() == Some(std::io::ErrorKind::NotFound) => None,
+            Err(e) => {
+                return Err(Error::invalid(format!("the configuration file {shown} cannot be read: {e}")));
+            }
+        };
+        let Some(text) = text else {
+            return Self::resolve(overrides, None);
+        };
+        let parsed = FileConfig::parse(&text, &shown)?;
+        if !required && parsed.data_dir.is_some() && overrides.data_dir.is_none() {
+            return Err(Error::invalid(format!(
+                "{shown} sets data-dir, but it was itself found in the data directory; name the file with --config to keep it elsewhere"
+            )));
+        }
+        Self::resolve(overrides, Some((&parsed, &path)))
+    }
+}
+
+fn check_postgres_url(raw: &str) -> Result<()> {
+    // The URL is never echoed: it carries the password.
+    let parsed = url::Url::parse(raw).map_err(|_| Error::invalid("the PostgreSQL URL is not a valid URL"))?;
+    if !matches!(parsed.scheme(), "postgres" | "postgresql") {
+        return Err(Error::invalid("the PostgreSQL URL must start with postgres://"));
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(Error::invalid("the PostgreSQL URL names no host"));
+    }
+    if parsed.path().trim_matches('/').is_empty() {
+        return Err(Error::invalid("the PostgreSQL URL names no database"));
+    }
+    Ok(())
+}
