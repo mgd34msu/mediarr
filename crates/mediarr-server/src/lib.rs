@@ -60,10 +60,12 @@ impl AppState {
             );
             settings.safe_mode = true;
         }
+        #[allow(clippy::disallowed_methods)] // The one place the filesystem gate is built.
         let fs = Fs::new(mediarr_fs::FsConfig {
             safe_mode: settings.safe_mode,
             app_data: settings.data_dir.clone(),
         });
+        #[allow(clippy::disallowed_methods)] // The one place the HTTP client is built.
         let http = HttpClient::builder().safe_mode(settings.safe_mode).build()?;
         Ok(Self { inner: Arc::new(Inner { settings, fs, http, started_at: Utc::now() }) })
     }

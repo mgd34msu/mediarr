@@ -3,6 +3,8 @@
 //! The test bed is started with `scripts/testbed up`. Its addresses and fixed credentials come
 //! from `testbed/credentials.json`.
 
+#![allow(clippy::disallowed_methods)] // Test support: builds its own HTTP clients for the test bed.
+
 use std::sync::Arc;
 
 use mediarr_http::{HttpClient, MemoryAudit, Policy, ReadAllowlist, Request, Response};
