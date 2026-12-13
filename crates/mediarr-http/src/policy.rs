@@ -3,16 +3,30 @@
 //! # How a host is recognized
 //!
 //! A guarded service is identified by the machine it runs on and its port, not by the text of
-//! its URL. Two addresses name the same machine when they are equal after normalization:
-//! IPv4-mapped and NAT64 IPv6 forms are reduced to the IPv4 address, and every address of this
-//! machine (loopback, the unspecified address, and each interface address) counts as one. Host
-//! names are resolved at check time, for both the request and the guard, so a name that points
-//! at a guarded machine is recognized whatever it is called. The connection is then made to
-//! the addresses that were checked (see [`Policy::connect_addresses`]).
+//! its URL. Two addresses name the same machine when they are equal after reduction: an IPv6
+//! address that carries an IPv4 address inside it (see [`embedded`]) stands for that IPv4
+//! address, and every address of this machine (loopback, the unspecified address, and each
+//! interface address) counts as one. Host names are resolved at check time, for both the
+//! request and the guard, so a name that points at a guarded machine is recognized whatever it
+//! is called. The connection is then made to the addresses that were checked (see
+//! [`Policy::connect_addresses`]).
 //!
 //! A request to a guarded machine on a port that was not registered is refused when the
 //! machine is remote: nothing is known about what answers there. On this machine other ports
-//! are ordinary (the test bed, the application itself) and fall under the default rule.
+//! are ordinary (the test bed, the application itself) and fall under the rule for
+//! destinations that are not registered, unless one of the user's real services runs here.
+//!
+//! # The user's real services
+//!
+//! A machine that hosts a service from the live environment file belongs to that file alone.
+//! On such a machine, under every address, name and port, only the listed services are
+//! contacted, each within its read allowlist. Nothing registered in code changes that, in
+//! whatever order it is registered: not [`Policy::allow_service`], not
+//! [`Policy::allow_web_content`], not another guard with a wider allowlist, not a disposable
+//! declaration. Registering an open service or web content on an address or name the file
+//! lists is an error where that can be told without a lookup, and has no effect where it
+//! cannot. The same holds for a public domain where the user has an account
+//! ([`Policy::guard_live_domain`]): every name under it is judged by that guard alone.
 //!
 //! # Destinations that are not registered
 //!
@@ -22,23 +36,48 @@
 //! to be. Addresses are sorted into this machine, private networks and the public internet.
 //!
 //! - While the live environment file lists real services, a private address that is not
-//!   listed is not contacted at all, and a port on this machine only when it was declared a
-//!   disposable test service (see [`crate::disposable`]). If the address of a listed service
-//!   cannot be looked up, nothing can be told apart from it, and only declared test services
-//!   are contacted.
-//! - In safe mode, nothing on this machine or a private network is contacted unless it is
-//!   registered, and public hosts only receive GET and HEAD. Download clients and media
-//!   servers are registered with their read allowlists, so every call to them is judged by a
-//!   list of known reads; the method alone says nothing (several of them change state on GET).
+//!   listed is not contacted at all, whatever was registered for it, and a port on this
+//!   machine only when a test declared it disposable (see [`crate::disposable`]) or it was
+//!   registered with [`Policy::allow_service`]. If the address of a listed service cannot be
+//!   looked up, nothing can be told apart from it, and only declared test services are
+//!   contacted.
+//! - In safe mode a request is sent only to a registered service, within that service's read
+//!   allowlist, or to a host registered as web content, with GET or HEAD. Nothing else is
+//!   contacted, on this machine, on a private network or on the public internet. Download
+//!   clients and media servers are registered with their read allowlists, so every call to
+//!   them is judged by a list of known reads; the method alone says nothing (several of them
+//!   change state on GET). [`Policy::allow_service`] opens nothing in safe mode.
 //! - Otherwise everything is allowed.
+//!
+//! Safe mode is on for a policy that was built so, and for every policy in the process from
+//! the moment the process is held to safe mode (`mediarr_fs::process_safe_mode`).
 //!
 //! A host name that pointed at one kind of destination and later points at another (a
 //! registered service, this machine, a private network, the internet) is refused from then on:
 //! a connection that is kept open still leads to the old place while a new check would judge
 //! the new one.
 //!
-//! Hosts that legitimately need other methods while safe mode is on, such as a metadata
-//! provider's login, are registered with [`Policy::allow_service`].
+//! # Web content
+//!
+//! Metadata providers, indexers and artwork hosts are only ever read, and there are too many
+//! of them to write an allowlist for each. They are registered with
+//! [`Policy::allow_web_content`], which is deliberately narrow so that a download client or
+//! media server does not end up registered this way by accident:
+//!
+//! - the registration names a public host by its DNS name: no address in any spelling, no
+//!   single-label name, no name under a suffix used for private networks (`.local`, `.lan`,
+//!   `.internal`, `localhost` and the like), no port. Only the default ports of http and https
+//!   are covered;
+//! - when a request is checked, every address the name resolves to must be on the public
+//!   internet; a name that leads to this machine or a private network is refused;
+//! - a host that is also registered as a service, or that leads to a machine with a
+//!   registered service on any port, is not web content: the service's own rule decides;
+//! - only GET and HEAD without a body are sent, to paths under the registered prefix, and a
+//!   request that has the shape of a download client or media server command (SABnzbd's
+//!   `api?mode=`, a JSON-RPC endpoint, a Plex library action and so on) is refused even then.
+//!
+//! The last point is a second line of defence, not a complete list: what keeps a download
+//! client out is that it is registered as a service, with its allowlist.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -92,9 +131,15 @@ fn is_private(ip: IpAddr) -> bool {
                 || (s[0] & 0xfe00) == 0xfc00
                 || (s[0] & 0xffc0) == 0xfe80
                 || (s[0] & 0xffc0) == 0xfec0
-                // Documentation 2001:db8::/32, discard-only 100::/64.
+                // Documentation 2001:db8::/32 and 3fff::/20, discard-only 100::/64.
                 || (s[0] == 0x2001 && s[1] == 0x0db8)
+                || (s[0] & 0xfff0) == 0x3ff0
                 || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0)
+                // Benchmarking 2001:2::/48, ORCHID 2001:10::/28 and 2001:20::/28.
+                || (s[0] == 0x2001 && s[1] == 0x0002 && s[2] == 0)
+                || (s[0] == 0x2001 && matches!(s[1] & 0xfff0, 0x0010 | 0x0020))
+                // Address translation for local use, 64:ff9b:1::/48.
+                || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1)
         }
     }
 }
@@ -107,28 +152,81 @@ enum Node {
     Remote(IpAddr),
 }
 
-/// The NAT64 well-known prefix `64:ff9b::/96` (RFC 6052): the last 32 bits are an IPv4 address.
-fn nat64(v6: &Ipv6Addr) -> Option<Ipv4Addr> {
+/// Every IPv4 address an IPv6 address carries inside it, for the forms that have one:
+///
+/// - IPv4-compatible `::a.b.c.d` and IPv4-translated `::ffff:0:a.b.c.d`;
+/// - address translation (NAT64, RFC 6052): the well-known prefix `64:ff9b::/96`, and the
+///   local-use prefix `64:ff9b:1::/48` in each layout a network may use inside it;
+/// - 6to4 `2002:AABB:CCDD::/48`;
+/// - Teredo `2001:0::/32`, which carries the client's address with its bits inverted;
+/// - ISATAP, an interface identifier `0000:5efe:a.b.c.d` or `0200:5efe:a.b.c.d` under any
+///   prefix (also inside a 6to4 address, which then carries two);
+/// - 6over4 `fe80::a.b.c.d`.
+///
+/// IPv4-mapped `::ffff:a.b.c.d` is not here: it is the IPv4 address itself (see [`mapped`]).
+/// Prefixes a network operator chooses for translation or tunnelling (RFC 6052
+/// network-specific prefixes, 6rd) cannot be recognized from the address and are not covered.
+fn embedded(v6: &Ipv6Addr) -> Vec<Ipv4Addr> {
+    if v6.is_loopback() || v6.is_unspecified() {
+        return Vec::new();
+    }
     let s = v6.segments();
-    (s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0])
-        .then(|| Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8))
+    let o = v6.octets();
+    let last = Ipv4Addr::new(o[12], o[13], o[14], o[15]);
+    let mut found = Vec::new();
+    if s[..6] == [0, 0, 0, 0, 0, 0] || s[..6] == [0, 0, 0, 0, 0xffff, 0] {
+        found.push(last);
+    }
+    if s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
+        found.push(last);
+    }
+    if s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1 {
+        // The address sits after a prefix of 48, 56, 64 or 96 bits, skipping bits 64 to 71.
+        found.push(Ipv4Addr::new(o[6], o[7], o[9], o[10]));
+        found.push(Ipv4Addr::new(o[7], o[9], o[10], o[11]));
+        found.push(Ipv4Addr::new(o[9], o[10], o[11], o[12]));
+        found.push(last);
+    }
+    if s[0] == 0x2002 {
+        found.push(Ipv4Addr::new(o[2], o[3], o[4], o[5]));
+    }
+    if s[0] == 0x2001 && s[1] == 0 {
+        found.push(Ipv4Addr::new(!o[12], !o[13], !o[14], !o[15]));
+    }
+    if (s[4] & 0xfcff) == 0 && s[5] == 0x5efe {
+        found.push(last);
+    }
+    if s[0] == 0xfe80 && s[1..6] == [0, 0, 0, 0, 0] {
+        found.push(last);
+    }
+    found.dedup();
+    found
+}
+
+/// An IPv4-mapped address `::ffff:a.b.c.d` as the IPv4 address it is: a connection to one is
+/// a connection to the other. Every other address is returned as it is.
+fn mapped(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+        IpAddr::V4(_) => ip,
+    }
+}
+
+/// The addresses a written address stands for: the IPv4 addresses it carries, or itself.
+fn readings(ip: IpAddr) -> Vec<IpAddr> {
+    let ip = mapped(ip);
+    match ip {
+        IpAddr::V4(_) => vec![ip],
+        IpAddr::V6(v6) => {
+            let inside = embedded(&v6);
+            if inside.is_empty() { vec![ip] } else { inside.into_iter().map(IpAddr::V4).collect() }
+        }
+    }
 }
 
 /// Reduces an address to its plainest form: IPv6 spellings of an IPv4 address become IPv4.
 fn plain(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V4(_) => ip,
-        IpAddr::V6(v6) => {
-            if v6.is_loopback() || v6.is_unspecified() {
-                return ip;
-            }
-            // `to_ipv4` covers both IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d).
-            match v6.to_ipv4().or_else(|| nat64(&v6)) {
-                Some(v4) => IpAddr::V4(v4),
-                None => ip,
-            }
-        }
-    }
+    readings(ip).first().copied().unwrap_or(ip)
 }
 
 /// How a registered host is named.
@@ -144,14 +242,20 @@ enum Matcher {
     Address { host: HostSpec, port: u16 },
     /// A public domain and all of its subdomains, on any port.
     Domain(String),
+    /// Web content: this host name, with its subdomains when asked for, on the default port
+    /// of http or https.
+    Web { name: String, subdomains: bool },
 }
 
 #[derive(Debug, Clone)]
 enum Rule {
     /// Only requests on the read allowlist pass.
     Guarded(ReadAllowlist),
-    /// Any request passes, also under a read-only default.
+    /// Any request passes, where the rules for unregistered destinations would let the
+    /// destination be vouched for. Never in safe mode.
     Open,
+    /// GET and HEAD pass in safe mode (see the module documentation on web content).
+    Web,
 }
 
 /// A registered host.
@@ -159,7 +263,8 @@ enum Rule {
 struct Entry {
     label: String,
     matcher: Matcher,
-    /// Base path of the service (URL base), without trailing slash. Empty for the root.
+    /// Base path of the service (URL base) or path prefix of web content, without trailing
+    /// slash. Empty for the root.
     base_path: String,
     rule: Rule,
     /// One of the user's real services, from the live environment file.
@@ -172,8 +277,8 @@ pub enum DefaultAccess {
     /// Everything is allowed.
     #[default]
     Open,
-    /// Only GET and HEAD are allowed. Used by safe mode.
-    ReadOnly,
+    /// Nothing is sent to a host that is not registered. This is safe mode.
+    RegisteredOnly,
 }
 
 /// Outcome of evaluating one request.
@@ -198,6 +303,99 @@ pub enum Decision {
 pub enum GuardError {
     #[error("guard url {0:?} is not a valid http(s) url")]
     InvalidUrl(String),
+    /// The address belongs to one of the user's real services. It cannot be opened.
+    #[error(
+        "{host} belongs to {guard}, a real service from the live environment file: it stays read-only and nothing else can be registered there"
+    )]
+    LiveGuarded { host: String, guard: String },
+    #[error("{host} cannot be registered as web content: {reason}")]
+    NotWebContent { host: String, reason: String },
+}
+
+/// A place on the public web that is only ever read: a metadata provider, an indexer, an
+/// artwork host. See the module documentation for what a registration must be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebContent {
+    host: String,
+    subdomains: bool,
+    path: String,
+}
+
+impl WebContent {
+    /// Content served by the host with this DNS name, on the default port of http or https.
+    pub fn host(name: &str) -> Self {
+        Self { host: name.to_string(), subdomains: false, path: String::new() }
+    }
+
+    /// Also covers every subdomain of the host (content delivery networks hand out many).
+    pub fn and_subdomains(mut self) -> Self {
+        self.subdomains = true;
+        self
+    }
+
+    /// Covers only paths under `prefix`, which starts with `/`.
+    pub fn under(mut self, prefix: &str) -> Self {
+        self.path = prefix.to_string();
+        self
+    }
+}
+
+/// Suffixes of names that are used on private networks and never name a public host.
+const PRIVATE_NAME_SUFFIXES: [&str; 11] = [
+    "localhost",
+    "local",
+    "localdomain",
+    "lan",
+    "home",
+    "home.arpa",
+    "internal",
+    "intranet",
+    "corp",
+    "private",
+    "arpa",
+];
+
+/// True when `name` is `domain` or one of its subdomains.
+fn under(name: &str, domain: &str) -> bool {
+    name == domain || name.strip_suffix(domain).is_some_and(|head| head.ends_with('.'))
+}
+
+/// Requests that change state on a download client or media server although they are GET,
+/// by the shape of their path (lower case, decoded) and query. Returns what it looks like.
+fn service_command_shape(path: &str, query: &[(String, String)]) -> Option<&'static str> {
+    let has = |name: &str| query.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
+    let segments: Vec<&str> = path.split('/').filter(|seg| !seg.is_empty()).collect();
+    let segment = |name: &str| segments.contains(&name);
+    let last = segments.last().copied().unwrap_or("");
+    if last == "api" && has("mode") {
+        return Some("a SABnzbd API call");
+    }
+    if segment("jsonrpc") || segment("jsonprpc") || segment("xmlrpc") || segment("rpc2") {
+        return Some("a remote procedure call endpoint (NZBGet, aria2, rTorrent)");
+    }
+    if segment("transmission") {
+        return Some("a Transmission endpoint");
+    }
+    if path.contains("/api/v2/")
+        && ["torrents", "app", "transfer", "sync", "auth", "rss", "log"]
+            .iter()
+            .any(|area| path.contains(&format!("/api/v2/{area}/")))
+    {
+        return Some("a qBittorrent API call");
+    }
+    if segment("gui") && has("action") {
+        return Some("a uTorrent API call");
+    }
+    if segment("webapi") {
+        return Some("a Synology API call");
+    }
+    if segments.first() == Some(&":")
+        || path.contains("/library/sections/")
+        || path.contains("/library/optimize")
+    {
+        return Some("a Plex library action");
+    }
+    None
 }
 
 const DNS_TTL: Duration = Duration::from_secs(60);
@@ -336,6 +534,22 @@ pub(crate) fn canonical_path(raw: &str) -> Result<String, String> {
     Ok(path)
 }
 
+/// The address a URL names when its host is an address, as it is written: a form that carries
+/// another address inside it is judged by both.
+fn written_address(url: &Url) -> Option<IpAddr> {
+    match url.host()? {
+        Host::Domain(d) => clean_name(d).parse().ok(),
+        Host::Ipv4(ip) => Some(IpAddr::V4(ip)),
+        Host::Ipv6(ip) => Some(IpAddr::V6(ip)),
+    }
+}
+
+fn labels(entries: &[&Entry]) -> String {
+    let mut labels: Vec<&str> = entries.iter().map(|e| e.label.as_str()).collect();
+    labels.dedup();
+    labels.join(",")
+}
+
 impl Policy {
     /// A policy with no registered hosts and an open default: everything is allowed.
     pub fn new() -> Self {
@@ -359,13 +573,21 @@ impl Policy {
         self.default = default;
     }
 
+    /// The rule this policy was built with. The rule in force is [`Policy::safe_mode`].
     pub fn default_access(&self) -> DefaultAccess {
         self.default
     }
 
-    /// True when no host is guarded and the default is open.
+    /// Whether safe mode rules apply to this policy right now: because it was built so, or
+    /// because the process has been held to safe mode since. A process that is held stays
+    /// held, so once this is true it never becomes false again.
+    pub fn safe_mode(&self) -> bool {
+        self.default == DefaultAccess::RegisteredOnly || mediarr_fs::process_safe_mode().is_some()
+    }
+
+    /// True when no host is registered and nothing restricts the others.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.default == DefaultAccess::Open && !self.protects_live
+        self.entries.is_empty() && !self.safe_mode() && !self.protects_live
     }
 
     /// True when the policy carries the user's real services from the live environment file.
@@ -378,13 +600,8 @@ impl Policy {
         self.entries.iter().filter(|e| matches!(e.rule, Rule::Guarded(_))).map(|e| e.label.as_str()).collect()
     }
 
-    fn register(
-        &mut self,
-        label: String,
-        service_url: &str,
-        rule: Rule,
-        live: bool,
-    ) -> Result<(), GuardError> {
+    /// Host, port and base path of a service URL.
+    fn service_address(service_url: &str) -> Result<(HostSpec, u16, String), GuardError> {
         let invalid = || GuardError::InvalidUrl(service_url.to_string());
         let url = Url::parse(service_url).map_err(|_| invalid())?;
         if !matches!(url.scheme(), "http" | "https") {
@@ -393,13 +610,18 @@ impl Policy {
         let (Some(host), Some(port)) = (host_spec(&url), url.port_or_known_default()) else {
             return Err(invalid());
         };
-        self.entries.push(Entry {
-            label,
-            matcher: Matcher::Address { host, port },
-            base_path: trim_base(url.path()),
-            rule,
-            live,
-        });
+        Ok((host, port, trim_base(url.path())))
+    }
+
+    fn register(
+        &mut self,
+        label: String,
+        service_url: &str,
+        rule: Rule,
+        live: bool,
+    ) -> Result<(), GuardError> {
+        let (host, port, base_path) = Self::service_address(service_url)?;
+        self.entries.push(Entry { label, matcher: Matcher::Address { host, port }, base_path, rule, live });
         Ok(())
     }
 
@@ -415,7 +637,9 @@ impl Policy {
     }
 
     /// Guards one of the user's real services, as [`Policy::guard_service`], and turns on the
-    /// rules that keep requests away from private destinations the policy does not know.
+    /// rules that keep requests away from private destinations the policy does not know. The
+    /// machine the service runs on then belongs to the live services alone (see the module
+    /// documentation).
     pub fn guard_live_service(
         &mut self,
         label: impl Into<String>,
@@ -429,19 +653,162 @@ impl Policy {
 
     /// Guards a public domain and its subdomains.
     pub fn guard_domain(&mut self, label: impl Into<String>, domain: &str, allow: ReadAllowlist) {
+        self.domain(label.into(), domain, allow, false);
+    }
+
+    /// Guards a public domain where the user has a real account, as [`Policy::guard_domain`].
+    /// Like the machine of a real service, the domain then belongs to this guard alone:
+    /// nothing else registered for a name under it is consulted.
+    pub fn guard_live_domain(&mut self, label: impl Into<String>, domain: &str, allow: ReadAllowlist) {
+        self.domain(label.into(), domain, allow, true);
+    }
+
+    fn domain(&mut self, label: String, domain: &str, allow: ReadAllowlist, live: bool) {
         self.entries.push(Entry {
-            label: label.into(),
+            label,
             matcher: Matcher::Domain(clean_name(domain.trim_start_matches('.'))),
             base_path: String::new(),
             rule: Rule::Guarded(allow),
-            live: false,
+            live,
         });
     }
 
-    /// Registers a service that may receive any request even under a read-only default.
-    /// A guard on the same address takes precedence.
+    /// The user's real services this policy knows: its own, and those of the live environment
+    /// files of the process, which every client is given when it is built.
+    fn live_entries(&self) -> impl Iterator<Item = &Entry> {
+        let ambient = match crate::ambient::get() {
+            Ok(Some(live)) => live.policy.entries.as_slice(),
+            _ => &[],
+        };
+        self.entries.iter().chain(ambient).filter(|e| e.live)
+    }
+
+    /// Whether `host` is this machine, as far as that can be told without a lookup.
+    fn known_here(&self, host: &HostSpec) -> bool {
+        match host {
+            HostSpec::Ip(ip) => self.node(*ip) == Node::Local,
+            HostSpec::Name(name) => under(name, "localhost"),
+        }
+    }
+
+    /// The real service whose machine or name `host` is, as far as that can be told without
+    /// a lookup.
+    fn live_service_at(&self, host: &HostSpec) -> Option<&Entry> {
+        self.live_entries().find(|e| match (&e.matcher, host) {
+            (Matcher::Domain(domain), HostSpec::Name(name)) => under(name, domain),
+            (Matcher::Address { host: HostSpec::Name(a), .. }, HostSpec::Name(b)) if a == b => true,
+            (Matcher::Address { host: HostSpec::Ip(a), .. }, HostSpec::Ip(b)) => {
+                let theirs = self.nodes(&[*b]);
+                self.nodes(&[*a]).iter().any(|node| theirs.contains(node))
+            }
+            (Matcher::Address { host: service, .. }, _) => self.known_here(service) && self.known_here(host),
+            _ => false,
+        })
+    }
+
+    /// A real service that is known, without a lookup, to run on this machine.
+    #[cfg(any(test, feature = "disposable"))]
+    pub(crate) fn live_service_known_here(&self) -> Option<&str> {
+        self.entries
+            .iter()
+            .filter(|e| e.live)
+            .find(|e| matches!(&e.matcher, Matcher::Address { host, .. } if self.known_here(host)))
+            .map(|e| e.label.as_str())
+    }
+
+    /// Vouches for the service at `service_url`: it is not one of the user's real services
+    /// and may receive any request.
+    ///
+    /// This only matters while real services are protected, and only for a service on this
+    /// machine: there it lifts the rule that an unlisted port is not contacted. It opens
+    /// nothing in safe mode, nothing on a private address of another machine while real
+    /// services are protected (such an address may be a second address of one of them), and
+    /// nothing on a machine that hosts a real service. Registering an address or name of a
+    /// real service is an error; where that can only be told by a lookup, the registration is
+    /// accepted and has no effect. A guard on the same address takes precedence.
     pub fn allow_service(&mut self, label: impl Into<String>, service_url: &str) -> Result<(), GuardError> {
+        let (host, _, _) = Self::service_address(service_url)?;
+        if let Some(live) = self.live_service_at(&host) {
+            let host = match host {
+                HostSpec::Name(name) => name,
+                HostSpec::Ip(ip) => ip.to_string(),
+            };
+            return Err(GuardError::LiveGuarded { host, guard: live.label.clone() });
+        }
         self.register(label.into(), service_url, Rule::Open, false)
+    }
+
+    /// Registers a public host that is only read: in safe mode, GET and HEAD requests for
+    /// paths under the registration are sent to it. See the module documentation for what a
+    /// registration must be and what is refused at check time.
+    pub fn allow_web_content(
+        &mut self,
+        label: impl Into<String>,
+        content: WebContent,
+    ) -> Result<(), GuardError> {
+        let name = clean_name(&content.host);
+        let refuse = |reason: &str| GuardError::NotWebContent {
+            host: content.host.clone(),
+            reason: reason.to_string(),
+        };
+        // A DNS name and nothing else: every spelling of an address, a port, a path or a
+        // user name makes the URL parser see something other than this name as the host.
+        let as_host = Url::parse(&format!("https://{name}/")).ok();
+        let is_name = as_host.as_ref().is_some_and(|url| {
+            matches!(url.host(), Some(Host::Domain(d)) if d == name)
+                && url.port().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none()
+        });
+        let well_formed = name.split('.').all(|label| {
+            !label.is_empty()
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        });
+        if !is_name || !well_formed {
+            return Err(refuse(
+                "it is not a DNS host name (an address, a port or a path cannot be registered)",
+            ));
+        }
+        if !name.contains('.') || PRIVATE_NAME_SUFFIXES.iter().any(|suffix| under(&name, suffix)) {
+            return Err(refuse(
+                "it is a name of this machine or a private network, where services live, not web content",
+            ));
+        }
+        let path = trim_base(&content.path);
+        let plain_path = path.is_empty()
+            || (path.starts_with('/')
+                && !path.contains(['%', '?', '#'])
+                && canonical_path(&path).is_ok_and(|p| p == path));
+        if !plain_path {
+            return Err(refuse("the path prefix must start with `/` and be written plainly"));
+        }
+        let covers = |other: &str| name == other || (content.subdomains && under(other, &name));
+        for entry in self.live_entries().chain(self.entries.iter().filter(|e| !e.live)) {
+            let same = match &entry.matcher {
+                Matcher::Address { host: HostSpec::Name(service), .. } => covers(service),
+                Matcher::Domain(domain) => under(&name, domain) || covers(domain),
+                _ => false,
+            };
+            if same && entry.live {
+                return Err(GuardError::LiveGuarded { host: name, guard: entry.label.clone() });
+            }
+            if same && !matches!(entry.rule, Rule::Web) {
+                return Err(refuse(&format!("it is registered as the service {}", entry.label)));
+            }
+        }
+        self.entries.push(Entry {
+            label: label.into(),
+            matcher: Matcher::Web { name, subdomains: content.subdomains },
+            base_path: path,
+            rule: Rule::Web,
+            live: false,
+        });
+        Ok(())
     }
 
     /// Adds every registration of `other` to this policy.
@@ -452,6 +819,7 @@ impl Policy {
 
     // ----- machine identity ----------------------------------------------------------------------
 
+    /// The addresses of this machine's network interfaces, as the system lists them.
     fn local_addresses(&self) -> Vec<IpAddr> {
         let mut slot = self.local.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, ips)) = slot.as_ref()
@@ -460,7 +828,7 @@ impl Policy {
             return ips.clone();
         }
         let ips: Vec<IpAddr> = match if_addrs::get_if_addrs() {
-            Ok(list) => list.into_iter().map(|i| plain(i.ip())).collect(),
+            Ok(list) => list.into_iter().map(|i| mapped(i.ip())).collect(),
             Err(e) => {
                 tracing::warn!(error = %e, "cannot list network interfaces; only loopback counts as this machine");
                 Vec::new()
@@ -470,17 +838,30 @@ impl Policy {
         ips
     }
 
-    fn node(&self, ip: IpAddr) -> Node {
-        let ip = plain(ip);
-        if ip.is_loopback() || ip.is_unspecified() || self.local_addresses().contains(&ip) {
-            Node::Local
-        } else {
-            Node::Remote(ip)
-        }
+    /// Whether a connection to `ip` is a connection to this machine: loopback, the
+    /// unspecified address or an interface address, also in IPv4-mapped form.
+    fn is_here(&self, ip: IpAddr) -> bool {
+        let ip = mapped(ip);
+        ip.is_loopback() || ip.is_unspecified() || self.local_addresses().contains(&ip)
     }
 
+    fn node(&self, ip: IpAddr) -> Node {
+        self.nodes(&[ip]).first().copied().unwrap_or(Node::Remote(ip))
+    }
+
+    /// The machines a set of addresses stands for. An address that carries others inside it
+    /// stands for each of them.
     fn nodes(&self, ips: &[IpAddr]) -> Vec<Node> {
-        let mut nodes: Vec<Node> = ips.iter().map(|ip| self.node(*ip)).collect();
+        let mut nodes = Vec::new();
+        for ip in ips {
+            if self.is_here(*ip) {
+                nodes.push(Node::Local);
+                continue;
+            }
+            for reading in readings(*ip) {
+                nodes.push(if self.is_here(reading) { Node::Local } else { Node::Remote(reading) });
+            }
+        }
         nodes.sort();
         nodes.dedup();
         nodes
@@ -488,8 +869,9 @@ impl Policy {
 
     // ----- name resolution -----------------------------------------------------------------------
 
+    /// The addresses of a name, as the resolver gives them.
     async fn lookup(&self, name: &str) -> Vec<IpAddr> {
-        let mut ips: Vec<IpAddr> = self.resolver.resolve(name).await.into_iter().map(plain).collect();
+        let mut ips: Vec<IpAddr> = self.resolver.resolve(name).await.into_iter().map(mapped).collect();
         ips.sort();
         ips.dedup();
         ips
@@ -539,10 +921,15 @@ impl Policy {
     fn reach(&self, ips: &[IpAddr]) -> Option<Reach> {
         let each: Vec<Reach> = ips
             .iter()
-            .map(|ip| match self.node(*ip) {
-                Node::Local => Reach::Local,
-                Node::Remote(ip) if is_private(ip) => Reach::Private,
-                Node::Remote(_) => Reach::Public,
+            .map(|ip| {
+                if self.is_here(*ip) {
+                    return Reach::Local;
+                }
+                let inside = readings(*ip);
+                // An address that only carries an address of this machine inside it goes
+                // through a translator or tunnel first: it is not a port of this machine.
+                let confined = inside.iter().any(|r| self.is_here(*r) || is_private(*r)) || is_private(*ip);
+                if confined { Reach::Private } else { Reach::Public }
             })
             .collect();
         // A name with addresses of several kinds is judged by the most restricted one.
@@ -603,7 +990,7 @@ impl Policy {
     pub async fn target_of(&self, url: &Url) -> String {
         let port = url.port_or_known_default().unwrap_or(0);
         let ips = match host_spec(url) {
-            Some(HostSpec::Ip(ip)) => vec![ip],
+            Some(HostSpec::Ip(ip)) => vec![written_address(url).unwrap_or(ip)],
             Some(HostSpec::Name(name)) => self.cached(&name).map(|r| r.ips).unwrap_or_default(),
             None => Vec::new(),
         };
@@ -631,7 +1018,8 @@ impl Policy {
         headers: &HeaderMap,
         body: Option<&[u8]>,
     ) -> Decision {
-        if self.is_empty() {
+        let safe = self.safe_mode();
+        if self.entries.is_empty() && !safe && !self.protects_live {
             return Decision::Unrestricted;
         }
         let Some(host) = host_spec(url) else {
@@ -642,7 +1030,10 @@ impl Policy {
         let registered = self.registered().await;
         let guarded_nodes = &registered.nodes;
         let (request_nodes, reach) = match &host {
-            HostSpec::Ip(ip) => (self.nodes(&[*ip]), self.reach(&[*ip])),
+            HostSpec::Ip(ip) => {
+                let written = written_address(url).unwrap_or(*ip);
+                (self.nodes(&[written]), self.reach(&[written]))
+            }
             HostSpec::Name(name) => {
                 let resolved = self.resolve_request_name(name, &registered).await;
                 if resolved.changed {
@@ -652,16 +1043,30 @@ impl Policy {
             }
         };
 
-        // Registered entries this request's host and port belong to.
-        let mut on_host: Vec<&Entry> = Vec::new();
+        // What is registered for the machine or name this request goes to.
+        let mut on_port: Vec<&Entry> = Vec::new();
+        let mut live_here: Vec<&Entry> = Vec::new();
         let mut other_port_labels: Vec<&str> = Vec::new();
+        let mut web: Vec<&Entry> = Vec::new();
+        let mut service_here = false;
         for (index, entry) in self.entries.iter().enumerate() {
             match &entry.matcher {
                 Matcher::Domain(d) => {
                     if let HostSpec::Name(name) = &host
-                        && (name == d || name.ends_with(&format!(".{d}")))
+                        && under(name, d)
                     {
-                        on_host.push(entry);
+                        service_here = true;
+                        on_port.push(entry);
+                        if entry.live {
+                            live_here.push(entry);
+                        }
+                    }
+                }
+                Matcher::Web { name: site, subdomains } => {
+                    if let HostSpec::Name(name) = &host
+                        && (name == site || (*subdomains && under(name, site)))
+                    {
+                        web.push(entry);
                     }
                 }
                 Matcher::Address { host: entry_host, port: entry_port } => {
@@ -675,8 +1080,12 @@ impl Policy {
                     if !same_name && shared.is_empty() {
                         continue;
                     }
+                    service_here = true;
+                    if entry.live {
+                        live_here.push(entry);
+                    }
                     if *entry_port == port {
-                        on_host.push(entry);
+                        on_port.push(entry);
                     } else if matches!(entry.rule, Rule::Guarded(_))
                         && (same_name || shared.iter().any(|n| matches!(n, Node::Remote(_))))
                     {
@@ -686,58 +1095,78 @@ impl Policy {
             }
         }
 
-        if on_host.is_empty() {
-            if !other_port_labels.is_empty() {
+        let other_port = |guard: String| Decision::Rejected {
+            guard,
+            reason: format!("port {port} is not a registered service on this guarded host"),
+        };
+        let declared = reach == Some(Reach::Local) && crate::disposable::is_declared(port);
+
+        // A machine with one of the user's real services on it: only those services, by their
+        // own allowlists. Whatever else was registered for it counts for nothing.
+        let guards: Vec<&Entry> = if live_here.is_empty() {
+            if !registered.unresolved_live.is_empty() && !declared {
                 return Decision::Rejected {
-                    guard: other_port_labels.join(","),
-                    reason: format!("port {port} is not a registered service on this guarded host"),
+                    guard: registered.unresolved_live.join(","),
+                    reason: "the address of this protected service cannot be looked up, so no other destination can be told apart from it".into(),
                 };
             }
-            return self.unregistered(method, port, reach, &registered.unresolved_live);
-        }
+            on_port.iter().copied().filter(|e| matches!(e.rule, Rule::Guarded(_))).collect()
+        } else {
+            let listed: Vec<&Entry> = on_port.iter().copied().filter(|e| e.live).collect();
+            if listed.is_empty() {
+                return other_port(labels(&live_here));
+            }
+            listed
+        };
 
         // Several services can share one address behind a reverse proxy; the URL base tells them apart.
         let path = url.path();
-        let within = |e: &&&Entry| {
+        let within = |e: &&Entry| {
             e.base_path.is_empty() || path == e.base_path || path.starts_with(&format!("{}/", e.base_path))
         };
-        let guards: Vec<&&Entry> = on_host.iter().filter(|e| matches!(e.rule, Rule::Guarded(_))).collect();
-        let chosen = if guards.is_empty() {
-            // Only open registrations on this address.
-            return if on_host.iter().any(|e| within(&e)) {
-                Decision::Unrestricted
-            } else {
-                self.unregistered(method, port, reach, &registered.unresolved_live)
+        if !guards.is_empty() {
+            let Some(guard) = guards.iter().copied().filter(within).max_by_key(|e| e.base_path.len()) else {
+                return Decision::Rejected {
+                    guard: labels(&guards),
+                    reason: format!("{path} is outside the base path of every guarded service on this host"),
+                };
             };
-        } else {
-            guards.iter().copied().filter(within).max_by_key(|e| e.base_path.len())
-        };
-        let Some(guard) = chosen else {
-            let labels: Vec<&str> = guards.iter().map(|g| g.label.as_str()).collect();
-            return Decision::Rejected {
-                guard: labels.join(","),
-                reason: format!("{path} is outside the base path of every guarded service on this host"),
-            };
-        };
-        let Rule::Guarded(allow) = &guard.rule else {
-            return self.unregistered(method, port, reach, &registered.unresolved_live);
-        };
-        let reject = |reason: String| Decision::Rejected { guard: guard.label.clone(), reason };
+            return Self::judge(guard, method, url, headers, body);
+        }
 
-        if let Some(name) = METHOD_OVERRIDE_HEADERS.iter().find(|h| headers.contains_key(**h)) {
-            return reject(format!("header `{name}` asks the server to use a different method"));
+        // An open registration vouches for a destination; it is believed only where a wrong
+        // word could not reach a real service by another address.
+        let vouched = on_port.iter().any(|e| matches!(e.rule, Rule::Open) && within(e));
+        if vouched && !safe && (!self.protects_live || matches!(reach, Some(Reach::Local | Reach::Public))) {
+            return Decision::Unrestricted;
         }
-        if url.query().is_some_and(|q| q.contains(';')) {
-            return reject("query contains `;`, which some servers treat as a separator".into());
+        if !other_port_labels.is_empty() {
+            other_port_labels.dedup();
+            return other_port(other_port_labels.join(","));
         }
-        let query: Vec<(String, String)> =
-            url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
-        if let Some((k, _)) =
-            query.iter().find(|(k, _)| METHOD_OVERRIDE_PARAMS.iter().any(|p| k.eq_ignore_ascii_case(p)))
-        {
-            return reject(format!("query parameter `{k}` asks the server to use a different method"));
+        if safe && !web.is_empty() {
+            return Self::web_content(&web, service_here, reach, method, url, headers, body);
         }
-        let relative = &path[guard.base_path.len()..];
+        self.unregistered(port, reach, declared, safe)
+    }
+
+    /// Judges a request to a guarded service by its read allowlist.
+    fn judge(
+        guard: &Entry,
+        method: &Method,
+        url: &Url,
+        headers: &HeaderMap,
+        body: Option<&[u8]>,
+    ) -> Decision {
+        let reject = |reason: String| Decision::Rejected { guard: guard.label.clone(), reason };
+        let Rule::Guarded(allow) = &guard.rule else {
+            return reject("this registration is not a guard".into());
+        };
+        let query = match Self::plain_request(url, headers) {
+            Ok(query) => query,
+            Err(reason) => return reject(reason),
+        };
+        let relative = &url.path()[guard.base_path.len()..];
         let relative = if relative.is_empty() { "/" } else { relative };
         let relative = match canonical_path(relative) {
             Ok(p) => p,
@@ -754,25 +1183,91 @@ impl Policy {
         }
     }
 
-    /// The rule for a destination that is not registered. `reach` is `None` when its address
-    /// could not be determined.
-    fn unregistered(
-        &self,
-        method: &Method,
-        port: u16,
-        reach: Option<Reach>,
-        unresolved_live: &[String],
-    ) -> Decision {
-        let reject = |guard: &str, reason: String| Decision::Rejected { guard: guard.to_string(), reason };
-        let disposable = reach == Some(Reach::Local) && crate::disposable::is_declared(port);
+    /// The query of a request, or why the request is not what it says: a header or parameter
+    /// that asks the server for another method, or a second way of splitting the query.
+    fn plain_request(url: &Url, headers: &HeaderMap) -> Result<Vec<(String, String)>, String> {
+        if let Some(name) = METHOD_OVERRIDE_HEADERS.iter().find(|h| headers.contains_key(**h)) {
+            return Err(format!("header `{name}` asks the server to use a different method"));
+        }
+        if url.query().is_some_and(|q| q.contains(';')) {
+            return Err("query contains `;`, which some servers treat as a separator".into());
+        }
+        let query: Vec<(String, String)> =
+            url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+        if let Some((k, _)) =
+            query.iter().find(|(k, _)| METHOD_OVERRIDE_PARAMS.iter().any(|p| k.eq_ignore_ascii_case(p)))
+        {
+            return Err(format!("query parameter `{k}` asks the server to use a different method"));
+        }
+        Ok(query)
+    }
 
-        if self.protects_live && !disposable {
-            if !unresolved_live.is_empty() {
+    /// Judges a request to a host registered as web content. Only reached in safe mode.
+    fn web_content(
+        sites: &[&Entry],
+        service_here: bool,
+        reach: Option<Reach>,
+        method: &Method,
+        url: &Url,
+        headers: &HeaderMap,
+        body: Option<&[u8]>,
+    ) -> Decision {
+        let reject = |reason: String| Decision::Rejected { guard: labels(sites), reason };
+        if service_here {
+            return reject("this host is also a registered service; a service is never web content".into());
+        }
+        match reach {
+            Some(Reach::Public) => {}
+            Some(Reach::Local | Reach::Private) => {
                 return reject(
-                    &unresolved_live.join(","),
-                    "the address of this protected service cannot be looked up, so no other destination can be told apart from it".into(),
+                    "web content is read from public addresses only, and this host leads to this machine or a private network".into(),
                 );
             }
+            None => return reject("the host cannot be resolved".into()),
+        }
+        if !matches!((url.scheme(), url.port_or_known_default()), ("http", Some(80)) | ("https", Some(443))) {
+            return reject("web content is read on the default port of http or https only".into());
+        }
+        if method != Method::GET && method != Method::HEAD {
+            return reject(format!("{method} is not sent to web content, only GET and HEAD"));
+        }
+        if body.is_some_and(|b| !b.is_empty()) {
+            return reject("a request for web content carries no body".into());
+        }
+        let query = match Self::plain_request(url, headers) {
+            Ok(query) => query,
+            Err(reason) => return reject(reason),
+        };
+        let path = match canonical_path(url.path()) {
+            Ok(path) => path,
+            Err(reason) => return reject(reason),
+        };
+        let inside = |site: &&&Entry| {
+            site.base_path.is_empty()
+                || path == site.base_path
+                || path.starts_with(&format!("{}/", site.base_path))
+        };
+        let Some(site) = sites.iter().filter(inside).max_by_key(|site| site.base_path.len()) else {
+            return reject(format!(
+                "{} is outside the registered path of this web content",
+                crate::audit::redact_path(&path)
+            ));
+        };
+        if let Some(shape) = service_command_shape(&path.to_ascii_lowercase(), &query) {
+            return reject(format!(
+                "the request has the shape of {shape}; such a service is registered as a service with a read allowlist, not as web content"
+            ));
+        }
+        Decision::Allowed { guard: site.label.clone(), rule: "web content", access: Access::Read, body: None }
+    }
+
+    /// The rule for a destination nothing is registered for. `reach` is `None` when its
+    /// address could not be determined; `declared` is true for a port on this machine that a
+    /// test declared disposable.
+    fn unregistered(&self, port: u16, reach: Option<Reach>, declared: bool, safe: bool) -> Decision {
+        let reject = |guard: &str, reason: String| Decision::Rejected { guard: guard.to_string(), reason };
+
+        if self.protects_live && !declared {
             match reach {
                 None => {
                     return reject(
@@ -799,20 +1294,19 @@ impl Policy {
             }
         }
 
-        match self.default {
-            DefaultAccess::Open => Decision::Unrestricted,
-            DefaultAccess::ReadOnly => match reach {
-                Some(Reach::Public) if method == Method::GET || method == Method::HEAD => Decision::Unrestricted,
-                Some(Reach::Public) => reject(
-                    "safe-mode",
-                    format!("{method} requests are only sent to registered services while safe mode is on"),
-                ),
-                Some(Reach::Local | Reach::Private) => reject(
-                    "safe-mode",
-                    "only registered services are contacted on this machine and private networks while safe mode is on".into(),
-                ),
-                None => reject("safe-mode", "the host cannot be resolved".into()),
-            },
+        if !safe {
+            return Decision::Unrestricted;
+        }
+        match reach {
+            Some(Reach::Public) => reject(
+                "safe-mode",
+                "this host is not registered: while safe mode is on only registered services and registered web content are contacted".into(),
+            ),
+            Some(Reach::Local | Reach::Private) => reject(
+                "safe-mode",
+                "only registered services are contacted on this machine and private networks while safe mode is on".into(),
+            ),
+            None => reject("safe-mode", "the host cannot be resolved".into()),
         }
     }
 }
@@ -838,6 +1332,166 @@ mod tests {
         assert_eq!(plain(v6), v6);
         let loopback: IpAddr = "::1".parse().unwrap();
         assert_eq!(plain(loopback), loopback);
+    }
+
+    #[test]
+    fn every_ipv6_form_that_carries_an_ipv4_address_stands_for_it() {
+        let inside = |text: &str| readings(text.parse().unwrap());
+        let v4 = |text: &str| vec![text.parse::<IpAddr>().unwrap()];
+        for form in [
+            "::ffff:10.0.0.5",                      // IPv4-mapped
+            "::10.0.0.5",                           // IPv4-compatible
+            "::ffff:0:10.0.0.5",                    // IPv4-translated
+            "64:ff9b::10.0.0.5",                    // address translation, well-known prefix
+            "64:ff9b::a00:5",                       // the same, written in hexadecimal
+            "2002:a00:5::1",                        // 6to4
+            "2002:a00:5:ffff::dead:1",              // 6to4, any host of the site
+            "2001:0:4136:e378:8000:63bf:f5ff:fffa", // Teredo: the client address, bits inverted
+            "fe80::5efe:10.0.0.5",                  // ISATAP on the link
+            "2001:db8:1:2:0:5efe:a00:5",            // ISATAP under a routed prefix
+            "2001:db8:1:2:200:5efe:10.0.0.5",       // ISATAP, universal bit set
+            "fe80::a00:5",                          // 6over4
+        ] {
+            assert_eq!(inside(form), v4("10.0.0.5"), "{form}");
+            assert_eq!(plain(form.parse().unwrap()), "10.0.0.5".parse::<IpAddr>().unwrap(), "{form}");
+        }
+        // A 6to4 address with an ISATAP host inside it names two machines; both count.
+        assert_eq!(
+            inside("2002:a00:5::5efe:192.168.7.7"),
+            ["10.0.0.5".parse::<IpAddr>().unwrap(), "192.168.7.7".parse().unwrap()]
+        );
+        // The local-use translation prefix: whichever layout the network uses, the address is found.
+        for form in
+            ["64:ff9b:1:a00:0:500::", "64:ff9b:1:a:0:5::", "64:ff9b:1:0:a:0:500:0", "64:ff9b:1::10.0.0.5"]
+        {
+            assert!(inside(form).contains(&"10.0.0.5".parse().unwrap()), "{form}: {:?}", inside(form));
+        }
+        // Addresses that carry nothing stay what they are.
+        for own in ["2606:4700::1111", "2001:db8::1", "fd00::50", "fe80::1:2:3:4", "::1", "::"] {
+            assert_eq!(inside(own), vec![own.parse::<IpAddr>().unwrap()], "{own}");
+        }
+    }
+
+    #[test]
+    fn an_address_inside_another_never_makes_a_destination_more_open() {
+        let policy = Policy::new();
+        let reach = |text: &str| policy.reach(&[text.parse().unwrap()]);
+        // A public address stays public in the forms that only translate it.
+        for public in ["93.184.216.34", "::ffff:93.184.216.34", "64:ff9b::93.184.216.34", "2002:5db8:d822::1"]
+        {
+            assert_eq!(reach(public), Some(Reach::Public), "{public}");
+        }
+        // A private address inside any form is private.
+        for private in [
+            "2002:a00:5::1",
+            "2002:c0a8:101::1",
+            "2001:0:4136:e378:8000:63bf:f5ff:fffa",
+            "2001:db8:1:2:0:5efe:a00:5",
+            "64:ff9b::10.0.0.5",
+            "64:ff9b:1::8.8.8.8",
+            "::10.0.0.5",
+            "::ffff:0:10.0.0.5",
+            "2002:6440:1::1",
+        ] {
+            assert_eq!(reach(private), Some(Reach::Private), "{private}");
+        }
+        // A public address inside a form that itself lives on a private network is private:
+        // the outer address decides as much as the inner one.
+        for mixed in ["fd00::5efe:93.184.216.34", "fe80::5efe:93.184.216.34", "fe80::5db8:d822"] {
+            assert_eq!(reach(mixed), Some(Reach::Private), "{mixed}");
+            assert_eq!(policy.node(mixed.parse().unwrap()), Node::Remote("93.184.216.34".parse().unwrap()));
+        }
+        // This machine reached through a translator or tunnel is the same machine to a guard,
+        // but not a port of this machine: nothing declared or opened here applies to it.
+        for tunnelled in ["2002:7f00:1::1", "64:ff9b::127.0.0.1", "::127.0.0.1", "fe80::5efe:127.0.0.1"] {
+            assert_eq!(policy.node(tunnelled.parse().unwrap()), Node::Local, "{tunnelled}");
+            assert_eq!(reach(tunnelled), Some(Reach::Private), "{tunnelled}");
+        }
+        for direct in ["127.0.0.1", "::1", "::ffff:127.0.0.1", "0.0.0.0", "::"] {
+            assert_eq!(reach(direct), Some(Reach::Local), "{direct}");
+        }
+        // Ranges set aside for documentation, benchmarks and local translation are not public.
+        for reserved in ["3fff::1", "2001:2::1", "2001:20::1", "64:ff9b:1::1", "2001:db8::1"] {
+            assert_eq!(reach(reserved), Some(Reach::Private), "{reserved}");
+        }
+    }
+
+    #[test]
+    fn web_content_is_a_public_dns_name_and_nothing_else() {
+        let register = |host: &str| Policy::new().allow_web_content("site", WebContent::host(host));
+        for host in ["api.themoviedb.org", "Image.TMDB.org.", "coverartarchive.org", "provider.example"] {
+            register(host).unwrap_or_else(|e| panic!("{host}: {e}"));
+        }
+        for host in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "93.184.216.34",
+            "2130706433",
+            "0x7f.1",
+            "[::1]",
+            "::1",
+            "localhost",
+            "nas",
+            "sonarr.lan",
+            "plex.local",
+            "qbittorrent.internal",
+            "box.home.arpa",
+            "seedbox.example.org:8080",
+            "seedbox.example.org/sabnzbd",
+            "user@seedbox.example.org",
+            "https://seedbox.example.org",
+            "seedbox..example.org",
+            "-seedbox.example.org",
+            "seed box.example.org",
+            "",
+        ] {
+            assert!(
+                matches!(register(host), Err(GuardError::NotWebContent { .. })),
+                "{host:?} was accepted as web content"
+            );
+        }
+        for prefix in ["api", "/a/../b", "/a%2fb", "/a?b", "/a#b", "/a//b", "/a;b"] {
+            let outcome =
+                Policy::new().allow_web_content("site", WebContent::host("provider.example").under(prefix));
+            assert!(matches!(outcome, Err(GuardError::NotWebContent { .. })), "{prefix}");
+        }
+        Policy::new().allow_web_content("site", WebContent::host("provider.example").under("/3/")).unwrap();
+    }
+
+    #[test]
+    fn requests_shaped_like_download_client_and_media_server_commands_are_told_apart() {
+        let shape = |url: &str| {
+            let url = Url::parse(url).unwrap();
+            let query: Vec<(String, String)> =
+                url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+            service_command_shape(&url.path().to_ascii_lowercase(), &query)
+        };
+        for command in [
+            "https://h.example/api?mode=pause",
+            "https://h.example/sabnzbd/api?MODE=queue&name=delete&value=all&del_files=1",
+            "https://h.example/jsonrpc/shutdown",
+            "https://h.example/user:pass/jsonrpc/pausedownload",
+            "https://h.example/jsonrpc?method=aria2.remove&params=x",
+            "https://h.example/transmission/rpc",
+            "https://h.example/api/v2/torrents/delete?hashes=all&deleteFiles=true",
+            "https://h.example/qbittorrent/api/v2/app/shutdown",
+            "https://h.example/gui/?action=remove&hash=x",
+            "https://h.example/webapi/DownloadStation/task.cgi?method=delete",
+            "https://h.example/library/sections/1/refresh",
+            "https://h.example/:/scrobble?key=1",
+        ] {
+            assert!(shape(command).is_some(), "{command}");
+        }
+        for read in [
+            "https://h.example/api?t=search&q=ubuntu&apikey=k",
+            "https://h.example/api/v2/search?query=x",
+            "https://h.example/3/movie/603?api_key=k",
+            "https://h.example/t/p/w500/poster.jpg",
+            "https://h.example/ws/2/release/abc?inc=recordings",
+            "https://h.example/",
+        ] {
+            assert_eq!(shape(read), None, "{read}");
+        }
     }
 
     #[test]

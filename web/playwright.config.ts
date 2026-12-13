@@ -33,8 +33,9 @@ export default defineConfig({
   use: { trace: "retain-on-failure" },
   metadata: { dataDir },
   projects: Object.entries(sizes).flatMap(([size, device]) => [
-    { name: size, testIgnore: FOURTH, use: { ...device, baseURL: urlOf(size, "shipped") } },
-    { name: `${size}-fourth`, testMatch: FOURTH, use: { ...device, baseURL: urlOf(size, "fourth") } },
+    // The size is what the verify script goes by: every test must pass at all three.
+    { name: size, metadata: { size }, testIgnore: FOURTH, use: { ...device, baseURL: urlOf(size, "shipped") } },
+    { name: `${size}-fourth`, metadata: { size }, testMatch: FOURTH, use: { ...device, baseURL: urlOf(size, "fourth") } },
   ]),
   webServer: servers.map((server) => ({
     command: `${server.command} --bind 127.0.0.1 --port ${server.port} --data-dir ${join(dataDir, `${server.size}-${server.kind}`)}${server.safeMode ? " --safe-mode" : ""}`,

@@ -1,6 +1,6 @@
 //! Backups and restores on the database under test, with real archives in a temporary data
 //! directory.
-#![allow(clippy::disallowed_methods)] // Tests build and inspect files with std::fs directly.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // Tests build and inspect files with std::fs and read the database with statements of their own.
 
 mod common;
 

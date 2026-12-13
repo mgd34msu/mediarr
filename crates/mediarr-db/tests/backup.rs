@@ -1,7 +1,7 @@
 //! Whole-database copies on the backend under test: SQLite file snapshots, and PostgreSQL row
 //! export and import. Each test says what it expects of the other engine too.
 
-#![allow(clippy::disallowed_methods)] // Tests build fixtures with std::fs directly.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // Tests build fixtures with std::fs and read the database with statements of their own.
 
 use std::collections::BTreeMap;
 use std::path::Path;

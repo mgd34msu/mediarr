@@ -20,10 +20,7 @@ use mediarr_http::HttpClient;
 
 pub use cli::Cli;
 
-/// Name of the file in the data directory that keeps safe mode on, whatever the command line
-/// says. It is written when data from real installs is imported; only removing the file by
-/// hand turns safe mode off for that data directory.
-pub const SAFE_MODE_MARKER: &str = "safe-mode";
+pub use mediarr_fs::SAFE_MODE_MARKER;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -35,6 +32,8 @@ pub enum StartError {
     Core(#[from] mediarr_core::Error),
     #[error("the data directory could not be created: {0}")]
     DataDir(#[from] mediarr_fs::FsError),
+    #[error("safe mode could not be made the rule for the process: {0}")]
+    SafeMode(mediarr_fs::FsError),
     #[error("could not listen on {address}: {source}")]
     Listen { address: SocketAddr, source: std::io::Error },
     #[error("the server stopped: {0}")]
@@ -46,20 +45,15 @@ pub fn media_modules() -> Vec<Arc<dyn MediaModule>> {
     vec![Arc::new(mediarr_movies::Movies), Arc::new(mediarr_tv::Tv), Arc::new(mediarr_music::Music)]
 }
 
-/// Reads the configuration and builds the application core with the given media types.
-///
-/// The filesystem gate and the outbound HTTP client are created here, once, from the same
-/// safe mode setting; everything that touches the disk or the network receives them from the
-/// core. Safe mode is on when it was asked for or when the data directory is marked as holding
-/// imported data (see [`SAFE_MODE_MARKER`]). Nothing runs in the background until the caller
-/// starts the core.
-pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> Result<Core, StartError> {
+/// Reads the configuration and builds the two gates: the filesystem gate and the outbound
+/// HTTP client. They are created here, once, from the same safe mode setting; everything that
+/// touches the disk or the network receives them from the core. Safe mode is on when it was
+/// asked for or when the data directory is marked as holding imported data (see
+/// [`SAFE_MODE_MARKER`]).
+async fn gates(overrides: &Overrides) -> Result<(Config, Fs, HttpClient), StartError> {
     // Reading needs no permission, so a gate that allows no change at all is enough to find
     // out what the real one must be.
-    let reader = Fs::new(mediarr_fs::FsConfig {
-        safe_mode: true,
-        app_data: overrides.data_dir.clone().unwrap_or_else(|| "./data".into()),
-    });
+    let reader = Fs::read_only();
     let mut config = Config::load(overrides, &reader).await?;
 
     // With a root as data directory every path would count as the application's own.
@@ -67,15 +61,28 @@ pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> 
     if located.parent().is_none() {
         return Err(StartError::DataDirIsRoot(config.data_dir.display().to_string()));
     }
-    if located.join(SAFE_MODE_MARKER).exists() && !config.safe_mode {
+    // The gate itself reads the mark: a marked data directory is in safe mode whatever was
+    // asked for here.
+    #[allow(clippy::disallowed_methods)] // The one place the filesystem gate is built.
+    let fs = Fs::new(mediarr_fs::FsConfig { safe_mode: config.safe_mode, app_data: config.data_dir.clone() });
+    if fs.safe_mode() && !config.safe_mode {
         tracing::warn!(data_dir = %located.display(), "the data directory is marked as holding imported data: safe mode is on");
         config.safe_mode = true;
     }
+    #[allow(clippy::disallowed_methods)] // The one place the HTTP client is built.
+    let http = HttpClient::builder().safe_mode(config.safe_mode).build()?;
+    Ok((config, fs, http))
+}
 
-    let fs = Fs::new(mediarr_fs::FsConfig { safe_mode: config.safe_mode, app_data: config.data_dir.clone() });
+/// Reads the configuration and builds the application core with the given media types.
+/// Nothing runs in the background until the caller starts the core.
+///
+/// This does not hold the process to safe mode: a process can only ever be held to one data
+/// directory, and that is a decision for the program, which makes it in [`serve`].
+pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> Result<Core, StartError> {
+    let (config, fs, http) = gates(overrides).await?;
     // The data directory is the application's own, so this is allowed in safe mode too.
     fs.create_dir_all(fs.app_data()).await?;
-    let http = HttpClient::builder().safe_mode(config.safe_mode).build()?;
     Ok(Core::open(config, fs, http, modules).await?)
 }
 
@@ -144,13 +151,21 @@ pub async fn serve(
     modules: Vec<Arc<dyn MediaModule>>,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), StartError> {
-    let core = open(&cli.overrides(), modules).await?;
+    let (config, fs, http) = gates(&cli.overrides()).await?;
+    // In safe mode, safe mode becomes the rule for the whole process, for as long as it runs:
+    // no gate built anywhere in it, by any code, can then do what these gates refuse.
+    if fs.safe_mode() {
+        fs.hold_process_to_safe_mode().map_err(StartError::SafeMode)?;
+    }
+    // The data directory is the application's own, so this is allowed in safe mode too.
+    fs.create_dir_all(fs.app_data()).await?;
+    let core = Core::open(config, fs, http, modules).await?;
     store_log_of(&core);
     let config = core.config().clone();
     let address = SocketAddr::new(config.bind, config.port);
-    let listener = tokio::net::TcpListener::bind(address)
-        .await
-        .map_err(|source| StartError::Listen { address, source })?;
+    #[allow(clippy::disallowed_types)] // The one socket the application listens on.
+    let bound = tokio::net::TcpListener::bind(address).await;
+    let listener = bound.map_err(|source| StartError::Listen { address, source })?;
     core.start(&Background::default()).await?;
     tracing::info!(
         %address,

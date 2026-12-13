@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Lets a test declare a service it started on this machine as disposable, so that it may be
+# written to while real services are protected. Only `[dev-dependencies]` may turn this on: a
+# build of the application never has it (tools/scan/disposable-feature.ts checks that).
+disposable = []
+
 [dependencies]
 bytes.workspace = true
 http.workspace = true

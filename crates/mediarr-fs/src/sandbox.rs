@@ -33,18 +33,71 @@ impl From<io::Error> for Stop {
 
 pub(crate) type Outcome<T> = Result<T, Stop>;
 
-/// Opens the data directory. Fails unless `app_data` is the directory's real location, so the
-/// handle cannot end up on something a link at that path points to.
-pub(crate) fn open_root(app_data: &Path) -> io::Result<Dir> {
-    let real = std::fs::canonicalize(app_data)?;
-    if real != app_data {
-        return Err(io::Error::other(format!(
-            "the data directory {} now leads to {}",
-            app_data.display(),
-            real.display()
-        )));
+/// Opens the data directory, whose real location `app_data` was worked out beforehand.
+///
+/// The directory is reached one component at a time, each opened relative to the one before
+/// and never through a link. Whatever is swapped in along the path while this runs, the handle
+/// ends up on a directory that really is at `app_data`, or the open fails. With `create`,
+/// directories that are missing along the way are made, in the same step-by-step manner.
+pub(crate) fn open_root(app_data: &Path, create: bool) -> io::Result<Dir> {
+    use cap_fs_ext::DirExt as _;
+    use std::path::Component;
+
+    let mut start = PathBuf::new();
+    let mut names = Vec::new();
+    for part in app_data.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => start.push(part),
+            Component::Normal(name) => names.push(name),
+            Component::CurDir | Component::ParentDir => {
+                return Err(io::Error::other(format!(
+                    "the data directory {} is not a plain absolute path",
+                    app_data.display()
+                )));
+            }
+        }
     }
-    Dir::open_ambient_dir(app_data, cap_std::ambient_authority())
+    if start.as_os_str().is_empty() {
+        return Err(io::Error::other(format!("the data directory {} is not absolute", app_data.display())));
+    }
+    let mut dir = Dir::open_ambient_dir(&start, cap_std::ambient_authority())?;
+    for (depth, name) in names.iter().enumerate() {
+        dir = match dir.open_dir_nofollow(name) {
+            Ok(next) => next,
+            Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+                match dir.create_dir(name) {
+                    Ok(()) => {}
+                    // Someone else made it in the meantime; it is opened like any other.
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e),
+                }
+                dir.open_dir_nofollow(name)?
+            }
+            // A directory that may be passed through but not listed cannot be opened on the
+            // way. What is left is to open the data directory by its path and then make sure
+            // the handle is on the directory that is at that path, and that no link leads there.
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && depth + 1 < names.len() => {
+                return open_root_by_path(app_data);
+            }
+            Err(e) => return Err(e),
+        };
+    }
+    Ok(dir)
+}
+
+fn open_root_by_path(app_data: &Path) -> io::Result<Dir> {
+    let dir = Dir::open_ambient_dir(app_data, cap_std::ambient_authority())?;
+    let wrong =
+        || io::Error::other(format!("the data directory {} changed while it was opened", app_data.display()));
+    if std::fs::canonicalize(app_data)? != app_data {
+        return Err(wrong());
+    }
+    let there = cap_std::fs::Metadata::from_just_metadata(std::fs::symlink_metadata(app_data)?);
+    let held = dir.dir_metadata()?;
+    if !there.is_dir() || there.dev() != held.dev() || there.ino() != held.ino() {
+        return Err(wrong());
+    }
+    Ok(dir)
 }
 
 /// A regular file with more than one name: changing it in place changes every name.
@@ -120,20 +173,74 @@ pub(crate) fn rename(dir: &Dir, from: &Path, to: &Path) -> Outcome<()> {
     Ok(dir.rename(from, dir, to)?)
 }
 
-/// Writes `contents` to `tmp` and renames it over `rel`.
-pub(crate) fn write_atomic(dir: &Dir, rel: &Path, tmp: &Path, contents: &[u8]) -> Outcome<()> {
+/// Writes `contents` to a new file beside `rel` and renames it over `rel`.
+///
+/// The temporary file is always one this call created. Something already there under a name
+/// this call would have liked is left alone: it may be a second name of a file that is not
+/// the application's to remove.
+pub(crate) fn write_atomic(dir: &Dir, rel: &Path, contents: &[u8]) -> Outcome<()> {
     entry_is_ours_alone(dir, rel)?;
-    match dir.remove_file(tmp) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
-    }
-    write(dir, tmp, contents, Open::New)?;
-    if let Err(e) = dir.rename(tmp, dir, rel) {
-        let _ = dir.remove_file(tmp);
+    let (tmp, mut file) = new_beside(rel, |tmp| match open_write(dir, tmp, Open::New) {
+        Ok(file) => Ok(file),
+        Err(Stop::Io(e)) => Err(e),
+        Err(Stop::Refused) => Err(io::Error::other("a file that was just created has another name")),
+    })?;
+    let written = file.write_all(contents).and_then(|()| file.flush());
+    drop(file);
+    if let Err(e) = written.and_then(|()| dir.rename(&tmp, dir, rel)) {
+        let _ = dir.remove_file(&tmp);
         return Err(e.into());
     }
     Ok(())
+}
+
+/// Creates a file beside `path` under a name nothing has yet, with `create`, which must fail
+/// with `AlreadyExists` when the name is taken.
+pub(crate) fn new_beside<T>(
+    path: &Path,
+    mut create: impl FnMut(&Path) -> io::Result<T>,
+) -> io::Result<(PathBuf, T)> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    for _ in 0..1000 {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".tmp-{}-{n}", std::process::id()));
+        let tmp = PathBuf::from(name);
+        match create(&tmp) {
+            Ok(made) => return Ok((tmp, made)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other(format!("no free temporary name beside {}", path.display())))
+}
+
+/// Gives the file at `source` the second name `target`. Refused when the file already has
+/// another name: that name may be in a library, and one more link changes the file there too.
+pub(crate) fn hard_link(dir: &Dir, source: &Path, target: &Path) -> Outcome<()> {
+    if has_other_names(&dir.symlink_metadata(source)?) {
+        return Err(Stop::Refused);
+    }
+    Ok(dir.hard_link(source, dir, target)?)
+}
+
+/// Whether the entry at `rel` is something a database engine may open by path: nothing yet,
+/// or a plain file with no other name.
+pub(crate) fn plain_file_or_nothing(dir: &Dir, rel: &Path) -> io::Result<bool> {
+    match dir.symlink_metadata(rel) {
+        Ok(meta) => Ok(meta.is_file() && !has_other_names(&meta)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// Creates the file at `rel` if it is not there. What is there is left as it is.
+pub(crate) fn ensure_file(dir: &Dir, rel: &Path) -> io::Result<()> {
+    match dir.open_with(rel, OpenOptions::new().write(true).create_new(true)) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Copies the file at `from` (anywhere; it is only read) to `rel`.

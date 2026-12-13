@@ -209,6 +209,26 @@ async fn reads_work_in_safe_mode() {
     assert_eq!(fs.refused_count(), 0);
 }
 
+/// The gate that only reads has no place of its own: it refuses every change everywhere, the
+/// data directory of another gate included, and reads like any other.
+#[tokio::test]
+async fn a_gate_that_only_reads_refuses_every_change_everywhere() {
+    for op in Mutation::ALL {
+        let w = world();
+        let fs = Fs::read_only();
+        assert!(fs.safe_mode());
+        for base in [&w.library, &w.app_data] {
+            let before = snapshot(base);
+            let err = attempt(&fs, op, base).await.expect_err(&format!("{op:?} must be refused"));
+            assert!(matches!(err, FsError::SafeMode { .. }), "{op:?} failed for the wrong reason: {err}");
+            assert_eq!(before, snapshot(base), "{op:?} changed {}", base.display());
+        }
+        assert_eq!(fs.refused_count(), 2, "{op:?} must be counted as refused");
+        assert!(!fs.is_app_data(&w.app_data));
+        assert_eq!(fs.read(&w.library.join("file.mkv")).await.unwrap(), b"original");
+    }
+}
+
 /// Every way of naming a path that leads out of the data directory through a link inside it.
 #[cfg(unix)]
 #[tokio::test]
@@ -595,4 +615,290 @@ async fn free_space_says_which_filesystem_it_is_about() {
     #[cfg(unix)]
     assert_ne!(here.volume, fs.disk_space(Path::new("/dev")).await.unwrap().volume);
     assert!(fs.disk_space(&w.library.join("missing")).await.is_err());
+}
+
+/// Something else swaps the data directory itself for a link to the library. The gate took its
+/// hold on the data directory when it was made; where the path leads afterwards cannot move it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn swapping_the_data_directory_for_a_link_does_not_move_the_gate() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let w = world();
+    let fs = gate(&w, true);
+    let before = snapshot(&w.library);
+    let aside = w.app_data.with_file_name("config-aside");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let swapper = {
+        let (stop, data, aside, library) =
+            (stop.clone(), w.app_data.clone(), aside.clone(), w.library.clone());
+        std::thread::spawn(move || {
+            let mut swaps = 0u32;
+            while !stop.load(Ordering::Relaxed) {
+                if std::fs::rename(&data, &aside).is_ok() {
+                    let _ = std::os::unix::fs::symlink(&library, &data);
+                    let _ = std::fs::remove_file(&data);
+                    let _ = std::fs::rename(&aside, &data);
+                    swaps += 1;
+                }
+            }
+            swaps
+        })
+    };
+
+    let mut went_through = 0u32;
+    for i in 0..4000u32 {
+        // Names that exist in the library, so that a write that got there would show.
+        let name = w.app_data.join(if i % 2 == 0 { "file.mkv" } else { "dir/inner.srt" });
+        let done = match i % 5 {
+            0 => fs.write(&name, b"CHANGED-BY-SAFE-MODE").await.is_ok(),
+            1 => fs.append(&name, b"CHANGED").await.is_ok(),
+            2 => fs.write_atomic(&name, b"CHANGED").await.is_ok(),
+            3 => fs.create_dir_all(&w.app_data.join("made/deeper")).await.is_ok(),
+            _ => fs.remove_file(&w.app_data.join("dir/inner.srt")).await.is_ok(),
+        };
+        went_through += u32::from(done);
+    }
+    stop.store(true, Ordering::Relaxed);
+    let swaps = swapper.join().unwrap();
+
+    assert!(swaps > 50, "the swapper barely ran ({swaps} swaps); the race was not exercised");
+    assert!(went_through > 0, "no change ever went through; the race was not exercised");
+    assert_eq!(before, snapshot(&w.library), "a change escaped into the library");
+}
+
+/// The same with a directory above the data directory, and with a data directory that does not
+/// exist yet: creating it must not create anything where a swapped-in link leads.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn swapping_a_parent_of_the_data_directory_does_not_carry_its_creation_elsewhere() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (parent, aside, elsewhere) = (root.join("parent"), root.join("parent-aside"), root.join("library"));
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("film.mkv"), b"original").unwrap();
+    let app_data = parent.join("data");
+    let before = snapshot(&elsewhere);
+
+    // Held by the swapper while the link is in place. A gate takes the place its path leads
+    // to when it is made as its data directory, so gates are made while the path is true.
+    let honest = Arc::new(std::sync::Mutex::new(()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let swapper = {
+        let (stop, parent, aside, elsewhere) =
+            (stop.clone(), parent.clone(), aside.clone(), elsewhere.clone());
+        let honest = honest.clone();
+        std::thread::spawn(move || {
+            let mut swaps = 0u32;
+            while !stop.load(Ordering::Relaxed) {
+                let _swapped = honest.lock().unwrap();
+                if std::fs::rename(&parent, &aside).is_ok() {
+                    let _ = std::os::unix::fs::symlink(&elsewhere, &parent);
+                    let _ = std::fs::remove_file(&parent);
+                    let _ = std::fs::rename(&aside, &parent);
+                    swaps += 1;
+                }
+            }
+            swaps
+        })
+    };
+
+    let mut went_through = 0u32;
+    for i in 0..1500u32 {
+        // A new gate each time: each has to find, and maybe create, the data directory anew.
+        let fs = {
+            let _true_path = honest.lock().unwrap();
+            if i % 10 == 0 {
+                // Start over without a data directory.
+                let _ = std::fs::remove_dir_all(&app_data);
+            }
+            Fs::new(FsConfig { safe_mode: true, app_data: app_data.clone() })
+        };
+        assert_eq!(fs.app_data(), app_data);
+        let done = match i % 3 {
+            0 => fs.create_dir_all(&app_data).await.is_ok(),
+            1 => fs.write(&app_data.join("film.mkv"), b"CHANGED").await.is_ok(),
+            _ => fs.create_dir_all(&app_data.join("logs")).await.is_ok(),
+        };
+        went_through += u32::from(done);
+    }
+    stop.store(true, Ordering::Relaxed);
+    let swaps = swapper.join().unwrap();
+
+    assert!(swaps > 50, "the swapper barely ran ({swaps} swaps); the race was not exercised");
+    assert!(went_through > 0, "no change ever went through; the race was not exercised");
+    assert_eq!(before, snapshot(&elsewhere), "something was created or changed where the link led");
+}
+
+/// The mark that keeps a data directory in safe mode is not the application's to take away.
+#[tokio::test]
+async fn the_safe_mode_mark_decides_and_cannot_be_changed_through_the_gate() {
+    let w = world();
+    let marker = w.app_data.join(mediarr_fs::SAFE_MODE_MARKER);
+    std::fs::write(&marker, b"").unwrap();
+    let outside = w.library.join("file.mkv");
+
+    // Whoever builds the gate and whatever they ask for, a marked directory is in safe mode.
+    let fs = gate(&w, false);
+    assert!(fs.safe_mode());
+    assert!(fs.write(&outside, b"changed").await.unwrap_err().is_safe_mode());
+
+    let other = w.app_data.join("other");
+    let spellings = [marker.clone(), w.app_data.join("dir/../safe-mode"), w.app_data.join("./safe-mode")];
+    for path in &spellings {
+        assert!(fs.remove_file(path).await.unwrap_err().is_safe_mode(), "{}", path.display());
+        assert!(fs.rename(path, &other).await.unwrap_err().is_safe_mode(), "{}", path.display());
+        assert!(fs.rename(&w.app_data.join("file.mkv"), path).await.unwrap_err().is_safe_mode());
+        assert!(fs.write(path, b"x").await.unwrap_err().is_safe_mode());
+        assert!(fs.write_atomic(path, b"x").await.unwrap_err().is_safe_mode());
+        assert!(fs.append(path, b"x").await.unwrap_err().is_safe_mode());
+        assert!(fs.create(path).await.unwrap_err().is_safe_mode());
+        assert!(fs.copy(&w.app_data.join("file.mkv"), path).await.unwrap_err().is_safe_mode());
+        assert!(fs.hard_link(path, &other).await.unwrap_err().is_safe_mode());
+        assert!(fs.set_mode(path, 0o000).await.unwrap_err().is_safe_mode());
+        assert!(fs.remove_dir_all(path).await.is_err());
+    }
+    // Nor through a link to it.
+    fs.symlink(Path::new("safe-mode"), &w.app_data.join("to-marker")).await.unwrap();
+    assert!(fs.write(&w.app_data.join("to-marker"), b"x").await.unwrap_err().is_safe_mode());
+    assert!(fs.append(&w.app_data.join("to-marker"), b"x").await.unwrap_err().is_safe_mode());
+    assert!(fs.set_mode(&w.app_data.join("to-marker"), 0o000).await.unwrap_err().is_safe_mode());
+    assert_eq!(std::fs::read(&marker).unwrap(), b"");
+    assert!(std::fs::symlink_metadata(&marker).unwrap().is_file());
+    assert!(!other.exists());
+    assert!(Fs::new(FsConfig { safe_mode: false, app_data: w.app_data.clone() }).safe_mode());
+
+    // A mark that cannot be read as a plain "not there" still counts: a dangling link, say.
+    let w2 = world();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("/nonexistent/target", w2.app_data.join(mediarr_fs::SAFE_MODE_MARKER))
+            .unwrap();
+        assert!(gate(&w2, false).safe_mode());
+    }
+    // And a directory without one is not in safe mode unless asked.
+    let w3 = world();
+    assert!(!gate(&w3, false).safe_mode());
+    assert!(gate(&w3, true).safe_mode());
+}
+
+#[tokio::test]
+async fn a_file_with_another_name_gets_no_further_names_and_leftovers_are_not_removed() {
+    let w = world();
+    let twin = w.app_data.join("twin.mkv");
+    std::fs::hard_link(w.library.join("file.mkv"), &twin).unwrap();
+    let fs = gate(&w, true);
+    let links = |p: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(p).unwrap().nlink()
+    };
+    assert_eq!(links(&w.library.join("file.mkv")), 2);
+
+    // One more name would change the file in the library too (its link count and change time).
+    assert!(fs.hard_link(&twin, &w.app_data.join("twin2.mkv")).await.unwrap_err().is_safe_mode());
+    assert_eq!(links(&w.library.join("file.mkv")), 2);
+    assert!(!w.app_data.join("twin2.mkv").exists());
+    // A file that is the application's alone can be linked.
+    fs.hard_link(&w.app_data.join("file.mkv"), &w.app_data.join("own-link.mkv")).await.unwrap();
+
+    // Something lying where a temporary file used to be written is not the gate's to remove:
+    // here it is a second name of a library file.
+    let settings = w.app_data.join("settings.json");
+    for n in 0..4 {
+        for leftover in [
+            format!("settings.json.tmp-{}", std::process::id()),
+            format!("settings.json.tmp-{}-{n}", std::process::id()),
+        ] {
+            let _ = std::fs::hard_link(w.library.join("dir/inner.srt"), w.app_data.join(leftover));
+        }
+    }
+    let planted = links(&w.library.join("dir/inner.srt"));
+    assert!(planted >= 5);
+    for round in 0..6u8 {
+        fs.write_atomic(&settings, [round]).await.unwrap();
+        assert_eq!(std::fs::read(&settings).unwrap(), [round]);
+    }
+    assert_eq!(
+        links(&w.library.join("dir/inner.srt")),
+        planted,
+        "a leftover that was a library file's name was removed"
+    );
+    assert_eq!(std::fs::read(w.library.join("dir/inner.srt")).unwrap(), b"inner");
+
+    // Without safe mode the leftovers are not written through either.
+    let free = gate(&w, false);
+    let elsewhere = w.library.join("settings.json");
+    let trap = w.library.join(format!("settings.json.tmp-{}", std::process::id()));
+    std::os::unix::fs::symlink(w.library.join("file.mkv"), &trap).unwrap();
+    free.write_atomic(&elsewhere, b"new").await.unwrap();
+    assert_eq!(std::fs::read(&elsewhere).unwrap(), b"new");
+    assert_eq!(std::fs::read(w.library.join("file.mkv")).unwrap(), b"original");
+    assert!(std::fs::symlink_metadata(&trap).unwrap().file_type().is_symlink());
+}
+
+/// A database engine opens its files itself, by path. It is told the real location, and in safe
+/// mode only one that cannot lead to a file outside the data directory.
+#[tokio::test]
+async fn a_database_is_only_opened_where_it_cannot_reach_a_file_outside() {
+    let w = world();
+    let fs = gate(&w, true);
+    let inside = w.app_data.join("mediarr.db");
+    assert_eq!(fs.database_file(&inside).unwrap(), inside);
+
+    // A name that another reader of paths would take for `..` is just a name here, and the
+    // answer is the location with nothing left to interpret.
+    std::fs::create_dir(w.app_data.join("%2E%2E")).unwrap();
+    let odd = w.app_data.join("%2E%2E/library/sonarr.db");
+    assert_eq!(fs.database_file(&odd).unwrap(), odd);
+    assert_eq!(fs.database_file(&w.app_data.join("dir/../mediarr.db")).unwrap(), inside);
+
+    for outside in [w.library.join("sonarr.db"), w.app_data.join("../library/sonarr.db"), w.app_data.clone()]
+    {
+        assert!(fs.database_file(&outside).unwrap_err().is_safe_mode(), "{}", outside.display());
+    }
+    assert!(fs.database_file(&w.app_data.join(mediarr_fs::SAFE_MODE_MARKER)).unwrap_err().is_safe_mode());
+
+    // A database, or one of the files the engine keeps beside it, that has a second name or is
+    // a link: writing it would change a file somewhere else.
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let name = w.app_data.join(format!("linked{suffix}"));
+        std::fs::hard_link(w.library.join("file.mkv"), &name).unwrap();
+        assert!(
+            fs.database_file(&w.app_data.join("linked")).unwrap_err().is_safe_mode(),
+            "hard link {suffix:?}"
+        );
+        std::fs::remove_file(&name).unwrap();
+        #[cfg(unix)]
+        if !suffix.is_empty() {
+            std::os::unix::fs::symlink(w.library.join("file.mkv"), &name).unwrap();
+            assert!(
+                fs.database_file(&w.app_data.join("linked")).unwrap_err().is_safe_mode(),
+                "link {suffix:?}"
+            );
+            std::fs::remove_file(&name).unwrap();
+        }
+    }
+    assert!(fs.database_file(&w.app_data.join("dir")).unwrap_err().is_safe_mode());
+    // A link to a database inside the data directory is followed; one that leads out is refused.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("mediarr.db", w.app_data.join("alias.db")).unwrap();
+        assert_eq!(fs.database_file(&w.app_data.join("alias.db")).unwrap(), inside);
+        std::os::unix::fs::symlink(w.library.join("radarr.db"), w.app_data.join("out.db")).unwrap();
+        assert!(fs.database_file(&w.app_data.join("out.db")).unwrap_err().is_safe_mode());
+    }
+    assert_eq!(std::fs::read(w.library.join("file.mkv")).unwrap(), b"original");
+
+    // Without safe mode any location is allowed, and it is still the real one.
+    let free = gate(&w, false);
+    assert_eq!(
+        free.database_file(&w.app_data.join("../library/sonarr.db")).unwrap(),
+        w.library.join("sonarr.db")
+    );
 }

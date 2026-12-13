@@ -476,7 +476,7 @@ async fn other_spellings_of_the_sonarr_address_cannot_start_a_command() {
     let s = service("sonarr");
     let port = mediarr_http::Url::parse(&s.url).unwrap().port().unwrap();
     // The guard is built the way `.env.live` builds it.
-    let policy = LiveEnv::parse(&format!("SONARR_URL={}\n", s.url)).policy().unwrap();
+    let policy = LiveEnv::parse(&format!("SONARR_URL={}\n", s.url)).unwrap().policy().unwrap();
     let client = HttpClient::builder().policy(policy).build().unwrap();
     let before = sonarr_commands(&s).await;
 

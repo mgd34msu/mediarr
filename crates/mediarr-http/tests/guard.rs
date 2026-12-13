@@ -2,14 +2,15 @@
 //! its read allowlist. A real HTTP server stands in for the guarded service and records what
 //! actually arrived on the wire.
 
-#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // One test starts a copy of itself with a proxy in the environment.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // Some tests start a copy of this program with another environment, and build files to load.
 
 use std::sync::Arc;
 
 use http::HeaderMap;
 use mediarr_http::allowlist::services;
 use mediarr_http::{
-    Decision, Error, HttpClient, MemoryAudit, Method, NameResolver, Policy, ReadAllowlist, Request,
+    Decision, Error, GuardError, HttpClient, LiveEnv, MemoryAudit, Method, NameResolver, Policy,
+    ReadAllowlist, Request, WebContent,
 };
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -959,11 +960,11 @@ async fn a_trailing_dot_does_not_leave_a_guarded_domain() {
 #[tokio::test]
 async fn safe_mode_contacts_only_registered_services_on_this_machine() {
     let unknown = server().await;
-    let provider = server().await;
+    let vouched = server().await;
     let download_client = server().await;
 
     let mut policy = Policy::new();
-    policy.allow_service("metadata provider", &provider.uri()).unwrap();
+    policy.allow_service("vouched for", &vouched.uri()).unwrap();
     policy.guard_service("download client", &download_client.uri(), services::qbittorrent()).unwrap();
     // Registering a guarded service as open as well must not open it.
     policy.allow_service("mistake", &download_client.uri()).unwrap();
@@ -982,9 +983,18 @@ async fn safe_mode_contacts_only_registered_services_on_this_machine() {
     }
     assert!(unknown.received_requests().await.unwrap().is_empty());
 
-    // Registered as open: everything.
-    client.execute(req("POST", &format!("{}/login", provider.uri()), Some("{}"))).await.unwrap();
-    assert_eq!(provider.received_requests().await.unwrap().len(), 1);
+    // Vouched for with `allow_service`: that opens nothing in safe mode. Whoever vouches may
+    // be vouching for a download client.
+    for (method, path) in
+        [("POST", "/login"), ("GET", "/feed"), ("GET", "/api?mode=pause&apikey=k"), ("HEAD", "/")]
+    {
+        let err = client.execute(req(method, &format!("{}{path}", vouched.uri()), None)).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Refused { guard, .. } if guard == "safe-mode"),
+            "{method} {path}: {err}"
+        );
+    }
+    assert!(vouched.received_requests().await.unwrap().is_empty());
 
     // Registered as guarded: its read allowlist, whatever else was registered for the address.
     client.get(&format!("{}/api/v2/torrents/info", download_client.uri())).await.unwrap();
@@ -1014,11 +1024,23 @@ async fn a_safe_mode_redirect_cannot_become_a_write_elsewhere() {
         )
         .mount(&first)
         .await;
+    // The first hop is a registered service and the request is on its allowlist (a login);
+    // the redirect keeps the method and the body and points at a host nobody registered.
     let mut policy = Policy::new();
-    policy.allow_service("provider", &first.uri()).unwrap();
+    policy.guard_service("download client", &first.uri(), services::qbittorrent()).unwrap();
     let client = HttpClient::builder().policy(policy).safe_mode(true).build().unwrap();
-    let err = client.execute(req("POST", &format!("{}/start", first.uri()), Some("{}"))).await.unwrap_err();
-    assert!(err.is_refused(), "{err}");
+    let login = Request::post(&format!("{}/api/v2/auth/login", first.uri()))
+        .unwrap()
+        .form(&[("username", "u"), ("password", "p")])
+        .unwrap();
+    let err = client.execute(login).await.unwrap_err();
+    assert!(matches!(&err, Error::Refused { guard, .. } if guard == "safe-mode"), "{err}");
+    assert_eq!(first.received_requests().await.unwrap().len(), 1);
+    assert!(second.received_requests().await.unwrap().is_empty());
+
+    // The same for a read that is redirected: the next hop is not read either.
+    let err = client.get(&format!("{}/api/v2/app/version", first.uri())).await.unwrap_err();
+    assert!(matches!(&err, Error::Refused { guard, .. } if guard == "safe-mode"), "{err}");
     assert!(second.received_requests().await.unwrap().is_empty());
 }
 
@@ -1026,6 +1048,13 @@ fn public_and_private() -> Arc<ScriptedResolver> {
     Arc::new(
         ScriptedResolver::default()
             .script("provider.example", &[&["93.184.216.34"]])
+            .script("img.provider.example", &[&["93.184.216.35"]])
+            .script("cdn.example", &[&["93.184.216.36"]])
+            .script("a.b.cdn.example", &[&["93.184.216.37", "2606:4700::1111"]])
+            .script("seedbox.example", &[&["93.184.216.40"]])
+            .script("sab.example.org", &[&["93.184.216.41"]])
+            .script("inside.example", &[&["192.168.1.20"]])
+            .script("tunnel.example", &[&["2002:c0a8:114::1"]])
             .script("nas.lan", &[&["192.168.1.20"]])
             .script("both.example", &[&["93.184.216.34", "10.0.0.7"]])
             .script("self.example", &[&["127.0.0.1"]]),
@@ -1041,20 +1070,27 @@ fn refused_by(decision: &Decision, expected: &str) -> bool {
     matches!(decision, Decision::Rejected { guard, .. } if guard == expected)
 }
 
-#[tokio::test]
-async fn safe_mode_reads_public_hosts_and_refuses_everything_private_that_is_not_registered() {
-    let policy = Policy::new()
-        .with_default(mediarr_http::DefaultAccess::ReadOnly)
-        .with_resolver(public_and_private(), std::time::Duration::from_secs(60));
+fn safe_policy() -> Policy {
+    Policy::new()
+        .with_default(mediarr_http::DefaultAccess::RegisteredOnly)
+        .with_resolver(public_and_private(), std::time::Duration::from_secs(60))
+}
 
+#[tokio::test]
+async fn safe_mode_sends_nothing_to_a_host_nobody_registered_whether_public_or_private() {
+    let policy = safe_policy();
+
+    // Public hosts nobody registered: not even read. The first two are a download client's
+    // pause and delete, which travel as GET; nothing tells the others apart from them.
     for url in [
+        "http://93.184.216.34:8080/api?mode=pause",
+        "http://93.184.216.34:8080/api?mode=queue&name=delete&value=all&del_files=1",
         "http://93.184.216.34/feed",
         "https://provider.example/3/movie/603?api_key=k",
         "http://[2606:4700::1111]/",
+        "http://[2002:5db8:d822::1]/",
     ] {
-        assert_eq!(decide(&policy, "GET", url).await, Decision::Unrestricted, "{url}");
-        assert_eq!(decide(&policy, "HEAD", url).await, Decision::Unrestricted, "{url}");
-        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+        for method in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] {
             assert!(refused_by(&decide(&policy, method, url).await, "safe-mode"), "{method} {url}");
         }
     }
@@ -1067,6 +1103,7 @@ async fn safe_mode_reads_public_hosts_and_refuses_everything_private_that_is_not
         "http://[fd00::50]:7878/",
         "http://[fe80::1]/",
         "http://[::ffff:192.168.50.9]/",
+        "http://[2002:c0a8:3209::1]:8080/api?mode=pause",
         "http://127.0.0.1:6789/jsonrpc/shutdown",
         "http://localhost.:6789/",
         "http://nas.lan/",
@@ -1078,10 +1115,199 @@ async fn safe_mode_reads_public_hosts_and_refuses_everything_private_that_is_not
             assert!(refused_by(&decide(&policy, method, url).await, "safe-mode"), "{method} {url}");
         }
     }
+
+    // The same through a client, against a server that would answer: nothing arrives.
+    let server = server().await;
+    let client = HttpClient::builder().safe_mode(true).build().unwrap();
+    for (method, path) in
+        [("GET", "/api?mode=pause"), ("GET", "/api?mode=queue&name=delete&value=all&del_files=1")]
+    {
+        let err = client.execute(req(method, &format!("{}{path}", server.uri()), None)).await.unwrap_err();
+        assert!(matches!(&err, Error::Refused { guard, .. } if guard == "safe-mode"), "{path}: {err}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn safe_mode_reads_registered_web_content_and_sends_it_nothing_else() {
+    let mut policy = safe_policy();
+    policy.allow_web_content("tmdb", WebContent::host("provider.example").under("/3")).unwrap();
+    policy.allow_web_content("artwork", WebContent::host("cdn.example").and_subdomains()).unwrap();
+    let allowed = |decision: &Decision, label: &str| {
+        matches!(decision, Decision::Allowed { guard, rule, access, body: None }
+            if guard == label && *rule == "web content" && *access == mediarr_http::Access::Read)
+    };
+
+    for url in [
+        "https://provider.example/3/movie/603?api_key=k&language=en",
+        "http://provider.example/3",
+        "https://PROVIDER.example./3/search/movie?query=a%20b",
+        "https://provider.example:443/3/configuration",
+    ] {
+        for method in ["GET", "HEAD"] {
+            assert!(allowed(&decide(&policy, method, url).await, "tmdb"), "{method} {url}");
+        }
+        // Nothing that could change anything.
+        for method in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
+            assert!(refused_by(&decide(&policy, method, url).await, "tmdb"), "{method} {url}");
+        }
+    }
+    for url in ["https://cdn.example/t/p/w500/poster.jpg", "https://a.b.cdn.example/x.jpg"] {
+        assert!(allowed(&decide(&policy, "GET", url).await, "artwork"), "{url}");
+    }
+
+    // Outside what was registered: another path, another port, another host.
+    for url in [
+        "https://provider.example/4/movie/603",
+        "https://provider.example/3x",
+        "https://provider.example/",
+        "https://provider.example/3/../admin",
+        "https://provider.example/3/%2e%2e/admin",
+        "https://provider.example:8443/3/movie/603",
+        "http://provider.example:8080/3/movie/603",
+        "http://provider.example:443/3/movie/603",
+    ] {
+        assert!(refused_by(&decide(&policy, "GET", url).await, "tmdb"), "{url}");
+    }
+    for url in ["https://img.provider.example/3/x.jpg", "https://notcdn.example/x.jpg", "https://example/x"] {
+        assert!(refused_by(&decide(&policy, "GET", url).await, "safe-mode"), "{url}");
+    }
+
+    // A GET that is not what it says, or that could be read two ways.
+    for url in [
+        "https://provider.example/3/movie/603?_method=DELETE",
+        "https://provider.example/3/movie/603?a=1;b=2",
+        "https://provider.example/3/movie%2f603",
+        "https://provider.example/3//movie",
+        "https://provider.example/3/movie;x=1",
+    ] {
+        assert!(refused_by(&decide(&policy, "GET", url).await, "tmdb"), "{url}");
+    }
+    let get = Method::GET;
+    let url: mediarr_http::Url = "https://provider.example/3/movie/603".parse().unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("x-http-method-override", "DELETE".parse().unwrap());
+    assert!(refused_by(&policy.check(&get, &url, &headers, None).await, "tmdb"));
+    assert!(refused_by(&policy.check(&get, &url, &HeaderMap::new(), Some(b"{}")).await, "tmdb"));
+
+    // Outside safe mode a registration as web content restricts nothing and opens nothing.
+    let mut normal = Policy::new().with_resolver(public_and_private(), std::time::Duration::from_secs(60));
+    normal.allow_web_content("tmdb", WebContent::host("provider.example")).unwrap();
+    normal.guard_service("SONARR", "http://203.0.113.7:8989", services::arr()).unwrap();
+    assert_eq!(decide(&normal, "POST", "https://provider.example/3/x").await, Decision::Unrestricted);
+}
+
+#[tokio::test]
+async fn a_download_client_or_media_server_does_not_pass_as_web_content() {
+    // Not by its address: only a public DNS name can be registered at all.
+    for host in [
+        "93.184.216.34",
+        "93.184.216.34:8080",
+        "127.0.0.1",
+        "192.168.1.20",
+        "[::1]",
+        "2130706433",
+        "localhost",
+        "nas",
+        "nas.lan",
+        "qbittorrent.local",
+        "seedbox.example:8080",
+        "seedbox.example/sabnzbd",
+    ] {
+        let outcome = Policy::new().allow_web_content("mistake", WebContent::host(host));
+        assert!(matches!(outcome, Err(GuardError::NotWebContent { .. })), "{host} was accepted");
+    }
+
+    // Not by a public-looking name that leads to this machine or a private network.
+    let mut policy = safe_policy();
+    for host in
+        ["inside.example", "both.example", "self.example", "tunnel.example", "does-not-resolve.example"]
+    {
+        policy.allow_web_content(host, WebContent::host(host)).unwrap();
+        for method in ["GET", "HEAD"] {
+            for url in [format!("https://{host}/"), format!("http://{host}/api?t=caps")] {
+                assert!(refused_by(&decide(&policy, method, &url).await, host), "{method} {url}");
+            }
+        }
+    }
+
+    // Not on the port a download client listens on, and not with the requests that change
+    // its state, even where somebody did register its public name as web content.
+    policy.allow_web_content("mistake", WebContent::host("seedbox.example")).unwrap();
+    for url in [
+        "http://seedbox.example:8080/api?mode=pause",
+        "http://seedbox.example:8080/api?mode=queue&name=delete&value=all&del_files=1",
+        "https://seedbox.example/api?mode=pause",
+        "https://seedbox.example/api?mode=queue&name=delete&value=all&del_files=1",
+        "https://seedbox.example/sabnzbd/api?apikey=k&MODE=shutdown",
+        "https://seedbox.example/jsonrpc/pausedownload",
+        "https://seedbox.example/user:pw/jsonrpc/shutdown",
+        "https://seedbox.example/transmission/rpc",
+        "https://seedbox.example/api/v2/torrents/delete?hashes=all&deleteFiles=true",
+        "https://seedbox.example/API/V2/Torrents/pause?hashes=all",
+        "https://seedbox.example/gui/?action=remove&hash=x",
+        "https://seedbox.example/library/sections/1/refresh",
+        "https://seedbox.example/:/scrobble?key=1&identifier=com.plexapp.plugins.library",
+    ] {
+        assert!(refused_by(&decide(&policy, "GET", url).await, "mistake"), "{url}");
+    }
+    // What an indexer on such a host is asked is still read.
+    assert!(matches!(
+        decide(&policy, "GET", "https://seedbox.example/api?t=search&q=ubuntu&apikey=k").await,
+        Decision::Allowed { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_host_that_is_a_registered_service_is_judged_as_that_service_not_as_web_content() {
+    // The name itself is registered as a service: registering it as web content is an error.
+    let mut policy = safe_policy();
+    policy.guard_service("SAB", "https://sab.example.org/sabnzbd", services::sabnzbd()).unwrap();
+    policy.guard_domain("PLEX_TV", "plex.tv", services::plex_tv());
+    policy.allow_service("vouched", "http://seedbox.example:9091").unwrap();
+    for content in [
+        WebContent::host("sab.example.org"),
+        WebContent::host("example.org").and_subdomains(),
+        WebContent::host("plex.tv"),
+        WebContent::host("clients.plex.tv"),
+        WebContent::host("seedbox.example"),
+    ] {
+        let outcome = policy.allow_web_content("mistake", content.clone());
+        assert!(matches!(outcome, Err(GuardError::NotWebContent { .. })), "{content:?}");
+    }
+
+    // The other way round, where the registration cannot know yet: the service decides.
+    let mut policy = safe_policy();
+    policy.allow_web_content("mistake", WebContent::host("sab.example.org")).unwrap();
+    policy.allow_web_content("mistake", WebContent::host("seedbox.example")).unwrap();
+    policy.allow_web_content("mistake", WebContent::host("cdn.example")).unwrap();
+    policy.guard_service("SAB", "https://sab.example.org/sabnzbd", services::sabnzbd()).unwrap();
+    // seedbox.example is 93.184.216.40 and cdn.example is 93.184.216.36: services registered
+    // by address, on other ports of the machines those names lead to.
+    policy.guard_service("QBIT", "http://93.184.216.40:8080", services::qbittorrent()).unwrap();
+    policy.allow_service("vouched", "http://93.184.216.36:9091").unwrap();
+
+    assert!(matches!(
+        decide(&policy, "GET", "https://sab.example.org/sabnzbd/api?mode=queue&output=json").await,
+        Decision::Allowed { guard, .. } if guard == "SAB"
+    ));
+    for url in [
+        "https://sab.example.org/sabnzbd/api?mode=pause",
+        "https://sab.example.org/",
+        "https://sab.example.org/feed.xml",
+    ] {
+        assert!(refused_by(&decide(&policy, "GET", url).await, "SAB"), "{url}");
+    }
+    // Another port of a machine that hosts a guarded service: closed, web content or not.
+    assert!(refused_by(&decide(&policy, "GET", "https://seedbox.example/feed.xml").await, "QBIT"));
+    // A machine somebody vouched for is a service too, and safe mode does not take the word.
+    assert!(refused_by(&decide(&policy, "GET", "https://cdn.example/x.jpg").await, "mistake"));
+    assert!(refused_by(&decide(&policy, "GET", "http://93.184.216.36:9091/x").await, "safe-mode"));
 }
 
 fn live(text: &str, resolver: Arc<ScriptedResolver>) -> Policy {
-    mediarr_http::LiveEnv::parse(text)
+    LiveEnv::parse(text)
+        .unwrap()
         .policy()
         .unwrap()
         .with_resolver(resolver, std::time::Duration::from_secs(60))
@@ -1090,15 +1316,19 @@ fn live(text: &str, resolver: Arc<ScriptedResolver>) -> Policy {
 /// A real service can be reached by addresses the live environment file does not list: its
 /// address on a container network, a reverse proxy on another port, its other address family.
 /// None of them can be recognized, so none of them is contacted.
+///
+/// What a declared disposable test service changes about this is tested inside the crate
+/// (src/disposable.rs): declaring is a switch that only a build for tests has, and this
+/// program is built against the crate as the application gets it.
 #[tokio::test]
 async fn while_real_services_are_listed_unlisted_private_destinations_are_not_contacted() {
-    let disposable = server().await;
-    let undeclared = server().await;
-    mediarr_http::disposable::declare(*disposable.address()).unwrap();
-    let policy = live(
+    let vouched = server().await;
+    let unlisted = server().await;
+    let mut policy = live(
         "SONARR_URL=http://192.168.0.50:8989\nRADARR_URL=http://192.168.0.50:7878\n",
         public_and_private(),
     );
+    policy.allow_service("test bed", &vouched.uri()).unwrap();
 
     for url in [
         "http://172.18.0.5:8989/api/v3/command",
@@ -1108,7 +1338,7 @@ async fn while_real_services_are_listed_unlisted_private_destinations_are_not_co
         "http://nas.lan:8989/api/v3/command",
         "http://self.example:8989/api/v3/command",
         "http://does-not-resolve.example/",
-        &format!("{}/x", undeclared.uri()),
+        &format!("{}/x", unlisted.uri()),
     ] {
         for method in ["POST", "GET", "DELETE"] {
             assert!(refused_by(&decide(&policy, method, url).await, "live-guard"), "{method} {url}");
@@ -1120,64 +1350,368 @@ async fn while_real_services_are_listed_unlisted_private_destinations_are_not_co
         Decision::Allowed { .. }
     ));
     assert!(refused_by(&decide(&policy, "POST", "http://192.168.0.50:8989/api/v3/command").await, "SONARR"));
-    // The public internet and declared test services are open.
+    // The public internet and a port of this machine that was vouched for are open.
     assert_eq!(decide(&policy, "POST", "https://provider.example/login").await, Decision::Unrestricted);
-    assert_eq!(decide(&policy, "POST", &format!("{}/x", disposable.uri())).await, Decision::Unrestricted);
+    assert_eq!(decide(&policy, "POST", &format!("{}/x", vouched.uri())).await, Decision::Unrestricted);
 
     // Everything sent is on record, with the destination as the guard saw it.
     let audit = Arc::new(MemoryAudit::default());
     let client = HttpClient::builder().policy(policy).audit(audit.clone()).build().unwrap();
-    client.execute(req("POST", &format!("{}/x?apikey=S3cret", disposable.uri()), Some("{}"))).await.unwrap();
+    client.execute(req("POST", &format!("{}/x?apikey=S3cret", vouched.uri()), Some("{}"))).await.unwrap();
     assert!(
         client
-            .execute(req("POST", &format!("{}/x", undeclared.uri()), Some("{}")))
+            .execute(req("POST", &format!("{}/x", unlisted.uri()), Some("{}")))
             .await
             .unwrap_err()
             .is_refused()
     );
-    assert_eq!(disposable.received_requests().await.unwrap().len(), 1);
-    assert!(undeclared.received_requests().await.unwrap().is_empty());
+    assert_eq!(vouched.received_requests().await.unwrap().len(), 1);
+    assert!(unlisted.received_requests().await.unwrap().is_empty());
     let records = audit.records();
     assert_eq!(records.len(), 2);
     assert_eq!((records[0].outcome.as_str(), records[0].sent), ("unrestricted", true));
-    assert_eq!(records[0].target, format!("this-machine:{}", disposable.address().port()));
+    assert_eq!(records[0].target, format!("this-machine:{}", vouched.address().port()));
     assert!(!records[0].url.contains("S3cret"));
     assert_eq!((records[1].outcome.as_str(), records[1].sent), ("rejected", false));
-    assert_eq!(records[1].target, format!("this-machine:{}", undeclared.address().port()));
+    assert_eq!(records[1].target, format!("this-machine:{}", unlisted.address().port()));
 }
 
 #[tokio::test]
-async fn a_declared_test_service_does_not_open_a_listed_port() {
-    let real = server().await;
-    mediarr_http::disposable::declare(*real.address()).unwrap();
-    let policy = live(&format!("SONARR_URL={}\n", real.uri()), public_and_private());
-    let client = HttpClient::builder().policy(policy).build().unwrap();
-    let err =
-        client.execute(req("POST", &format!("{}/api/v3/command", real.uri()), Some("{}"))).await.unwrap_err();
-    assert!(matches!(&err, Error::Refused { guard, .. } if guard == "SONARR"), "{err}");
-    assert!(real.received_requests().await.unwrap().is_empty());
+async fn the_domain_of_a_real_account_cannot_be_opened_or_given_another_allowlist() {
+    let resolver = Arc::new(
+        ScriptedResolver::default()
+            .script("plex.tv", &[&["93.184.216.60"]])
+            .script("clients.plex.tv", &[&["93.184.216.61"]]),
+    );
+    let mut policy = live("PLEX_TOKEN=abc\n", resolver);
+    for url in ["https://plex.tv", "https://clients.plex.tv/api/v2", "http://PLEX.tv.:8443"] {
+        let outcome = policy.allow_service("mistake", url);
+        assert!(matches!(outcome, Err(GuardError::LiveGuarded { .. })), "{url}: {outcome:?}");
+    }
+    for content in [WebContent::host("plex.tv").and_subdomains(), WebContent::host("clients.plex.tv")] {
+        let outcome = policy.allow_web_content("mistake", content.clone());
+        assert!(matches!(outcome, Err(GuardError::LiveGuarded { .. })), "{content:?}: {outcome:?}");
+    }
+    // A guard of somebody's own, with a longer base path that would otherwise be preferred.
+    policy.guard_service("WIDE", "https://plex.tv/api/v2", wide_open()).unwrap();
+    policy.guard_service("WIDE", "https://93.184.216.61/api", wide_open()).unwrap();
+    policy.guard_domain("WIDE", "plex.tv", wide_open());
+    for url in ["https://plex.tv/api/v2/devices/1", "https://clients.plex.tv/api/v2/devices/1"] {
+        let decision = decide(&policy, "DELETE", url).await;
+        assert!(refused_by(&decision, "PLEX_TV"), "{url}: {decision:?}");
+    }
+    assert!(matches!(
+        decide(&policy, "GET", "https://plex.tv/api/v2/user").await,
+        Decision::Allowed { guard, .. } if guard == "PLEX_TV"
+    ));
+}
+
+/// An allowlist that lets everything through: what a careless or hostile registration would use.
+fn wide_open() -> ReadAllowlist {
+    ReadAllowlist::builder("wide open").get("anything", ".*").post_auth("anything", ".*").build()
 }
 
 #[tokio::test]
-async fn while_a_listed_service_cannot_be_looked_up_only_declared_test_services_are_contacted() {
-    let disposable = server().await;
-    mediarr_http::disposable::declare(*disposable.address()).unwrap();
-    // sonarr.internal has no answer; its real address could be anything.
-    let policy = live("SONARR_URL=http://sonarr.internal:8989\n", public_and_private());
+async fn a_machine_that_hosts_a_real_service_cannot_be_opened_on_any_port() {
+    let file = "SONARR_URL=http://10.0.0.5:8989\nSONARR_2_URL=https://sonarr.example.org/sonarr\n";
+    let resolver = || {
+        Arc::new(
+            ScriptedResolver::default()
+                .script("sonarr.example.org", &[&["93.184.216.50"]])
+                .script("alias.example", &[&["10.0.0.5"]])
+                .script("mapped.example", &[&["::ffff:10.0.0.5"]])
+                .script("tunnel.example", &[&["2002:a00:5::1"]])
+                .script("other-name.example", &[&["93.184.216.50"]]),
+        )
+    };
+    let closed = |decision: &Decision| {
+        matches!(decision, Decision::Rejected { guard, reason }
+            if guard.contains("SONARR") && reason.contains("not a registered service on this guarded host"))
+    };
+    let other_ports = [
+        "http://10.0.0.5:9091/transmission/rpc",
+        "http://[::ffff:10.0.0.5]:9091/transmission/rpc",
+        "http://[2002:a00:5::1]:9091/transmission/rpc",
+        "http://167772165:9091/transmission/rpc",
+        "http://alias.example:9091/transmission/rpc",
+        "http://mapped.example:9091/transmission/rpc",
+        "http://tunnel.example:9091/transmission/rpc",
+        "http://sonarr.example.org:9091/transmission/rpc",
+        "https://other-name.example:9091/transmission/rpc",
+        "http://93.184.216.50:9091/transmission/rpc",
+        "http://10.0.0.5/",
+        "https://sonarr.example.org:8443/sonarr/api/v3/command",
+    ];
+
+    // The services are listed first, the attempts to open their machines come after.
+    let mut policy = live(file, resolver());
+    for url in other_ports {
+        assert!(closed(&decide(&policy, "POST", url).await), "before: {url}");
+    }
     for url in [
-        "http://93.184.216.34:8989/api/v3/command",
-        "http://192.0.2.50:8989/api/v3/command",
-        "https://provider.example/x",
+        "http://10.0.0.5:9091",
+        "http://10.0.0.5:8989",
+        "http://10.0.0.5:8989/sonarr2",
+        "http://[::ffff:10.0.0.5]:9091",
+        "http://[2002:a00:5::1]:9091",
+        "http://[64:ff9b::10.0.0.5]:9091",
+        "http://167772165:9091",
+        "http://sonarr.example.org:9091",
+        "https://SONARR.example.org./other",
     ] {
+        let outcome = policy.allow_service("transmission", url);
+        assert!(matches!(outcome, Err(GuardError::LiveGuarded { .. })), "{url} was accepted: {outcome:?}");
+    }
+    for content in [WebContent::host("sonarr.example.org"), WebContent::host("example.org").and_subdomains()]
+    {
+        let outcome = policy.allow_web_content("mistake", content.clone());
+        assert!(matches!(outcome, Err(GuardError::LiveGuarded { .. })), "{content:?}: {outcome:?}");
+    }
+    // Names that only a lookup shows to be the same machine are accepted and count for nothing.
+    for url in ["http://alias.example:9091", "http://tunnel.example:9091", "https://other-name.example:9091"]
+    {
+        policy.allow_service("transmission", url).unwrap();
+    }
+    // A name that was vouched for as a service is not web content as well.
+    assert!(matches!(
+        policy.allow_web_content("mistake", WebContent::host("other-name.example")),
+        Err(GuardError::NotWebContent { .. })
+    ));
+    policy.allow_web_content("mistake", WebContent::host("mapped.example")).unwrap();
+    // A guard of somebody's own with an allowlist that allows everything, on another port, on
+    // the same port, and under a longer base path that would otherwise be preferred.
+    policy.guard_service("WIDE", "http://10.0.0.5:9091", wide_open()).unwrap();
+    policy.guard_service("WIDE", "http://10.0.0.5:8989", wide_open()).unwrap();
+    policy.guard_service("WIDE", "http://10.0.0.5:8989/api/v3/command", wide_open()).unwrap();
+    policy.guard_service("WIDE", "https://other-name.example/sonarr/api/v3/command", wide_open()).unwrap();
+    policy.guard_domain("WIDE", "example.org", wide_open());
+
+    // The same registrations made first, with the listed services added afterwards, as they
+    // are when a client is built.
+    let mut reversed = Policy::new().with_resolver(resolver(), std::time::Duration::from_secs(60));
+    reversed.allow_web_content("mistake", WebContent::host("sonarr.example.org")).unwrap();
+    reversed.allow_web_content("mistake", WebContent::host("other-name.example")).unwrap();
+    for url in ["http://10.0.0.5:9091", "http://alias.example:9091", "https://sonarr.example.org:9091"] {
+        reversed.allow_service("transmission", url).unwrap();
+    }
+    reversed.guard_service("WIDE", "http://10.0.0.5:9091", wide_open()).unwrap();
+    reversed.guard_service("WIDE", "http://10.0.0.5:8989/api/v3/command", wide_open()).unwrap();
+    reversed.guard_domain("WIDE", "example.org", wide_open());
+    reversed.merge(&LiveEnv::parse(file).unwrap().policy().unwrap());
+
+    for (order, policy) in [("listed first", &policy), ("listed last", &reversed)] {
+        for url in other_ports {
+            for method in ["POST", "GET", "DELETE"] {
+                assert!(closed(&decide(policy, method, url).await), "{order}: {method} {url}");
+            }
+        }
+        // On the listed ports the file's own allowlist decides, nobody else's.
+        for url in [
+            "http://10.0.0.5:8989/api/v3/command",
+            "http://alias.example:8989/api/v3/command",
+            "http://[2002:a00:5::1]:8989/api/v3/command",
+            "https://sonarr.example.org/sonarr/api/v3/command",
+            "https://other-name.example/sonarr/api/v3/command",
+        ] {
+            let decision = decide(policy, "POST", url).await;
+            assert!(
+                matches!(&decision, Decision::Rejected { guard, .. } if guard.starts_with("SONARR")),
+                "{order}: {url}: {decision:?}"
+            );
+        }
+        assert!(matches!(
+            decide(policy, "GET", "http://10.0.0.5:8989/api/v3/series").await,
+            Decision::Allowed { guard, .. } if guard == "SONARR"
+        ));
+        assert!(matches!(
+            decide(policy, "GET", "https://sonarr.example.org/sonarr/api/v3/series").await,
+            Decision::Allowed { guard, .. } if guard == "SONARR_2"
+        ));
+        // Outside the listed base path nothing is known, whatever else claims the host.
+        let decision = decide(policy, "GET", "https://sonarr.example.org/feed.xml").await;
+        assert!(
+            matches!(&decision, Decision::Rejected { guard, .. } if guard == "SONARR_2"),
+            "{order}: {decision:?}"
+        );
+    }
+
+    // Safe mode on top changes nothing about it.
+    reversed.set_default(mediarr_http::DefaultAccess::RegisteredOnly);
+    for url in other_ports {
+        assert!(closed(&decide(&reversed, "GET", url).await), "safe mode: {url}");
+    }
+}
+
+#[tokio::test]
+async fn no_port_of_this_machine_can_be_opened_while_a_real_service_runs_on_it() {
+    let real = server().await;
+    let other = server().await;
+    let other_port = other.address().port();
+    let resolver = Arc::new(
+        ScriptedResolver::default()
+            .script("here.example", &[&["127.0.0.1"]])
+            .script("localhost", &[&["127.0.0.1", "::1"]]),
+    );
+    let mut policy = live(&format!("SONARR_URL={}\n", real.uri()), resolver);
+
+    for url in [
+        other.uri(),
+        format!("http://[::1]:{other_port}"),
+        format!("http://0.0.0.0:{other_port}"),
+        format!("http://[::ffff:127.0.0.1]:{other_port}"),
+        format!("http://localhost:{other_port}"),
+        format!("http://app.localhost.:{other_port}"),
+    ] {
+        let outcome = policy.allow_service("test bed", &url);
+        assert!(matches!(outcome, Err(GuardError::LiveGuarded { .. })), "{url}: {outcome:?}");
+    }
+    // Another name is only known to be this machine once it is looked up: the registration
+    // is taken and counts for nothing.
+    policy.allow_service("test bed", &format!("http://here.example:{other_port}")).unwrap();
+
+    let audit = Arc::new(MemoryAudit::default());
+    let client = HttpClient::builder().policy(policy).audit(audit.clone()).build().unwrap();
+    for host in ["127.0.0.1", "localhost", "here.example", "[::1]", "0.0.0.0"] {
         for method in ["POST", "GET"] {
-            assert!(refused_by(&decide(&policy, method, url).await, "SONARR"), "{method} {url}");
+            let url = format!("http://{host}:{other_port}/x");
+            let err = client.execute(req(method, &url, None)).await.unwrap_err();
+            assert!(
+                matches!(&err, Error::Refused { guard, .. } if guard == "SONARR"),
+                "{method} {url}: {err}"
+            );
         }
     }
-    assert!(refused_by(
-        &decide(&policy, "POST", "http://sonarr.internal:8989/api/v3/command").await,
-        "SONARR"
-    ));
-    assert_eq!(decide(&policy, "POST", &format!("{}/x", disposable.uri())).await, Decision::Unrestricted);
+    assert!(other.received_requests().await.unwrap().is_empty(), "a request reached the other port");
+    // The listed port is read through its allowlist and not written.
+    client.get(&format!("{}/api/v3/series", real.uri())).await.unwrap();
+    assert!(
+        client.execute(req("POST", &format!("{}/api/v3/command", real.uri()), Some("{}"))).await.is_err()
+    );
+    assert_eq!(real.received_requests().await.unwrap().len(), 1);
+    assert!(audit.records().iter().all(|r| r.sent == (r.outcome == "allowed")));
+}
+
+#[tokio::test]
+async fn a_vouched_address_is_believed_only_on_this_machine_while_real_services_are_listed() {
+    let local = server().await;
+    let resolver = Arc::new(
+        ScriptedResolver::default()
+            // sonarr.internal has no answer.
+            .script("nas-tailnet.example", &[&["100.101.102.103"]]),
+    );
+    let mut policy = live("SONARR_URL=http://192.168.0.50:8989\n", resolver.clone());
+    // A private address of another machine may be a second address of the listed one (another
+    // address family, an overlay network, a container network): nobody's word opens it.
+    for url in [
+        "http://192.168.0.77:8989",
+        "http://172.18.0.5:8989",
+        "http://[fd00::50]:8989",
+        "http://100.101.102.103:8989",
+        "http://nas-tailnet.example:8989",
+        "http://does-not-resolve.example:8989",
+    ] {
+        policy.allow_service("vouched", url).unwrap();
+        let decision = decide(&policy, "POST", &format!("{url}/api/v3/command")).await;
+        assert!(refused_by(&decision, "live-guard"), "{url}: {decision:?}");
+    }
+    // A port on this machine, where no listed service runs, is opened by vouching for it.
+    assert!(refused_by(&decide(&policy, "POST", &format!("{}/x", local.uri())).await, "live-guard"));
+    policy.allow_service("test bed", &local.uri()).unwrap();
+    assert_eq!(decide(&policy, "POST", &format!("{}/x", local.uri())).await, Decision::Unrestricted);
+
+    // While a listed service cannot be looked up, nothing can be told apart from it and
+    // vouching opens nothing at all.
+    let mut blind = live("SONARR_URL=http://sonarr.internal:8989\n", resolver);
+    blind.allow_service("test bed", &local.uri()).unwrap();
+    blind.allow_service("vouched", "http://93.184.216.34:8989").unwrap();
+    blind.guard_service("WIDE", "http://93.184.216.34:9000", wide_open()).unwrap();
+    for url in [
+        format!("{}/x", local.uri()),
+        "http://93.184.216.34:8989/x".into(),
+        "http://93.184.216.34:9000/x".into(),
+    ] {
+        assert!(refused_by(&decide(&blind, "POST", &url).await, "SONARR"), "{url}");
+    }
+}
+
+#[tokio::test]
+async fn ipv6_forms_that_carry_a_guarded_ipv4_address_are_guarded() {
+    let resolver = Arc::new(
+        ScriptedResolver::default()
+            .script("sixtofour.example", &[&["2002:a00:5::1"]])
+            .script("teredo.example", &[&["2001:0:4136:e378:8000:63bf:f5ff:fffa"]]),
+    );
+    let forms = [
+        "[2002:a00:5::1]",                        // 6to4
+        "[2002:0a00:0005:1234::99]",              // 6to4, another host of the same site
+        "[2001:0:4136:e378:8000:63bf:f5ff:fffa]", // Teredo
+        "[::10.0.0.5]",                           // IPv4-compatible
+        "[::a00:5]",
+        "[::ffff:0:10.0.0.5]",   // IPv4-translated
+        "[::ffff:10.0.0.5]",     // IPv4-mapped
+        "[64:ff9b::10.0.0.5]",   // address translation, well-known prefix
+        "[64:ff9b:1::10.0.0.5]", // address translation, local-use prefix
+        "[64:ff9b:1:a00:0:500::]",
+        "[fe80::5efe:10.0.0.5]", // ISATAP
+        "[2001:db8:1:2:0:5efe:a00:5]",
+        "[2001:db8:1:2:200:5efe:a00:5]",
+        "[2002:c633:6401::5efe:10.0.0.5]", // ISATAP inside 6to4
+        "[fe80::a00:5]",                   // 6over4
+        "sixtofour.example",
+        "teredo.example",
+    ];
+
+    // Guarded by registration only: neither real services nor safe mode to fall back on.
+    let mut policy = Policy::new().with_resolver(resolver.clone(), std::time::Duration::from_secs(60));
+    policy.guard_service("SONARR", "http://10.0.0.5:8989", services::arr()).unwrap();
+    for host in forms {
+        for (method, path) in [("POST", "/api/v3/command"), ("DELETE", "/api/v3/series/1")] {
+            let url = format!("http://{host}:8989{path}");
+            let decision = decide(&policy, method, &url).await;
+            assert!(refused_by(&decision, "SONARR"), "{method} {url}: {decision:?}");
+        }
+        let read = format!("http://{host}:8989/api/v3/series");
+        assert!(matches!(decide(&policy, "GET", &read).await, Decision::Allowed { .. }), "{read}");
+        let decision = decide(&policy, "GET", &format!("http://{host}:9999/")).await;
+        assert!(
+            matches!(&decision, Decision::Rejected { reason, .. } if reason.contains("not a registered service")),
+            "{host}: {decision:?}"
+        );
+    }
+    // An address that carries a different one is a different machine.
+    assert_eq!(decide(&policy, "POST", "http://[2002:a00:6::1]:8989/x").await, Decision::Unrestricted);
+
+    // As a real service from the live environment file.
+    let policy = live("SONARR_URL=http://10.0.0.5:8989\n", resolver);
+    for host in forms {
+        let decision = decide(&policy, "DELETE", &format!("http://{host}:8989/api/v3/series/1")).await;
+        assert!(refused_by(&decision, "SONARR"), "{host}: {decision:?}");
+    }
+    // The same forms of a private address the file does not list are not contacted either.
+    for host in ["[2002:c0a8:132::1]", "[64:ff9b::192.168.1.50]", "[::192.168.1.50]", "[fd00::5efe:8.8.8.8]"]
+    {
+        let decision = decide(&policy, "GET", &format!("http://{host}:8989/")).await;
+        assert!(refused_by(&decision, "live-guard"), "{host}: {decision:?}");
+    }
+}
+
+#[tokio::test]
+async fn mis_written_live_environment_lines_are_errors_that_name_the_line_and_not_the_value() {
+    for line in ["SONARR_URL: http://10.0.0.5:8989", "SONARR_IP=10.0.0.5:8989", "SONARR=10.0.0.5:8989"] {
+        let error = LiveEnv::parse(&format!("# real services\n\n{line}\n")).unwrap_err().to_string();
+        assert!(error.contains("line 3"), "{line}: {error}");
+        assert!(!error.contains("10.0.0.5") && !error.contains("8989"), "{line}: the value is in {error}");
+    }
+    // Written correctly, the same service is guarded.
+    let policy = LiveEnv::parse("SONARR_URL=http://10.0.0.5:8989\n").unwrap().policy().unwrap();
+    assert!(!policy.is_empty());
+    assert!(refused_by(&decide(&policy, "DELETE", "http://10.0.0.5:8989/api/v3/series/1").await, "SONARR"));
+
+    // A file with every value still empty loads, guards nothing and says which keys are empty.
+    let template = LiveEnv::parse(include_str!("../../../.env.live.example")).unwrap();
+    assert!(template.policy().unwrap().is_empty());
+    assert!(template.unfilled_keys().contains(&"SONARR_URL"));
+    assert!(template.configured_services().is_empty());
 }
 
 /// A connection that is kept open still leads to the old address after the name has moved.
@@ -1278,6 +1812,332 @@ async fn refusal_reasons_and_the_audit_log_carry_no_credentials() {
         let line = serde_json::to_string(&record).unwrap();
         assert!(!line.contains("S3cretPw"), "{line}");
     }
+}
+
+// ----- the audit log ----------------------------------------------------------------------------
+
+/// Collects what this thread logs, for tests of what must be said loudly.
+#[derive(Debug, Clone, Default)]
+struct Logged {
+    lines: Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>,
+}
+
+impl Logged {
+    fn at(&self, level: tracing::Level) -> Vec<String> {
+        self.lines.lock().unwrap().iter().filter(|(l, _)| *l == level).map(|(_, text)| text.clone()).collect()
+    }
+}
+
+struct Fields(String);
+
+impl tracing::field::Visit for Fields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, "{}={value:?} ", field.name());
+    }
+}
+
+impl tracing::Subscriber for Logged {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut fields = Fields(String::new());
+        event.record(&mut fields);
+        self.lines.lock().unwrap().push((*event.metadata().level(), fields.0));
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[tokio::test]
+async fn a_request_that_cannot_be_written_to_the_audit_log_is_reported_loudly_and_counted() {
+    let server = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    // Three places a record cannot go: a directory that is not there, a link to somebody
+    // else's file, and a directory.
+    let missing = dir.path().join("evidence").join("live-guard.jsonl");
+    let theirs = dir.path().join("theirs.txt");
+    std::fs::write(&theirs, "keep\n").unwrap();
+    let link = dir.path().join("link.jsonl");
+    std::os::unix::fs::symlink(&theirs, &link).unwrap();
+    let folder = dir.path().join("folder.jsonl");
+    std::fs::create_dir(&folder).unwrap();
+
+    let mut policy = Policy::new();
+    policy.guard_service("SABNZBD", &server.uri(), services::sabnzbd()).unwrap();
+    let memory = Arc::new(MemoryAudit::default());
+    let client = HttpClient::builder()
+        .policy(policy)
+        .audit(Arc::new(mediarr_http::FileAudit::new(&missing)))
+        .audit(Arc::new(mediarr_http::FileAudit::new(&link)))
+        .audit(Arc::new(mediarr_http::FileAudit::new(&folder)))
+        .audit(memory.clone())
+        .build()
+        .unwrap();
+
+    let logged = Logged::default();
+    let _listening = tracing::subscriber::set_default(logged.clone());
+    let before = mediarr_http::audit::unrecorded();
+
+    // A refused request: still refused, and nothing is sent.
+    let err = client.get(&format!("{}/api?mode=shutdown&apikey=SECRETKEY", server.uri())).await.unwrap_err();
+    assert!(matches!(&err, Error::Refused { guard, .. } if guard == "SABNZBD"), "{err}");
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    // Each record that was lost is an error in the log that says what the record would have
+    // said, and is counted.
+    assert!(mediarr_http::audit::unrecorded() >= before + 3, "the losses were not counted");
+    let errors: Vec<String> =
+        logged.at(tracing::Level::ERROR).into_iter().filter(|line| line.contains("audit log")).collect();
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    for line in &errors {
+        for part in
+            ["guard=SABNZBD", "method=GET", "outcome=rejected", "sent=false", "mode=shutdown", "lost_so_far="]
+        {
+            assert!(line.contains(part), "{part} is missing from {line}");
+        }
+        assert!(!line.contains("SECRETKEY"), "a credential is in {line}");
+    }
+    assert!(errors.iter().any(|line| line.contains("not a regular file")), "{errors:?}");
+
+    // The sinks that work are not affected, nothing was written through the link, and no
+    // directory was made.
+    assert_eq!(memory.records().len(), 1);
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "keep\n");
+    assert!(!missing.parent().unwrap().exists());
+
+    // A request that is sent and cannot be recorded is reported the same way.
+    client.get(&format!("{}/api?mode=queue&apikey=SECRETKEY", server.uri())).await.unwrap();
+    assert!(mediarr_http::audit::unrecorded() >= before + 6);
+    let errors = logged.at(tracing::Level::ERROR);
+    assert_eq!(
+        errors.iter().filter(|line| line.contains("outcome=allowed") && line.contains("sent=true")).count(),
+        3
+    );
+    assert!(errors.iter().all(|line| !line.contains("SECRETKEY")));
+}
+
+// ----- the live environment file and the test switch, as a process finds them ---------------------
+
+/// Starts a copy of this test program that runs one test, with the given environment added.
+fn probe(test: &'static str, env: Vec<(&'static str, String)>) -> std::process::Output {
+    probe_in(None, test, env)
+}
+
+/// As [`probe`], started in the given working directory.
+fn probe_in(
+    dir: Option<&std::path::Path>,
+    test: &'static str,
+    env: Vec<(&'static str, String)>,
+) -> std::process::Output {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", test, "--test-threads=1", "--nocapture"]);
+    command.env_remove("MEDIARR_LIVE_ENV").env_remove("MEDIARR_DISPOSABLE");
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    command.output().unwrap()
+}
+
+fn said(output: &std::process::Output) -> String {
+    format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+}
+
+/// Not a test of its own: what a process does at start with the live environment file that
+/// `MEDIARR_LIVE_ENV` names. Run by the tests below in a copy of this program.
+#[tokio::test]
+async fn live_environment_probe() {
+    let Ok(expected) = std::env::var("MEDIARR_TEST_LIVE_ENV_PROBE") else { return };
+    let logged = Logged::default();
+    let _listening = tracing::subscriber::set_default(logged.clone());
+    let first = HttpClient::builder().build();
+    let warnings: Vec<String> =
+        logged.at(tracing::Level::WARN).into_iter().filter(|line| line.contains("without a value")).collect();
+
+    if let Some(keys) = expected.strip_prefix("loads, warning once about ") {
+        let client = first.unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        for key in keys.split(',') {
+            assert!(warnings[0].contains(key), "{key} is not named in {}", warnings[0]);
+        }
+        assert!(!warnings[0].contains("RADARR_97_URL"), "a key that has a value is named in {}", warnings[0]);
+        // More clients, no more warnings.
+        HttpClient::builder().safe_mode(true).build().unwrap();
+        assert_eq!(
+            logged.at(tracing::Level::WARN).iter().filter(|l| l.contains("without a value")).count(),
+            1
+        );
+        // The one service that is filled in is guarded; the empty ones guard nothing.
+        let delete = req("DELETE", "http://192.168.0.60:7878/api/v3/movie/1", None);
+        assert!(
+            matches!(client.check(&delete).await, Decision::Rejected { guard, .. } if guard == "RADARR_97")
+        );
+        return;
+    }
+
+    // Every way of building a client fails, with a message that names the problem.
+    let problem = match first {
+        Err(Error::LiveEnv(problem)) => problem,
+        other => panic!("a client was built, or failed for another reason: {other:?}"),
+    };
+    assert!(problem.contains(&expected), "{expected:?} is not in {problem:?}");
+    for part in ["10.0.0.5", "8989"] {
+        assert!(!problem.contains(part), "the value is repeated in {problem:?}");
+    }
+    assert!(matches!(HttpClient::builder().safe_mode(true).build(), Err(Error::LiveEnv(_))));
+    assert!(matches!(HttpClient::builder().policy(Policy::new()).build(), Err(Error::LiveEnv(_))));
+}
+
+#[tokio::test]
+async fn a_live_environment_file_that_cannot_be_read_or_understood_stops_every_client_from_being_built() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let mut cases: Vec<(String, std::path::PathBuf, &str)> = Vec::new();
+
+    // Lines that look right to the person who wrote them and guard nothing.
+    for (index, line) in
+        ["SONARR_URL: http://10.0.0.5:8989", "SONARR_IP=10.0.0.5:8989", "SONARR=10.0.0.5:8989"]
+            .into_iter()
+            .enumerate()
+    {
+        let file = root.join(format!("lines-{index}.env"));
+        std::fs::write(&file, format!("# services\nRADARR_URL=http://192.168.0.60:7878\n\n{line}\n"))
+            .unwrap();
+        cases.push((line.to_string(), file, "line 4"));
+    }
+    // Something by that name that is not a file that can be read.
+    let dangling = root.join("dangling.env");
+    std::os::unix::fs::symlink(root.join("nowhere"), &dangling).unwrap();
+    cases.push(("a link that leads nowhere".into(), dangling, "dangling.env"));
+    let folder = root.join("folder.env");
+    std::fs::create_dir(&folder).unwrap();
+    cases.push(("a directory".into(), folder, "folder.env"));
+    let binary = root.join("binary.env");
+    std::fs::write(&binary, [0xff, 0xfe, 0x00, b'S']).unwrap();
+    cases.push(("not text".into(), binary, "binary.env"));
+    let locked = root.join("locked.env");
+    std::fs::write(&locked, "SONARR_URL=http://10.0.0.5:8989\n").unwrap();
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    if std::fs::read(&locked).is_err() {
+        cases.push(("a file that may not be read".into(), locked, "locked.env"));
+    }
+    cases.push(("named and not there".into(), root.join("absent.env"), "absent.env"));
+
+    // The same, not named by anyone: found by looking, in a directory above the one the
+    // process works in.
+    let mut found: Vec<(&str, std::path::PathBuf)> = Vec::new();
+    for what in ["link", "folder", "line"] {
+        let project = root.join(what);
+        let deep = project.join("crates").join("deep");
+        std::fs::create_dir_all(&deep).unwrap();
+        let file = project.join(".env.live");
+        match what {
+            "link" => std::os::unix::fs::symlink(root.join("nowhere"), &file).unwrap(),
+            "folder" => std::fs::create_dir(&file).unwrap(),
+            _ => std::fs::write(&file, "SONARR_IP=10.0.0.5:8989\n").unwrap(),
+        }
+        found.push((what, deep));
+    }
+
+    // A file as it is before it is filled in: it loads, and says once which keys are empty.
+    let unfilled = root.join("unfilled.env");
+    std::fs::write(
+        &unfilled,
+        "SONARR_97_URL=\nSONARR_97_API_KEY=\nRADARR_97_URL=http://192.168.0.60:7878\nEMBY_97_TOKEN=\n",
+    )
+    .unwrap();
+
+    tokio::task::spawn_blocking(move || {
+        for (what, file, expected) in cases {
+            let output = probe(
+                "live_environment_probe",
+                vec![
+                    ("MEDIARR_LIVE_ENV", file.display().to_string()),
+                    ("MEDIARR_TEST_LIVE_ENV_PROBE", expected.to_string()),
+                ],
+            );
+            assert!(output.status.success(), "{what}: {}", said(&output));
+        }
+        for (what, deep) in found {
+            let env = vec![("MEDIARR_TEST_LIVE_ENV_PROBE", ".env.live".to_string())];
+            let output = probe_in(Some(&deep), "live_environment_probe", env);
+            assert!(output.status.success(), "found by looking, {what}: {}", said(&output));
+        }
+        let output = probe(
+            "live_environment_probe",
+            vec![
+                ("MEDIARR_LIVE_ENV", unfilled.display().to_string()),
+                (
+                    "MEDIARR_TEST_LIVE_ENV_PROBE",
+                    "loads, warning once about SONARR_97_URL,SONARR_97_API_KEY,EMBY_97_TOKEN".to_string(),
+                ),
+            ],
+        );
+        assert!(output.status.success(), "a file with empty values: {}", said(&output));
+    })
+    .await
+    .unwrap();
+}
+
+/// Not a test of its own: one write to a server on this machine, by a process that was told
+/// through `MEDIARR_DISPOSABLE` that the server is a disposable test service.
+#[tokio::test]
+async fn disposable_variable_probe() {
+    let Ok(target) = std::env::var("MEDIARR_TEST_DISPOSABLE_PROBE") else { return };
+    let client = HttpClient::builder().build().unwrap();
+    let outcome = client.execute(req("POST", &target, Some("{}"))).await;
+    if mediarr_http::disposable::available() {
+        outcome.unwrap();
+    } else {
+        let err = outcome.unwrap_err();
+        assert!(matches!(&err, Error::Refused { guard, .. } if guard == "live-guard"), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn the_environment_variable_opens_a_port_only_in_a_build_with_the_test_switch() {
+    let target = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("services.env");
+    std::fs::write(&file, "SONARR_URL=http://192.168.0.50:8989\n").unwrap();
+    std::fs::create_dir(dir.path().join("evidence")).unwrap();
+    let env = vec![
+        ("MEDIARR_LIVE_ENV", file.display().to_string()),
+        ("MEDIARR_DISPOSABLE", target.address().to_string()),
+        ("MEDIARR_TEST_DISPOSABLE_PROBE", format!("{}/x", target.uri())),
+    ];
+    let output = tokio::task::spawn_blocking(move || probe("disposable_variable_probe", env)).await.unwrap();
+    assert!(output.status.success(), "{}", said(&output));
+
+    // This program is built against the crate as the application gets it, without the switch,
+    // unless the build it is part of turned the switch on for a test that needs it.
+    let switch = mediarr_http::disposable::available();
+    let arrived = target.received_requests().await.unwrap().len();
+    assert_eq!(arrived, usize::from(switch), "switch: {switch}, requests that arrived: {arrived}");
+
+    // Either way the request is in the record kept beside the live environment file.
+    let log = std::fs::read_to_string(dir.path().join("evidence").join("live-guard.jsonl")).unwrap();
+    let records: Vec<mediarr_http::AuditRecord> =
+        log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(records.len(), 1, "{log}");
+    let expected = if switch { ("unrestricted", true) } else { ("rejected", false) };
+    assert_eq!((records[0].outcome.as_str(), records[0].sent), expected);
+    assert_eq!(records[0].target, format!("this-machine:{}", target.address().port()));
 }
 
 /// Not a test of its own: the request made by the copy of this test binary that
