@@ -89,9 +89,11 @@ impl AppState {
         &self.inner.fs
     }
 
-    /// The outbound HTTP client. In safe mode it contacts only registered services on this
-    /// machine and private networks and sends only reads to public hosts, and it always guards
-    /// the hosts of the live environment file.
+    /// The outbound HTTP client. In safe mode it sends a request only to a registered service,
+    /// within that service's read allowlist, or with GET or HEAD to a host registered as web
+    /// content; nothing goes to a host nobody registered, public or private. That holds for
+    /// every client in the process once the process is held to safe mode, not only this one.
+    /// It always guards the hosts of the live environment file.
     pub fn http(&self) -> &HttpClient {
         &self.inner.http
     }

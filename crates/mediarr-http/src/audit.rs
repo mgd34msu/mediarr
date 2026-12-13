@@ -1,10 +1,43 @@
 //! Audit trail of every request made to a guarded host.
+//!
+//! A record that cannot be written is never dropped quietly: the client logs it at error
+//! level, with what the record would have said, and counts it (see [`unrecorded`]).
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use url::Url;
+
+/// Records that could not be written since the process started.
+static UNRECORDED: AtomicU64 = AtomicU64::new(0);
+
+/// How many audit records could not be written since the process started. Anything but zero
+/// means the audit log is incomplete; each loss was also logged at error level.
+pub fn unrecorded() -> u64 {
+    UNRECORDED.load(Ordering::Relaxed)
+}
+
+/// Makes the loss of a record loud: an error in the log that carries the record's own
+/// content, and one more on the counter.
+pub(crate) fn lost(sink: &dyn AuditSink, record: &AuditRecord, problem: &str) {
+    let lost = UNRECORDED.fetch_add(1, Ordering::Relaxed) + 1;
+    tracing::error!(
+        target: "mediarr::guard",
+        sink = ?sink,
+        %problem,
+        guard = %record.guard,
+        method = %record.method,
+        url = %record.url,
+        destination = %record.target,
+        outcome = %record.outcome,
+        detail = %record.detail,
+        sent = record.sent,
+        lost_so_far = lost,
+        "a request could not be written to the audit log"
+    );
+}
 
 /// One request to a guarded host and what happened to it.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -28,7 +61,8 @@ pub struct AuditRecord {
 }
 
 pub trait AuditSink: Send + Sync + std::fmt::Debug {
-    fn record(&self, record: AuditRecord);
+    /// Keeps the record, or says why it could not be kept. The caller makes a failure loud.
+    fn record(&self, record: &AuditRecord) -> Result<(), String>;
 }
 
 /// Keeps records in memory.
@@ -44,12 +78,23 @@ impl MemoryAudit {
 }
 
 impl AuditSink for MemoryAudit {
-    fn record(&self, record: AuditRecord) {
-        self.records.lock().unwrap_or_else(|e| e.into_inner()).push(record);
+    fn record(&self, record: &AuditRecord) -> Result<(), String> {
+        self.records.lock().unwrap_or_else(|e| e.into_inner()).push(record.clone());
+        Ok(())
     }
 }
 
 /// Appends one JSON object per line to a file.
+///
+/// The file is written directly, not through the filesystem gate (`mediarr_fs::Fs`), and that
+/// is deliberate. In safe mode the gate confines every write to the data directory, and this
+/// record is kept beside the live environment file, in the project, which is not the data
+/// directory; safe mode is exactly when the record matters most. Moving the record into the
+/// data directory when safe mode starts would split one trail over two files. So the sink
+/// does the little the gate would have done for it: it only ever appends, to a path fixed
+/// when it was built, and it refuses to write through a link or onto anything that is not a
+/// regular file, so that it cannot be pointed at a file of the user's. It creates the file
+/// but not the directory: where the directory is missing every record is reported lost.
 #[derive(Debug)]
 pub struct FileAudit {
     path: PathBuf,
@@ -63,21 +108,23 @@ impl FileAudit {
 }
 
 impl AuditSink for FileAudit {
-    fn record(&self, record: AuditRecord) {
+    fn record(&self, record: &AuditRecord) -> Result<(), String> {
         use std::io::Write;
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let Ok(mut line) = serde_json::to_string(&record) else { return };
+        let at = self.path.display();
+        let mut line = serde_json::to_string(record).map_err(|e| format!("cannot encode the record: {e}"))?;
         line.push('\n');
-        // The audit log is the application's own diagnostic output, not user media, and must be
-        // written even when the filesystem gate is in safe mode.
+        match self.path.symlink_metadata() {
+            Ok(meta) if !meta.is_file() => {
+                return Err(format!("{at} is not a regular file; nothing is written through it"));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot look at {at}: {e}")),
+        }
         #[allow(clippy::disallowed_methods)]
         let file = std::fs::OpenOptions::new().create(true).append(true).open(&self.path);
-        match file.and_then(|mut f| f.write_all(line.as_bytes())) {
-            Ok(()) => {}
-            Err(e) => {
-                tracing::error!(path = %self.path.display(), error = %e, "cannot write guard audit log")
-            }
-        }
+        file.and_then(|mut f| f.write_all(line.as_bytes())).map_err(|e| format!("cannot write {at}: {e}"))
     }
 }
 
