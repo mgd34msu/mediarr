@@ -14,6 +14,15 @@ publish = false
 mediarr-fs = { path = "crates/mediarr-fs" }
 mediarr-http = { path = "crates/mediarr-http" }
 
+axum = { version = "0.8", features = ["ws", "macros"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+http-body-util = "0.1"
+mime_guess = "2"
+rust-embed = { version = "8", features = ["interpolate-folder-path"] }
+tower = { version = "0.5", features = ["util"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
 bytes = "1"
 http = "1"
 regex = "1"

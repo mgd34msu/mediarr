@@ -1,0 +1,1 @@
+{"root":["./src/main.tsx","./src/test-setup.ts","./src/app/SystemStatusPage.test.tsx","./src/app/SystemStatusPage.tsx","./src/lib/api.test.ts","./src/lib/api.ts","./e2e/system-status.spec.ts","./vite.config.ts","./playwright.config.ts"],"version":"6.0.3"}
