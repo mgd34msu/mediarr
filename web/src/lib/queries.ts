@@ -1,0 +1,116 @@
+// Every read the interface makes, in one place. The first part of a key is the name the
+// realtime channel uses for the resource, so that a change announced there finds what to
+// refresh (see `keysFor`).
+
+import { keepPreviousData, queryOptions } from "@tanstack/react-query";
+import { apiGet } from "./api";
+import type {
+  BackupInfo,
+  Command,
+  DiskSpace,
+  HealthIssue,
+  LogFile,
+  LogLevel,
+  LogRecord,
+  MediaTypeDescriptor,
+  Page,
+  PendingRestore,
+  RootFolder,
+  SystemStatus,
+  TagDetail,
+  Task,
+  Title,
+  TitleDetail,
+} from "./shapes";
+
+export const statusQuery = () =>
+  queryOptions({ queryKey: ["system", "status"], queryFn: ({ signal }) => apiGet<SystemStatus>("/system/status", signal), staleTime: 60_000 });
+
+export const mediaTypesQuery = () =>
+  queryOptions({
+    queryKey: ["mediatype"],
+    queryFn: ({ signal }) => apiGet<MediaTypeDescriptor[]>("/mediatype", signal),
+    // The media types are fixed for as long as the server runs.
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+
+export const healthQuery = () => queryOptions({ queryKey: ["health"], queryFn: ({ signal }) => apiGet<HealthIssue[]>("/health", signal) });
+
+export const diskSpaceQuery = () => queryOptions({ queryKey: ["rootFolder", "diskSpace"], queryFn: ({ signal }) => apiGet<DiskSpace[]>("/diskspace", signal) });
+
+export const tagsQuery = () => queryOptions({ queryKey: ["tag", "detail"], queryFn: ({ signal }) => apiGet<TagDetail[]>("/tag/detail", signal) });
+
+export const rootFoldersQuery = () => queryOptions({ queryKey: ["rootFolder", "list"], queryFn: ({ signal }) => apiGet<RootFolder[]>("/rootfolder", signal) });
+
+export const commandsQuery = () => queryOptions({ queryKey: ["command"], queryFn: ({ signal }) => apiGet<Command[]>("/command", signal) });
+
+export const tasksQuery = () => queryOptions({ queryKey: ["task"], queryFn: ({ signal }) => apiGet<Task[]>("/task", signal) });
+
+export const backupsQuery = () => queryOptions({ queryKey: ["backup", "list"], queryFn: ({ signal }) => apiGet<BackupInfo[]>("/backup", signal) });
+
+export const pendingRestoreQuery = () =>
+  queryOptions({ queryKey: ["backup", "restore"], queryFn: ({ signal }) => apiGet<PendingRestore | null>("/backup/restore", signal) });
+
+export const settingsSectionsQuery = () => queryOptions({ queryKey: ["settings"], queryFn: ({ signal }) => apiGet<string[]>("/settings", signal), staleTime: Number.POSITIVE_INFINITY });
+
+export const libraryCountsQuery = () =>
+  queryOptions({ queryKey: ["title", "counts"], queryFn: ({ signal }) => apiGet<Record<string, number>>("/library/counts", signal) });
+
+export interface LibraryView {
+  page: number;
+  search: string;
+}
+
+export const PAGE_SIZE = 50;
+
+function withQuery(path: string, values: Record<string, string | number | undefined>): string {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(values)) {
+    if (value !== undefined && value !== "") query.set(name, String(value));
+  }
+  const text = query.toString();
+  return text ? `${path}?${text}` : path;
+}
+
+export const libraryQuery = (mediaType: string, view: LibraryView) =>
+  queryOptions({
+    queryKey: ["title", "list", mediaType, view],
+    queryFn: ({ signal }) =>
+      apiGet<Page<Title>>(withQuery(`/library/${encodeURIComponent(mediaType)}`, { page: view.page, pageSize: PAGE_SIZE, search: view.search }), signal),
+    // The page that was showing stays while the next one loads.
+    placeholderData: keepPreviousData,
+  });
+
+export const titleQuery = (id: number) => queryOptions({ queryKey: ["title", "one", id], queryFn: ({ signal }) => apiGet<TitleDetail>(`/title/${id}`, signal) });
+
+export interface LogView {
+  page: number;
+  minLevel: LogLevel | "";
+  search: string;
+}
+
+export const logQuery = (view: LogView) =>
+  queryOptions({
+    queryKey: ["log", "records", view],
+    queryFn: ({ signal }) => apiGet<Page<LogRecord>>(withQuery("/log", { page: view.page, pageSize: PAGE_SIZE, minLevel: view.minLevel, search: view.search }), signal),
+    placeholderData: keepPreviousData,
+  });
+
+export const logFilesQuery = () => queryOptions({ queryKey: ["log", "files"], queryFn: ({ signal }) => apiGet<LogFile[]>("/log/file", signal) });
+
+export const settingsQuery = <T>(section: string) =>
+  queryOptions({ queryKey: [`settings/${section}`], queryFn: ({ signal }) => apiGet<T>(`/settings/${encodeURIComponent(section)}`, signal) });
+
+// Resources whose change also changes what another resource's reads return.
+const ALSO: Record<string, string[]> = {
+  // A finished command is how tasks, backups and health checks get done.
+  command: ["task", "backup"],
+  // Titles carry tags and live in root folders; their counts are part of both.
+  title: ["tag", "rootFolder"],
+  tag: ["title"],
+};
+
+/** The first parts of the keys to refresh when the server announces a change to `resource`. */
+export function keysFor(resource: string): string[] {
+  return [resource, ...(ALSO[resource] ?? [])];
+}

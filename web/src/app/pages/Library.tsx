@@ -1,0 +1,97 @@
+import { useQuery } from "@tanstack/react-query";
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { QueryView } from "@/app/QueryView";
+import { formatRelative } from "@/lib/format";
+import { libraryQuery, mediaTypesQuery, PAGE_SIZE } from "@/lib/queries";
+import type { MediaTypeDescriptor, Title } from "@/lib/shapes";
+import { usePageTitle } from "@/lib/usePageTitle";
+import { type Column, DataList } from "@/ui/DataList";
+import { Badge, EmptyState } from "@/ui/feedback";
+import { PageHeader } from "@/ui/PageHeader";
+import { Pagination } from "@/ui/Pagination";
+import { SearchBox } from "@/ui/SearchBox";
+import { NotFound } from "./NotFound";
+
+/** The media type whose area of the interface this is; undefined while unknown or when there is none. */
+export function useArea(area: string): { type: MediaTypeDescriptor | undefined; known: boolean } {
+  const types = useQuery(mediaTypesQuery());
+  return { type: types.data?.find((candidate) => candidate.area === area), known: types.data !== undefined };
+}
+
+function columns(type: MediaTypeDescriptor): Column<Title>[] {
+  return [
+    {
+      id: "name",
+      header: type.titleLabel,
+      primary: true,
+      cell: (title) => (
+        <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(title.id) }} className="text-accent underline-offset-4 hover:underline">
+          {title.name}
+        </Link>
+      ),
+    },
+    { id: "year", header: "Year", cell: (title) => title.year ?? "" },
+    {
+      id: "versions",
+      header: "Versions",
+      cell: (title) => (
+        <span className="flex flex-wrap justify-end gap-1 md:justify-start">
+          {title.versions.map((version) => (
+            <Badge key={version.id} tone={version.monitored ? "accent" : "neutral"}>
+              {version.name}
+              <span className="sr-only">{version.monitored ? ", monitored" : ", not monitored"}</span>
+            </Badge>
+          ))}
+        </span>
+      ),
+    },
+    { id: "added", header: "Added", wideOnly: true, cell: (title) => formatRelative(title.addedAt) },
+  ];
+}
+
+/** The library of one media type. What it is called and how it reads comes from the type's own description. */
+export function LibraryPage() {
+  const { area } = useParams({ from: "/$area" });
+  const view = useSearch({ from: "/$area" });
+  const navigate = useNavigate({ from: "/$area" });
+  const { type, known } = useArea(area);
+
+  const list = useQuery({ ...libraryQuery(type?.id ?? "", { page: view.page, search: view.q }), enabled: type !== undefined });
+  usePageTitle(type?.plural);
+
+  if (known && !type) return <NotFound />;
+  if (!type) return null;
+
+  return (
+    <>
+      <PageHeader title={type.plural} description={list.data ? `${list.data.total.toLocaleString()} ${list.data.total === 1 ? type.titleLabel.toLowerCase() : type.titlePlural.toLowerCase()}` : undefined} />
+      <SearchBox
+        key={view.q}
+        label={`Search ${type.plural.toLowerCase()}`}
+        value={view.q}
+        onSearch={(q) => void navigate({ search: { page: 1, q } })}
+        className="mb-4 sm:max-w-sm"
+      />
+      <QueryView query={list} loading={`Loading ${type.plural.toLowerCase()}`} failure={`${type.plural} could not be loaded.`}>
+        {(page) =>
+          page.records.length === 0 ? (
+            view.q ? (
+              <EmptyState icon="search" title={`Nothing matches “${view.q}”`}>
+                Check the spelling, or search for less.
+              </EmptyState>
+            ) : (
+              <EmptyState icon={type.icon} title={`No ${type.titlePlural.toLowerCase()} yet`}>
+                {type.titlePlural} that are added to the library are listed here.
+              </EmptyState>
+            )
+          ) : (
+            <>
+              <DataList label={type.plural} columns={columns(type)} rows={page.records} rowKey={(title) => title.id} />
+              <Pagination page={page.page} pageSize={PAGE_SIZE} total={page.total} onPage={(next) => void navigate({ search: { page: next, q: view.q } })} />
+            </>
+          )
+        }
+      </QueryView>
+    </>
+  );
+}

@@ -22,6 +22,14 @@ const paths = {
     </>
   ),
   library: <path d="M4 4v16M9 4v16M14 5l5 15" />,
+  download: <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />,
+  restore: (
+    <>
+      <path d="M4 5v5h5" />
+      <path d="M4.6 14a8 8 0 1 0 1.5-7.7L4 10" />
+      <path d="M12 8v4l3 2" />
+    </>
+  ),
   home: <path d="M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10" />,
   system: (
     <>

@@ -1,0 +1,176 @@
+import { useQuery } from "@tanstack/react-query";
+import { type FormEvent, useState } from "react";
+import { QueryView } from "@/app/QueryView";
+import { apiDelete, apiPost } from "@/lib/api";
+import { formatBytes } from "@/lib/format";
+import { mediaTypesQuery, rootFoldersQuery } from "@/lib/queries";
+import type { MediaTypeDescriptor, RootFolder } from "@/lib/shapes";
+import { useAction } from "@/lib/useAction";
+import { Button, IconButton } from "@/ui/Button";
+import { ConfirmDialog, Dialog } from "@/ui/Dialog";
+import { Badge } from "@/ui/feedback";
+import { SelectField, TextField } from "@/ui/form";
+import { Icon } from "@/ui/Icon";
+
+const REFRESH = ["rootFolder"];
+const card = "rounded-xl border border-line bg-surface";
+
+function AddForm({ types, initialType, onClose }: { types: MediaTypeDescriptor[]; initialType: string; onClose: () => void }) {
+  const [mediaType, setMediaType] = useState(initialType);
+  const [path, setPath] = useState("");
+  const [name, setName] = useState("");
+  const add = useAction(() => apiPost<RootFolder>("/rootfolder", { mediaType, path: path.trim(), ...(name.trim() ? { name: name.trim() } : {}) }), {
+    refresh: REFRESH,
+    done: (folder) => `${folder.path} was added`,
+    failed: "The folder was not added.",
+    onDone: onClose,
+  });
+  const formId = "root-folder-form";
+  const ready = path.trim() !== "" && mediaType !== "";
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (ready) add.mutate(undefined);
+  };
+  return (
+    <Dialog
+      open
+      title="Add a root folder"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" form={formId} busy={add.isPending} disabled={!ready}>
+            Add folder
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="flex flex-col gap-4">
+        <SelectField label="Holds" value={mediaType} onChange={(event) => setMediaType(event.target.value)}>
+          {types.map((type) => (
+            <option key={type.id} value={type.id}>
+              {type.plural}
+            </option>
+          ))}
+        </SelectField>
+        <TextField
+          label="Path"
+          value={path}
+          onChange={(event) => setPath(event.target.value)}
+          help="The full path of a folder that exists on the machine Mediarr runs on, for example /data/media/movies."
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          required
+        />
+        <TextField label="Name" value={name} onChange={(event) => setName(event.target.value)} help="What to call it in lists. The last part of the path when left empty." autoComplete="off" />
+      </form>
+    </Dialog>
+  );
+}
+
+function Folder({ folder, onRemove }: { folder: RootFolder; onRemove: () => void }) {
+  return (
+    <li className="px-4 py-3" data-testid="root-folder">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="font-medium">{folder.name}</p>
+          <p className="text-sm wrap-anywhere text-ink-muted">{folder.path}</p>
+          <p className="mt-1.5 flex flex-wrap items-center gap-2 text-sm text-ink-muted">
+            {folder.accessible ? (
+              folder.freeSpace !== null && folder.totalSpace !== null ? (
+                <span>
+                  {formatBytes(folder.freeSpace)} free of {formatBytes(folder.totalSpace)}
+                </span>
+              ) : null
+            ) : (
+              <Badge tone="danger">Cannot be reached</Badge>
+            )}
+          </p>
+        </div>
+        <IconButton icon="trash" label={`Remove ${folder.path}`} onClick={onRemove} />
+      </div>
+      {folder.unmappedFolders.length > 0 ? (
+        <details className="group mt-2">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-sm text-accent [&::-webkit-details-marker]:hidden">
+            <Icon name="more" className="size-4 transition-transform group-open:rotate-90" />
+            {folder.unmappedFolders.length === 1 ? "1 folder in it belongs to nothing in the library" : `${folder.unmappedFolders.length.toLocaleString()} folders in it belong to nothing in the library`}
+          </summary>
+          <ul className="mt-1 ml-6 flex flex-col gap-1 text-sm text-ink-muted">
+            {folder.unmappedFolders.map((unmapped) => (
+              <li key={unmapped.path} className="wrap-anywhere">
+                {unmapped.name}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </li>
+  );
+}
+
+export function RootFoldersPage() {
+  const types = useQuery(mediaTypesQuery());
+  const folders = useQuery(rootFoldersQuery());
+  const [adding, setAdding] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<RootFolder | null>(null);
+  const remove = useAction((folder: RootFolder) => apiDelete(`/rootfolder/${folder.id}`), {
+    refresh: REFRESH,
+    done: (_, folder) => `${folder.path} was removed`,
+    failed: "The folder was not removed.",
+    onDone: () => setRemoving(null),
+  });
+
+  return (
+    <>
+      <p className="mb-6 max-w-3xl text-ink-muted">A root folder is where one kind of media lives. Everything added to the library goes into a folder of its own inside one.</p>
+      <QueryView query={types} loading="Loading" failure="The media types could not be loaded.">
+        {(typeList) => (
+          <QueryView query={folders} loading="Loading root folders" failure="The root folders could not be loaded.">
+            {(list) => (
+              <div className="flex flex-col gap-8">
+                {typeList.map((type) => {
+                  const own = list.filter((folder) => folder.mediaType === type.id);
+                  return (
+                    <section key={type.id} aria-labelledby={`folders-${type.id}`} data-testid={`folders-${type.area}`}>
+                      <div className="mb-3 flex items-center justify-between gap-3">
+                        <h2 id={`folders-${type.id}`} className="flex items-center gap-2 text-lg font-semibold">
+                          <Icon name={type.icon} className="size-5 text-ink-muted" />
+                          {type.plural}
+                        </h2>
+                        <Button icon="plus" onClick={() => setAdding(type.id)} aria-label={`Add a root folder for ${type.plural.toLowerCase()}`}>
+                          Add folder
+                        </Button>
+                      </div>
+                      {own.length === 0 ? (
+                        <p className={`${card} p-4 text-sm text-ink-muted`}>No root folder for {type.plural.toLowerCase()} yet.</p>
+                      ) : (
+                        <ul className={`${card} divide-y divide-line`}>
+                          {own.map((folder) => (
+                            <Folder key={folder.id} folder={folder} onRemove={() => setRemoving(folder)} />
+                          ))}
+                        </ul>
+                      )}
+                    </section>
+                  );
+                })}
+              </div>
+            )}
+          </QueryView>
+        )}
+      </QueryView>
+      {adding !== null ? <AddForm types={types.data ?? []} initialType={adding} onClose={() => setAdding(null)} /> : null}
+      <ConfirmDialog
+        open={removing !== null}
+        title="Remove this root folder?"
+        confirmLabel="Remove folder"
+        destructive
+        busy={remove.isPending}
+        onConfirm={() => removing && remove.mutate(removing)}
+        onClose={() => setRemoving(null)}
+      >
+        Mediarr stops putting new additions into {removing?.path}. The folder and everything in it stay on disk, and what is already in the library keeps its place.
+      </ConfirmDialog>
+    </>
+  );
+}

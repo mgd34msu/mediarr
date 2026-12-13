@@ -1,0 +1,654 @@
+import { useQuery } from "@tanstack/react-query";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { type FormEvent, useMemo, useState } from "react";
+import { QueryView } from "@/app/QueryView";
+import { apiDelete, apiPost, apiPut } from "@/lib/api";
+import { rootFoldersQuery, tagsQuery, titleQuery } from "@/lib/queries";
+import type {
+  Item,
+  MediaTypeDescriptor,
+  RootFolder,
+  TagDetail,
+  TitleDetail,
+  Version,
+} from "@/lib/shapes";
+import { useAction } from "@/lib/useAction";
+import { usePageTitle } from "@/lib/usePageTitle";
+import { Button, IconButton } from "@/ui/Button";
+import { ConfirmDialog, Dialog } from "@/ui/Dialog";
+import { Badge, EmptyState } from "@/ui/feedback";
+import { SelectField, Switch, TextField } from "@/ui/form";
+import { Icon } from "@/ui/Icon";
+import { PageHeader } from "@/ui/PageHeader";
+import { useArea } from "./Library";
+import { NotFound } from "./NotFound";
+
+const card = "rounded-xl border border-line bg-surface";
+const REFRESH = ["title"];
+
+function TagsEditor({
+  title,
+  tags,
+  onClose,
+}: {
+  title: TitleDetail;
+  tags: TagDetail[];
+  onClose: () => void;
+}) {
+  const [chosen, setChosen] = useState(() => new Set(title.tags));
+  const save = useAction(
+    (ids: number[]) =>
+      apiPut<TitleDetail>(`/title/${title.id}/tags`, { tags: ids }),
+    {
+      refresh: REFRESH,
+      failed: "The tags were not saved.",
+      onDone: onClose,
+    },
+  );
+  return (
+    <Dialog
+      open
+      title={`Tags of ${title.name}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="primary"
+            busy={save.isPending}
+            onClick={() => save.mutate([...chosen])}
+          >
+            Save
+          </Button>
+        </>
+      }
+    >
+      {tags.length === 0 ? (
+        <p className="text-sm text-ink-muted">
+          There are no tags yet. They are made under{" "}
+          <Link
+            to="/settings/tags"
+            className="text-accent underline-offset-4 hover:underline"
+          >
+            Settings, Tags
+          </Link>
+          .
+        </p>
+      ) : (
+        <ul className="flex flex-col">
+          {tags.map((tag) => (
+            <li key={tag.id}>
+              <label className="flex min-h-11 cursor-pointer items-center gap-3">
+                <input
+                  type="checkbox"
+                  className="size-5 accent-(--color-accent)"
+                  checked={chosen.has(tag.id)}
+                  onChange={(event) => {
+                    const next = new Set(chosen);
+                    if (event.target.checked) next.add(tag.id);
+                    else next.delete(tag.id);
+                    setChosen(next);
+                  }}
+                />
+                {tag.label}
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Dialog>
+  );
+}
+
+function VersionForm({
+  title,
+  type,
+  version,
+  folders,
+  onClose,
+}: {
+  title: TitleDetail;
+  type: MediaTypeDescriptor;
+  /** The version to rename; a new one is made when there is none. */
+  version: Version | undefined;
+  folders: RootFolder[];
+  onClose: () => void;
+}) {
+  const [name, setName] = useState(version?.name ?? "");
+  const [folder, setFolder] = useState(folders[0] ? String(folders[0].id) : "");
+  const taken = title.versions.some(
+    (other) =>
+      other.id !== version?.id &&
+      other.name.trim().toLowerCase() === name.trim().toLowerCase(),
+  );
+  const save = useAction(
+    () =>
+      version
+        ? apiPut<Version>(`/version/${version.id}`, { name: name.trim() })
+        : apiPost<Version>(`/title/${title.id}/version`, {
+            name: name.trim(),
+            rootFolderId: Number(folder),
+            monitored: true,
+          }),
+    {
+      refresh: REFRESH,
+      failed: version
+        ? "The version was not renamed."
+        : "The version was not added.",
+      onDone: onClose,
+    },
+  );
+  const formId = "version-form";
+  const ready =
+    name.trim() !== "" && !taken && (version !== undefined || folder !== "");
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (ready) save.mutate();
+  };
+  return (
+    <Dialog
+      open
+      title={
+        version ? `Rename ${version.name}` : `Add a version of ${title.name}`
+      }
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="primary"
+            type="submit"
+            form={formId}
+            busy={save.isPending}
+            disabled={!ready}
+          >
+            {version ? "Rename" : "Add version"}
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="flex flex-col gap-4">
+        <TextField
+          label="Name"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          error={taken ? "Another version of this has that name." : undefined}
+          help={
+            version
+              ? undefined
+              : `Each version is kept as its own files, for example “${type.defaultVersionName}” and one more.`
+          }
+          autoComplete="off"
+          required
+        />
+        {version ? null : folders.length === 0 ? (
+          <p className="text-sm text-ink-muted">
+            A version needs a root folder to live in, and there is none for{" "}
+            {type.plural.toLowerCase()} yet. Add one under{" "}
+            <Link
+              to="/settings/root-folders"
+              className="text-accent underline-offset-4 hover:underline"
+            >
+              Settings, Root folders
+            </Link>
+            .
+          </p>
+        ) : (
+          <SelectField
+            label="Root folder"
+            value={folder}
+            onChange={(event) => setFolder(event.target.value)}
+          >
+            {folders.map((root) => (
+              <option key={root.id} value={root.id}>
+                {root.name} ({root.path})
+              </option>
+            ))}
+          </SelectField>
+        )}
+      </form>
+    </Dialog>
+  );
+}
+
+function Versions({
+  title,
+  type,
+  folders,
+}: {
+  title: TitleDetail;
+  type: MediaTypeDescriptor;
+  folders: RootFolder[];
+}) {
+  const [editing, setEditing] = useState<Version | "new" | null>(null);
+  const [removing, setRemoving] = useState<Version | null>(null);
+  const monitor = useAction(
+    ({ version, monitored }: { version: Version; monitored: boolean }) =>
+      apiPut<Version>(`/version/${version.id}`, { monitored }),
+    {
+      refresh: REFRESH,
+      failed: "Monitoring was not changed.",
+    },
+  );
+  const remove = useAction(
+    (version: Version) => apiDelete(`/version/${version.id}`),
+    {
+      refresh: REFRESH,
+      done: (_, version) => `${version.name} was removed`,
+      failed: "The version was not removed.",
+      onDone: () => setRemoving(null),
+    },
+  );
+
+  return (
+    <section aria-labelledby="title-versions" className="mb-8">
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h2 id="title-versions" className="text-lg font-semibold">
+          Versions
+        </h2>
+        <Button icon="plus" onClick={() => setEditing("new")}>
+          Add version
+        </Button>
+      </div>
+      <ul className="grid gap-3 lg:grid-cols-2">
+        {title.versions.map((version) => (
+          <li
+            key={version.id}
+            className={`${card} p-4`}
+            data-testid={`version-${version.name}`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="font-medium">{version.name}</h3>
+                <p className="mt-1 text-sm wrap-anywhere text-ink-muted">
+                  {version.path}
+                </p>
+              </div>
+              <div className="flex shrink-0">
+                <IconButton
+                  icon="edit"
+                  label={`Rename ${version.name}`}
+                  onClick={() => setEditing(version)}
+                />
+                <IconButton
+                  icon="trash"
+                  label={`Remove ${version.name}`}
+                  disabled={title.versions.length === 1}
+                  onClick={() => setRemoving(version)}
+                />
+              </div>
+            </div>
+            <div className="mt-2 border-t border-line pt-2">
+              <Switch
+                label="Monitored"
+                help={`New ${type.itemKinds.at(-1)?.plural.toLowerCase() ?? "releases"} are looked for`}
+                checked={version.monitored}
+                disabled={monitor.isPending}
+                onChange={(monitored) => monitor.mutate({ version, monitored })}
+              />
+            </div>
+          </li>
+        ))}
+      </ul>
+      {editing ? (
+        <VersionForm
+          title={title}
+          type={type}
+          version={editing === "new" ? undefined : editing}
+          folders={folders}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
+      <ConfirmDialog
+        open={removing !== null}
+        title={`Remove ${removing?.name ?? "this version"}?`}
+        confirmLabel="Remove version"
+        destructive
+        busy={remove.isPending}
+        onConfirm={() => removing && remove.mutate(removing)}
+        onClose={() => setRemoving(null)}
+      >
+        Mediarr forgets this version and what it monitors. Files on disk are
+        left as they are.
+      </ConfirmDialog>
+    </section>
+  );
+}
+
+function byNumberThenName(a: Item, b: Item): number {
+  if (a.number !== null && b.number !== null && a.number !== b.number)
+    return a.number - b.number;
+  if ((a.number === null) !== (b.number === null))
+    return a.number === null ? 1 : -1;
+  return a.name.localeCompare(b.name, undefined, { numeric: true });
+}
+
+function ItemRow({
+  item,
+  tree,
+  type,
+  version,
+  busy,
+  onMonitor,
+}: {
+  item: Item;
+  /** Every item of the title, by the item it belongs to. */
+  tree: Map<number | null, Item[]>;
+  type: MediaTypeDescriptor;
+  version: Version;
+  busy: boolean;
+  onMonitor: (item: Item, monitored: boolean, withDescendants: boolean) => void;
+}) {
+  const below = tree.get(item.id) ?? [];
+  const kind = type.itemKinds.find((candidate) => candidate.id === item.kind);
+  const monitored = item.monitoredIn.includes(version.id);
+  const label =
+    kind?.numbered && item.number !== null
+      ? `${kind.label} ${item.number}`
+      : (kind?.label ?? item.kind);
+  // A numbered thing called nothing but its number is not named twice.
+  const name = item.name && item.name !== label ? item.name : "";
+  const line = (
+    <span className="flex min-h-11 flex-1 items-center gap-3">
+      <span className="min-w-0 flex-1">
+        <span className="font-medium">{label}</span>
+        {name ? <span className="text-ink-muted"> · {name}</span> : null}
+      </span>
+      <label className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-sm text-ink-muted">
+        <input
+          type="checkbox"
+          className="size-5 accent-(--color-accent)"
+          checked={monitored}
+          disabled={busy}
+          onChange={(event) =>
+            onMonitor(item, event.target.checked, below.length > 0)
+          }
+          aria-label={`Monitor ${label}${name ? `, ${name},` : ""} in ${version.name}`}
+        />
+        <span aria-hidden="true">Monitor</span>
+      </label>
+    </span>
+  );
+  if (below.length === 0)
+    return <li className="flex items-center px-4">{line}</li>;
+  return (
+    <li>
+      <details className="group" open={below.length <= 30}>
+        <summary className="flex cursor-pointer list-none items-center gap-2 px-4 [&::-webkit-details-marker]:hidden">
+          <Icon
+            name="more"
+            className="size-4 shrink-0 text-ink-muted transition-transform group-open:rotate-90"
+          />
+          {line}
+        </summary>
+        <ul className="ml-6 divide-y divide-line border-l border-line">
+          {below.map((child) => (
+            <ItemRow
+              key={child.id}
+              item={child}
+              tree={tree}
+              type={type}
+              version={version}
+              busy={busy}
+              onMonitor={onMonitor}
+            />
+          ))}
+        </ul>
+      </details>
+    </li>
+  );
+}
+
+function Items({
+  title,
+  type,
+}: {
+  title: TitleDetail;
+  type: MediaTypeDescriptor;
+}) {
+  const [versionId, setVersionId] = useState(title.versions[0]?.id);
+  const version =
+    title.versions.find((candidate) => candidate.id === versionId) ??
+    title.versions[0];
+  const tree = useMemo(() => {
+    const map = new Map<number | null, Item[]>();
+    for (const item of title.items) {
+      const list = map.get(item.parentId) ?? [];
+      list.push(item);
+      map.set(item.parentId, list);
+    }
+    for (const list of map.values()) list.sort(byNumberThenName);
+    return map;
+  }, [title.items]);
+  const monitor = useAction(
+    ({
+      item,
+      monitored,
+      withDescendants,
+    }: {
+      item: Item;
+      monitored: boolean;
+      withDescendants: boolean;
+    }) =>
+      apiPut(`/version/${version?.id ?? 0}/monitored`, {
+        itemIds: [item.id],
+        monitored,
+        withDescendants,
+      }),
+    { refresh: REFRESH, failed: "Monitoring was not changed." },
+  );
+
+  const outermost = type.itemKinds[0];
+  if (!outermost || !version) return null;
+  const roots = tree.get(null) ?? [];
+
+  return (
+    <section aria-labelledby="title-items" className="mb-8">
+      <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+        <h2 id="title-items" className="text-lg font-semibold">
+          {outermost.plural}
+        </h2>
+        {title.versions.length > 1 ? (
+          <div className="w-full sm:w-64">
+            <SelectField
+              label="Monitoring shown for"
+              value={String(version.id)}
+              onChange={(event) => setVersionId(Number(event.target.value))}
+            >
+              {title.versions.map((candidate) => (
+                <option key={candidate.id} value={candidate.id}>
+                  {candidate.name}
+                </option>
+              ))}
+            </SelectField>
+          </div>
+        ) : null}
+      </div>
+      {roots.length === 0 ? (
+        <p className={`${card} p-4 text-sm text-ink-muted`}>
+          No {outermost.plural.toLowerCase()} are known for this yet.
+        </p>
+      ) : (
+        <ul className={`${card} divide-y divide-line`}>
+          {roots.map((item) => (
+            <ItemRow
+              key={item.id}
+              item={item}
+              tree={tree}
+              type={type}
+              version={version}
+              busy={monitor.isPending}
+              onMonitor={(target, monitored, withDescendants) =>
+                monitor.mutate({ item: target, monitored, withDescendants })
+              }
+            />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function Detail({
+  title,
+  type,
+}: {
+  title: TitleDetail;
+  type: MediaTypeDescriptor;
+}) {
+  const navigate = useNavigate();
+  const tags = useQuery(tagsQuery());
+  const folders = useQuery(rootFoldersQuery());
+  const [editingTags, setEditingTags] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const remove = useAction(() => apiDelete(`/title/${title.id}`), {
+    refresh: REFRESH,
+    done: () => `${title.name} was removed from the library`,
+    failed: `${title.name} was not removed.`,
+    onDone: () =>
+      void navigate({
+        to: "/$area",
+        params: { area: type.area },
+        search: { page: 1, q: "" },
+      }),
+  });
+  const labels = new Map((tags.data ?? []).map((tag) => [tag.id, tag.label]));
+
+  return (
+    <>
+      <p className="mb-2 text-sm">
+        <Link
+          to="/$area"
+          params={{ area: type.area }}
+          search={{ page: 1, q: "" }}
+          className="text-accent underline-offset-4 hover:underline"
+        >
+          {type.plural}
+        </Link>
+      </p>
+      <PageHeader
+        title={title.year ? `${title.name} (${title.year})` : title.name}
+        actions={
+          <Button
+            variant="danger"
+            icon="trash"
+            onClick={() => setRemoving(true)}
+          >
+            Remove
+          </Button>
+        }
+      />
+      {title.overview ? (
+        <p className="mb-6 max-w-3xl text-ink-muted">{title.overview}</p>
+      ) : null}
+
+      <section aria-labelledby="title-tags" className="mb-8">
+        <h2 id="title-tags" className="sr-only">
+          Tags
+        </h2>
+        <div className="flex flex-wrap items-center gap-2">
+          {title.tags.length === 0 ? (
+            <span className="text-sm text-ink-muted">No tags</span>
+          ) : null}
+          {title.tags.map((id) => (
+            <Badge key={id}>{labels.get(id) ?? `Tag ${id}`}</Badge>
+          ))}
+          <Button
+            variant="quiet"
+            icon="tag"
+            onClick={() => setEditingTags(true)}
+          >
+            Edit tags
+          </Button>
+        </div>
+      </section>
+
+      <Versions
+        title={title}
+        type={type}
+        folders={(folders.data ?? []).filter(
+          (folder) => folder.mediaType === type.id,
+        )}
+      />
+      <Items title={title} type={type} />
+
+      {editingTags ? (
+        <TagsEditor
+          title={title}
+          tags={tags.data ?? []}
+          onClose={() => setEditingTags(false)}
+        />
+      ) : null}
+      <ConfirmDialog
+        open={removing}
+        title={`Remove ${title.name}?`}
+        confirmLabel={`Remove ${type.titleLabel.toLowerCase()}`}
+        destructive
+        busy={remove.isPending}
+        onConfirm={() => remove.mutate(undefined)}
+        onClose={() => setRemoving(false)}
+      >
+        Mediarr forgets this {type.titleLabel.toLowerCase()}, its versions and
+        what it monitors. Files on disk are left as they are.
+      </ConfirmDialog>
+    </>
+  );
+}
+
+/** One title of any media type. */
+export function TitleDetailPage() {
+  const { area, titleId } = useParams({ from: "/$area/$titleId" });
+  const { type, known } = useArea(area);
+  const id = Number(titleId);
+  const valid = Number.isSafeInteger(id) && id > 0;
+  const title = useQuery({
+    ...titleQuery(id),
+    enabled: valid && type !== undefined,
+  });
+  const missing =
+    title.error !== null &&
+    "status" in title.error &&
+    title.error.status === 404;
+  usePageTitle(missing ? "Not found" : title.data?.name, type?.plural);
+
+  if (!valid || (known && !type)) return <NotFound />;
+  if (!type) return null;
+  if (missing) {
+    return (
+      <>
+        <PageHeader title="Not found" />
+        <EmptyState
+          icon="search"
+          title={`This ${type.titleLabel.toLowerCase()} is not in the library`}
+          action={
+            <Link
+              to="/$area"
+              params={{ area: type.area }}
+              search={{ page: 1, q: "" }}
+              className="text-sm font-medium text-accent underline-offset-4 hover:underline"
+            >
+              Back to {type.plural.toLowerCase()}
+            </Link>
+          }
+        >
+          It may have been removed.
+        </EmptyState>
+      </>
+    );
+  }
+  return (
+    <QueryView
+      query={title}
+      loading={`Loading the ${type.titleLabel.toLowerCase()}`}
+      failure={`The ${type.titleLabel.toLowerCase()} could not be loaded.`}
+    >
+      {(detail) =>
+        detail.mediaType === type.id ? (
+          <Detail title={detail} type={type} />
+        ) : (
+          <NotFound />
+        )
+      }
+    </QueryView>
+  );
+}

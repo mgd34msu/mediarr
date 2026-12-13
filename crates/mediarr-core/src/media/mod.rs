@@ -60,6 +60,13 @@ fn is_slug(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+/// Names the interface and the server use for their own top-level addresses. A media type's
+/// area sits beside them in URLs, so it cannot have one of these names.
+pub const RESERVED_AREAS: &[&str] = &[
+    "activity", "api", "assets", "calendar", "discover", "login", "logout", "requests", "search", "settings",
+    "setup", "system", "users", "wanted",
+];
+
 impl MediaTypeDescriptor {
     pub fn validate(&self) -> Result<()> {
         if !is_slug(&self.id) {
@@ -71,6 +78,12 @@ impl MediaTypeDescriptor {
         if !is_slug(&self.area) {
             return Err(Error::invalid(format!(
                 "media type {}: area {:?} is not a valid name",
+                self.id, self.area
+            )));
+        }
+        if RESERVED_AREAS.contains(&self.area.as_str()) {
+            return Err(Error::invalid(format!(
+                "media type {}: the area name {:?} is used by the application itself",
                 self.id, self.area
             )));
         }
@@ -193,5 +206,115 @@ impl MediaRegistry {
 
     pub fn is_empty(&self) -> bool {
         self.modules.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Plain(MediaTypeDescriptor);
+
+    impl MediaModule for Plain {
+        fn descriptor(&self) -> MediaTypeDescriptor {
+            self.0.clone()
+        }
+    }
+
+    fn comics() -> MediaTypeDescriptor {
+        MediaTypeDescriptor {
+            id: "comic".into(),
+            area: "comics".into(),
+            label: "Comic".into(),
+            plural: "Comics".into(),
+            title_label: "Series".into(),
+            title_plural: "Series".into(),
+            icon: "generic".into(),
+            item_kinds: vec![
+                ItemKind::new("volume", "Volume", "Volumes", true),
+                ItemKind::new("issue", "Issue", "Issues", true),
+            ],
+            default_version_name: "Standard".into(),
+        }
+    }
+
+    fn registry_of(descriptors: Vec<MediaTypeDescriptor>) -> Result<MediaRegistry> {
+        MediaRegistry::new(
+            descriptors.into_iter().map(|d| Arc::new(Plain(d)) as Arc<dyn MediaModule>).collect(),
+        )
+    }
+
+    fn refusal(result: Result<impl std::fmt::Debug>) -> String {
+        match result {
+            Err(Error::Invalid(message)) => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_well_formed_descriptor_is_accepted() {
+        comics().validate().unwrap();
+        assert_eq!(registry_of(vec![comics()]).unwrap().descriptors(), vec![comics()]);
+        assert_eq!(comics().kind_at(1).map(|k| k.id.as_str()), Some("issue"));
+        assert!(comics().kind_at(2).is_none());
+    }
+
+    #[test]
+    fn names_that_cannot_stand_in_an_address_are_refused() {
+        for bad in ["", "Comics", "comic books", "9lives", "comics/new", "-comics", "cömics"] {
+            let message = refusal(MediaTypeDescriptor { area: bad.into(), ..comics() }.validate());
+            assert!(message.contains("not a valid name"), "{bad:?}: {message}");
+            refusal(MediaTypeDescriptor { id: bad.into(), ..comics() }.validate());
+        }
+    }
+
+    #[test]
+    fn an_area_cannot_take_a_name_the_application_uses_itself() {
+        for reserved in RESERVED_AREAS {
+            let message = refusal(MediaTypeDescriptor { area: (*reserved).into(), ..comics() }.validate());
+            assert!(message.contains("used by the application itself"), "{reserved}: {message}");
+        }
+        // The addresses the interface serves today are all in the list.
+        for used in ["api", "assets", "system", "settings"] {
+            assert!(RESERVED_AREAS.contains(&used), "{used}");
+        }
+        // Every reserved name is one a media type could otherwise have used.
+        assert!(RESERVED_AREAS.iter().all(|name| is_slug(name)));
+    }
+
+    #[test]
+    fn empty_labels_and_repeated_item_kinds_are_refused() {
+        for blank in [
+            MediaTypeDescriptor { label: " ".into(), ..comics() },
+            MediaTypeDescriptor { plural: String::new(), ..comics() },
+            MediaTypeDescriptor { title_label: String::new(), ..comics() },
+            MediaTypeDescriptor { title_plural: "\t".into(), ..comics() },
+            MediaTypeDescriptor { default_version_name: String::new(), ..comics() },
+        ] {
+            assert!(refusal(blank.validate()).contains("every label"));
+        }
+        let twice = vec![
+            ItemKind::new("issue", "Issue", "Issues", true),
+            ItemKind::new("issue", "Issue", "Issues", true),
+        ];
+        assert!(
+            refusal(MediaTypeDescriptor { item_kinds: twice, ..comics() }.validate())
+                .contains("listed twice")
+        );
+        let unnamed = vec![ItemKind::new("Issue No", "Issue", "Issues", true)];
+        assert!(
+            refusal(MediaTypeDescriptor { item_kinds: unnamed, ..comics() }.validate())
+                .contains("not a valid name")
+        );
+    }
+
+    #[test]
+    fn two_media_types_cannot_share_an_id_or_an_area() {
+        let same_id = MediaTypeDescriptor { area: "graphic-novels".into(), ..comics() };
+        assert!(refusal(registry_of(vec![comics(), same_id])).contains("registered twice"));
+        let same_area = MediaTypeDescriptor { id: "manga".into(), ..comics() };
+        assert!(refusal(registry_of(vec![comics(), same_area])).contains("area name comics"));
+        let other = MediaTypeDescriptor { id: "manga".into(), area: "manga".into(), ..comics() };
+        assert_eq!(registry_of(vec![comics(), other]).unwrap().descriptors().len(), 2);
     }
 }

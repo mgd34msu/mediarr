@@ -1,0 +1,105 @@
+import { createRootRoute, createRoute, createRouter, redirect, type SearchSchemaInput, stripSearchParams } from "@tanstack/react-router";
+import { urlBase } from "@/lib/api";
+import type { LogLevel } from "@/lib/shapes";
+import { Dashboard } from "./pages/Dashboard";
+import { LibraryPage } from "./pages/Library";
+import { NotFound } from "./pages/NotFound";
+import { GeneralSettingsPage } from "./pages/settings/General";
+import { RootFoldersPage } from "./pages/settings/RootFolders";
+import { TagsPage } from "./pages/settings/Tags";
+import { BackupsPage } from "./pages/system/Backups";
+import { HealthPage } from "./pages/system/Health";
+import { LogsPage } from "./pages/system/Logs";
+import { QueuePage } from "./pages/system/Queue";
+import { StatusPage } from "./pages/system/Status";
+import { TasksPage } from "./pages/system/Tasks";
+import { TitleDetailPage } from "./pages/TitleDetail";
+import { SettingsSection, SystemSection } from "./sections";
+import { Shell } from "./Shell";
+
+/** A page number from an address: whole and at least one, whatever was typed there. */
+export function pageFrom(value: unknown): number {
+  const page = typeof value === "number" ? value : typeof value === "string" ? Number(value) : Number.NaN;
+  return Number.isSafeInteger(page) && page >= 1 ? page : 1;
+}
+
+function textFrom(value: unknown): string {
+  return typeof value === "string" ? value : typeof value === "number" ? String(value) : "";
+}
+
+const LEVELS: readonly string[] = ["trace", "debug", "info", "warn", "error"];
+
+export function levelFrom(value: unknown): LogLevel | "" {
+  return typeof value === "string" && LEVELS.includes(value) ? (value as LogLevel) : "";
+}
+
+const root = createRootRoute({ component: Shell, notFoundComponent: NotFound });
+
+const home = createRoute({ getParentRoute: () => root, path: "/", component: Dashboard });
+
+const system = createRoute({ getParentRoute: () => root, path: "system", component: SystemSection });
+const systemIndex = createRoute({
+  getParentRoute: () => system,
+  path: "/",
+  beforeLoad: () => {
+    throw redirect({ to: "/system/status", replace: true });
+  },
+});
+const status = createRoute({ getParentRoute: () => system, path: "status", component: StatusPage });
+const health = createRoute({ getParentRoute: () => system, path: "health", component: HealthPage });
+const tasks = createRoute({ getParentRoute: () => system, path: "tasks", component: TasksPage });
+const queue = createRoute({ getParentRoute: () => system, path: "queue", component: QueuePage });
+const logs = createRoute({
+  getParentRoute: () => system,
+  path: "logs",
+  component: LogsPage,
+  validateSearch: (search: { page?: number; level?: LogLevel | ""; q?: string } & SearchSchemaInput) => ({
+    page: pageFrom(search.page),
+    level: levelFrom(search.level),
+    q: textFrom(search.q),
+  }),
+  // What is not said in an address is the first page of everything.
+  search: { middlewares: [stripSearchParams({ page: 1, level: "" as const, q: "" })] },
+});
+const backups = createRoute({ getParentRoute: () => system, path: "backups", component: BackupsPage });
+
+const settings = createRoute({ getParentRoute: () => root, path: "settings", component: SettingsSection });
+const settingsIndex = createRoute({
+  getParentRoute: () => settings,
+  path: "/",
+  beforeLoad: () => {
+    throw redirect({ to: "/settings/general", replace: true });
+  },
+});
+const general = createRoute({ getParentRoute: () => settings, path: "general", component: GeneralSettingsPage });
+const rootFolders = createRoute({ getParentRoute: () => settings, path: "root-folders", component: RootFoldersPage });
+const tags = createRoute({ getParentRoute: () => settings, path: "tags", component: TagsPage });
+
+// Every media type gets these two, whatever it is: the area's name is looked up among the
+// media types the server reports.
+const area = createRoute({
+  getParentRoute: () => root,
+  path: "$area",
+  component: LibraryPage,
+  validateSearch: (search: { page?: number; q?: string } & SearchSchemaInput) => ({ page: pageFrom(search.page), q: textFrom(search.q) }),
+  search: { middlewares: [stripSearchParams({ page: 1, q: "" })] },
+});
+const title = createRoute({ getParentRoute: () => root, path: "$area/$titleId", component: TitleDetailPage });
+
+const routeTree = root.addChildren([
+  home,
+  system.addChildren([systemIndex, status, health, tasks, queue, logs, backups]),
+  settings.addChildren([settingsIndex, general, rootFolders, tags]),
+  area,
+  title,
+]);
+
+export function makeRouter(basepath: string = urlBase()) {
+  return createRouter({ routeTree, basepath: basepath || "/", scrollRestoration: true, defaultPreload: "intent", defaultNotFoundComponent: NotFound });
+}
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: ReturnType<typeof makeRouter>;
+  }
+}
