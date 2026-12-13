@@ -1,12 +1,12 @@
 //! The command queue on the database under test: ordering, exclusivity, cancellation,
 //! failures, history and what happens across a restart.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mediarr_core::commands::{
-    Command, CommandContext, CommandHandler, CommandQueue, Exclusivity, Priority, Status, Trigger,
+    Command, CommandContext, CommandHandler, CommandQueue, Exclusivity, FROM_BACKUP, Priority, Status, Trigger,
 };
 use mediarr_core::events::{Action, EventBus, Received};
 use mediarr_core::{Error, migrations};
@@ -57,6 +57,8 @@ struct Held {
     control: Arc<Control>,
     /// Whether the command stops when asked to.
     heeds_cancel: bool,
+    /// Whether the command says of itself that it runs for a long time.
+    long: bool,
 }
 
 #[async_trait::async_trait]
@@ -67,6 +69,10 @@ impl CommandHandler for Held {
 
     fn exclusivity(&self) -> Exclusivity {
         self.exclusivity
+    }
+
+    fn long_running(&self) -> bool {
+        self.long
     }
 
     fn validate(&self, body: &serde_json::Value) -> Result<(), String> {
@@ -98,6 +104,7 @@ impl CommandHandler for Held {
             Some("fail") => Err(format!("{tag} could not be done")),
             Some("panic") => panic!("{tag} went wrong"),
             Some("silent") => Ok(None),
+            Some("nul") => Ok(Some(format!("{tag}\0done"))),
             _ => Ok(Some(format!("{tag} done"))),
         }
     }
@@ -117,20 +124,32 @@ impl Bed {
     }
 
     /// A queue with the test commands: `Free` (no exclusivity), `Single` (one of its name),
-    /// `MoveA` and `MoveB` (one of the group `files`), `Alone` (runs with nothing else) and
-    /// `Stubborn` (ignores requests to stop).
+    /// `MoveA` and `MoveB` (one of the group `files`), `Alone` (runs with nothing else),
+    /// `Stubborn` (ignores requests to stop) and `Long` (says it runs for a long time).
     fn queue(&self, workers: usize) -> CommandQueue {
-        let queue = CommandQueue::new(self.db.db().clone(), self.events.clone(), workers);
-        for (name, exclusivity, heeds_cancel) in [
-            ("Free", Exclusivity::None, true),
-            ("Single", Exclusivity::Type, true),
-            ("MoveA", Exclusivity::Group("files"), true),
-            ("MoveB", Exclusivity::Group("files"), true),
-            ("Alone", Exclusivity::Global, true),
-            ("Stubborn", Exclusivity::None, false),
+        self.queue_on(&self.events, workers)
+    }
+
+    /// The same queue, announcing on a bus of its own: another process on the database.
+    fn queue_on(&self, events: &EventBus, workers: usize) -> CommandQueue {
+        let queue = CommandQueue::new(self.db.db().clone(), events.clone(), workers);
+        for (name, exclusivity, heeds_cancel, long) in [
+            ("Free", Exclusivity::None, true, false),
+            ("Single", Exclusivity::Type, true, false),
+            ("MoveA", Exclusivity::Group("files"), true, false),
+            ("MoveB", Exclusivity::Group("files"), true, false),
+            ("Alone", Exclusivity::Global, true, false),
+            ("Stubborn", Exclusivity::None, false, false),
+            ("Long", Exclusivity::None, true, true),
         ] {
             queue
-                .register(Arc::new(Held { name, exclusivity, control: self.control.clone(), heeds_cancel }))
+                .register(Arc::new(Held {
+                    name,
+                    exclusivity,
+                    control: self.control.clone(),
+                    heeds_cancel,
+                    long,
+                }))
                 .unwrap();
         }
         queue
@@ -175,7 +194,7 @@ async fn statuses(queue: &CommandQueue, ids: &[i64]) -> Vec<Status> {
 async fn a_command_runs_and_its_status_times_message_and_events_are_recorded() {
     let bed = Bed::new().await;
     let queue = bed.queue(2);
-    assert_eq!(queue.names(), ["Alone", "Free", "MoveA", "MoveB", "Single", "Stubborn"]);
+    assert_eq!(queue.names(), ["Alone", "Free", "Long", "MoveA", "MoveB", "Single", "Stubborn"]);
     let mut events = bed.events.subscribe();
     queue.start().await.unwrap();
 
@@ -270,6 +289,7 @@ async fn commands_nobody_can_run_are_refused_before_they_are_queued() {
         exclusivity: Exclusivity::None,
         control: bed.control.clone(),
         heeds_cancel: true,
+        long: false,
     };
     assert!(
         matches!(queue.register(Arc::new(again)), Err(Error::Invalid(m)) if m.contains("registered twice"))
@@ -485,7 +505,7 @@ async fn no_more_commands_run_at_once_than_there_are_workers() {
 }
 
 #[tokio::test]
-async fn a_waiting_command_is_cancelled_at_once_and_a_running_one_when_it_stops() {
+async fn a_waiting_command_is_cancelled_at_once_and_a_running_one_only_if_it_stops_when_asked() {
     let bed = Bed::new().await;
     let queue = bed.queue(1);
     queue.start().await.unwrap();
@@ -510,7 +530,8 @@ async fn a_waiting_command_is_cancelled_at_once_and_a_running_one_when_it_stops(
     assert!(bed.control.log().contains(&"stopped running".to_string()));
     assert!(!bed.control.log().contains(&"start waiting".to_string()), "a cancelled command ran");
 
-    // A command that finishes its work despite being asked to stop is still reported cancelled.
+    // A command that finishes its work without ever looking at the request did its work: it
+    // is reported as what happened, completed.
     let stubborn = push(&queue, "Stubborn", "stubborn").await;
     until(&queue, stubborn.id, Status::Started).await;
     queue.cancel(stubborn.id).await.unwrap();
@@ -518,7 +539,7 @@ async fn a_waiting_command_is_cancelled_at_once_and_a_running_one_when_it_stops(
     assert_eq!(queue.get(stubborn.id).await.unwrap().status, Status::Started);
     bed.control.release("stubborn");
     let ended = queue.wait(stubborn.id, LONG).await.unwrap();
-    assert_eq!((ended.status, ended.message.as_deref()), (Status::Cancelled, Some("stubborn done")));
+    assert_eq!((ended.status, ended.message.as_deref()), (Status::Completed, Some("stubborn done")));
     queue.shutdown(LONG).await;
 }
 
@@ -556,6 +577,7 @@ async fn after_a_restart_interrupted_commands_are_orphaned_and_waiting_ones_run(
         exclusivity: Exclusivity::None,
         control: bed.control.clone(),
         heeds_cancel: true,
+        long: false,
     };
     before.register(Arc::new(retired)).unwrap();
     before.start().await.unwrap();
@@ -602,13 +624,28 @@ async fn after_a_restart_interrupted_commands_are_orphaned_and_waiting_ones_run(
 #[tokio::test]
 async fn shutting_down_stops_running_commands_and_starts_no_more() {
     let bed = Bed::new().await;
-    let queue = bed.queue(1);
+    let queue = bed.queue(2);
     queue.start().await.unwrap();
     let running = push(&queue, "Single", "running").await;
     let waiting = push(&queue, "Single", "waiting").await;
+    let finishing = push(&queue, "Stubborn", "finishing").await;
     until(&queue, running.id, Status::Started).await;
-    queue.shutdown(LONG).await;
-    assert_eq!(queue.get(running.id).await.unwrap().status, Status::Cancelled);
+    until(&queue, finishing.id, Status::Started).await;
+    // The one that does not look at requests finishes its work while the queue shuts down.
+    let (control, shutting_down) = (bed.control.clone(), queue.clone());
+    let stop = tokio::spawn(async move { shutting_down.shutdown(LONG).await });
+    settle().await;
+    control.release("finishing");
+    stop.await.unwrap();
+    // Stopped by the shutdown, and recorded as that: nobody cancelled it.
+    let stopped = queue.get(running.id).await.unwrap();
+    assert_eq!(
+        (stopped.status, stopped.message.as_deref()),
+        (Status::Stopped, Some("Stopped because the application was shutting down"))
+    );
+    assert!(stopped.status.is_final() && !stopped.status.counts_as_run());
+    let finished = queue.get(finishing.id).await.unwrap();
+    assert_eq!((finished.status, finished.message.as_deref()), (Status::Completed, Some("finishing done")));
     bed.control.release("waiting");
     settle().await;
     // Still waiting, to run at the next start.
@@ -631,8 +668,16 @@ async fn old_history_is_trimmed_and_unfinished_commands_are_kept() {
     until(&queue, running.id, Status::Started).await;
     let waiting = push(&queue, "Single", "waiting").await;
 
+    let mut events = bed.events.subscribe();
     assert_eq!(queue.trim_history(cutoff).await.unwrap(), 1);
     assert!(matches!(queue.get(old.id).await, Err(Error::NotFound(_))));
+    // The history a page shows is shorter now, and the page is told.
+    assert!(
+        matches!(events.try_recv(), Some(Received::Event(e)) if e.resource == "command" && e.action == Action::Sync)
+    );
+    // Trimming nothing changes nothing, and says nothing.
+    assert_eq!(queue.trim_history(cutoff).await.unwrap(), 0);
+    assert_eq!(events.try_recv(), None);
     // Trimming everything finished still leaves what is waiting or running.
     assert_eq!(queue.trim_history(mediarr_db::now() + chrono::Duration::days(1)).await.unwrap(), 1);
     assert!(matches!(queue.get(recent.id).await, Err(Error::NotFound(_))));
@@ -649,4 +694,256 @@ fn command_names_are_shown_as_words() {
     assert_eq!(split_words("CheckHealth"), "Check Health");
     assert_eq!(split_words("TRaSHSync"), "T Ra SH Sync");
     assert_eq!(split_words("Backup"), "Backup");
+}
+
+/// Counts how often each tag was run.
+struct Counted(Arc<Mutex<HashMap<String, u32>>>);
+
+#[async_trait::async_trait]
+impl CommandHandler for Counted {
+    fn name(&self) -> &'static str {
+        "Counted"
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::None
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: serde_json::Value) -> Result<Option<String>, String> {
+        let tag = body["tag"].as_str().unwrap_or_default().to_string();
+        *self.0.lock().unwrap().entry(tag).or_default() += 1;
+        // Long enough for another dispatcher to look at the queue meanwhile.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        Ok(None)
+    }
+}
+
+/// Two dispatchers on one database: two processes that were started on the same data. Each
+/// waiting command is taken by exactly one of them, because taking it is one conditional
+/// update. With a read followed by an unconditional write, both run it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_dispatchers_on_one_database_run_every_command_exactly_once() {
+    let bed = Bed::new().await;
+    let ran = Arc::new(Mutex::new(HashMap::new()));
+    let mut queues = Vec::new();
+    for _ in 0..2 {
+        let queue = CommandQueue::new(bed.db.db().clone(), EventBus::default(), 4);
+        queue.register(Arc::new(Counted(ran.clone()))).unwrap();
+        queues.push(queue);
+    }
+    // Both are looking at the queue while it fills: each push wakes the dispatcher it went
+    // through, and each of them takes whatever it finds waiting.
+    for queue in &queues {
+        queue.start().await.unwrap();
+    }
+    let mut ids = Vec::new();
+    for n in 0..60 {
+        let command =
+            queues[n % 2].push("Counted", json!({ "tag": n.to_string() }), Priority::Normal, Trigger::Manual);
+        ids.push(command.await.unwrap().id);
+    }
+    for id in &ids {
+        let ended = queues[0].wait(*id, LONG).await.unwrap();
+        assert_eq!(ended.status, Status::Completed, "{ended:?}");
+    }
+    let ran = ran.lock().unwrap().clone();
+    assert_eq!(ran.len(), 60, "every command ran");
+    let more_than_once: Vec<(&String, &u32)> = ran.iter().filter(|(_, times)| **times != 1).collect();
+    assert!(more_than_once.is_empty(), "commands that ran more than once: {more_than_once:?}");
+    for queue in &queues {
+        queue.shutdown(LONG).await;
+    }
+}
+
+#[tokio::test]
+async fn a_command_another_start_marked_orphaned_keeps_that_end_when_it_finishes_late() {
+    let bed = Bed::new().await;
+    let first = bed.queue(2);
+    first.start().await.unwrap();
+    let running = push(&first, "Stubborn", "late").await;
+    until(&first, running.id, Status::Started).await;
+    let done = first.run("Free", json!({ "tag": "done", "outcome": "silent" }), LONG);
+    bed.control.release("done");
+    let done = done.await.unwrap();
+    assert_eq!(done.status, Status::Completed);
+
+    // A second process starts on the same database while the first still runs its command.
+    let second = bed.queue_on(&EventBus::default(), 1);
+    second.start().await.unwrap();
+    let orphaned = second.get(running.id).await.unwrap();
+    assert_eq!(orphaned.status, Status::Orphaned);
+    // What had ended keeps its end: marking the interrupted ones touches nothing else.
+    assert_eq!(second.get(done.id).await.unwrap(), done);
+
+    // The first process's command ends after all. Its record stays as the second left it.
+    bed.control.release("late");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(bed.control.log().contains(&"end late".to_string()));
+    assert_eq!(first.get(running.id).await.unwrap(), orphaned);
+    first.shutdown(LONG).await;
+    second.shutdown(LONG).await;
+}
+
+#[tokio::test]
+async fn a_command_that_can_start_is_found_behind_hundreds_that_cannot() {
+    let bed = Bed::new().await;
+    let queue = bed.queue(2);
+    queue.start().await.unwrap();
+    let running = push(&queue, "Single", "running").await;
+    until(&queue, running.id, Status::Started).await;
+    // More waiting commands of the running kind than the dispatcher reads at a time.
+    for n in 0..450 {
+        push(&queue, "Single", &format!("blocked {n}")).await;
+    }
+    let behind = push(&queue, "Free", "behind").await;
+    let started = until(&queue, behind.id, Status::Started).await;
+    assert_eq!(started.name, "Free");
+    assert_eq!(queue.pending_count().await.unwrap(), 452);
+    queue.shutdown(LONG).await;
+}
+
+/// The rule of `CommandQueue.TryGet` upstream, on a running queue: a command that must run
+/// alone is passed over while a long-running command runs, and otherwise holds its place so
+/// that nothing behind it starts before it.
+#[tokio::test]
+async fn a_command_that_runs_alone_is_passed_over_only_while_a_long_running_one_runs() {
+    let bed = Bed::new().await;
+    let queue = bed.queue(3);
+    queue.start().await.unwrap();
+    let long = push(&queue, "Long", "long").await;
+    until(&queue, long.id, Status::Started).await;
+    let alone = push(&queue, "Alone", "alone").await;
+    let free = push(&queue, "Free", "free").await;
+    // Behind the one that runs alone, and started all the same: that one cannot start for a
+    // long time.
+    until(&queue, free.id, Status::Started).await;
+    assert_eq!(queue.get(alone.id).await.unwrap().status, Status::Queued);
+
+    // The long-running one ends. Now the one that runs alone is next, and holds its place:
+    // nothing that comes after it starts, though a worker is free.
+    bed.control.release("long");
+    until(&queue, long.id, Status::Completed).await;
+    let later = push(&queue, "Free", "later").await;
+    settle().await;
+    assert_eq!(statuses(&queue, &[alone.id, later.id]).await, [Status::Queued, Status::Queued]);
+
+    bed.control.release("free");
+    until(&queue, alone.id, Status::Started).await;
+    settle().await;
+    assert_eq!(queue.get(later.id).await.unwrap().status, Status::Queued, "it runs alone");
+    bed.control.release("alone");
+    until(&queue, later.id, Status::Started).await;
+    bed.control.release("later");
+    until(&queue, later.id, Status::Completed).await;
+    let log = bed.control.log();
+    let at = |entry: &str| log.iter().position(|e| e == entry).unwrap_or_else(|| panic!("{entry}: {log:?}"));
+    assert!(at("end free") < at("start alone") && at("end alone") < at("start later"), "{log:?}");
+    queue.shutdown(LONG).await;
+}
+
+/// What is stored of a command is checked before it is stored, with the same answer on every
+/// database engine: one of them cannot store the NUL character at all.
+#[tokio::test]
+async fn names_bodies_and_messages_no_database_takes_are_refused_or_made_to_fit() {
+    let bed = Bed::new().await;
+    let queue = bed.queue(1);
+    queue.start().await.unwrap();
+    let long_name = "N".repeat(191);
+    let refused: [(&str, serde_json::Value, &str); 5] = [
+        (&long_name, json!({ "tag": "x" }), "at most 190 characters"),
+        ("Fr\0ee", json!({ "tag": "x" }), "control characters"),
+        ("Free", json!({ "tag": "a\0b" }), "NUL"),
+        ("Free", json!({ "tag": "x", "deep": [{ "in\0key": 1 }] }), "NUL"),
+        ("Free", json!({ "tag": "x", "list": ["fine", { "text": "\0" }] }), "NUL"),
+    ];
+    let mut checked = 0;
+    for (name, body, why) in refused {
+        let answer = queue.push(name, body.clone(), Priority::Normal, Trigger::Manual).await;
+        assert!(matches!(&answer, Err(Error::Invalid(m)) if m.contains(why)), "{body}: {answer:?}");
+        checked += 1;
+    }
+    assert_eq!((checked, queue.pending_count().await.unwrap()), (5, 0), "nothing was queued");
+
+    // What a command says of itself is stored in a form every engine takes: a closing
+    // message with a NUL in it, and a progress message far too long.
+    bed.control.release("odd");
+    let odd = queue.run("Free", json!({ "tag": "odd", "outcome": "nul" }), LONG).await.unwrap();
+    assert_eq!((odd.status, odd.message.as_deref()), (Status::Completed, Some("odd\u{fffd}done")));
+    let wordy = queue
+        .push("Free", json!({ "tag": "wordy", "progress": "p".repeat(5000) }), Priority::Normal, Trigger::Manual)
+        .await
+        .unwrap();
+    let shown = until(&queue, wordy.id, Status::Started).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let shown = queue.get(shown.id).await.unwrap().message.unwrap();
+    assert_eq!(shown.chars().count(), 2000);
+    assert!(shown.starts_with("ppp") && shown.ends_with('\u{2026}'), "{}", &shown[shown.len() - 8..]);
+    queue.shutdown(LONG).await;
+}
+
+#[tokio::test]
+async fn unfinished_commands_a_restored_backup_brought_along_are_ended_and_answer_for_nothing() {
+    let bed = Bed::new().await;
+    // The rows as a backup holds them: made while one command ran and one waited.
+    let before = bed.queue(1);
+    before.start().await.unwrap();
+    bed.control.release("finished");
+    let finished = before.run("Free", json!({ "tag": "finished" }), LONG).await.unwrap();
+    let running = push(&before, "Stubborn", "running").await;
+    until(&before, running.id, Status::Started).await;
+    // The one worker is busy, so this one waits.
+    let waiting = push(&before, "Single", "waiting").await;
+    before.shutdown(Duration::ZERO).await;
+
+    assert_eq!(CommandQueue::end_unfinished_from_backup(bed.db.db()).await.unwrap(), 2);
+    let queue = bed.queue(1);
+    for id in [running.id, waiting.id] {
+        let ended = queue.get(id).await.unwrap();
+        assert_eq!((ended.status, ended.message.as_deref()), (Status::Orphaned, Some(FROM_BACKUP)));
+        assert!(ended.ended_at.is_some());
+    }
+    assert_eq!(queue.get(finished.id).await.unwrap(), finished, "what had ended is as it was");
+    assert_eq!(CommandQueue::end_unfinished_from_backup(bed.db.db()).await.unwrap(), 0);
+
+    // The same work asked for now is new work, not the row the backup brought.
+    queue.start().await.unwrap();
+    let again = push(&queue, "Single", "waiting").await;
+    assert_ne!(again.id, waiting.id);
+    bed.control.release("waiting");
+    assert_eq!(queue.wait(again.id, LONG).await.unwrap().status, Status::Completed);
+    assert!(!bed.control.log().contains(&"stopped waiting".to_string()));
+    queue.shutdown(LONG).await;
+}
+
+#[tokio::test]
+async fn once_a_restart_is_required_the_queue_stops_its_commands_and_takes_no_more() {
+    let bed = Bed::new().await;
+    let queue = bed.queue(2);
+    queue.start().await.unwrap();
+    let running = push(&queue, "Single", "running").await;
+    until(&queue, running.id, Status::Started).await;
+
+    // While changes are held, nothing is queued and nothing waiting starts; afterwards
+    // everything goes on.
+    let hold = bed.events.hold_changes("a backup is being restored").unwrap();
+    let held = queue.push("Free", json!({ "tag": "held" }), Priority::Normal, Trigger::Manual).await;
+    assert!(matches!(&held, Err(Error::Conflict(m)) if m.contains("a backup is being restored")), "{held:?}");
+    drop(hold);
+    let free = push(&queue, "Free", "free").await;
+    until(&queue, free.id, Status::Started).await;
+
+    let waiting = push(&queue, "Single", "waiting").await;
+    bed.events.require_restart("a backup was restored");
+    let stopped = queue.wait(running.id, LONG).await.unwrap();
+    assert_eq!(stopped.status, Status::Stopped);
+    assert_eq!(queue.wait(free.id, LONG).await.unwrap().status, Status::Stopped);
+    let refused = queue.push("Free", json!({ "tag": "more" }), Priority::Normal, Trigger::Manual).await;
+    assert!(
+        matches!(&refused, Err(Error::Conflict(m)) if m.contains("until Mediarr is restarted") && m.contains("a backup was restored")),
+        "{refused:?}"
+    );
+    bed.control.release("waiting");
+    settle().await;
+    assert_eq!(queue.get(waiting.id).await.unwrap().status, Status::Queued, "nothing starts any more");
+    assert!(!bed.control.log().contains(&"start waiting".to_string()));
 }

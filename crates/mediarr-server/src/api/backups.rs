@@ -94,6 +94,13 @@ pub struct Archive(pub Vec<u8>);
 const BLOCK: usize = 64 * 1024;
 
 /// The archive itself, as a file to save.
+///
+/// An archive holds the database, a manifest, and a copy of the configuration file the
+/// application was started with. That copy holds no secret: the values of settings named
+/// like a secret and the passwords inside addresses (the PostgreSQL password among them) are
+/// replaced by `(removed)`, and comments are left out. The manifest says under `config` what
+/// the archive holds of the file. Archives made by versions that did not say (`unstated`)
+/// hold the file as it was.
 #[utoipa::path(
     get,
     path = "/backup/{id}/download",
@@ -176,6 +183,11 @@ impl AsyncRead for Upload {
 ///
 /// The archive is the request's body, as it is: not JSON and not a form. It is kept once it
 /// has been checked to be a backup; nothing is restored by this.
+///
+/// An upload that says how long it is (`Content-Length`) is refused with `409` before any of
+/// it is read when the filesystem of the backup folder has not that much room and 64 MiB to
+/// spare. Whatever it says, an upload is given up with `409` when the room runs out while it
+/// is written; nothing of it is kept then. No upload may be longer than 64 GiB (`400`).
 #[utoipa::path(
     post,
     path = "/backup",
@@ -187,23 +199,36 @@ impl AsyncRead for Upload {
         (status = 201, description = "The backup that was kept", body = BackupInfo),
         answers::Invalid,
         answers::OtherSite,
+        answers::Conflict,
         answers::Internal
     )
 )]
 pub async fn upload(
     State(core): State<Core>,
     Query(query): Query<UploadQuery>,
+    headers: axum::http::HeaderMap,
     body: HttpBody,
 ) -> Result<(StatusCode, Json<BackupInfo>), ApiError> {
+    // What the sender says the length is; a sender that does not say sends in pieces.
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|text| text.trim().parse::<u64>().ok());
     let upload = Upload { body: body.into_data_stream(), block: Bytes::new() };
-    Ok((StatusCode::CREATED, Json(core.backups().import(&query.name, upload).await?)))
+    Ok((StatusCode::CREATED, Json(core.backups().import_sized(&query.name, declared, upload).await?)))
 }
 
 /// Replaces the application's data with the backup's.
 ///
 /// The application has to be restarted afterwards. With SQLite the data is only replaced at
-/// that restart, and until then the restore can be given up; with PostgreSQL it has been
-/// replaced when this answers.
+/// that restart, and until then the restore can be given up; the application goes on as
+/// before until it is restarted. With PostgreSQL the data has been replaced when this
+/// answers, and from that moment until the restart the application changes nothing: its
+/// command queue and scheduler are stopped, every request that would change something is
+/// answered with `409`, and `GET /system/status` says so under `restartRequired`.
+///
+/// Commands that were waiting or running when the backup was made are not carried on: after
+/// the restore they are `orphaned`, with a message that says they came from the backup.
 #[utoipa::path(
     post,
     path = "/backup/{id}/restore",

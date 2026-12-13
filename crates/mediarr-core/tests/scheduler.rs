@@ -16,7 +16,10 @@ use mediarr_core::health::{
     AppDataCheck, CHECK_HEALTH, CheckHealthCommand, Health, HealthCheck, HealthIssue, Level, RootFolderCheck,
     SafeModeCheck,
 };
+use mediarr_core::entity::scheduled_task;
 use mediarr_core::scheduler::{Scheduler, TaskDefinition};
+use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel};
 use serde_json::json;
 
 const LONG: Duration = Duration::from_secs(20);
@@ -166,8 +169,29 @@ async fn a_due_task_is_queued_once_and_its_run_sets_the_next_one() {
     t.queue.shutdown(LONG).await;
 }
 
+/// Waits until the command has started.
+async fn started(queue: &CommandQueue, id: i64) {
+    let deadline = tokio::time::Instant::now() + LONG;
+    while queue.get(id).await.unwrap().status != Status::Started {
+        assert!(tokio::time::Instant::now() < deadline, "command {id} did not start");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// A second process on the same database: a queue and a scheduler of its own, started.
+async fn next_process(t: &Tasks) -> (CommandQueue, Scheduler) {
+    let queue = CommandQueue::new(t.bed.db.db().clone(), t.bed.events.clone(), 2);
+    queue.register(Arc::new(Counted { name: "Crawl", runs: t.runs.clone(), takes: LONG, fails: false })).unwrap();
+    let scheduler = Scheduler::new(t.bed.db.db().clone(), t.bed.events.clone(), queue.clone());
+    scheduler.register(TaskDefinition::every("Crawl", HOUR)).unwrap();
+    queue.start().await.unwrap();
+    scheduler.sync(mediarr_db::now()).await.unwrap();
+    (queue, scheduler)
+}
+
 #[tokio::test]
-async fn a_cancelled_run_waits_for_its_next_turn_and_an_interrupted_one_is_made_up_for() {
+async fn a_run_a_person_cancelled_waits_for_its_next_turn_and_one_the_application_stopped_runs_again_after_the_next_start()
+ {
     let t = tasks().await;
     let start = mediarr_db::now() - chrono::Duration::hours(2);
     t.scheduler.register(TaskDefinition::every("Crawl", HOUR)).unwrap();
@@ -176,35 +200,191 @@ async fn a_cancelled_run_waits_for_its_next_turn_and_an_interrupted_one_is_made_
 
     assert_eq!(t.scheduler.tick(mediarr_db::now()).await.unwrap(), ["Crawl"]);
     let first = t.queue.list(0).await.unwrap()[0].clone();
-    let deadline = tokio::time::Instant::now() + LONG;
-    while t.queue.get(first.id).await.unwrap().status != Status::Started {
-        assert!(tokio::time::Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    started(&t.queue, first.id).await;
     t.queue.cancel(first.id).await.unwrap();
     assert_eq!(t.queue.wait(first.id, LONG).await.unwrap().status, Status::Cancelled);
     assert!(
         t.scheduler.tick(mediarr_db::now()).await.unwrap().is_empty(),
         "a run the user cancelled started again at once"
     );
-    assert!(t.scheduler.get("Crawl").await.unwrap().last_execution.unwrap() > start);
+    let after_cancel = t.scheduler.get("Crawl").await.unwrap().last_execution;
+    assert!(after_cancel.unwrap() > start);
 
-    // Interrupted by the application stopping: nothing is recorded, so it is due again.
+    // The task's next run is under way when the application is stopped, for real: the queue
+    // asks the command to stop, and it does.
     let later = mediarr_db::now() + chrono::Duration::hours(2);
     assert_eq!(t.scheduler.tick(later).await.unwrap(), ["Crawl"]);
     let second = t.queue.list(0).await.unwrap()[0].clone();
-    while t.queue.get(second.id).await.unwrap().status != Status::Started {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    // The next process finds the run still marked as started.
-    let after = CommandQueue::new(t.bed.db.db().clone(), t.bed.events.clone(), 1);
-    after.start().await.unwrap();
-    assert_eq!(after.get(second.id).await.unwrap().status, Status::Orphaned);
-    let before = t.scheduler.get("Crawl").await.unwrap().last_execution;
-    t.scheduler.reconcile().await.unwrap();
-    assert_eq!(t.scheduler.get("Crawl").await.unwrap().last_execution, before);
+    started(&t.queue, second.id).await;
+    t.scheduler.shutdown();
     t.queue.shutdown(LONG).await;
-    after.shutdown(LONG).await;
+    let stopped = t.queue.get(second.id).await.unwrap();
+    assert_eq!(stopped.status, Status::Stopped, "stopped by the shutdown, which is not a person cancelling");
+
+    // The next start. The run that was cut short does not count as a run, so the task is
+    // still due, and this start's first look queues it again.
+    let (queue, scheduler) = next_process(&t).await;
+    assert_eq!(scheduler.get("Crawl").await.unwrap().last_execution, after_cancel);
+    assert_eq!(scheduler.tick(later).await.unwrap(), ["Crawl"], "the interrupted run was not made up for");
+    let third = queue.list(0).await.unwrap()[0].clone();
+    assert_ne!(third.id, second.id);
+    started(&queue, third.id).await;
+
+    // The same when the application does not stop but dies: the run stays marked as started,
+    // the next start marks it orphaned, and the task is due again.
+    queue.shutdown(Duration::ZERO).await;
+    scheduler.shutdown();
+    mark_started(&t, third.id).await;
+    let (queue, scheduler) = next_process(&t).await;
+    assert_eq!(queue.get(third.id).await.unwrap().status, Status::Orphaned);
+    assert_eq!(scheduler.get("Crawl").await.unwrap().last_execution, after_cancel);
+    assert_eq!(scheduler.tick(later).await.unwrap(), ["Crawl"]);
+    queue.shutdown(LONG).await;
+}
+
+/// Puts a command back to what a process that died while running it leaves: marked as
+/// started, with no end.
+async fn mark_started(t: &Tasks, id: i64) {
+    use mediarr_core::entity::command;
+    let row = command::Entity::find_by_id(id).one(t.bed.db.db().conn()).await.unwrap().unwrap();
+    let mut row = row.into_active_model();
+    row.status = Set("started".to_string());
+    row.ended_at = Set(None);
+    row.update(t.bed.db.db().conn()).await.unwrap();
+}
+
+/// Writes a task's row as no request could: what a damaged or hand-edited database holds.
+async fn store(t: &Tasks, name: &str, interval_secs: i64, last_execution: Option<DateTime<Utc>>) {
+    let row = scheduled_task::Entity::find_by_id(name.to_string())
+        .one(t.bed.db.db().conn())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut row = row.into_active_model();
+    row.interval_secs = Set(interval_secs);
+    row.last_execution = Set(last_execution);
+    row.update(t.bed.db.db().conn()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stored_interval_or_last_run_that_makes_no_sense_stops_neither_the_scheduler_nor_a_start() {
+    let t = tasks().await;
+    let start = mediarr_db::now();
+    t.scheduler.register(TaskDefinition::every("Tidy", HOUR).min(Duration::from_secs(600))).unwrap();
+    t.scheduler.register(TaskDefinition::every("Crawl", HOUR)).unwrap();
+    t.scheduler.sync(start).await.unwrap();
+
+    // Every interval a row can hold is read as one within the task's limits, and the next
+    // run is a time: listing, getting and looking for due tasks all go on.
+    let mut checked = 0;
+    for (stored, read) in [
+        (i64::MAX, 30 * 86_400),
+        (i64::MAX / 1000, 30 * 86_400),
+        (8_639_999_999_913_600, 30 * 86_400),
+        (30 * 86_400 + 1, 30 * 86_400),
+        (599, 600),
+        (-1, 600),
+        (i64::MIN, 600),
+        (0, 0),
+        (900, 900),
+    ] {
+        store(&t, "Tidy", stored, Some(start)).await;
+        let listed = t.scheduler.list().await.unwrap();
+        let tidy = listed.iter().find(|task| task.name == "Tidy").unwrap();
+        assert_eq!(tidy.interval_secs, read, "{stored}");
+        let next = (read != 0).then(|| start + chrono::Duration::seconds(read));
+        assert_eq!(tidy.next_execution, next, "{stored}");
+        assert_eq!(t.scheduler.get("Tidy").await.unwrap(), *tidy);
+        assert!(t.scheduler.tick(start).await.unwrap().is_empty(), "{stored}");
+        checked += 1;
+    }
+    assert_eq!(checked, 9);
+
+    // A last run in the future is a clock that was ahead. It counts as now: the task is due
+    // one interval from now, not one interval after a date years away.
+    let ahead = start + chrono::Duration::days(3650);
+    store(&t, "Tidy", 900, Some(ahead)).await;
+    let now = mediarr_db::now();
+    let tidy = t.scheduler.get("Tidy").await.unwrap();
+    assert!(tidy.last_execution.unwrap() <= mediarr_db::now(), "{:?}", tidy.last_execution);
+    let next = tidy.next_execution.unwrap();
+    assert!(next >= now + chrono::Duration::seconds(900) && next <= mediarr_db::now() + chrono::Duration::seconds(900));
+    // The first look sets the row right, and the task runs an interval after that look.
+    let looked = mediarr_db::now();
+    assert!(t.scheduler.tick(looked).await.unwrap().is_empty());
+    let stored = scheduled_task::Entity::find_by_id("Tidy".to_string())
+        .one(t.bed.db.db().conn())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.last_execution, Some(looked));
+    assert_eq!(t.scheduler.tick(looked + chrono::Duration::seconds(901)).await.unwrap(), ["Tidy"]);
+    t.queue.cancel(t.queue.list(0).await.unwrap()[0].id).await.unwrap();
+
+    // With the worst of both in the table, the application still starts and its tasks run.
+    store(&t, "Tidy", i64::MAX, Some(DateTime::<Utc>::MAX_UTC - chrono::Duration::days(1))).await;
+    store(&t, "Crawl", i64::MIN, None).await;
+    t.queue.start().await.unwrap();
+    t.scheduler.start(Duration::from_millis(50)).await.unwrap();
+    assert_eq!(t.scheduler.list().await.unwrap().len(), 2);
+    let by_hand = t.scheduler.run_now("Tidy").await.unwrap();
+    assert_eq!(t.queue.wait(by_hand.id, LONG).await.unwrap().status, Status::Completed);
+    t.scheduler.shutdown();
+    t.queue.shutdown(LONG).await;
+}
+
+#[tokio::test]
+async fn a_task_that_cannot_be_queued_does_not_keep_the_others_from_their_turn() {
+    let t = tasks().await;
+    let start = mediarr_db::now() - chrono::Duration::hours(2);
+    // `Absent` is a task whose command the queue does not have; it comes first by name.
+    t.scheduler.register(TaskDefinition::every("Absent", HOUR)).unwrap();
+    t.scheduler.register(TaskDefinition::every("Tidy", HOUR)).unwrap();
+    t.scheduler.sync(start).await.unwrap();
+
+    let tick = t.scheduler.tick_report(mediarr_db::now()).await.unwrap();
+    assert_eq!(tick.queued, ["Tidy"]);
+    assert_eq!(tick.failed.len(), 1);
+    assert!(
+        matches!(&tick.failed[0], (name, Error::Invalid(m)) if name == "Absent" && m.contains("unknown command")),
+        "{:?}",
+        tick.failed
+    );
+    assert_eq!(t.scheduler.tick(mediarr_db::now()).await.unwrap(), ["Tidy"], "the plain form says the same");
+
+    // The same at start: a task that runs at start and cannot be queued does not stop it.
+    let other = Scheduler::new(t.bed.db.db().clone(), t.bed.events.clone(), t.queue.clone());
+    other.register(TaskDefinition::every("Absent", HOUR).at_start()).unwrap();
+    other.register(TaskDefinition::every("Tidy", HOUR).at_start()).unwrap();
+    other.start(Duration::from_secs(3600)).await.unwrap();
+    assert!(t.queue.list(0).await.unwrap().iter().any(|c| c.name == "Tidy"));
+    other.shutdown();
+}
+
+#[test]
+fn a_task_whose_limits_make_no_sense_is_not_registered() {
+    let queue_less = |definition: TaskDefinition| {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let t = tasks().await;
+            t.scheduler.register(definition).map_err(|e| e.to_string())
+        })
+    };
+    let day = Duration::from_secs(86_400);
+    assert!(queue_less(TaskDefinition::every("Tidy", HOUR)).is_ok());
+    assert!(queue_less(TaskDefinition::every("Tidy", day * 365)).is_ok(), "a long default is its own limit");
+    assert!(queue_less(TaskDefinition::every("Tidy", day * 3650)).is_ok());
+    for bad in [
+        TaskDefinition::every("Tidy", HOUR).max(day * 3651),
+        TaskDefinition::every("Tidy", day * 3651),
+        TaskDefinition::every("Tidy", Duration::MAX),
+        TaskDefinition::every("Tidy", HOUR).min(day).max(HOUR),
+        TaskDefinition::every("Tidy", HOUR).max(Duration::from_secs(60)),
+        TaskDefinition::every("Tidy", HOUR).min(Duration::ZERO),
+    ] {
+        let refused = queue_less(bad.clone());
+        assert!(matches!(&refused, Err(m) if m.contains("limits")), "{bad:?}: {refused:?}");
+    }
 }
 
 #[tokio::test]
@@ -225,6 +405,18 @@ async fn intervals_can_be_changed_within_limits_and_a_task_can_be_run_by_hand() 
     );
     assert!(matches!(t.scheduler.set_interval("Tidy", -5).await, Err(Error::Invalid(_))));
     assert!(matches!(t.scheduler.set_interval("Nope", 900).await, Err(Error::NotFound(_))));
+    // There is a longest interval too, and nothing above it is taken: not a second more, and
+    // none of the numbers a time cannot be moved by.
+    assert_eq!((changed.min_interval_secs, changed.max_interval_secs), (600, 30 * 86_400));
+    for too_long in [30 * 86_400 + 1, 315_360_001, 8_639_999_999_913_600, i64::MAX / 1000, i64::MAX] {
+        assert!(
+            matches!(t.scheduler.set_interval("Tidy", too_long).await, Err(Error::Invalid(m)) if m.contains("less often than every 2592000 seconds")),
+            "{too_long} was taken"
+        );
+    }
+    assert_eq!(t.scheduler.get("Tidy").await.unwrap().interval_secs, 900, "a refused change changed nothing");
+    assert_eq!(t.scheduler.set_interval("Tidy", 30 * 86_400).await.unwrap().interval_secs, 30 * 86_400);
+    t.scheduler.set_interval("Tidy", 900).await.unwrap();
     assert_eq!(t.scheduler.tick(at(start, 16)).await.unwrap(), ["Tidy"]);
     t.queue.cancel(t.queue.list(0).await.unwrap()[0].id).await.unwrap();
 

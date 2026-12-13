@@ -22,6 +22,8 @@ pub struct Model {
     pub ended_at: Option<DateTimeUtc>,
     #[sea_orm(column_type = "Text", nullable)]
     pub message: Option<String>,
+    /// The dispatcher that started the command; null while it waits.
+    pub run_id: Option<String>,
 }
 
 impl ActiveModelBehavior for ActiveModel {}

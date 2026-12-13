@@ -1,7 +1,8 @@
 //! Backups of the application's data, and their restore.
 //!
-//! A backup is one zip archive holding a manifest (`backup.json`), the configuration file if
-//! the data directory has one, and a copy of the database: the database file itself on
+//! A backup is one zip archive holding a manifest (`backup.json`), a copy of the configuration
+//! file the application was started with (if there is one) from which every secret has been
+//! removed, and a copy of the database: the database file itself on
 //! SQLite, one file of rows per table on PostgreSQL. Archives live in a folder per kind
 //! (`manual`, `scheduled`, `update`) under the backup folder; the list of backups is the
 //! contents of those folders, so it does not change when the database is restored.
@@ -12,6 +13,10 @@
 //! [`Backups::apply_pending_restore`] puts it in place at the next start, before the database
 //! is opened. Either way the application has to be restarted afterwards: what it holds in
 //! memory describes the old data.
+//!
+//! Anyone who can list backups can download them, so an archive holds nothing that opens a
+//! door: the copy of the configuration file is made by `config_without_secrets`, and the
+//! manifest says what was done ([`ConfigCopy`]).
 //!
 //! The configuration file in an archive is never applied by a restore. It is there for the
 //! person recovering an installation; taking process settings (the safe-mode switch among
@@ -26,7 +31,7 @@ pub mod zip;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -35,7 +40,7 @@ use mediarr_fs::{Fs, FsError, ReadFile};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::sync::mpsc;
 
-use crate::commands::{CommandContext, CommandHandler, Exclusivity};
+use crate::commands::{CommandContext, CommandHandler, CommandQueue, Exclusivity};
 use crate::config::{CONFIG_FILE, DATABASE_FILE};
 use crate::error::{Error, Result};
 use crate::events::{Action, EventBus};
@@ -90,6 +95,15 @@ const LOAD_BATCH_ROWS: usize = 500;
 const LOAD_BATCH_BYTES: usize = 4 * 1024 * 1024;
 /// Size of the pieces files are copied in.
 const COPY_BLOCK: usize = 256 * 1024;
+/// What an upload must leave free on the filesystem it is written to, unless the service was
+/// told otherwise: room for the application to keep working.
+pub const UPLOAD_MARGIN_BYTES: u64 = 64 * 1024 * 1024;
+/// The free space is looked at again every time this much more of an upload was written.
+const ROOM_CHECK_BYTES: u64 = 8 * 1024 * 1024;
+/// Longest backup folder path, in characters.
+const MAX_FOLDER_CHARS: usize = 1000;
+/// What stands in an archived configuration file where a secret was.
+pub const REMOVED: &str = "(removed)";
 
 const LIMITS: Limits = Limits {
     max_entries: MAX_ENTRIES,
@@ -159,8 +173,13 @@ impl Section for BackupSettings {
 
     fn validate(&self) -> std::result::Result<(), String> {
         let folder = self.folder.trim();
-        if folder.is_empty() || folder != self.folder || folder.contains('\0') {
+        if folder.is_empty() || folder != self.folder {
             return Err("the backup folder must be a path without surrounding spaces".into());
+        }
+        if folder.chars().any(char::is_control) || folder.chars().count() > MAX_FOLDER_CHARS {
+            return Err(format!(
+                "the backup folder must be a path of at most {MAX_FOLDER_CHARS} characters without control characters"
+            ));
         }
         let path = Path::new(folder);
         if path.is_relative()
@@ -179,6 +198,39 @@ impl Section for BackupSettings {
         }
         Ok(())
     }
+}
+
+impl BackupSettings {
+    /// Days between scheduled backups as acted on: what is saved is checked when it is saved,
+    /// and a stored value outside the limits all the same is read as the nearest limit.
+    fn interval(&self) -> u32 {
+        self.interval_days.min(365)
+    }
+
+    /// Days backups are kept, within the limits whatever is stored.
+    fn retention(&self) -> u32 {
+        self.retention_days.clamp(1, 3650)
+    }
+}
+
+/// What an archive holds of the configuration file.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum ConfigCopy {
+    /// The archive was made by a version that did not say. If it holds a configuration file,
+    /// that is the file as it was, with whatever secrets it had.
+    #[default]
+    Unstated,
+    /// The application was started without a configuration file; the archive holds none.
+    Absent,
+    /// The archive holds a copy of the file from which every secret was removed: values of
+    /// settings named like a secret, passwords inside addresses, and all comments.
+    SecretsRemoved,
+    /// The file could not be read as a configuration file, so no copy that is sure to hold
+    /// no secret could be made; the archive holds none.
+    LeftOut,
 }
 
 /// One backup archive in the backup folder.
@@ -213,6 +265,9 @@ pub struct Manifest {
     pub migrations: Vec<String>,
     /// Number of rows of every table, the migration record table included.
     pub tables: BTreeMap<String, u64>,
+    /// What the archive holds of the configuration file.
+    #[serde(default)]
+    pub config: ConfigCopy,
 }
 
 /// How a restore ended.
@@ -276,6 +331,22 @@ struct Inner {
     in_progress: Mutex<HashSet<PathBuf>>,
     /// Counts the temporary files this process has named, so that no two share a name.
     serial: AtomicU64,
+    /// Where the configuration file the application was started with is.
+    config_file: RwLock<ConfigSource>,
+    /// What an upload must leave free on the filesystem it is written to.
+    upload_margin: AtomicU64,
+}
+
+/// Where the configuration file to back up is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ConfigSource {
+    /// Nobody said: the file of that name in the data directory, where it is looked for when
+    /// no other is named at start.
+    DataDirectory,
+    /// The file the application was started with.
+    File(PathBuf),
+    /// The application was started without one.
+    Absent,
 }
 
 /// The backup service. Cheap to clone.
@@ -488,8 +559,23 @@ impl Backups {
                 exclusive: tokio::sync::Mutex::new(()),
                 in_progress: Mutex::new(HashSet::new()),
                 serial: AtomicU64::new(0),
+                config_file: RwLock::new(ConfigSource::DataDirectory),
+                upload_margin: AtomicU64::new(UPLOAD_MARGIN_BYTES),
             }),
         }
+    }
+
+    /// Says which configuration file the application was started with, so that this file and
+    /// no other is what a backup holds a copy of. `None`: it was started without one. Until
+    /// this is called, the file named `config.toml` in the data directory is taken.
+    pub fn use_config_file(&self, path: Option<PathBuf>) {
+        let source = path.map_or(ConfigSource::Absent, ConfigSource::File);
+        *self.inner.config_file.write().unwrap_or_else(|e| e.into_inner()) = source;
+    }
+
+    /// Sets how many bytes an upload must leave free on the filesystem it is written to.
+    pub fn keep_free(&self, bytes: u64) {
+        self.inner.upload_margin.store(bytes, Ordering::SeqCst);
     }
 
     /// The backup folder as configured right now.
@@ -604,6 +690,7 @@ impl Backups {
 
     /// Deletes a backup.
     pub async fn delete(&self, id: i64) -> Result<()> {
+        self.inner.events.allow_change()?;
         let backup = self.get(id).await?;
         self.inner.fs.remove_file(&self.path_of(&backup)).await?;
         self.inner.events.deleted("backup", backup.id);
@@ -644,6 +731,8 @@ impl Backups {
         stop: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<BackupInfo> {
         let _exclusive = self.inner.exclusive.lock().await;
+        // Asked under the lock: a restore that held it may have replaced the data meanwhile.
+        self.inner.events.allow_change()?;
         if stop() {
             return Err(cancelled());
         }
@@ -770,24 +859,48 @@ impl Backups {
             return Err(cancelled());
         }
 
-        let config = fs.app_data().join(CONFIG_FILE);
-        match fs.read(&config).await {
-            Ok(text) if text.len() > MAX_CONFIG_BYTES => {
+        let source = self.inner.config_file.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let config = match source {
+            ConfigSource::DataDirectory => Some(fs.app_data().join(CONFIG_FILE)),
+            ConfigSource::File(path) => Some(path),
+            ConfigSource::Absent => None,
+        };
+        let read = match &config {
+            Some(path) => match fs.read(path).await {
+                Ok(text) => Some(text),
+                Err(e) if not_found(&e) => None,
+                // A configuration file that is there but cannot be read is not quietly left out.
+                Err(e) => return Err(e.into()),
+            },
+            None => None,
+        };
+        let config_copy = match (read, &config) {
+            (Some(text), Some(path)) if text.len() > MAX_CONFIG_BYTES => {
                 return Err(Error::invalid(format!(
                     "{} is {} bytes long, which no configuration file is; it cannot be backed up",
-                    config.display(),
+                    path.display(),
                     text.len()
                 )));
             }
-            Ok(text) => {
-                zip.start(CONFIG_ENTRY).await.map_err(&failed)?;
-                zip.write(&text).await.map_err(&failed)?;
-                zip.end().await.map_err(&failed)?;
+            (Some(text), Some(path)) => {
+                match std::str::from_utf8(&text).ok().and_then(config_without_secrets) {
+                    Some(copy) => {
+                        zip.start(CONFIG_ENTRY).await.map_err(&failed)?;
+                        zip.write(copy.as_bytes()).await.map_err(&failed)?;
+                        zip.end().await.map_err(&failed)?;
+                        ConfigCopy::SecretsRemoved
+                    }
+                    None => {
+                        tracing::warn!(
+                            path = %path.display(),
+                            "the configuration file cannot be read as one, so the backup holds no copy of it"
+                        );
+                        ConfigCopy::LeftOut
+                    }
+                }
             }
-            Err(e) if not_found(&e) => {}
-            // A configuration file that is there but cannot be read is not quietly left out.
-            Err(e) => return Err(e.into()),
-        }
+            _ => ConfigCopy::Absent,
+        };
 
         // Written in the order this build applies migrations, which is the order a restore
         // compares against.
@@ -802,6 +915,7 @@ impl Backups {
             engine: db.backend().name().to_string(),
             migrations,
             tables: contents.tables,
+            config: config_copy,
         };
         let text = serde_json::to_vec_pretty(&manifest).map_err(|e| Error::Internal(e.to_string()))?;
         zip.start(MANIFEST_ENTRY).await.map_err(&failed)?;
@@ -820,13 +934,36 @@ impl Backups {
     /// archive with a manifest and exactly the entries its manifest calls for, each of which
     /// unpacks to the length and checksum it declares. `file_name` is kept when it is a plain
     /// `.zip` name; otherwise the backup is named after the time in its manifest.
-    pub async fn import<R>(&self, file_name: &str, mut upload: R) -> Result<BackupInfo>
+    pub async fn import<R>(&self, file_name: &str, upload: R) -> Result<BackupInfo>
     where
         R: AsyncRead + Unpin + Send,
     {
+        self.import_sized(file_name, None, upload).await
+    }
+
+    /// As [`Backups::import`], for an upload that says how long it is (`declared`, in bytes).
+    ///
+    /// An upload that says it is longer than the filesystem of the backup folder has room
+    /// for, less the room that is kept free, is refused before any of it is read. Whatever an
+    /// upload says, the free space is looked at again and again while it is written, and the
+    /// upload is given up, and what was written of it removed, when the room runs out.
+    pub async fn import_sized<R>(
+        &self,
+        file_name: &str,
+        declared: Option<u64>,
+        mut upload: R,
+    ) -> Result<BackupInfo>
+    where
+        R: AsyncRead + Unpin + Send,
+    {
+        self.inner.events.allow_change()?;
+        if declared.is_some_and(|declared| declared > MAX_UPLOAD_BYTES) {
+            return Err(too_large());
+        }
         let fs = &self.inner.fs;
         let dir = self.dir(BackupKind::Manual);
         fs.create_dir_all(&dir).await?;
+        self.check_room(&dir, declared.unwrap_or(0)).await?;
         let partial = dir.join(format!(
             "upload-{}-{}.zip{PARTIAL_SUFFIX}",
             std::process::id(),
@@ -839,6 +976,7 @@ impl Backups {
             let mut file = fs.create_new(&partial).await?;
             let mut block = vec![0; COPY_BLOCK];
             let mut total = 0u64;
+            let mut looked_at = 0u64;
             loop {
                 let n = upload
                     .read(&mut block)
@@ -847,16 +985,19 @@ impl Backups {
                 if n == 0 {
                     break;
                 }
-                total += n as u64;
+                total = total.saturating_add(n as u64);
                 if total > MAX_UPLOAD_BYTES {
-                    return Err(Error::invalid(format!(
-                        "the upload is larger than {MAX_UPLOAD_BYTES} bytes, which no backup archive is"
-                    )));
+                    return Err(too_large());
                 }
-                file.write_all(&block[..n]).await.map_err(io_error("write", &partial))?;
+                if total.saturating_sub(looked_at) >= ROOM_CHECK_BYTES {
+                    looked_at = total;
+                    // What is still to come, as far as the upload said.
+                    self.check_room(&dir, declared.unwrap_or(0).saturating_sub(total)).await?;
+                }
+                file.write_all(&block[..n]).await.map_err(out_of_room("write", &partial))?;
             }
-            file.flush().await.map_err(io_error("write", &partial))?;
-            file.sync_all().await.map_err(io_error("sync", &partial))?;
+            file.flush().await.map_err(out_of_room("write", &partial))?;
+            file.sync_all().await.map_err(out_of_room("sync", &partial))?;
             drop(file);
 
             let mut archive = self.read_archive(&partial).await?;
@@ -897,10 +1038,20 @@ impl Backups {
         self.trim_at(mediarr_db::now()).await
     }
 
+    /// Refuses when the filesystem `dir` is on has less room than `needed` more bytes and
+    /// the room that is kept free.
+    async fn check_room(&self, dir: &Path, needed: u64) -> Result<()> {
+        let free = self.inner.fs.disk_space(dir).await?.free;
+        room_for(free, needed, self.inner.upload_margin.load(Ordering::SeqCst), dir)
+    }
+
     /// As [`Backups::trim`], with the current time given.
     pub async fn trim_at(&self, now: DateTime<Utc>) -> Result<Vec<BackupInfo>> {
         let settings: BackupSettings = self.inner.settings.get();
-        let oldest_kept = now - chrono::Duration::days(i64::from(settings.retention_days));
+        // A time that far back that it cannot be expressed is before every backup.
+        let oldest_kept = chrono::TimeDelta::try_days(i64::from(settings.retention()))
+            .and_then(|kept| now.checked_sub_signed(kept))
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
         let mut removed = Vec::new();
         for backup in self.list().await? {
             if backup.kind == BackupKind::Manual || backup.time >= oldest_kept {
@@ -927,6 +1078,7 @@ impl Backups {
     /// application has to be restarted.
     pub async fn restore(&self, id: i64) -> Result<RestoreOutcome> {
         let _exclusive = self.inner.exclusive.lock().await;
+        self.inner.events.allow_change()?;
         let backup = self.get(id).await?;
         let path = self.path_of(&backup);
         let mut archive = self.read_archive(&path).await?;
@@ -950,10 +1102,38 @@ impl Backups {
                 )
             }
             Backend::Postgres => {
+                // Nothing else is changed while the tables are replaced, and no waiting
+                // command starts. If nothing was replaced after all, changes go on as before.
+                let hold = self.inner.events.hold_changes("a backup is being restored")?;
                 self.load_postgres(&mut archive, &path, &manifest).await?;
-                (false, "The database now holds the backup's data. Restart Mediarr before using it.")
+                // The backup brought the command queue of its own moment with it. None of
+                // that is carried on, and none of it may answer for work asked for later.
+                match CommandQueue::end_unfinished_from_backup(&self.inner.db).await {
+                    Ok(ended) if ended > 0 => {
+                        tracing::info!(ended, "commands that were unfinished in the backup were ended");
+                    }
+                    Ok(_) => {}
+                    // They are ended at the next start like any command left behind.
+                    Err(error) => {
+                        tracing::error!(%error, "commands that were unfinished in the backup could not be ended");
+                    }
+                }
+                // What this process holds in memory describes the data that was replaced:
+                // from here on it changes nothing, and its queue and scheduler stop.
+                hold.require_restart(format!(
+                    "the backup {} was restored, and the running application still describes the data it replaced",
+                    backup.name
+                ));
+                (
+                    false,
+                    "The database now holds the backup's data. Nothing can be changed until Mediarr is restarted.",
+                )
             }
         };
+        if pending {
+            // The restore that waits for the next start is something the backup page shows.
+            self.announce_pending().await;
+        }
         tracing::warn!(name = %backup.name, engine, "backup restored; a restart is required");
         Ok(RestoreOutcome {
             backup,
@@ -1113,6 +1293,27 @@ impl Backups {
     /// Gives up the SQLite restore waiting for the next start. Returns whether one was waiting.
     pub async fn cancel_pending_restore(&self) -> Result<bool> {
         let _exclusive = self.inner.exclusive.lock().await;
+        self.inner.events.allow_change()?;
+        let removed = self.remove_pending_restore().await;
+        if matches!(removed, Ok(true)) {
+            self.announce_pending().await;
+        }
+        removed
+    }
+
+    /// Tells listeners that the restore waiting for the next start changed: there is one now,
+    /// or there is none any more. The event carries it under `pendingRestore`.
+    async fn announce_pending(&self) {
+        let pending = self.pending_restore().await.ok().flatten();
+        self.inner.events.publish(
+            "backup",
+            Action::Sync,
+            None,
+            &serde_json::json!({ "pendingRestore": pending }),
+        );
+    }
+
+    async fn remove_pending_restore(&self) -> Result<bool> {
         let fs = &self.inner.fs;
         let dir = self.restore_dir();
         let marker = dir.join(PENDING_FILE);
@@ -1141,82 +1342,8 @@ impl Backups {
     ///
     /// With PostgreSQL there is nothing to do: a restore there is complete when it returns.
     pub async fn apply_pending_restore(fs: &Fs, database: &DbConfig) -> Result<StartupRestore> {
-        let DbConfig::Sqlite { path: database } = database else {
-            return Ok(StartupRestore::Nothing);
-        };
-        let dir = fs.app_data().join(RESTORE_DIR);
-        let marker = dir.join(PENDING_FILE);
-        let Some(pending) = read_pending(fs, &marker).await? else {
-            return Ok(StartupRestore::Nothing);
-        };
-        let backup = pending.backup;
-        let staged = dir.join(STAGED_DATABASE);
-        let incoming = beside(database, INCOMING_SUFFIX);
-
-        if present(fs, &staged).await? {
-            let mut start = [0u8; 16];
-            let mut file = fs.open(&staged).await?;
-            let is_database = match file.read_exact(&mut start).await {
-                Ok(_) => &start == SQLITE_MAGIC,
-                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => false,
-                Err(e) => return Err(io_error("read", &staged)(e)),
-            };
-            drop(file);
-            if !is_database {
-                fs.remove_file(&marker).await?;
-                fs.remove_file(&staged).await?;
-                return Ok(StartupRestore::Discarded {
-                    backup,
-                    reason: "the file waiting to be restored is not a SQLite database".into(),
-                });
-            }
-            // First the one step that can fail for reasons of its own (the database may be
-            // on another disk than the data directory); nothing has been touched yet.
-            match fs.rename(&staged, &incoming).await {
-                Ok(()) => {}
-                Err(e) if e.io_kind() == Some(std::io::ErrorKind::CrossesDevices) => {
-                    fs.copy(&staged, &incoming).await?;
-                    fs.remove_file(&staged).await?;
-                }
-                Err(e) => return Err(e.into()),
-            }
-        }
-        if !present(fs, &incoming).await? {
-            fs.remove_file(&marker).await?;
-            return Ok(StartupRestore::NothingStaged { backup });
-        }
-
-        // From here on every step is a rename or a removal next to the database, and each
-        // start repeats exactly the steps that are still to do.
-        let previous = beside(database, BEFORE_RESTORE_SUFFIX);
-        if present(fs, database).await? {
-            for suffix in ["", "-wal", "-shm"] {
-                let old = beside(&previous, suffix);
-                if present(fs, &old).await? {
-                    fs.remove_file(&old).await?;
-                }
-            }
-            fs.rename(database, &previous).await?;
-        }
-        let kept = present(fs, &previous).await?;
-        let log = beside(database, "-wal");
-        if present(fs, &log).await? {
-            if kept {
-                fs.rename(&log, &beside(&previous, "-wal")).await?;
-            } else {
-                fs.remove_file(&log).await?;
-            }
-        }
-        let index = beside(database, "-shm");
-        if present(fs, &index).await? {
-            fs.remove_file(&index).await?;
-        }
-        fs.rename(&incoming, database).await?;
-        fs.remove_file(&marker).await?;
-        tracing::warn!(backup = %backup, database = %database.display(), "the database was replaced by a restored backup");
-        Ok(StartupRestore::Applied { backup, previous: kept.then_some(previous) })
+        apply_restore(fs, database, true).await
     }
-
     /// The command that makes a backup, to register with the command queue.
     pub fn command(&self) -> Arc<dyn CommandHandler> {
         Arc::new(BackupCommand { backups: self.clone() })
@@ -1226,14 +1353,15 @@ impl Backups {
     /// are now. A stored task keeps its own interval; see [`Backups::sync_schedule`].
     pub fn task(&self) -> TaskDefinition {
         let settings: BackupSettings = self.inner.settings.get();
-        TaskDefinition::every(BACKUP_COMMAND, DAY * settings.interval_days.max(1)).min(DAY)
+        // The settings take at most 365 days between backups; the task takes that and no more.
+        TaskDefinition::every(BACKUP_COMMAND, DAY * settings.interval().max(1)).min(DAY).max(DAY * 365)
     }
 
     /// Makes the scheduled task run as often as the settings say. Call after the scheduler
     /// has stored its tasks, and again when the backup settings change.
     pub async fn sync_schedule(&self, scheduler: &Scheduler) -> Result<()> {
         let settings: BackupSettings = self.inner.settings.get();
-        let wanted = i64::from(settings.interval_days) * DAY.as_secs() as i64;
+        let wanted = i64::from(settings.interval()).saturating_mul(86_400);
         if scheduler.get(BACKUP_COMMAND).await?.interval_secs != wanted {
             scheduler.set_interval(BACKUP_COMMAND, wanted).await?;
         }
@@ -1242,6 +1370,245 @@ impl Backups {
 }
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// [`Backups::apply_pending_restore`]. `rename` is whether the waiting file is first tried to
+/// be renamed to its place beside the database; without it, it is brought there the way it is
+/// when the two are on different filesystems.
+async fn apply_restore(fs: &Fs, database: &DbConfig, rename: bool) -> Result<StartupRestore> {
+    let DbConfig::Sqlite { path: database } = database else {
+        return Ok(StartupRestore::Nothing);
+    };
+    let dir = fs.app_data().join(RESTORE_DIR);
+    let marker = dir.join(PENDING_FILE);
+    let Some(pending) = read_pending(fs, &marker).await? else {
+        return Ok(StartupRestore::Nothing);
+    };
+    let backup = pending.backup;
+    let staged = dir.join(STAGED_DATABASE);
+    let incoming = beside(database, INCOMING_SUFFIX);
+
+    if present(fs, &staged).await? {
+        let mut start = [0u8; 16];
+        let mut file = fs.open(&staged).await?;
+        let is_database = match file.read_exact(&mut start).await {
+            Ok(_) => &start == SQLITE_MAGIC,
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => false,
+            Err(e) => return Err(io_error("read", &staged)(e)),
+        };
+        drop(file);
+        if !is_database {
+            fs.remove_file(&marker).await?;
+            fs.remove_file(&staged).await?;
+            return Ok(StartupRestore::Discarded {
+                backup,
+                reason: "the file waiting to be restored is not a SQLite database".into(),
+            });
+        }
+        // First the one step that can fail for reasons of its own (the database may be
+        // on another disk than the data directory); nothing has been touched yet.
+        bring_beside(fs, &staged, &incoming, rename).await?;
+    }
+    if !present(fs, &incoming).await? {
+        fs.remove_file(&marker).await?;
+        return Ok(StartupRestore::NothingStaged { backup });
+    }
+
+    // From here on every step is a rename or a removal next to the database, and each
+    // start repeats exactly the steps that are still to do.
+    let previous = beside(database, BEFORE_RESTORE_SUFFIX);
+    if present(fs, database).await? {
+        for suffix in ["", "-wal", "-shm"] {
+            let old = beside(&previous, suffix);
+            if present(fs, &old).await? {
+                fs.remove_file(&old).await?;
+            }
+        }
+        fs.rename(database, &previous).await?;
+    }
+    let kept = present(fs, &previous).await?;
+    let log = beside(database, "-wal");
+    if present(fs, &log).await? {
+        if kept {
+            fs.rename(&log, &beside(&previous, "-wal")).await?;
+        } else {
+            fs.remove_file(&log).await?;
+        }
+    }
+    let index = beside(database, "-shm");
+    if present(fs, &index).await? {
+        fs.remove_file(&index).await?;
+    }
+    fs.rename(&incoming, database).await?;
+    fs.remove_file(&marker).await?;
+    tracing::warn!(backup = %backup, database = %database.display(), "the database was replaced by a restored backup");
+    Ok(StartupRestore::Applied { backup, previous: kept.then_some(previous) })
+}
+
+/// Brings the waiting database beside the live one, under the name `incoming`.
+///
+/// On one filesystem that is a rename. Across filesystems it is a copy, made so that a start
+/// that dies at any point leaves something the next start finishes: the copy is written under
+/// an unfinished name, put on disk, and only then given the name `incoming`; the waiting file
+/// is removed last. Until then the waiting file is whole, and whatever stands under the
+/// unfinished name is written again from it.
+async fn bring_beside(fs: &Fs, staged: &Path, incoming: &Path, rename: bool) -> Result<()> {
+    if rename {
+        match fs.rename(staged, incoming).await {
+            Ok(()) => return Ok(()),
+            Err(e) if e.io_kind() == Some(std::io::ErrorKind::CrossesDevices) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let partial = beside(incoming, PARTIAL_SUFFIX);
+    // Left by a start that died while copying.
+    remove_if_present(fs, &partial).await;
+    let mut from = fs.open(staged).await?;
+    let mut to = fs.create_new(&partial).await?;
+    let mut block = vec![0; COPY_BLOCK];
+    loop {
+        let n = from.read(&mut block).await.map_err(io_error("read", staged))?;
+        if n == 0 {
+            break;
+        }
+        to.write_all(&block[..n]).await.map_err(io_error("write", &partial))?;
+    }
+    to.flush().await.map_err(io_error("write", &partial))?;
+    // On disk before it gets the name the next steps go by.
+    to.sync_all().await.map_err(io_error("sync", &partial))?;
+    drop(to);
+    drop(from);
+    fs.rename(&partial, incoming).await?;
+    fs.remove_file(staged).await?;
+    Ok(())
+}
+
+/// Refuses when `free` bytes are not enough for `needed` more and the `margin` kept free.
+fn room_for(free: u64, needed: u64, margin: u64, dir: &Path) -> Result<()> {
+    if free >= needed.saturating_add(margin) {
+        return Ok(());
+    }
+    Err(Error::conflict(format!(
+        "there is no room for the upload: it needs {needed} more bytes, {free} are free in {}, and {margin} are kept free; nothing of it was kept",
+        dir.display()
+    )))
+}
+
+/// The error for a write that failed: a full disk said as what it is, anything else as
+/// [`io_error`] says it.
+fn out_of_room(op: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Error + use<> {
+    let path = path.to_path_buf();
+    move |source| match source.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => Error::conflict(format!(
+            "the disk is full: {} could not be written completely; nothing of the upload was kept",
+            path.display()
+        )),
+        _ => io_error(op, &path)(source),
+    }
+}
+
+fn too_large() -> Error {
+    Error::invalid(format!("the upload is larger than {MAX_UPLOAD_BYTES} bytes, which no backup archive is"))
+}
+
+/// Whether a setting of this name holds a secret. Names are compared without regard to case,
+/// dashes and underscores.
+fn names_a_secret(name: &str) -> bool {
+    let plain: String = name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    ["password", "passwd", "passphrase", "secret", "token", "credential", "cookie", "authorization", "session"]
+        .iter()
+        .any(|word| plain.contains(word))
+        || plain.ends_with("key")
+        || plain == "pass"
+        || plain == "auth"
+}
+
+/// The text with the passwords of the addresses in it removed: every
+/// `scheme://user:password@host` becomes `scheme://user:(removed)@host`.
+fn without_address_passwords(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (before, after) = rest.split_at(at + 3);
+        out.push_str(before);
+        let end =
+            after.find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace()).unwrap_or(after.len());
+        let authority = &after[..end];
+        match authority.rfind('@') {
+            Some(split) => {
+                let (user, host) = authority.split_at(split);
+                match user.find(':') {
+                    Some(colon) => {
+                        out.push_str(&user[..=colon]);
+                        out.push_str(REMOVED);
+                    }
+                    None => out.push_str(user),
+                }
+                out.push_str(host);
+            }
+            None => out.push_str(authority),
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The text with the value of every `name=value` in it removed whose name is that of a
+/// secret, as in the query of an address or in a connection string made of such pairs.
+fn without_named_secrets(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(equals) = rest.find('=') {
+        let (before, after) = rest.split_at(equals);
+        let name = before
+            .rsplit(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')))
+            .next()
+            .unwrap_or(before);
+        let value = &after[1..];
+        let end =
+            value.find(|c: char| matches!(c, '&' | ';' | '#') || c.is_whitespace()).unwrap_or(value.len());
+        out.push_str(before);
+        out.push('=');
+        out.push_str(if names_a_secret(name) && end > 0 { REMOVED } else { &value[..end] });
+        rest = &value[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn value_without_secrets(name: &str, value: &mut toml::Value) {
+    match value {
+        toml::Value::Table(table) => {
+            for (key, inner) in table.iter_mut() {
+                value_without_secrets(key, inner);
+            }
+        }
+        toml::Value::Array(items) => {
+            for item in items {
+                value_without_secrets(name, item);
+            }
+        }
+        _ if names_a_secret(name) => *value = toml::Value::String(REMOVED.to_string()),
+        toml::Value::String(text) => *text = without_named_secrets(&without_address_passwords(text)),
+        _ => {}
+    }
+}
+
+/// A copy of a configuration file that holds no secret, or nothing when the text is not a
+/// configuration file: then nothing can be said about what it holds.
+///
+/// The copy is written anew from what the file says, so nothing is carried over that was not
+/// understood: comments, which may hold an old password, are gone.
+fn config_without_secrets(text: &str) -> Option<String> {
+    let mut table: toml::Table = text.parse().ok()?;
+    for (key, value) in table.iter_mut() {
+        value_without_secrets(key, value);
+    }
+    let body = toml::to_string_pretty(&table).ok()?;
+    Some(format!(
+        "# A copy of the configuration file, made for a backup. Every secret in it was replaced\n# by \"{REMOVED}\", and its comments were left out.\n\n{body}"
+    ))
+}
 
 async fn read_pending(fs: &Fs, marker: &Path) -> Result<Option<PendingRestore>> {
     let text = match fs.read_to_string(marker).await {

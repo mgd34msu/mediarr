@@ -98,11 +98,22 @@ impl Default for HistorySettings {
     }
 }
 
+impl HistorySettings {
+    /// The fewest and the most days of history that can be asked for.
+    pub const DAYS: std::ops::RangeInclusive<u32> = 1..=3650;
+
+    /// Days of command history to keep. What is saved is checked when it is saved; a stored
+    /// value outside the limits all the same is read as the nearest limit.
+    pub fn kept_days(&self) -> u32 {
+        self.command_history_days.clamp(*Self::DAYS.start(), *Self::DAYS.end())
+    }
+}
+
 impl Section for HistorySettings {
     const KEY: &'static str = "history";
 
     fn validate(&self) -> std::result::Result<(), String> {
-        if !(1..=3650).contains(&self.command_history_days) {
+        if !Self::DAYS.contains(&self.command_history_days) {
             return Err("command history is kept for 1 to 3650 days".into());
         }
         Ok(())
@@ -123,8 +134,10 @@ impl HousekeepingJob for CommandHistoryJob {
     }
 
     async fn run(&self) -> std::result::Result<String, String> {
-        let days = self.settings.get::<HistorySettings>().command_history_days;
-        let before = mediarr_db::now() - chrono::Duration::days(i64::from(days));
+        let days = self.settings.get::<HistorySettings>().kept_days();
+        let before = chrono::TimeDelta::try_days(i64::from(days))
+            .and_then(|kept| mediarr_db::now().checked_sub_signed(kept))
+            .ok_or_else(|| format!("{days} days ago is not a time"))?;
         let removed = self.commands.trim_history(before).await.map_err(|e| e.to_string())?;
         Ok(format!("removed {removed} older than {days} days"))
     }

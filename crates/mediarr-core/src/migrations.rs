@@ -19,6 +19,8 @@ macro_rules! migration {
     };
 }
 
+mod command_run;
+
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
     vec![
         Box::new(Settings),
@@ -27,6 +29,7 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(Library),
         Box::new(Commands),
         Box::new(Logs),
+        Box::new(command_run::CommandRun),
     ]
 }
 

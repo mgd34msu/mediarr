@@ -126,9 +126,14 @@ impl SettingsStore {
     }
 
     pub async fn set_raw(&self, key: &str, value: serde_json::Value) -> Result<()> {
+        self.events.allow_change()?;
         if key.is_empty() || key.len() > 190 {
             return Err(Error::invalid("a settings key must be 1 to 190 characters"));
         }
+        crate::text::check("a settings key", key, 190)?;
+        // Checked here, where every way of saving settings ends: no database stores the NUL
+        // character in a document, and one of them fails on it instead of refusing it.
+        crate::text::check_json("a setting", &value)?;
         let row = setting::ActiveModel {
             key: Set(key.to_string()),
             value: Set(value.clone()),

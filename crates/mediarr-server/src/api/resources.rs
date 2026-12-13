@@ -12,7 +12,9 @@ use super::{ApiError, ApiResult, Body, Path, Query, answers};
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TagInput {
-    /// Letters, digits and dashes, at most 100 characters; stored in lower case.
+    /// Letters, digits and dashes, at most 100 characters; stored in lower case and in
+    /// Unicode's composed form, so a letter typed as a letter and a separate accent is the
+    /// same label as the accented letter.
     pub label: String,
 }
 
@@ -110,7 +112,11 @@ pub async fn rename_tag(
     Ok(Json(core.tags().rename(id, &input.label).await?))
 }
 
-/// Deletes a tag and detaches it from everything that carried it.
+/// Deletes a tag that nothing carries.
+///
+/// A tag that is in use is not deleted: the answer is `409`, and its message names the kinds
+/// of resource that carry the tag, how many of each, and their ids. `GET /tag/detail` lists
+/// the same. Take the tag off those first, then delete it.
 #[utoipa::path(
     delete,
     path = "/tag/{id}",
@@ -121,6 +127,7 @@ pub async fn rename_tag(
         (status = 204, description = "The tag is gone"),
         answers::OtherSite,
         answers::NotFound,
+        answers::Conflict,
         answers::Internal
     )
 )]
@@ -137,9 +144,15 @@ pub struct RootFolderQuery {
     // An address has no way to say null: the parameter is given or it is not.
     #[param(value_type = String, required = false)]
     pub media_type: Option<String>,
+    /// `true` to list, for every root folder, the folders in it that no tracked version
+    /// uses. One request then answers for all root folders, and the versions are read once
+    /// for all of them.
+    #[serde(default)]
+    #[param(required = false)]
+    pub unmapped: bool,
 }
 
-/// Every root folder with its free space.
+/// Every root folder with its free space, by media type and then by path.
 #[utoipa::path(
     get,
     path = "/rootfolder",
@@ -147,7 +160,7 @@ pub struct RootFolderQuery {
     tag = "Root folders",
     params(RootFolderQuery),
     responses(
-        (status = 200, description = "The root folders, without their unmapped folders", body = [RootFolder]),
+        (status = 200, description = "The root folders; their unmapped folders are listed only when asked for", body = [RootFolder]),
         answers::Invalid,
         answers::Internal
     )
@@ -156,7 +169,7 @@ pub async fn list_root_folders(
     State(core): State<Core>,
     Query(query): Query<RootFolderQuery>,
 ) -> ApiResult<Vec<RootFolder>> {
-    Ok(Json(core.root_folders().list(query.media_type.as_deref()).await?))
+    Ok(Json(core.root_folders().list_with(query.media_type.as_deref(), query.unmapped).await?))
 }
 
 /// One root folder with the folders in it that no tracked version uses.
@@ -179,7 +192,13 @@ pub async fn get_root_folder(State(core): State<Core>, Path(id): Path<i64>) -> A
 /// Makes an existing directory the home of a media type's library.
 ///
 /// The directory must exist, be readable and, outside safe mode, writable. Nothing in it is
-/// changed.
+/// changed. Links in the path are followed, and the path that is kept and returned is where
+/// they lead: two paths to one directory are one root folder.
+///
+/// A directory is refused (`400`) when it is, contains or lies inside the application's data
+/// directory, the folder the application runs from, or a directory of the operating system,
+/// and (`409`) when it is, contains or lies inside another root folder, of any media type.
+/// This holds in safe mode too. The name is at most 190 characters, the path at most 1000.
 #[utoipa::path(
     post,
     path = "/rootfolder",
