@@ -4,7 +4,7 @@ import { fromDraft, type SectionSpec, toDraft, wordsOf } from "./General";
 describe("the name of a setting nobody wrote a label for", () => {
   it("is its key in words, with a capital at the start only", () => {
     expect(wordsOf("checkHistoryDays")).toBe("Check history days");
-    expect(wordsOf("audiobooks")).toBe("Audiobooks");
+    expect(wordsOf("podcasts")).toBe("Podcasts");
     expect(wordsOf("commandHistoryDays")).toBe("Command history days");
     expect(wordsOf("keep7Days")).toBe("Keep7 days");
   });
