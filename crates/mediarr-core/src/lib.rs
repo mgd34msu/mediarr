@@ -7,6 +7,7 @@
 //! names a particular media type.
 
 pub mod app;
+pub mod backups;
 pub mod commands;
 pub mod config;
 pub mod entity;
