@@ -221,9 +221,7 @@ impl Tags {
         if kind.is_empty() || kind.len() > 60 {
             return Err(Error::invalid("a resource kind must be 1 to 60 characters"));
         }
-        let txn = self.db.begin().await?;
-        let outcome = replace_links(&txn, kind, resource_id, tag_ids).await;
-        mediarr_db::settle(txn, outcome).await?;
+        self.db.write(|txn| async move { replace_links(&txn, kind, resource_id, tag_ids).await }).await?;
         self.events.publish("tag", Action::Sync, None, &serde_json::Value::Null);
         Ok(())
     }

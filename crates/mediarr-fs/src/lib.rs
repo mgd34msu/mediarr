@@ -127,10 +127,59 @@ fn io(op: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> FsError {
 }
 
 /// Name of the file in the data directory that keeps safe mode on, whatever anyone asks for.
-/// It is written when data from real installs is imported (see [`Fs::mark_safe_mode`]); the
-/// application itself never removes or changes it. Only removing the file by hand turns safe
-/// mode off for that data directory.
+/// It is written when data from real installs is imported (see [`Fs::mark_safe_mode`]); no
+/// gate removes or changes it, and nothing in the running application can.
+///
+/// The file is one of two places the mark is kept: the application writes the same mark into
+/// its database, so that the imported data stays marked when it is reached from another data
+/// directory or travels in a backup. Removing the file by hand therefore does not turn safe
+/// mode off. The one way is the program's own `lift-safe-mode` command, which the user runs
+/// while the application is stopped; it clears both places (see [`lift_safe_mode_mark`]).
 pub const SAFE_MODE_MARKER: &str = "safe-mode";
+
+/// Name of the file in the data directory that a running application holds locked, so that a
+/// second process cannot use the same data directory.
+pub const INSTANCE_LOCK: &str = "mediarr.lock";
+
+/// A file held under an exclusive lock for as long as this value lives. The lock belongs to
+/// this handle: another handle on the same file cannot take it, in this process or another,
+/// and the operating system lets go of it when the process ends, however it ends.
+#[derive(Debug)]
+pub struct FileLock {
+    path: PathBuf,
+    _file: std::fs::File,
+}
+
+impl FileLock {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Removes the safe-mode mark from the data directory at `app_data`, and says whether there
+/// was one.
+///
+/// This is not a method of [`Fs`], and no gate can do it: it is the file half of the one
+/// deliberate way out of safe mode, the `lift-safe-mode` command that the user runs on a
+/// stopped application. Nothing else may call it. It refuses in a process that is held to
+/// safe mode: such a process runs the application, and the application never lifts its own
+/// rules.
+pub fn lift_safe_mode_mark(app_data: &Path) -> Result<bool> {
+    let app_data = resolve(app_data).unwrap_or_else(|_| app_data.to_path_buf());
+    let marker = app_data.join(SAFE_MODE_MARKER);
+    if PROCESS.get().is_some() {
+        return Err(io("lift safe mode", &marker)(std::io::Error::other(
+            "this process is held to safe mode; safe mode is lifted by the lift-safe-mode command while the application is stopped",
+        )));
+    }
+    match std::fs::symlink_metadata(&marker) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir(&marker).map_err(io("lift safe mode", &marker))?,
+        Ok(_) => std::fs::remove_file(&marker).map_err(io("lift safe mode", &marker))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(io("lift safe mode", &marker)(e)),
+    }
+    Ok(true)
+}
 
 /// The gate the whole process is held to (see [`Fs::hold_process_to_safe_mode`]).
 static PROCESS: OnceLock<Fs> = OnceLock::new();
@@ -301,7 +350,8 @@ impl Fs {
 
     /// Marks the data directory as holding imported data and puts this gate, and the process,
     /// in safe mode from this moment. The mark survives restarts; the application has no way
-    /// to take it back.
+    /// to take it back. Whoever calls this also writes the mark into the database (the core's
+    /// `mark_safe_mode` does both), so that the data stays marked wherever it is opened from.
     pub async fn mark_safe_mode(&self) -> Result<()> {
         let marker = self.inner.app_data.join(SAFE_MODE_MARKER);
         if !self.inner.app_data_usable {
@@ -321,6 +371,47 @@ impl Fs {
         .await
         .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
         .map_err(io("mark", &marker))
+    }
+
+    /// Whether the data directory itself carries the mark (see [`SAFE_MODE_MARKER`]), as
+    /// distinct from safe mode having been asked for. Anything that is not a clear "there is
+    /// no marker" counts as marked.
+    pub fn data_dir_marked(&self) -> bool {
+        self.inner.app_data_usable && marked(&self.inner.app_data)
+    }
+
+    /// Opens `path`, creating the file if it is not there, and takes an exclusive lock on it
+    /// without waiting. The lock is held until the returned value is dropped.
+    ///
+    /// When someone else holds the lock, the error's [`FsError::io_kind`] is
+    /// [`std::io::ErrorKind::WouldBlock`]. In safe mode the file must be inside the data
+    /// directory, like any other file that is created.
+    pub async fn lock_exclusive(&self, path: &Path) -> Result<FileLock> {
+        let file = match self.target(Mutation::CreateFile, path, Last::Follow)? {
+            None => {
+                let owned = path.to_path_buf();
+                tokio::task::spawn_blocking(move || {
+                    std::fs::OpenOptions::new().create(true).append(true).open(owned)
+                })
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+                .map_err(io("lock", path))?
+            }
+            Some(rel) => {
+                self.sandboxed(Mutation::CreateFile, "lock", path, move |dir| {
+                    sandbox::open_write(dir, &at(&rel), Open::Append)
+                })
+                .await?
+            }
+        };
+        match file.try_lock() {
+            Ok(()) => Ok(FileLock { path: path.to_path_buf(), _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(io("lock", path)(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "the file is locked by another process",
+            ))),
+            Err(std::fs::TryLockError::Error(e)) => Err(io("lock", path)(e)),
+        }
     }
 
     pub fn app_data(&self) -> &Path {

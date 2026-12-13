@@ -17,7 +17,9 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This crate is the gate the lints point everyone else to.
 
 mod backup;
+mod instance;
 mod time;
+mod write;
 
 use std::path::{Path, PathBuf};
 
@@ -32,18 +34,19 @@ use sea_orm::{
 use sea_orm_migration::{MigrationTrait, SchemaManager};
 
 pub use backup::{Contents, Exported, Incoming};
+pub use instance::{InstanceLock, SAFE_MODE_TABLE, SafeModeMark, lock_instance, safe_mode_marked, sqlite_lock_file};
 pub use sea_orm;
 pub use sea_orm_migration;
 pub use time::{Timestamp, now};
+pub use write::{Txn, WRITE_ATTEMPTS, WriteError, engine_code, expect_rows, is_collision};
 
-/// Ends a transaction according to how the work in it went: committed on success, rolled back
-/// on failure.
+/// Ends a transaction of this crate's own according to how the work in it went: committed on
+/// success, rolled back on failure. Everything outside this crate uses [`Db::write`].
 ///
 /// A transaction that is merely dropped is not rolled back until the pool hands its connection
 /// out again; until then it sits open and keeps its locks, which blocks schema changes and, on
-/// SQLite, other writers. Work in a transaction therefore goes in a function of its own whose
-/// result is passed here, so that no early return can skip the ending.
-pub async fn settle<T, E>(
+/// SQLite, other writers.
+pub(crate) async fn settle<T, E>(
     txn: sea_orm::DatabaseTransaction,
     outcome: std::result::Result<T, E>,
 ) -> std::result::Result<T, E>
@@ -147,6 +150,9 @@ pub enum Error {
     WrongEngine { operation: &'static str, needs: Backend, actual: Backend },
     #[error("{0} already exists")]
     Exists(PathBuf),
+    /// Another process is working on the database.
+    #[error("{0}")]
+    InUse(String),
     #[error("{path} is not a usable database file: {reason}")]
     Damaged { path: PathBuf, reason: String },
     #[error("the database has no table named {0}")]
@@ -282,21 +288,6 @@ impl Db {
             record_connection(fs, engine, &version).await?;
         }
         Ok(db)
-    }
-
-    /// Starts a transaction for work that changes data. End it with [`settle`].
-    ///
-    /// On SQLite the transaction takes the write lock when it starts, waiting its turn if
-    /// someone else is writing. A transaction that started by reading and only later wrote
-    /// would be refused at once, without waiting, whenever another writer got in between; with
-    /// requests and background commands running side by side that happens all the time.
-    pub async fn begin(&self) -> Result<sea_orm::DatabaseTransaction, DbErr> {
-        use sea_orm::{SqliteTransactionMode, TransactionOptions, TransactionTrait};
-        let sqlite_transaction_mode =
-            (self.backend == Backend::Sqlite).then_some(SqliteTransactionMode::Immediate);
-        self.conn
-            .begin_with_options(TransactionOptions { sqlite_transaction_mode, ..Default::default() })
-            .await
     }
 
     /// The engine and version the database server reports about itself.

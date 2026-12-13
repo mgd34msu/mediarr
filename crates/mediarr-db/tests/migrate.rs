@@ -161,31 +161,33 @@ async fn data_survives_reopening_the_database() {
 }
 
 #[tokio::test]
-async fn a_settled_transaction_is_over_whichever_way_the_work_went() {
+async fn a_transaction_is_over_whichever_way_the_work_went() {
     const INSERT: &str = "INSERT INTO widget (name, created_at, data, enabled) VALUES ('w', '2026-01-02T03:04:05Z', '{}', true)";
     let test = TestDb::empty().await;
     test.migrate(set(vec![Box::new(CreateWidget)])).await.unwrap();
 
     // Failed work: nothing of it is kept, and the error is the work's own.
-    let txn = test.begin().await.unwrap();
-    txn.execute_unprepared(INSERT).await.unwrap();
-    let outcome: Result<(), DbErr> = Err(DbErr::Custom("the work failed".into()));
-    let err = mediarr_db::settle(txn, outcome).await.unwrap_err();
+    let err = test
+        .write(|txn| async move {
+            txn.execute_unprepared(INSERT).await?;
+            Err::<(), DbErr>(DbErr::Custom("the work failed".into()))
+        })
+        .await
+        .unwrap_err();
     assert_eq!(err, DbErr::Custom("the work failed".into()));
     assert_eq!(count(test.db(), "widget").await.unwrap(), 0);
 
     // The transaction is over and holds nothing: the table it used can be changed at once.
     // A transaction left open would keep this waiting on PostgreSQL.
-    let txn = test.begin().await.unwrap();
-    assert_eq!(
-        txn.query_all_raw(Statement::from_string(txn.get_database_backend(), "SELECT id FROM widget"))
-            .await
-            .unwrap()
-            .len(),
-        0
-    );
-    let outcome: Result<(), DbErr> = Err(DbErr::Custom("read, then failed".into()));
-    mediarr_db::settle(txn, outcome).await.unwrap_err();
+    test.write(|txn| async move {
+        let rows = txn
+            .query_all_raw(Statement::from_string(txn.get_database_backend(), "SELECT id FROM widget"))
+            .await?;
+        assert_eq!(rows.len(), 0);
+        Err::<(), DbErr>(DbErr::Custom("read, then failed".into()))
+    })
+    .await
+    .unwrap_err();
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
         test.conn().execute_unprepared("ALTER TABLE widget ADD COLUMN note TEXT"),
@@ -195,11 +197,40 @@ async fn a_settled_transaction_is_over_whichever_way_the_work_went() {
     .unwrap();
 
     // Successful work is kept.
-    let txn = test.begin().await.unwrap();
-    txn.execute_unprepared(INSERT).await.unwrap();
-    let outcome: Result<u8, DbErr> = Ok(7);
-    assert_eq!(mediarr_db::settle(txn, outcome).await.unwrap(), 7);
+    let kept = test
+        .write(|txn| async move {
+            txn.execute_unprepared(INSERT).await?;
+            Ok::<u8, DbErr>(7)
+        })
+        .await
+        .unwrap();
+    assert_eq!(kept, 7);
     assert_eq!(count(test.db(), "widget").await.unwrap(), 1);
+}
+
+/// Work that keeps the transaction it was given cannot have it ended for it: nothing is
+/// saved, and the caller is told.
+#[tokio::test]
+async fn work_that_keeps_its_transaction_saves_nothing() {
+    const INSERT: &str = "INSERT INTO widget (name, created_at, data, enabled) VALUES ('kept', '2026-01-02T03:04:05Z', '{}', true)";
+    let test = TestDb::empty().await;
+    test.migrate(set(vec![Box::new(CreateWidget)])).await.unwrap();
+    let kept = std::sync::Mutex::new(Vec::new());
+    let err = test
+        .write(|txn| {
+            let kept = &kept;
+            async move {
+                txn.execute_unprepared(INSERT).await?;
+                kept.lock().unwrap().push(txn);
+                Ok::<(), DbErr>(())
+            }
+        })
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("kept the transaction"), "{err}");
+    // Letting go of it rolls it back.
+    kept.lock().unwrap().clear();
+    assert_eq!(count(test.db(), "widget").await.unwrap(), 0);
 }
 
 #[tokio::test]
@@ -273,15 +304,14 @@ async fn transactions_that_read_then_write_do_not_fail_when_run_together() {
                 let insert = format!(
                     "INSERT INTO widget (name, created_at, data, enabled) VALUES ('w{worker}-{round}', '2026-01-02T03:04:05Z', '{{}}', true)"
                 );
-                let txn = db.begin().await?;
-                let work = async {
+                let insert = &insert;
+                db.write(|txn| async move {
                     txn.query_all_raw(Statement::from_string(txn.get_database_backend(), "SELECT id FROM widget")).await?;
                     tokio::task::yield_now().await;
-                    txn.execute_unprepared(&insert).await?;
+                    txn.execute_unprepared(insert).await?;
                     Ok::<(), DbErr>(())
-                }
-                .await;
-                mediarr_db::settle(txn, work).await?;
+                })
+                .await?;
             }
             Ok::<(), DbErr>(())
         }));
@@ -290,4 +320,54 @@ async fn transactions_that_read_then_write_do_not_fail_when_run_together() {
         worker.await.unwrap().unwrap();
     }
     assert_eq!(count(test.db(), "widget").await.unwrap(), 200);
+}
+
+/// A rule that work checks before it writes ("never remove the last one") holds when two do it
+/// at the same moment. Without a transaction that the engine keeps serial, each sees the
+/// other's row still there, both remove their own, and none is left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rule_checked_before_writing_holds_when_two_write_at_once() {
+    let test = TestDb::empty().await;
+    test.migrate(set(vec![Box::new(CreateWidget)])).await.unwrap();
+    let remove_unless_last = |db: Db, name: String| async move {
+        let name = &name;
+        db.write(|txn| async move {
+            let backend = txn.get_database_backend();
+            let rows = txn
+                .query_all_raw(Statement::from_string(
+                    backend,
+                    format!("SELECT id FROM widget WHERE name LIKE '{}-%'", name.split_once('-').unwrap().0),
+                ))
+                .await?;
+            tokio::task::yield_now().await;
+            if rows.len() <= 1 {
+                return Ok::<bool, DbErr>(false);
+            }
+            txn.execute_unprepared(&format!("DELETE FROM widget WHERE name = '{name}'")).await?;
+            Ok(true)
+        })
+        .await
+    };
+    let mut emptied = Vec::new();
+    for round in 0..40 {
+        for side in ["a", "b"] {
+            test.conn()
+                .execute_unprepared(&format!(
+                    "INSERT INTO widget (name, created_at, data, enabled) VALUES ('r{round}-{side}', '2026-01-02T03:04:05Z', '{{}}', true)"
+                ))
+                .await
+                .unwrap();
+        }
+        let (a, b) = tokio::join!(
+            tokio::spawn(remove_unless_last(test.db().clone(), format!("r{round}-a"))),
+            tokio::spawn(remove_unless_last(test.db().clone(), format!("r{round}-b")))
+        );
+        let (a, b) = (a.unwrap().unwrap(), b.unwrap().unwrap());
+        // Exactly one of the two removed its row; the other found it was the last.
+        if a == b {
+            emptied.push((round, a, b));
+        }
+    }
+    assert!(emptied.is_empty(), "rounds in which the rule did not hold: {emptied:?}");
+    assert_eq!(count(test.db(), "widget").await.unwrap(), 40);
 }

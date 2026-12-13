@@ -19,6 +19,8 @@ use super::MediaRegistry;
 use crate::entity::{item, root_folder, title, title_version, version_item};
 use crate::error::{Error, Result, unique_as_conflict};
 use crate::events::{Action, EventBus};
+pub use crate::paging::Page;
+use crate::paging::Paging;
 use crate::tags::Tags;
 
 /// Resource kind under which titles carry tags.
@@ -231,47 +233,6 @@ impl Default for ListQuery {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Page<T> {
-    pub page: u64,
-    pub page_size: u64,
-    pub total: u64,
-    pub records: Vec<T>,
-}
-
-// Written out rather than derived: the derive would copy the whole description of `T` into
-// every kind of page, where this names it. A page of titles is described as `Page_Title`.
-impl<T: utoipa::ToSchema> utoipa::PartialSchema for Page<T> {
-    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
-        use utoipa::openapi::schema::{ArrayBuilder, ObjectBuilder, Ref};
-
-        let count = <u64 as utoipa::PartialSchema>::schema;
-        ObjectBuilder::new()
-            .description(Some("One page of a longer list."))
-            .property("page", count())
-            .required("page")
-            .property("pageSize", count())
-            .required("pageSize")
-            .property("total", count())
-            .required("total")
-            .property("records", ArrayBuilder::new().items(Ref::from_schema_name(T::name())))
-            .required("records")
-            .into()
-    }
-}
-
-impl<T: utoipa::ToSchema> utoipa::ToSchema for Page<T> {
-    fn name() -> std::borrow::Cow<'static, str> {
-        format!("Page_{}", T::name()).into()
-    }
-
-    fn schemas(schemas: &mut Vec<(String, utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>)>) {
-        schemas.push((T::name().into_owned(), T::schema()));
-        T::schemas(schemas);
-    }
-}
-
 /// The name a title is sorted by: lower case, without a leading article.
 pub fn sort_name(name: &str) -> String {
     let lower = name.trim().to_lowercase();
@@ -355,9 +316,11 @@ impl Library {
         }
         check_items(&descriptor, &new.items, 0)?;
 
-        let txn = self.db.begin().await?;
-        let outcome = self.store_title(&txn, &descriptor, &new, name, foreign_id).await;
-        let row = mediarr_db::settle(txn, outcome).await?;
+        let (descriptor, new) = (&descriptor, &new);
+        let row = self
+            .db
+            .write(|txn| async move { self.store_title(&txn, descriptor, new, name, foreign_id).await })
+            .await?;
         let detail = self.get_title(row.id).await?;
         self.events.publish("title", Action::Created, Some(row.id), &detail.title);
         Ok(detail)
@@ -469,9 +432,10 @@ impl Library {
 
     /// Adds another tracked version to a title. Every item starts in the version's monitored state.
     pub async fn add_version(&self, title_id: i64, new: NewVersion) -> Result<Version> {
-        let txn = self.db.begin().await?;
-        let outcome = self.store_version(&txn, title_id, &new).await;
-        let version = Version::from(mediarr_db::settle(txn, outcome).await?);
+        let new = &new;
+        let version = Version::from(
+            self.db.write(|txn| async move { self.store_version(&txn, title_id, new).await }).await?,
+        );
         self.announce(title_id).await?;
         Ok(version)
     }
@@ -533,9 +497,7 @@ impl Library {
     /// Stops tracking a version. The last version of a title cannot be removed; delete the
     /// title instead.
     pub async fn delete_version(&self, version_id: i64) -> Result<()> {
-        let txn = self.db.begin().await?;
-        let outcome = remove_version(&txn, version_id).await;
-        let title_id = mediarr_db::settle(txn, outcome).await?;
+        let title_id = self.db.write(|txn| async move { remove_version(&txn, version_id).await }).await?;
         self.announce(title_id).await
     }
 
@@ -548,9 +510,12 @@ impl Library {
         monitored: bool,
         with_descendants: bool,
     ) -> Result<()> {
-        let txn = self.db.begin().await?;
-        let outcome = store_monitored(&txn, version_id, item_ids, monitored, with_descendants).await;
-        let title_id = mediarr_db::settle(txn, outcome).await?;
+        let title_id = self
+            .db
+            .write(|txn| async move {
+                store_monitored(&txn, version_id, item_ids, monitored, with_descendants).await
+            })
+            .await?;
         self.announce(title_id).await
     }
 
@@ -562,9 +527,9 @@ impl Library {
         parent_id: Option<i64>,
         items: Vec<NewItem>,
     ) -> Result<Vec<i64>> {
-        let txn = self.db.begin().await?;
-        let outcome = self.store_items(&txn, title_id, parent_id, &items).await;
-        let ids = mediarr_db::settle(txn, outcome).await?;
+        let items = &items;
+        let ids =
+            self.db.write(|txn| async move { self.store_items(&txn, title_id, parent_id, items).await }).await?;
         self.announce(title_id).await?;
         Ok(ids)
     }
@@ -614,9 +579,7 @@ impl Library {
     }
 
     pub async fn delete_title(&self, title_id: i64) -> Result<()> {
-        let txn = self.db.begin().await?;
-        let outcome = remove_title(&txn, title_id).await;
-        mediarr_db::settle(txn, outcome).await?;
+        self.db.write(|txn| async move { remove_title(&txn, title_id).await }).await?;
         self.events.deleted("title", title_id);
         Ok(())
     }
@@ -669,8 +632,7 @@ impl Library {
     /// One page of a media type's titles.
     pub async fn list(&self, media_type: &str, query: &ListQuery) -> Result<Page<Title>> {
         let descriptor = self.registry.require(media_type)?;
-        let page_size = query.page_size.clamp(1, 1000);
-        let page = query.page.max(1);
+        let paging = Paging::new(query.page, query.page_size)?;
         let mut find = title::Entity::find().filter(title::Column::MediaType.eq(descriptor.id.clone()));
         if let Some(search) = query.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             // Brought in here only: its methods have the names of ordinary ones on numbers.
@@ -701,8 +663,8 @@ impl Library {
         find = if query.descending { find.order_by_desc(column) } else { find.order_by_asc(column) };
         find = find.order_by_asc(title::Column::Id);
         let total = find.clone().count(self.db.conn()).await?;
-        let rows = find.offset((page - 1) * page_size).limit(page_size).all(self.db.conn()).await?;
-        Ok(Page { page, page_size, total, records: self.hydrate(rows).await? })
+        let rows = find.offset(paging.offset()).limit(paging.page_size()).all(self.db.conn()).await?;
+        Ok(paging.page_of(total, self.hydrate(rows).await?))
     }
 
     /// How many titles each media type has.

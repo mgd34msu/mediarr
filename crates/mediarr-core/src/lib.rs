@@ -18,10 +18,12 @@ pub mod housekeeping;
 pub mod logs;
 pub mod media;
 pub mod migrations;
+pub mod paging;
 pub mod root_folders;
 pub mod scheduler;
 pub mod settings;
 pub mod tags;
+pub mod text;
 
 pub use app::{Background, Core};
 pub use error::{Error, Result};

@@ -53,6 +53,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.29"
 toml = "1"
 tracing = "0.1"
+unicode-normalization = "0.1"
 url = "2"
 utoipa = { version = "6", features = ["chrono", "axum_extras", "preserve_order"] }
 utoipa-axum = "0.3"

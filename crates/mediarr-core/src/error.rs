@@ -23,11 +23,27 @@ pub enum Error {
     Http(#[from] mediarr_http::Error),
     #[error("{0}")]
     Internal(String),
+    /// The data was imported from real installs and is marked so: it is opened in safe mode
+    /// or not at all.
+    #[error("{0}")]
+    SafeModeRequired(String),
+    /// Another process is already working on this data directory or this database.
+    #[error("{0}")]
+    AlreadyRunning(String),
 }
 
 impl From<DbErr> for Error {
     fn from(e: DbErr) -> Self {
         Error::Query(e)
+    }
+}
+
+impl mediarr_db::WriteError for Error {
+    fn database_error(&self) -> Option<&DbErr> {
+        match self {
+            Error::Query(error) | Error::Database(mediarr_db::Error::Db(error)) => Some(error),
+            _ => None,
+        }
     }
 }
 

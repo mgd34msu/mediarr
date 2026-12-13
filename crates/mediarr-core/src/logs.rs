@@ -47,7 +47,7 @@ use crate::config::LogLevel;
 use crate::entity::log;
 use crate::error::{Error, Result};
 use crate::events::{Action, EventBus, Received, Subscription};
-use crate::media::library::Page;
+use crate::paging::{Page, Paging};
 use crate::settings::{Section, SettingsStore};
 
 /// Name of the directory inside the data directory that holds the log files.
@@ -207,9 +207,10 @@ impl From<log::Model> for LogRecord {
 #[serde(default, rename_all = "camelCase")]
 #[into_params(parameter_in = Query)]
 pub struct LogQuery {
-    /// Page to return, counted from 1.
+    /// Page to return, counted from 1; 0 counts as 1. There is no page above the maximum.
+    #[param(maximum = 1_000_000_000_000u64)]
     pub page: u64,
-    /// Records per page, at most 1000.
+    /// Records per page. 0 counts as 1, and anything above 1000 as 1000.
     pub page_size: u64,
     /// Only records at this level or above.
     // An address has no way to say null: a parameter is given or it is not.
@@ -992,8 +993,7 @@ impl Logs {
 
     /// One page of database records, newest first.
     pub async fn list(&self, query: &LogQuery) -> Result<Page<LogRecord>> {
-        let page_size = query.page_size.clamp(1, 1000);
-        let page = query.page.max(1);
+        let paging = Paging::new(query.page, query.page_size)?;
         let mut find = log::Entity::find();
         if let Some(level) = query.min_level {
             find = find.filter(log::Column::Level.gte(rank(level)));
@@ -1009,8 +1009,8 @@ impl Logs {
         }
         find = find.order_by_desc(log::Column::Time).order_by_desc(log::Column::Id);
         let total = find.clone().count(self.db.conn()).await?;
-        let rows = find.offset((page - 1) * page_size).limit(page_size).all(self.db.conn()).await?;
-        Ok(Page { page, page_size, total, records: rows.into_iter().map(LogRecord::from).collect() })
+        let rows = find.offset(paging.offset()).limit(paging.page_size()).all(self.db.conn()).await?;
+        Ok(paging.page_of(total, rows.into_iter().map(LogRecord::from).collect()))
     }
 
     /// The log files, newest first: the one being written, then those set aside, most recent
