@@ -226,7 +226,14 @@ async function keyboardIs(dialog: Locator): Promise<string> {
   return dialog.evaluate((element) => {
     const active = document.activeElement;
     if (!active || active === document.body) return "with the browser";
-    if (element.contains(active)) return `inside, on ${[...element.querySelectorAll("*")].indexOf(active)}`;
+    if (element.contains(active)) {
+      // Each thing is told apart by a mark of its own, not by its place among the others: the
+      // dialog may gain or lose content meanwhile (a root folder added elsewhere is one more
+      // choice in a list) and shift every place after it.
+      if (!(active instanceof HTMLElement || active instanceof SVGElement)) return "inside, on something without a mark";
+      active.dataset.stop ??= String(element.querySelectorAll("[data-stop]").length + 1);
+      return `inside, on stop ${active.dataset.stop}`;
+    }
     return `outside, on <${active.tagName.toLowerCase()}> ${active.getAttribute("aria-label") ?? active.textContent ?? ""}`;
   });
 }

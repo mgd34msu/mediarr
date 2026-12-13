@@ -42,13 +42,21 @@ async function focusProblems(page: Page): Promise<string[] | "nowhere"> {
  */
 async function shownWell(page: Page): Promise<boolean> {
   let found: string[] | "nowhere" = [];
+  const look = async () => {
+    found = await focusProblems(page);
+    return found === "nowhere" ? [] : found;
+  };
   // A stop may still be moving into view when it is first looked at.
-  await expect
-    .poll(async () => {
-      found = await focusProblems(page);
-      return found === "nowhere" ? [] : found;
-    })
-    .toEqual([]);
+  await expect.poll(look, { timeout: 3000 }).toEqual([]).catch(() => undefined);
+  const outside = (found as string[] | "nowhere") !== "nowhere" && (found as string[]).some((problem) => problem.includes("is not inside the window"));
+  if (outside) {
+    // What other tests add to the server shows on this page as it happens and can push a
+    // stop out of sight after it was reached. The keyboard reaches it again; this time it
+    // must be brought into sight.
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+  }
+  await expect.poll(look).toEqual([]);
   return (found as string[] | "nowhere") === "nowhere";
 }
 
@@ -75,7 +83,7 @@ async function tabThrough(page: Page): Promise<number> {
     await page.keyboard.press("Tab");
     if (await shownWell(page)) break;
   }
-  const seen = new Set<number>();
+  const seen = new Set<string>();
   for (let press = 0; press < 400; press += 1) {
     await page.keyboard.press("Tab");
     const lost = await shownWell(page);
@@ -83,9 +91,16 @@ async function tabThrough(page: Page): Promise<number> {
       if (seen.size > 0) return seen.size;
       continue;
     }
-    const index = await page.evaluate(() => [...document.querySelectorAll("*")].indexOf(document.activeElement ?? document.body));
-    if (seen.has(index)) return seen.size;
-    seen.add(index);
+    // Each stop is told apart by a mark of its own, not by its place on the page: what other
+    // tests change on the server shows here too, and moves everything after it.
+    const stop = await page.evaluate(() => {
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement || active instanceof SVGElement)) return "something without a mark";
+      active.dataset.stop ??= String(document.querySelectorAll("[data-stop]").length + 1);
+      return active.dataset.stop;
+    });
+    if (seen.has(stop)) return seen.size;
+    seen.add(stop);
   }
   throw new Error("Tab never came round");
 }
