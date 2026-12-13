@@ -13,6 +13,9 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# The test switch of the HTTP gate: with it, MEDIARR_DISPOSABLE can name the test bed's ports
+# as disposable while real services are protected. Only a test build of this crate has it.
+mediarr-http = { workspace = true, features = ["disposable"] }
 tempfile.workspace = true
 tokio.workspace = true
 

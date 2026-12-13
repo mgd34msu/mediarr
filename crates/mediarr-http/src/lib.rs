@@ -17,15 +17,34 @@
 //! files it can find: a `.env.live` in the working directory, the directory of the executable,
 //! the source tree the executable was built from, or any directory above those, plus the file
 //! named by `MEDIARR_LIVE_ENV`. Every file found counts; none replaces another. There is no way
-//! to build a client without those guards; if a file is present but cannot be understood, no
-//! client can be built at all. While such services are listed, every request the client makes
+//! to build a client without those guards. If something by that name is present and is not a
+//! file that can be read, or has a line that is not understood, no client can be built at all:
+//! the error names the file and the line, never a value. A file whose values are all still
+//! empty guards nothing, and says so once in the log. While such services are listed, every request the client makes
 //! is written to `evidence/live-guard.jsonl` beside the file, and private destinations the
-//! files do not list are not contacted (see [`policy`]).
+//! files do not list are not contacted (see [`policy`]). A machine that hosts one of those
+//! services cannot be opened by anything registered in code. A record that cannot be written
+//! is logged as an error and counted ([`audit::unrecorded`]).
 //!
 //! # Safe mode
 //!
-//! [`HttpClientBuilder::safe_mode`] makes the client contact only registered services on this
-//! machine and private networks, and send only GET and HEAD to public hosts.
+//! In safe mode a request is sent only to a registered service, within that service's read
+//! allowlist, or with GET or HEAD to a host registered as web content
+//! ([`Policy::allow_web_content`]). Nothing else is contacted, on this machine, on a private
+//! network or on the public internet: a download client changes state on GET, and a host
+//! nobody registered may be one.
+//!
+//! Safe mode is on for a client built with [`HttpClientBuilder::safe_mode`], and for every
+//! client in the process, however and whenever it was built, from the moment the process is
+//! held to safe mode (`mediarr_fs::Fs::hold_process_to_safe_mode`). Each request asks again,
+//! so a client built before the hold is held with the rest.
+//!
+//! # Test services
+//!
+//! Tests that need to write to a server they started while real services are protected
+//! declare it (see [`disposable`]). That switch is compiled only with the `disposable`
+//! feature, which only `[dev-dependencies]` turn on; a build of the application does not
+//! have it and ignores the `MEDIARR_DISPOSABLE` variable.
 //!
 //! # What a request cannot do
 //!
@@ -40,6 +59,8 @@ pub mod audit;
 pub mod disposable;
 pub mod live_env;
 pub mod policy;
+#[cfg(test)]
+mod testlog;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,7 +76,7 @@ pub use url::Url;
 pub use allowlist::{Access, ReadAllowlist};
 pub use audit::{AuditRecord, AuditSink, FileAudit, MemoryAudit};
 pub use live_env::LiveEnv;
-pub use policy::{Decision, DefaultAccess, NameResolver, Policy};
+pub use policy::{Decision, DefaultAccess, GuardError, NameResolver, Policy, WebContent};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -219,16 +240,20 @@ impl HttpClientBuilder {
     pub fn policy(mut self, policy: Policy) -> Self {
         let default = self.policy.default_access();
         self.policy = policy;
-        if default == DefaultAccess::ReadOnly {
-            self.policy.set_default(DefaultAccess::ReadOnly);
+        if default == DefaultAccess::RegisteredOnly {
+            self.policy.set_default(DefaultAccess::RegisteredOnly);
         }
         self
     }
 
-    /// In safe mode, hosts that are not registered only receive GET and HEAD requests.
+    /// In safe mode nothing is sent to a host that is not registered: only registered
+    /// services, within their read allowlists, and registered web content, with GET and HEAD.
+    ///
+    /// Passing `false` does not take a client out of safe mode: one whose policy asks for it
+    /// stays in it, and so does every client of a process that is held to safe mode.
     pub fn safe_mode(mut self, on: bool) -> Self {
         if on {
-            self.policy.set_default(DefaultAccess::ReadOnly);
+            self.policy.set_default(DefaultAccess::RegisteredOnly);
         }
         self
     }
@@ -342,18 +367,20 @@ impl HttpClient {
         if self.audit.is_empty() {
             return;
         }
-        let target = self.policy.target_of(&req.url).await;
+        let record = AuditRecord {
+            at: audit::now(),
+            guard: guard.to_string(),
+            method: req.method.to_string(),
+            url: audit::redact(&req.url),
+            target: self.policy.target_of(&req.url).await,
+            outcome: outcome.to_string(),
+            detail: detail.to_string(),
+            sent,
+        };
         for sink in &self.audit {
-            sink.record(AuditRecord {
-                at: audit::now(),
-                guard: guard.to_string(),
-                method: req.method.to_string(),
-                url: audit::redact(&req.url),
-                target: target.clone(),
-                outcome: outcome.to_string(),
-                detail: detail.to_string(),
-                sent,
-            });
+            if let Err(problem) = sink.record(&record) {
+                audit::lost(sink.as_ref(), &record, &problem);
+            }
         }
     }
 
