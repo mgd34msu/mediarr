@@ -22,7 +22,8 @@ async fn once_the_process_is_held_to_safe_mode_no_gate_in_it_is_freer() {
     assert!(!free_before.safe_mode());
     assert_eq!(mediarr_fs::process_safe_mode(), None);
     // A gate that is not in safe mode has nothing to hold the process to.
-    assert!(free_before.hold_process_to_safe_mode().is_err());
+    let problem = free_before.hold_process_to_safe_mode().unwrap_err().to_string();
+    assert!(problem.contains("this gate is not in safe mode"), "{problem}");
     assert_eq!(mediarr_fs::process_safe_mode(), None);
     free_before.write(&library.join("scratch.txt"), b"allowed before the hold").await.unwrap();
     std::fs::remove_file(library.join("scratch.txt")).unwrap();
@@ -59,8 +60,12 @@ async fn once_the_process_is_held_to_safe_mode_no_gate_in_it_is_freer() {
 
     // The hold is to one data directory; another gate cannot move it.
     let elsewhere = Fs::new(FsConfig { safe_mode: true, app_data: other_data.clone() });
-    assert!(elsewhere.hold_process_to_safe_mode().is_err());
-    assert!(elsewhere.mark_safe_mode().await.is_err());
+    let held_elsewhere = "this process is already held to safe mode on";
+    let problem = elsewhere.hold_process_to_safe_mode().unwrap_err().to_string();
+    assert!(problem.contains(held_elsewhere), "{problem}");
+    let problem = elsewhere.mark_safe_mode().await.unwrap_err().to_string();
+    assert!(problem.contains(held_elsewhere), "{problem}");
+    assert!(!other_data.join(mediarr_fs::SAFE_MODE_MARKER).exists(), "the other directory was marked");
     assert_eq!(mediarr_fs::process_safe_mode(), Some(data.as_path()));
     assert!(elsewhere.write(&other_data.join("x"), b"x").await.unwrap_err().is_safe_mode());
 
