@@ -42,6 +42,9 @@ export const tagsQuery = () => queryOptions({ queryKey: ["tag", "detail"], query
 
 export const rootFoldersQuery = () => queryOptions({ queryKey: ["rootFolder", "list"], queryFn: ({ signal }) => apiGet<RootFolder[]>("/rootfolder", signal) });
 
+/** One root folder with the folders in it that nothing in the library uses; the list leaves those out. */
+export const rootFolderQuery = (id: number) => queryOptions({ queryKey: ["rootFolder", "one", id], queryFn: ({ signal }) => apiGet<RootFolder>(`/rootfolder/${id}`, signal) });
+
 export const commandsQuery = () => queryOptions({ queryKey: ["command"], queryFn: ({ signal }) => apiGet<Command[]>("/command", signal) });
 
 export const tasksQuery = () => queryOptions({ queryKey: ["task"], queryFn: ({ signal }) => apiGet<Task[]>("/task", signal) });

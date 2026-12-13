@@ -69,8 +69,8 @@ function ThemeButton() {
 function Connection({ state }: { state: ConnectionState }) {
   if (state !== "offline") return null;
   return (
-    <p role="status" className="flex items-center justify-center gap-2 bg-warn/15 px-4 py-2 text-sm text-warn" data-testid="offline-notice">
-      <Icon name="offline" className="size-4 shrink-0" />
+    <p role="status" className="flex items-center justify-center gap-2 bg-warn/15 px-4 py-2 text-sm" data-testid="offline-notice">
+      <Icon name="offline" className="size-4 shrink-0 text-warn" />
       The connection to the server was lost. Trying again
     </p>
   );
@@ -202,16 +202,18 @@ export function Shell() {
           </span>
           <ThemeButton />
         </header>
-        {status.data?.safeMode ? (
-          <p role="note" className="flex items-center justify-center gap-2 bg-warn/15 px-4 py-2 text-center text-sm text-warn" data-testid="safe-mode-banner">
-            <Icon name="shield" className="size-4 shrink-0" />
-            <span>
-              <strong className="font-semibold">Safe mode is on.</strong> Files, download clients and media servers are not changed.
-            </span>
-          </p>
-        ) : null}
-        <Connection state={connection} />
         <main id="content" ref={content} tabIndex={-1} className="flex-1 outline-none">
+          {/* Inside the content, so that someone moving from landmark to landmark comes past them. The
+              words are in the colour of text: the warning colour on its own tint is too faint to read. */}
+          {status.data?.safeMode ? (
+            <p role="note" className="flex items-center justify-center gap-2 bg-warn/15 px-4 py-2 text-center text-sm" data-testid="safe-mode-banner">
+              <Icon name="shield" className="size-4 shrink-0 text-warn" />
+              <span>
+                <strong className="font-semibold">Safe mode is on.</strong> Files, download clients and media servers are not changed.
+              </span>
+            </p>
+          ) : null}
+          <Connection state={connection} />
           <div className="mx-auto w-full max-w-6xl px-4 pt-6 pb-28 sm:px-6 md:pb-10">
             <Outlet />
           </div>
