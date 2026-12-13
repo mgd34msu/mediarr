@@ -119,6 +119,39 @@ test("the page says when the connection to the server is lost, and stops saying 
   await realtime.drop();
   await expect(page.getByTestId("offline-notice")).toContainText("The connection to the server was lost");
   expect(await overflow(page)).toBeLessThanOrEqual(0);
+  await expectAccessible(page);
   realtime.restore();
   await expect(page.getByTestId("offline-notice")).toHaveCount(0, { timeout: 30_000 });
 });
+
+const PAGES = [
+  "/",
+  "/movies",
+  "/tv",
+  "/music",
+  "/system/status",
+  "/system/health",
+  "/system/tasks",
+  "/system/queue",
+  "/system/logs",
+  "/system/backups",
+  "/settings/general",
+  "/settings/root-folders",
+  "/settings/tags",
+  "/nothing-at-this-address",
+];
+
+for (const scheme of ["dark", "light"] as const) {
+  test(`every page fits the window and can be read by everyone in the ${scheme} theme`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.emulateMedia({ colorScheme: scheme });
+    for (const address of PAGES) {
+      await page.goto(address);
+      await expect(page.getByRole("heading", { level: 1 }), address).toBeVisible();
+      // What the page shows once it has what it asked for, not the moment before.
+      await expect(page.getByRole("status").filter({ hasText: /^(Loading|Checking health|Measuring disks)/ }), address).toHaveCount(0);
+      expect(await overflow(page), address).toBeLessThanOrEqual(0);
+      await expectAccessible(page, `${address} in the ${scheme} theme`);
+    }
+  });
+}

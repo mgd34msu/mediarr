@@ -42,8 +42,105 @@ export function api(request: APIRequestContext) {
 export interface Seeded {
   id: number;
   name: string;
-  versions: { id: number; name: string; monitored: boolean }[];
-  items: { id: number; kind: string; number: number | null; parentId: number | null; monitoredIn: number[] }[];
+  tags: number[];
+  versions: { id: number; name: string; monitored: boolean; path: string; rootFolderId: number | null }[];
+  items: { id: number; kind: string; number: number | null; name: string; parentId: number | null; monitoredIn: number[] }[];
+}
+
+export interface SeedItem {
+  kind: string;
+  number?: number;
+  name: string;
+  children?: SeedItem[];
+}
+
+/** A title of `mediaType` in the library, with one version in a root folder of its own unless one is given. */
+export async function seedTitle(
+  request: APIRequestContext,
+  info: TestInfo,
+  mediaType: string,
+  title: { name: string; year?: number; version?: string; rootFolderId?: number; items?: SeedItem[]; tags?: number[] },
+): Promise<Seeded> {
+  const rootFolderId = title.rootFolderId ?? (await rootFolder(request, info, mediaType)).id;
+  return api(request).post<Seeded>("/title", {
+    mediaType,
+    foreignId: unique("id"),
+    name: title.name,
+    ...(title.year === undefined ? {} : { year: title.year }),
+    tags: title.tags ?? [],
+    versions: [{ name: title.version ?? "Standard", rootFolderId }],
+    items: title.items ?? [],
+  });
+}
+
+export interface RanCommand {
+  id: number;
+  name: string;
+  label: string;
+  status: string;
+  queuedAt: string;
+  message: string | null;
+}
+
+/** The command once it has ended, however it ended. */
+export async function ended(request: APIRequestContext, id: number): Promise<RanCommand> {
+  let command = await api(request).get<RanCommand>(`/command/${id}`);
+  await expect
+    .poll(
+      async () => {
+        command = await api(request).get<RanCommand>(`/command/${id}`);
+        return command.status;
+      },
+      { message: `command ${id} ends`, timeout: 30_000 },
+    )
+    .not.toMatch(/^(queued|started)$/);
+  return command;
+}
+
+/** Presses a button that queues a command, and returns the command the server answered with. */
+export async function queuedBy(page: Page, path: RegExp, press: () => Promise<void>): Promise<RanCommand> {
+  const answer = page.waitForResponse((response) => response.request().method() === "POST" && path.test(new URL(response.url()).pathname));
+  await press();
+  const response = await answer;
+  expect(response.status()).toBe(201);
+  return (await response.json()) as RanCommand;
+}
+
+/** The bytes of a backup of the server as it is now, made for the test that asks. */
+export async function backupArchive(request: APIRequestContext): Promise<Buffer> {
+  const queued = await api(request).post<RanCommand>("/command", { name: "Backup", body: { kind: "manual" } });
+  const done = await ended(request, queued.id);
+  expect(done.status, done.message ?? "").toBe("completed");
+  const name = /^Backup created: ([^;]+)/.exec(done.message ?? "")?.[1];
+  const made = (await api(request).get<{ id: number; name: string }[]>("/backup")).find((backup) => backup.name === name);
+  if (!made) throw new Error(`the backup ${name ?? "(not named)"} is not listed`);
+  const response = await request.get(`/api/v1/backup/${made.id}/download`);
+  expect(response.ok(), `download of ${made.name}: ${response.status()}`).toBe(true);
+  return response.body();
+}
+
+export interface StoredBackup {
+  id: number;
+  name: string;
+  kind: string;
+  size: number;
+  time: string;
+}
+
+/** Hands the server an archive to keep as a backup, as another program would. */
+export async function uploadBackup(request: APIRequestContext, name: string, archive: Buffer): Promise<StoredBackup> {
+  const response = await request.post(`/api/v1/backup?name=${encodeURIComponent(name)}`, { headers: { "Content-Type": "application/zip" }, data: archive });
+  return answered<StoredBackup>(response, `upload of ${name}`);
+}
+
+/** A message that came and goes by itself, saying that something worked. */
+export function said(page: Page, text: string | RegExp) {
+  return page.getByRole("status").filter({ hasText: text });
+}
+
+/** A message that stays until dismissed, saying that something did not work. */
+export function refused(page: Page, text: string | RegExp) {
+  return page.getByRole("alert").filter({ hasText: text });
 }
 
 /** A root folder on disk for `mediaType`, registered with the server. */
@@ -57,9 +154,9 @@ export async function overflow(page: Page): Promise<number> {
 }
 
 /** Fails with the rules broken, by name, when the page as it is now has accessibility violations. */
-export async function expectAccessible(page: Page): Promise<void> {
+export async function expectAccessible(page: Page, where?: string): Promise<void> {
   const results = await new AxeBuilder({ page }).analyze();
-  expect(results.violations.map((violation) => `${violation.id}: ${violation.help} (${violation.nodes.map((node) => node.target.join(" ")).join("; ")})`)).toEqual([]);
+  expect(results.violations.map((violation) => `${violation.id}: ${violation.help} (${violation.nodes.map((node) => node.target.join(" ")).join("; ")})`), where).toEqual([]);
 }
 
 /** Goes to a top-level page the way a person would at this size. */
