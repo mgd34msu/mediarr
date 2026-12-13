@@ -9,6 +9,8 @@
 //! Finding nothing is the only way to have no guards. Something named `.env.live` that is not
 //! a readable file, and a file with a line that is not understood, stop every client from
 //! being built: the guard does not guess which services such a file was meant to protect.
+//! One case is passed over instead, with a warning: a directory of the build's source tree
+//! that this user may not search (see [`Start::BuiltFrom`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -33,15 +35,19 @@ pub(crate) struct Ambient {
 /// be read as one (a directory, a link that leads nowhere, something whose kind cannot even
 /// be asked) is an error: it may be the list of real services, and going on without it would
 /// leave them unguarded.
-fn present(path: &Path) -> Result<bool, String> {
+fn present(path: &Path) -> Result<bool, Unknown> {
     use std::io::ErrorKind;
+    let unknown = |problem: String, closed_to_us: bool| Unknown { problem, closed_to_us };
     match path.symlink_metadata() {
         // Nothing by that name, or a parent that is not a directory: no file.
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Ok(false),
         Err(e) => {
-            return Err(format!(
-                "cannot tell whether {} exists ({e}); it would list services that must stay read-only",
-                path.display()
+            return Err(unknown(
+                format!(
+                    "cannot tell whether {} exists ({e}); it would list services that must stay read-only",
+                    path.display()
+                ),
+                e.kind() == ErrorKind::PermissionDenied,
             ));
         }
         Ok(_) => {}
@@ -49,15 +55,43 @@ fn present(path: &Path) -> Result<bool, String> {
     // Something is there. Follow links to see what it is.
     match path.metadata() {
         Ok(meta) if meta.is_file() => Ok(true),
-        Ok(meta) if meta.is_dir() => Err(format!("{} is a directory, not a file", path.display())),
-        Ok(_) => Err(format!("{} is not a regular file", path.display())),
-        Err(e) => Err(format!("{} is a link that cannot be followed to a file ({e})", path.display())),
+        Ok(meta) if meta.is_dir() => {
+            Err(unknown(format!("{} is a directory, not a file", path.display()), false))
+        }
+        Ok(_) => Err(unknown(format!("{} is not a regular file", path.display()), false)),
+        Err(e) => Err(unknown(
+            format!("{} is a link that cannot be followed to a file ({e})", path.display()),
+            false,
+        )),
     }
+}
+
+/// Why it cannot be said whether a live environment file is at a path.
+#[derive(Debug)]
+struct Unknown {
+    problem: String,
+    /// The directory may not be searched by this user, so the file, if there is one, is not
+    /// this user's to read either.
+    closed_to_us: bool,
+}
+
+/// Where the search for live environment files starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Start {
+    /// A place this process runs from: its working directory or the directory of its program.
+    /// Not being able to tell whether a file is above it is an error.
+    Running(PathBuf),
+    /// The source tree the program was built from. An installed copy runs as a user, and on
+    /// machines, the build never knew: there the directories of the build may exist and be
+    /// closed to this user (a program built under `/root` and run as a service account). A
+    /// directory this user may not search is then passed over, and said so, rather than
+    /// keeping the program from starting. Anything else that is wrong there is still an error.
+    BuiltFrom(PathBuf),
 }
 
 /// Finds every live environment file. `explicit` is the value of `MEDIARR_LIVE_ENV`, if set;
 /// it adds a file and never replaces the ones found by looking.
-pub(crate) fn discover(explicit: Option<PathBuf>, starts: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn discover(explicit: Option<PathBuf>, starts: &[Start]) -> Result<Vec<PathBuf>, String> {
     let mut found: Vec<PathBuf> = Vec::new();
     let mut add = |path: PathBuf| {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
@@ -71,14 +105,27 @@ pub(crate) fn discover(explicit: Option<PathBuf>, starts: &[PathBuf]) -> Result<
             Ok(false) => {
                 return Err(format!("{VARIABLE} names {}, which is not a readable file", path.display()));
             }
-            Err(problem) => return Err(format!("{VARIABLE}: {problem}")),
+            Err(unknown) => return Err(format!("{VARIABLE}: {}", unknown.problem)),
         }
     }
     for start in starts {
-        for dir in start.ancestors() {
+        let (from, built_from) = match start {
+            Start::Running(path) => (path, false),
+            Start::BuiltFrom(path) => (path, true),
+        };
+        for dir in from.ancestors() {
             let candidate = dir.join(FILE_NAME);
-            if present(&candidate)? {
-                add(candidate);
+            match present(&candidate) {
+                Ok(true) => add(candidate),
+                Ok(false) => {}
+                Err(unknown) if built_from && unknown.closed_to_us => {
+                    tracing::warn!(
+                        target: "mediarr::guard",
+                        directory = %dir.display(),
+                        "the directory this program was built in is closed to this user: no live environment file is read from it"
+                    );
+                }
+                Err(unknown) => return Err(unknown.problem),
             }
         }
     }
@@ -186,14 +233,14 @@ pub(crate) fn get() -> &'static Result<Option<Ambient>, String> {
         let explicit = std::env::var_os(VARIABLE).filter(|v| !v.is_empty()).map(PathBuf::from);
         let mut starts = Vec::new();
         if let Ok(cwd) = std::env::current_dir() {
-            starts.push(cwd);
+            starts.push(Start::Running(cwd));
         }
         if let Ok(exe) = std::env::current_exe()
             && let Some(dir) = exe.parent()
         {
-            starts.push(dir.to_path_buf());
+            starts.push(Start::Running(dir.to_path_buf()));
         }
-        starts.push(PathBuf::from(BUILT_IN));
+        starts.push(Start::BuiltFrom(PathBuf::from(BUILT_IN)));
         let paths = discover(explicit, &starts)?;
         let envs = read(&paths)?;
         let loaded = combine(&envs)?;
@@ -227,15 +274,15 @@ mod tests {
         let inside = |found: Vec<PathBuf>| -> Vec<PathBuf> {
             found.into_iter().filter(|p| p.starts_with(&root)).collect()
         };
-        assert!(inside(discover(None, std::slice::from_ref(&deep)).unwrap()).is_empty());
+        assert!(inside(discover(None, &[Start::Running(deep.clone())]).unwrap()).is_empty());
         std::fs::write(root.join("a").join(FILE_NAME), "").unwrap();
         assert_eq!(
-            inside(discover(None, std::slice::from_ref(&deep)).unwrap()),
+            inside(discover(None, &[Start::Running(deep.clone())]).unwrap()),
             [root.join("a").join(FILE_NAME)]
         );
         std::fs::write(deep.join(FILE_NAME), "").unwrap();
         assert_eq!(
-            inside(discover(None, std::slice::from_ref(&deep)).unwrap()),
+            inside(discover(None, &[Start::Running(deep.clone())]).unwrap()),
             [deep.join(FILE_NAME), root.join("a").join(FILE_NAME)]
         );
     }
@@ -252,7 +299,7 @@ mod tests {
         let project = root.join("project");
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(project.join(FILE_NAME), "SONARR_URL=http://10.1.2.3:8989\n").unwrap();
-        let found = discover(Some(file.clone()), std::slice::from_ref(&project)).unwrap();
+        let found = discover(Some(file.clone()), &[Start::Running(project.clone())]).unwrap();
         assert!(found.contains(&file) && found.contains(&project.join(FILE_NAME)), "{found:?}");
         // An empty file named explicitly does not take the project's guards away.
         let ambient = load(&found).unwrap().unwrap();
@@ -303,7 +350,7 @@ mod tests {
         let project = root.join("project");
         std::fs::create_dir_all(project.join("deep")).unwrap();
         let file = project.join(FILE_NAME);
-        let search = || discover(None, &[project.join("deep")]);
+        let search = || discover(None, &[Start::Running(project.join("deep"))]);
         let inside = |found: Vec<PathBuf>| found.into_iter().filter(|p| p.starts_with(&root)).count();
 
         // Nothing there: no file, no error.
@@ -358,11 +405,28 @@ mod tests {
         std::fs::write(&file, "").unwrap();
         std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o000)).unwrap();
         let bound_by_permissions = file.symlink_metadata().is_err();
-        let blind = discover(None, std::slice::from_ref(&project));
+        let blind = discover(None, &[Start::Running(project.clone())]);
+        // Where the program was only built, a closed directory is passed over and said so;
+        // the directories above it are still searched.
+        std::fs::write(dir.path().join(FILE_NAME), "").unwrap();
+        let capture = crate::testlog::Capture::default();
+        let built = tracing::subscriber::with_default(capture.clone(), || {
+            discover(None, &[Start::BuiltFrom(project.clone())])
+        });
         std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o700)).unwrap();
         if bound_by_permissions {
             assert!(blind.unwrap_err().contains("cannot tell"));
+            assert_eq!(inside(built.unwrap()), 1, "the file above the closed directory is found");
+            assert!(
+                capture.lines().iter().any(|(_, text)| text.contains("closed to this user")),
+                "{:?}",
+                capture.lines()
+            );
         }
+        // Anything else wrong where it was built is as much an error as anywhere.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(discover(None, &[Start::BuiltFrom(project.clone())]).unwrap_err().contains("is a directory"));
     }
 
     #[test]
@@ -423,7 +487,7 @@ mod tests {
     #[test]
     fn the_source_tree_this_was_built_from_is_always_searched() {
         // The project's own file, if it exists, is found from the crate directory.
-        let found = discover(None, &[PathBuf::from(BUILT_IN)]).unwrap();
+        let found = discover(None, &[Start::BuiltFrom(PathBuf::from(BUILT_IN))]).unwrap();
         let project_file = Path::new(BUILT_IN).ancestors().map(|d| d.join(FILE_NAME)).find(|f| f.is_file());
         match project_file {
             Some(file) => assert!(found.contains(&std::fs::canonicalize(file).unwrap())),
