@@ -4,6 +4,12 @@
 //! and PostgreSQL. Everything above this crate is written against SeaORM and must behave the
 //! same on both; the whole test suite runs once per backend.
 //!
+//! This crate is the only place that opens database connections or sends SQL written as text.
+//! Both can reach the filesystem (a SQLite file is created where the connection string says;
+//! `VACUUM INTO`, `ATTACH` and `COPY` write wherever they are told), so the source scan refuses
+//! them everywhere else, and what this crate does with them is fixed here: the database file
+//! must pass the filesystem gate, and every statement sent as text is a constant.
+//!
 //! Schema changes are migrations. The core and every media-type module contribute their own
 //! list, and [`Db::migrate`] applies the combined list in order, so a module can add tables
 //! without any change to the crates below it.
@@ -11,6 +17,8 @@
 mod time;
 
 use std::path::{Path, PathBuf};
+
+use mediarr_fs::{Fs, Mutation};
 use std::time::Duration;
 
 use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
@@ -90,12 +98,25 @@ pub enum Error {
     Db(#[from] DbErr),
     #[error("invalid database configuration: {0}")]
     Config(String),
+    #[error("database file: {0}")]
+    Fs(#[from] mediarr_fs::FsError),
     #[error("migration {name} failed: {source}")]
     Migration { name: String, source: DbErr },
     #[error(
         "the database was last used by a newer version of Mediarr: it contains migration {0}, which this version does not know"
     )]
     NewerSchema(String),
+}
+
+/// Environment variable naming a file in which every connection is recorded.
+pub const CONNECT_LOG: &str = "MEDIARR_DB_CONNECT_LOG";
+
+/// A test program's file name without the hash cargo appends (`migrate-0123456789abcdef`).
+fn program_name(file_name: &str) -> &str {
+    match file_name.rsplit_once('-') {
+        Some((name, hash)) if hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) => name,
+        _ => file_name,
+    }
 }
 
 /// A connection pool to the application database. Cheap to clone.
@@ -108,9 +129,18 @@ pub struct Db {
 
 impl Db {
     /// Opens the database. No schema changes are made until [`Db::migrate`] is called.
-    pub async fn connect(config: &DbConfig) -> Result<Self, Error> {
+    ///
+    /// A SQLite database is a file, and opening it creates it: the path must be one the
+    /// filesystem gate lets the application write, which in safe mode means inside the data
+    /// directory.
+    ///
+    /// When `MEDIARR_DB_CONNECT_LOG` names a file, every connection is recorded there as
+    /// `<program>\t<engine>\t<version>`, with engine and version as the database server reports
+    /// them. The verify script uses this to show which engine each test run really used.
+    pub async fn connect(config: &DbConfig, fs: &Fs) -> Result<Self, Error> {
         let options = match config {
             DbConfig::Sqlite { path } => {
+                fs.check(Mutation::CreateFile, path)?;
                 let Some(path_str) = path.to_str() else {
                     return Err(Error::Config(format!(
                         "database path is not valid UTF-8: {}",
@@ -157,7 +187,51 @@ impl Db {
             .connect_timeout(Duration::from_secs(15))
             .acquire_timeout(Duration::from_secs(30));
         let conn = Database::connect(options).await?;
-        Ok(Self { conn, backend: config.backend(), config: config.clone() })
+        let db = Self { conn, backend: config.backend(), config: config.clone() };
+        if let Some(log) = std::env::var_os(CONNECT_LOG).filter(|v| !v.is_empty()) {
+            let (engine, version) = db.server().await?;
+            if engine != db.backend {
+                return Err(Error::Config(format!(
+                    "configured for {} but the server says it is {}",
+                    db.backend.name(),
+                    engine.name()
+                )));
+            }
+            let program = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_default();
+            let line = format!(
+                "{}\t{}\t{}\n",
+                program_name(&program),
+                engine.name(),
+                version.replace(['\t', '\n'], " ")
+            );
+            fs.append(Path::new(&log), line).await?;
+        }
+        Ok(db)
+    }
+
+    /// The engine and version the database server reports about itself.
+    pub async fn server(&self) -> Result<(Backend, String), Error> {
+        // Asked of the server, not read from the configuration: `sqlite_version()` exists only
+        // in SQLite, and PostgreSQL's `version()` starts with its name.
+        let ask = |sql: &'static str| async move {
+            let row = self
+                .conn
+                .query_one_raw(Statement::from_string(self.conn.get_database_backend(), sql))
+                .await
+                .ok()??;
+            row.try_get::<String>("", "v").ok()
+        };
+        if let Some(version) = ask("SELECT sqlite_version() AS v").await {
+            return Ok((Backend::Sqlite, version));
+        }
+        match ask("SELECT version() AS v").await {
+            Some(version) if version.starts_with("PostgreSQL") => Ok((Backend::Postgres, version)),
+            Some(version) => Err(Error::Config(format!("unsupported database server: {version}"))),
+            None => Err(Error::Config("the database server did not answer a version query".into())),
+        }
     }
 
     /// The SeaORM connection, for queries.

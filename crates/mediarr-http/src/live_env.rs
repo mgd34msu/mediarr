@@ -46,6 +46,10 @@ pub enum LiveEnvError {
         "{key} names a service this build has no read allowlist for; refusing to continue without a guard"
     )]
     UnknownService { key: String },
+    #[error(
+        "{key} looks like the address of a service but is not written the way this file is read (SERVICE_URL or SERVICE_2_URL, upper case); refusing to continue without a guard for it"
+    )]
+    UnreadableKey { key: String },
 }
 
 impl LiveEnv {
@@ -100,6 +104,23 @@ impl LiveEnv {
         out
     }
 
+    /// A key with a value that names a place (by its name or by its value) without being a
+    /// `<SERVICE>_URL` entry: `sonarr_url`, `SONARR_HOST`, `SONARR_URL_2`. Such an entry would
+    /// otherwise be skipped, and the service it names left without a guard.
+    fn unreadable_key(&self) -> Option<&str> {
+        self.values.iter().find_map(|(key, value)| {
+            if value.is_empty() || key.ends_with("_URL") {
+                return None;
+            }
+            let name = key.to_ascii_uppercase();
+            let value = value.to_ascii_lowercase();
+            let names_a_place =
+                ["URL", "URI", "HOST", "ADDR", "ENDPOINT", "SERVER", "PORT"].iter().any(|w| name.contains(w));
+            let is_a_place = value.contains("://");
+            (names_a_place || is_a_place).then_some(key.as_str())
+        })
+    }
+
     /// Labels of the services configured in this file, e.g. `SONARR`, `RADARR_2`.
     pub fn configured_services(&self) -> Vec<String> {
         self.service_urls().into_iter().map(|(key, _, _)| key.trim_end_matches("_URL").to_string()).collect()
@@ -109,6 +130,9 @@ impl LiveEnv {
     ///
     /// A URL entry for a service without an allowlist is an error rather than an unguarded host.
     pub fn policy(&self) -> Result<Policy, LiveEnvError> {
+        if let Some(key) = self.unreadable_key() {
+            return Err(LiveEnvError::UnreadableKey { key: key.to_string() });
+        }
         let mut policy = Policy::new();
         let mut plex = self.get("PLEX_TOKEN").is_some();
         for (key, url, allow) in self.service_urls() {
@@ -118,7 +142,7 @@ impl LiveEnv {
             let label = key.trim_end_matches("_URL").to_string();
             plex |= label.starts_with("PLEX");
             policy
-                .guard_service(label, url, allow())
+                .guard_live_service(label, url, allow())
                 .map_err(|source| LiveEnvError::Guard { key: key.to_string(), source })?;
         }
         if plex {
@@ -157,6 +181,34 @@ mod tests {
     fn unknown_service_is_an_error_not_an_unguarded_host() {
         let env = LiveEnv::parse("WHISPARR_URL=http://127.0.0.1:6969\n");
         assert!(matches!(env.policy(), Err(LiveEnvError::UnknownService { .. })));
+    }
+
+    #[test]
+    fn an_address_under_a_key_that_is_not_read_is_an_error_not_a_missing_guard() {
+        for line in [
+            "SONARR_URL_2=http://10.0.0.5:8989",
+            "sonarr_url=http://10.0.0.5:8989",
+            "Sonarr_Url=http://10.0.0.5:8989",
+            "SONARR_HOST=10.0.0.5",
+            "SONARR_ADDRESS=10.0.0.5:8989",
+            "SONARR=http://10.0.0.5:8989",
+            "MY_BOX=https://seedbox.example/sonarr",
+            "PLEX_SERVER=10.0.0.9",
+        ] {
+            let env = LiveEnv::parse(&format!("RADARR_URL=http://10.0.0.6:7878\n{line}\n"));
+            assert!(matches!(env.policy(), Err(LiveEnvError::UnreadableKey { .. })), "{line}");
+        }
+        // Credentials and empty entries are not addresses.
+        let env = LiveEnv::parse(
+            "SONARR_URL=http://10.0.0.5:8989\nSONARR_API_KEY=abc\nSONARR_HOST=\nTMDB_API_KEY=x\n",
+        );
+        assert_eq!(env.policy().unwrap().guard_labels(), ["SONARR"]);
+    }
+
+    #[test]
+    fn services_from_the_file_turn_on_the_protection_of_unknown_private_destinations() {
+        assert!(!LiveEnv::parse("SONARR_URL=\n").policy().unwrap().protects_live());
+        assert!(LiveEnv::parse("SONARR_URL=http://10.0.0.5:8989\n").policy().unwrap().protects_live());
     }
 
     #[test]

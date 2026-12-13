@@ -66,6 +66,13 @@ disallowed-types = [
   { path = "tokio::net::UdpSocket", reason = "outbound connections go through mediarr_http" },
   { path = "std::os::unix::net::UnixStream", reason = "outbound connections go through mediarr_http" },
   { path = "tokio::net::UnixStream", reason = "outbound connections go through mediarr_http" },
+  # Listening sockets: binding a Unix socket creates a file; any of them is a channel that
+  # passes neither gate. The server's own TCP listener is the one exception (source scan).
+  { path = "std::net::TcpListener", reason = "only the server listens, with tokio::net::TcpListener" },
+  { path = "std::os::unix::net::UnixListener", reason = "binding creates a socket file outside the filesystem gate" },
+  { path = "std::os::unix::net::UnixDatagram", reason = "binding creates a socket file outside the filesystem gate" },
+  { path = "tokio::net::UnixListener", reason = "binding creates a socket file outside the filesystem gate" },
+  { path = "tokio::net::UnixDatagram", reason = "binding creates a socket file outside the filesystem gate" },
   # A child process can change files and talk to the network without passing either gate.
   { path = "std::process::Command", reason = "external programs need a safe-mode aware gate; none exists yet" },
   { path = "tokio::process::Command", reason = "external programs need a safe-mode aware gate; none exists yet" },

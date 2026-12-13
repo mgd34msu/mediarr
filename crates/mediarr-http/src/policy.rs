@@ -14,16 +14,31 @@
 //! machine is remote: nothing is known about what answers there. On this machine other ports
 //! are ordinary (the test bed, the application itself) and fall under the default rule.
 //!
-//! A service reached through an address that leads to a different machine, such as a reverse
-//! proxy on another host, cannot be recognized. Integrations must register the URL they are
-//! configured with; that is the URL requests are sent to.
+//! # Destinations that are not registered
 //!
-//! # Default rule
+//! Recognizing a registered service by machine and port cannot catch every way of reaching it:
+//! a reverse proxy on another port, a second address family, a container network address. So
+//! the rule for everything that is not registered depends on where it is, not on what it claims
+//! to be. Addresses are sorted into this machine, private networks and the public internet.
 //!
-//! For hosts that are not registered, an open policy allows everything and a read-only policy
-//! (safe mode) allows only GET and HEAD. Hosts that legitimately need other methods while
-//! safe mode is on, such as a metadata provider's login, are registered with
-//! [`Policy::allow_service`].
+//! - While the live environment file lists real services, a private address that is not
+//!   listed is not contacted at all, and a port on this machine only when it was declared a
+//!   disposable test service (see [`crate::disposable`]). If the address of a listed service
+//!   cannot be looked up, nothing can be told apart from it, and only declared test services
+//!   are contacted.
+//! - In safe mode, nothing on this machine or a private network is contacted unless it is
+//!   registered, and public hosts only receive GET and HEAD. Download clients and media
+//!   servers are registered with their read allowlists, so every call to them is judged by a
+//!   list of known reads; the method alone says nothing (several of them change state on GET).
+//! - Otherwise everything is allowed.
+//!
+//! A host name that pointed at one kind of destination and later points at another (a
+//! registered service, this machine, a private network, the internet) is refused from then on:
+//! a connection that is kept open still leads to the old place while a new check would judge
+//! the new one.
+//!
+//! Hosts that legitimately need other methods while safe mode is on, such as a metadata
+//! provider's login, are registered with [`Policy::allow_service`].
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -36,6 +51,53 @@ use http::{HeaderMap, Method};
 use url::{Host, Url};
 
 use crate::allowlist::{Access, Candidate, ReadAllowlist};
+
+/// Where an address is, as far as the default rule is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Reach {
+    /// This machine.
+    Local,
+    /// A private, link-local, shared or otherwise non-public network.
+    Private,
+    /// The public internet.
+    Public,
+}
+
+/// Whether an address (already reduced by [`plain`]) is anything but a public internet address.
+fn is_private(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || o[0] == 0
+                // Shared address space (carrier-grade NAT, overlay networks): 100.64.0.0/10.
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+                // Protocol assignments 192.0.0.0/24, benchmarking 198.18.0.0/15, reserved 240.0.0.0/4.
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || (o[0] == 198 && (o[1] & 0xfe) == 18)
+                || o[0] >= 240
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                // Unique local fc00::/7, link-local fe80::/10, site-local fec0::/10.
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xffc0) == 0xfec0
+                // Documentation 2001:db8::/32, discard-only 100::/64.
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+                || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0)
+        }
+    }
+}
 
 /// A machine, as far as the guard can tell machines apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -100,6 +162,8 @@ struct Entry {
     /// Base path of the service (URL base), without trailing slash. Empty for the root.
     base_path: String,
     rule: Rule,
+    /// One of the user's real services, from the live environment file.
+    live: bool,
 }
 
 /// What happens to requests for hosts that are not registered.
@@ -138,16 +202,27 @@ pub enum GuardError {
 
 const DNS_TTL: Duration = Duration::from_secs(60);
 const LOCAL_TTL: Duration = Duration::from_secs(30);
-/// After a name starts or stops pointing at a guarded machine, connections to it are held off
-/// this long, so a request checked against the old answer cannot connect using the new one.
-const QUARANTINE: Duration = Duration::from_secs(10);
+
+/// What kind of destination a set of addresses is: the registered services on those machines
+/// and where the addresses are.
+type Class = (Vec<usize>, Option<Reach>);
 
 #[derive(Debug, Clone)]
 struct Resolved {
     at: Instant,
     ips: Vec<IpAddr>,
-    guarded: bool,
-    quarantined_until: Option<Instant>,
+    class: Class,
+    /// The name has pointed at different kinds of destination. It is refused from then on: an
+    /// open connection may still lead to the old one.
+    changed: bool,
+}
+
+/// Registered address services as machines: `(machine, port, entry)`, and the labels of live
+/// services whose address could not be looked up.
+#[derive(Debug, Default)]
+struct Registered {
+    nodes: Vec<(Node, u16, usize)>,
+    unresolved_live: Vec<String>,
 }
 
 /// Headers that ask a server to treat the request as a different method.
@@ -181,6 +256,8 @@ impl NameResolver for SystemResolver {
 pub struct Policy {
     entries: Vec<Entry>,
     default: DefaultAccess,
+    /// The policy carries the user's real services: unknown private destinations are refused.
+    protects_live: bool,
     resolver: Arc<dyn NameResolver>,
     dns_ttl: Duration,
     dns: Mutex<HashMap<String, Resolved>>,
@@ -192,6 +269,7 @@ impl Default for Policy {
         Self {
             entries: Vec::new(),
             default: DefaultAccess::Open,
+            protects_live: false,
             resolver: Arc::new(SystemResolver),
             dns_ttl: DNS_TTL,
             dns: Mutex::new(HashMap::new()),
@@ -287,7 +365,12 @@ impl Policy {
 
     /// True when no host is guarded and the default is open.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.default == DefaultAccess::Open
+        self.entries.is_empty() && self.default == DefaultAccess::Open && !self.protects_live
+    }
+
+    /// True when the policy carries the user's real services from the live environment file.
+    pub fn protects_live(&self) -> bool {
+        self.protects_live
     }
 
     /// Labels of the guarded hosts, in registration order.
@@ -295,7 +378,13 @@ impl Policy {
         self.entries.iter().filter(|e| matches!(e.rule, Rule::Guarded(_))).map(|e| e.label.as_str()).collect()
     }
 
-    fn register(&mut self, label: String, service_url: &str, rule: Rule) -> Result<(), GuardError> {
+    fn register(
+        &mut self,
+        label: String,
+        service_url: &str,
+        rule: Rule,
+        live: bool,
+    ) -> Result<(), GuardError> {
         let invalid = || GuardError::InvalidUrl(service_url.to_string());
         let url = Url::parse(service_url).map_err(|_| invalid())?;
         if !matches!(url.scheme(), "http" | "https") {
@@ -309,6 +398,7 @@ impl Policy {
             matcher: Matcher::Address { host, port },
             base_path: trim_base(url.path()),
             rule,
+            live,
         });
         Ok(())
     }
@@ -321,7 +411,20 @@ impl Policy {
         service_url: &str,
         allow: ReadAllowlist,
     ) -> Result<(), GuardError> {
-        self.register(label.into(), service_url, Rule::Guarded(allow))
+        self.register(label.into(), service_url, Rule::Guarded(allow), false)
+    }
+
+    /// Guards one of the user's real services, as [`Policy::guard_service`], and turns on the
+    /// rules that keep requests away from private destinations the policy does not know.
+    pub fn guard_live_service(
+        &mut self,
+        label: impl Into<String>,
+        service_url: &str,
+        allow: ReadAllowlist,
+    ) -> Result<(), GuardError> {
+        self.register(label.into(), service_url, Rule::Guarded(allow), true)?;
+        self.protects_live = true;
+        Ok(())
     }
 
     /// Guards a public domain and its subdomains.
@@ -331,18 +434,20 @@ impl Policy {
             matcher: Matcher::Domain(clean_name(domain.trim_start_matches('.'))),
             base_path: String::new(),
             rule: Rule::Guarded(allow),
+            live: false,
         });
     }
 
     /// Registers a service that may receive any request even under a read-only default.
     /// A guard on the same address takes precedence.
     pub fn allow_service(&mut self, label: impl Into<String>, service_url: &str) -> Result<(), GuardError> {
-        self.register(label.into(), service_url, Rule::Open)
+        self.register(label.into(), service_url, Rule::Open, false)
     }
 
     /// Adds every registration of `other` to this policy.
     pub fn merge(&mut self, other: &Policy) {
         self.entries.extend(other.entries.iter().cloned());
+        self.protects_live |= other.protects_live;
     }
 
     // ----- machine identity ----------------------------------------------------------------------
@@ -394,8 +499,7 @@ impl Policy {
         self.dns.lock().unwrap_or_else(|e| e.into_inner()).get(name).cloned()
     }
 
-    /// Addresses of a guard's own host name. These do not go through the quarantine logic:
-    /// they define what is guarded.
+    /// Addresses of a registered service's own host name. These define what is registered.
     async fn guard_ips(&self, name: &str) -> Vec<IpAddr> {
         let key = format!("guard:{name}");
         if let Some(r) = self.cached(&key)
@@ -408,72 +512,113 @@ impl Policy {
         let ips = if ips.is_empty() { self.cached(&key).map(|r| r.ips).unwrap_or_default() } else { ips };
         self.dns.lock().unwrap_or_else(|e| e.into_inner()).insert(
             key,
-            Resolved { at: Instant::now(), ips: ips.clone(), guarded: true, quarantined_until: None },
+            Resolved { at: Instant::now(), ips: ips.clone(), class: (Vec::new(), None), changed: false },
         );
         ips
     }
 
-    /// Every machine that hosts a guarded address service, with the labels and ports guarded there.
-    async fn guarded_nodes(&self) -> Vec<(Node, u16, usize)> {
-        let mut out = Vec::new();
+    /// Every machine that hosts a registered address service.
+    async fn registered(&self) -> Registered {
+        let mut out = Registered::default();
         for (index, entry) in self.entries.iter().enumerate() {
             let Matcher::Address { host, port } = &entry.matcher else { continue };
             let ips = match host {
                 HostSpec::Ip(ip) => vec![*ip],
                 HostSpec::Name(name) => self.guard_ips(name).await,
             };
+            if ips.is_empty() && entry.live {
+                out.unresolved_live.push(entry.label.clone());
+            }
             for node in self.nodes(&ips) {
-                out.push((node, *port, index));
+                out.nodes.push((node, *port, index));
             }
         }
         out
     }
 
-    /// Resolves a request host name, recording whether it points at a guarded machine.
-    async fn resolve_request_name(&self, name: &str, guarded_nodes: &[(Node, u16, usize)]) -> Resolved {
-        if let Some(r) = self.cached(name)
-            && r.at.elapsed() < self.dns_ttl
+    fn reach(&self, ips: &[IpAddr]) -> Option<Reach> {
+        let each: Vec<Reach> = ips
+            .iter()
+            .map(|ip| match self.node(*ip) {
+                Node::Local => Reach::Local,
+                Node::Remote(ip) if is_private(ip) => Reach::Private,
+                Node::Remote(_) => Reach::Public,
+            })
+            .collect();
+        // A name with addresses of several kinds is judged by the most restricted one.
+        [Reach::Private, Reach::Local, Reach::Public].into_iter().find(|r| each.contains(r))
+    }
+
+    fn class(&self, ips: &[IpAddr], registered: &Registered) -> Class {
+        let nodes = self.nodes(ips);
+        let mut entries: Vec<usize> =
+            registered.nodes.iter().filter(|(n, _, _)| nodes.contains(n)).map(|(_, _, i)| *i).collect();
+        entries.sort_unstable();
+        entries.dedup();
+        (entries, self.reach(ips))
+    }
+
+    /// Resolves a request host name and records what kind of destination it points at.
+    async fn resolve_request_name(&self, name: &str, registered: &Registered) -> Resolved {
+        let previous = self.cached(name);
+        if let Some(r) = &previous
+            && (r.changed || r.at.elapsed() < self.dns_ttl)
         {
-            return r;
+            return r.clone();
         }
         let ips = self.lookup(name).await;
-        let nodes = self.nodes(&ips);
-        let guarded = guarded_nodes
-            .iter()
-            .any(|(n, _, i)| nodes.contains(n) && matches!(self.entries[*i].rule, Rule::Guarded(_)));
-        let previous = self.cached(name);
-        let flipped = previous.as_ref().is_some_and(|p| p.guarded != guarded);
-        let resolved = Resolved {
-            at: Instant::now(),
-            ips,
-            guarded,
-            quarantined_until: if flipped {
-                Some(Instant::now() + QUARANTINE)
-            } else {
-                previous.and_then(|p| p.quarantined_until).filter(|until| *until > Instant::now())
-            },
-        };
+        if ips.is_empty() {
+            // Not an answer: nothing is learned, and the last real answer stays on record.
+            return Resolved { at: Instant::now(), ips, class: (Vec::new(), None), changed: false };
+        }
+        let class = self.class(&ips, registered);
+        let changed = previous.as_ref().is_some_and(|p| p.class != class);
+        if changed {
+            tracing::warn!(target: "mediarr::guard", host = name, "host name now points at a different kind of destination; it is refused until restart");
+        }
+        let resolved = Resolved { at: Instant::now(), ips, class, changed };
         self.dns.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), resolved.clone());
         resolved
     }
 
     /// The addresses a connection to `name` must use: the ones the most recent check saw.
     ///
-    /// Fails while the name is quarantined after it started or stopped pointing at a guarded
-    /// machine, so a request can never be checked against one answer and connected to another.
+    /// Fails for a name that has pointed at different kinds of destination, so a request can
+    /// never be checked against one answer and connected to another.
     pub async fn connect_addresses(&self, name: &str) -> Result<Vec<SocketAddr>, String> {
         let name = clean_name(name);
-        let guarded_nodes = self.guarded_nodes().await;
-        let resolved = self.resolve_request_name(&name, &guarded_nodes).await;
-        if resolved.quarantined_until.is_some_and(|until| until > Instant::now()) {
-            return Err(format!(
-                "the address of {name} changed between guarded and unguarded; connections are paused briefly"
-            ));
+        let registered = self.registered().await;
+        let resolved = self.resolve_request_name(&name, &registered).await;
+        if resolved.changed {
+            return Err(changed_reason(&name));
         }
         if resolved.ips.is_empty() {
             return Err(format!("cannot resolve {name}"));
         }
         Ok(resolved.ips.iter().map(|ip| SocketAddr::new(*ip, 0)).collect())
+    }
+
+    /// The destination of a request as the policy sees it, for the audit log: where the
+    /// addresses are and which port, whatever the URL calls it.
+    pub async fn target_of(&self, url: &Url) -> String {
+        let port = url.port_or_known_default().unwrap_or(0);
+        let ips = match host_spec(url) {
+            Some(HostSpec::Ip(ip)) => vec![ip],
+            Some(HostSpec::Name(name)) => self.cached(&name).map(|r| r.ips).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let mut places: Vec<String> = self
+            .nodes(&ips)
+            .into_iter()
+            .map(|node| match node {
+                Node::Local => "this-machine".to_string(),
+                Node::Remote(ip) => ip.to_string(),
+            })
+            .collect();
+        if places.is_empty() {
+            places.push("unresolved".to_string());
+        }
+        format!("{}:{port}", places.join(","))
     }
 
     // ----- decision --------------------------------------------------------------------------------
@@ -494,15 +639,16 @@ impl Policy {
         };
         let port = url.port_or_known_default().unwrap_or(0);
 
-        let guarded_nodes = self.guarded_nodes().await;
-        let request_nodes = match &host {
-            HostSpec::Ip(ip) => self.nodes(&[*ip]),
+        let registered = self.registered().await;
+        let guarded_nodes = &registered.nodes;
+        let (request_nodes, reach) = match &host {
+            HostSpec::Ip(ip) => (self.nodes(&[*ip]), self.reach(&[*ip])),
             HostSpec::Name(name) => {
-                if guarded_nodes.is_empty() {
-                    Vec::new()
-                } else {
-                    self.nodes(&self.resolve_request_name(name, &guarded_nodes).await.ips)
+                let resolved = self.resolve_request_name(name, &registered).await;
+                if resolved.changed {
+                    return Decision::Rejected { guard: "policy".into(), reason: changed_reason(name) };
                 }
+                (self.nodes(&resolved.ips), self.reach(&resolved.ips))
             }
         };
 
@@ -547,7 +693,7 @@ impl Policy {
                     reason: format!("port {port} is not a registered service on this guarded host"),
                 };
             }
-            return self.default_decision(method);
+            return self.unregistered(method, port, reach, &registered.unresolved_live);
         }
 
         // Several services can share one address behind a reverse proxy; the URL base tells them apart.
@@ -561,7 +707,7 @@ impl Policy {
             return if on_host.iter().any(|e| within(&e)) {
                 Decision::Unrestricted
             } else {
-                self.default_decision(method)
+                self.unregistered(method, port, reach, &registered.unresolved_live)
             };
         } else {
             guards.iter().copied().filter(within).max_by_key(|e| e.base_path.len())
@@ -573,7 +719,9 @@ impl Policy {
                 reason: format!("{path} is outside the base path of every guarded service on this host"),
             };
         };
-        let Rule::Guarded(allow) = &guard.rule else { return self.default_decision(method) };
+        let Rule::Guarded(allow) = &guard.rule else {
+            return self.unregistered(method, port, reach, &registered.unresolved_live);
+        };
         let reject = |reason: String| Decision::Rejected { guard: guard.label.clone(), reason };
 
         if let Some(name) = METHOD_OVERRIDE_HEADERS.iter().find(|h| headers.contains_key(**h)) {
@@ -606,20 +754,73 @@ impl Policy {
         }
     }
 
-    fn default_decision(&self, method: &Method) -> Decision {
+    /// The rule for a destination that is not registered. `reach` is `None` when its address
+    /// could not be determined.
+    fn unregistered(
+        &self,
+        method: &Method,
+        port: u16,
+        reach: Option<Reach>,
+        unresolved_live: &[String],
+    ) -> Decision {
+        let reject = |guard: &str, reason: String| Decision::Rejected { guard: guard.to_string(), reason };
+        let disposable = reach == Some(Reach::Local) && crate::disposable::is_declared(port);
+
+        if self.protects_live && !disposable {
+            if !unresolved_live.is_empty() {
+                return reject(
+                    &unresolved_live.join(","),
+                    "the address of this protected service cannot be looked up, so no other destination can be told apart from it".into(),
+                );
+            }
+            match reach {
+                None => {
+                    return reject(
+                        "live-guard",
+                        "the host cannot be resolved, so it cannot be told apart from a protected service"
+                            .into(),
+                    );
+                }
+                Some(Reach::Private) => {
+                    return reject(
+                        "live-guard",
+                        "a private address that the live environment file does not list is not contacted while real services are protected".into(),
+                    );
+                }
+                Some(Reach::Local) => {
+                    return reject(
+                        "live-guard",
+                        format!(
+                            "port {port} on this machine is neither a listed service nor a declared test service"
+                        ),
+                    );
+                }
+                Some(Reach::Public) => {}
+            }
+        }
+
         match self.default {
             DefaultAccess::Open => Decision::Unrestricted,
-            DefaultAccess::ReadOnly if method == Method::GET || method == Method::HEAD => {
-                Decision::Unrestricted
-            }
-            DefaultAccess::ReadOnly => Decision::Rejected {
-                guard: "safe-mode".into(),
-                reason: format!(
-                    "{method} requests are only sent to registered services while safe mode is on"
+            DefaultAccess::ReadOnly => match reach {
+                Some(Reach::Public) if method == Method::GET || method == Method::HEAD => Decision::Unrestricted,
+                Some(Reach::Public) => reject(
+                    "safe-mode",
+                    format!("{method} requests are only sent to registered services while safe mode is on"),
                 ),
+                Some(Reach::Local | Reach::Private) => reject(
+                    "safe-mode",
+                    "only registered services are contacted on this machine and private networks while safe mode is on".into(),
+                ),
+                None => reject("safe-mode", "the host cannot be resolved".into()),
             },
         }
     }
+}
+
+fn changed_reason(name: &str) -> String {
+    format!(
+        "{name} has pointed at different kinds of destination since this process started; it is refused until restart"
+    )
 }
 
 #[cfg(test)]

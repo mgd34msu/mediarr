@@ -34,7 +34,7 @@ async fn run(settings: Settings) -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(
         address = %listener.local_addr()?,
         data_dir = %state.fs().app_data().display(),
-        safe_mode = settings.safe_mode,
+        safe_mode = state.fs().safe_mode(),
         version = env!("CARGO_PKG_VERSION"),
         "mediarr listening"
     );

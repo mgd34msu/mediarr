@@ -18,21 +18,32 @@
 //! (write, truncate, chmod, chown, copy) are judged by where the path leads. A path whose
 //! location cannot be determined is refused.
 //!
-//! Safe mode guards against mistakes in this application. It does not defend against another
-//! process swapping links between the check and the operation.
+//! The decision is not what keeps a mutation inside the data directory, though. In safe mode
+//! nothing is done by path: every mutation is carried out relative to an open handle on the
+//! data directory, and the operating system refuses any path that would leave it (see
+//! `sandbox`). A disagreement between the decision and the disk, or a link swapped in after
+//! the decision, ends in an error, not in a write somewhere else.
+//!
+//! Two further rules close the ways a file outside can be reached from inside:
+//!
+//! - a symbolic link may only be created when it leads to a place inside the data directory;
+//! - a file inside the data directory that has another name (a hard link) is not changed in
+//!   place, replaced or removed, because the other name may be in a library.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This crate is the gate the lints point everyone else to.
 
 mod file;
 mod resolve;
+mod sandbox;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 pub use file::{ReadFile, WriteFile};
 pub use resolve::{Last, resolve, resolve_with};
+use sandbox::{Open, Outcome, Stop};
 
 /// Configuration for the filesystem gate.
 #[derive(Debug, Clone)]
@@ -119,7 +130,12 @@ fn io(op: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> FsError {
 struct Inner {
     safe_mode: bool,
     app_data: PathBuf,
+    /// False when the data directory is a filesystem root: everything would count as
+    /// application data, so in safe mode nothing does.
+    app_data_usable: bool,
     refused: AtomicU64,
+    /// Handle on the data directory that safe-mode mutations are carried out through.
+    root: OnceLock<Arc<cap_std::fs::Dir>>,
 }
 
 /// Handle to the filesystem gate. Cheap to clone.
@@ -142,7 +158,16 @@ impl Fs {
     pub fn new(config: FsConfig) -> Self {
         // The data directory may not exist yet; what exists of it is resolved through links.
         let app_data = resolve(&config.app_data).unwrap_or_else(|_| config.app_data.clone());
-        Self { inner: Arc::new(Inner { safe_mode: config.safe_mode, app_data, refused: AtomicU64::new(0) }) }
+        let app_data_usable = app_data.is_absolute() && app_data.parent().is_some();
+        Self {
+            inner: Arc::new(Inner {
+                safe_mode: config.safe_mode,
+                app_data,
+                app_data_usable,
+                refused: AtomicU64::new(0),
+                root: OnceLock::new(),
+            }),
+        }
     }
 
     pub fn safe_mode(&self) -> bool {
@@ -161,11 +186,17 @@ impl Fs {
     /// True when the file `path` leads to (following links) lies inside the application data
     /// directory. False when that cannot be determined.
     pub fn is_app_data(&self, path: &Path) -> bool {
-        self.inside(path, Last::Follow)
+        self.locate(path, Last::Follow).is_some()
     }
 
-    fn inside(&self, path: &Path, last: Last) -> bool {
-        resolve_with(path, last).is_ok_and(|real| real.starts_with(&self.inner.app_data))
+    /// Where `path` leads, relative to the data directory; `None` when it leads outside or
+    /// that cannot be determined.
+    fn locate(&self, path: &Path, last: Last) -> Option<PathBuf> {
+        if !self.inner.app_data_usable {
+            return None;
+        }
+        let real = resolve_with(path, last).ok()?;
+        real.strip_prefix(&self.inner.app_data).ok().map(Path::to_path_buf)
     }
 
     fn refuse(&self, op: Mutation, path: &Path) -> FsError {
@@ -176,25 +207,71 @@ impl Fs {
 
     /// Decides whether an operation that opens `path` (and so follows a final link) may proceed.
     pub fn check(&self, op: Mutation, path: &Path) -> Result<()> {
-        if self.inner.safe_mode && !self.inside(path, Last::Follow) {
-            return Err(self.refuse(op, path));
-        }
-        Ok(())
+        self.target(op, path, Last::Follow).map(drop)
     }
 
     /// Decides whether an operation on the directory entry `path` itself (remove, rename, link
     /// creation: a final link is not followed) may proceed.
     pub fn check_entry(&self, op: Mutation, path: &Path) -> Result<()> {
-        if self.inner.safe_mode && !self.inside(path, Last::Keep) {
-            return Err(self.refuse(op, path));
-        }
-        Ok(())
+        self.target(op, path, Last::Keep).map(drop)
     }
 
-    /// Both of the above: for operations whose treatment of a final link differs by platform.
-    fn check_both(&self, op: Mutation, path: &Path) -> Result<()> {
-        self.check_entry(op, path)?;
-        self.check(op, path)
+    /// The decision for one path. Without safe mode: `None`, do it by path as asked. In safe
+    /// mode: the location relative to the data directory to carry the operation out at, or a
+    /// refusal.
+    fn target(&self, op: Mutation, path: &Path, last: Last) -> Result<Option<PathBuf>> {
+        if !self.inner.safe_mode {
+            return Ok(None);
+        }
+        match self.locate(path, last) {
+            Some(rel) => Ok(Some(rel)),
+            None => Err(self.refuse(op, path)),
+        }
+    }
+
+    /// As [`Fs::target`], for operations on a directory entry. The data directory's own entry
+    /// lives outside the data directory, so it is refused.
+    fn entry(&self, op: Mutation, path: &Path) -> Result<Option<PathBuf>> {
+        match self.target(op, path, Last::Keep)? {
+            Some(rel) if rel.as_os_str().is_empty() => Err(self.refuse(op, path)),
+            other => Ok(other),
+        }
+    }
+
+    /// As [`Fs::entry`], and the path must also lead inside when a final link is followed: for
+    /// operations whose treatment of a final link differs by platform.
+    fn entry_strict(&self, op: Mutation, path: &Path) -> Result<Option<PathBuf>> {
+        let rel = self.entry(op, path)?;
+        self.target(op, path, Last::Follow)?;
+        Ok(rel)
+    }
+
+    fn root(&self) -> std::io::Result<Arc<cap_std::fs::Dir>> {
+        if let Some(root) = self.inner.root.get() {
+            return Ok(root.clone());
+        }
+        let opened = Arc::new(sandbox::open_root(&self.inner.app_data)?);
+        Ok(self.inner.root.get_or_init(|| opened).clone())
+    }
+
+    /// Carries out a safe-mode mutation through the handle on the data directory.
+    async fn sandboxed<T, F>(&self, op: Mutation, name: &'static str, path: &Path, work: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&cap_std::fs::Dir) -> Outcome<T> + Send + 'static,
+    {
+        let fs = self.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            let root = fs.root()?;
+            work(&root)
+        })
+        .await
+        .unwrap_or_else(|e| Err(Stop::Io(std::io::Error::other(e.to_string()))));
+        match outcome {
+            Ok(value) => Ok(value),
+            Err(Stop::Refused) => Err(self.refuse(op, path)),
+            Err(Stop::Io(e)) => Err(io(name, path)(e)),
+        }
     }
 
     // ----- reads -------------------------------------------------------------------------------
@@ -253,188 +330,286 @@ impl Fs {
     // ----- mutations ---------------------------------------------------------------------------
 
     pub async fn write(&self, path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
-        self.check(Mutation::Write, path)?;
-        tokio::fs::write(path, contents).await.map_err(io("write", path))
+        let Some(rel) = self.target(Mutation::Write, path, Last::Follow)? else {
+            return tokio::fs::write(path, contents).await.map_err(io("write", path));
+        };
+        let contents = contents.as_ref().to_vec();
+        self.sandboxed(Mutation::Write, "write", path, move |dir| {
+            sandbox::write(dir, &at(&rel), &contents, Open::Truncate)
+        })
+        .await
     }
 
     /// Writes to a sibling temporary file and renames it over `path`, so readers never see a
     /// partially written file. If `path` is a symbolic link, the link is replaced, not followed.
     pub async fn write_atomic(&self, path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
-        self.check_entry(Mutation::Write, path)?;
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(format!(".tmp-{}", std::process::id()));
+        let suffix = format!(".tmp-{}", std::process::id());
+        let Some(rel) = self.entry(Mutation::Write, path)? else {
+            let mut tmp = path.as_os_str().to_owned();
+            tmp.push(&suffix);
+            let tmp = PathBuf::from(tmp);
+            tokio::fs::write(&tmp, contents).await.map_err(io("write", &tmp))?;
+            return match tokio::fs::rename(&tmp, path).await {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    let _ = tokio::fs::remove_file(&tmp).await;
+                    Err(io("rename", path)(e))
+                }
+            };
+        };
+        let mut tmp = rel.as_os_str().to_owned();
+        tmp.push(&suffix);
         let tmp = PathBuf::from(tmp);
-        self.check_both(Mutation::Write, &tmp)?;
-        tokio::fs::write(&tmp, contents).await.map_err(io("write", &tmp))?;
-        match tokio::fs::rename(&tmp, path).await {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                let _ = tokio::fs::remove_file(&tmp).await;
-                Err(io("rename", path)(e))
-            }
-        }
+        let contents = contents.as_ref().to_vec();
+        self.sandboxed(Mutation::Write, "write", path, move |dir| {
+            sandbox::write_atomic(dir, &rel, &tmp, &contents)
+        })
+        .await
     }
 
     pub async fn append(&self, path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
         use tokio::io::AsyncWriteExt;
-        self.check(Mutation::Append, path)?;
-        let mut f = tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .await
-            .map_err(io("append", path))?;
-        f.write_all(contents.as_ref()).await.map_err(io("append", path))?;
-        f.flush().await.map_err(io("append", path))
+        let Some(rel) = self.target(Mutation::Append, path, Last::Follow)? else {
+            let mut f = tokio::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .await
+                .map_err(io("append", path))?;
+            f.write_all(contents.as_ref()).await.map_err(io("append", path))?;
+            return f.flush().await.map_err(io("append", path));
+        };
+        let contents = contents.as_ref().to_vec();
+        self.sandboxed(Mutation::Append, "append", path, move |dir| {
+            sandbox::write(dir, &at(&rel), &contents, Open::Append)
+        })
+        .await
     }
 
     /// Creates (or truncates) a file for streaming writes.
     pub async fn create(&self, path: &Path) -> Result<WriteFile> {
-        self.check(Mutation::CreateFile, path)?;
-        tokio::fs::File::create(path).await.map(WriteFile::new).map_err(io("create", path))
+        let Some(rel) = self.target(Mutation::CreateFile, path, Last::Follow)? else {
+            return tokio::fs::File::create(path).await.map(WriteFile::new).map_err(io("create", path));
+        };
+        self.sandboxed(Mutation::CreateFile, "create", path, move |dir| {
+            sandbox::open_write(dir, &at(&rel), Open::Truncate)
+        })
+        .await
+        .map(|f| WriteFile::new(tokio::fs::File::from_std(f)))
     }
 
     /// Creates a file, failing if anything (including a link) already exists at `path`.
     pub async fn create_new(&self, path: &Path) -> Result<WriteFile> {
-        self.check_both(Mutation::CreateFile, path)?;
-        tokio::fs::File::create_new(path).await.map(WriteFile::new).map_err(io("create", path))
+        let Some(rel) = self.entry_strict(Mutation::CreateFile, path)? else {
+            return tokio::fs::File::create_new(path).await.map(WriteFile::new).map_err(io("create", path));
+        };
+        self.sandboxed(Mutation::CreateFile, "create", path, move |dir| {
+            sandbox::open_write(dir, &rel, Open::New)
+        })
+        .await
+        .map(|f| WriteFile::new(tokio::fs::File::from_std(f)))
     }
 
     /// Opens an existing file for appending, creating it if needed.
     pub async fn open_append(&self, path: &Path) -> Result<WriteFile> {
-        self.check(Mutation::Append, path)?;
-        tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .await
-            .map(WriteFile::new)
-            .map_err(io("append", path))
+        let Some(rel) = self.target(Mutation::Append, path, Last::Follow)? else {
+            return tokio::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .await
+                .map(WriteFile::new)
+                .map_err(io("append", path));
+        };
+        self.sandboxed(Mutation::Append, "append", path, move |dir| {
+            sandbox::open_write(dir, &at(&rel), Open::Append)
+        })
+        .await
+        .map(|f| WriteFile::new(tokio::fs::File::from_std(f)))
     }
 
     pub async fn create_dir(&self, path: &Path) -> Result<()> {
-        self.check_entry(Mutation::CreateDir, path)?;
-        tokio::fs::create_dir(path).await.map_err(io("mkdir", path))
+        let Some(rel) = self.entry(Mutation::CreateDir, path)? else {
+            return tokio::fs::create_dir(path).await.map_err(io("mkdir", path));
+        };
+        self.sandboxed(Mutation::CreateDir, "mkdir", path, move |dir| Ok(dir.create_dir(&rel)?)).await
     }
 
     pub async fn create_dir_all(&self, path: &Path) -> Result<()> {
-        self.check(Mutation::CreateDir, path)?;
-        tokio::fs::create_dir_all(path).await.map_err(io("mkdir", path))
+        let Some(rel) = self.target(Mutation::CreateDir, path, Last::Follow)? else {
+            return tokio::fs::create_dir_all(path).await.map_err(io("mkdir", path));
+        };
+        // The data directory itself is the one thing created by path: there is no handle on it
+        // until it exists.
+        let app_data = self.inner.app_data.clone();
+        tokio::fs::create_dir_all(&app_data).await.map_err(io("mkdir", &app_data))?;
+        self.sandboxed(Mutation::CreateDir, "mkdir", path, move |dir| Ok(dir.create_dir_all(at(&rel))?)).await
     }
 
     /// Removes a file or a symbolic link. A link is removed itself; its target is untouched.
     pub async fn remove_file(&self, path: &Path) -> Result<()> {
-        self.check_entry(Mutation::RemoveFile, path)?;
-        tokio::fs::remove_file(path).await.map_err(io("unlink", path))
+        let Some(rel) = self.entry(Mutation::RemoveFile, path)? else {
+            return tokio::fs::remove_file(path).await.map_err(io("unlink", path));
+        };
+        self.sandboxed(Mutation::RemoveFile, "unlink", path, move |dir| sandbox::remove_file(dir, &rel)).await
     }
 
     pub async fn remove_dir(&self, path: &Path) -> Result<()> {
-        self.check_entry(Mutation::RemoveDir, path)?;
-        tokio::fs::remove_dir(path).await.map_err(io("rmdir", path))
+        let Some(rel) = self.entry(Mutation::RemoveDir, path)? else {
+            return tokio::fs::remove_dir(path).await.map_err(io("rmdir", path));
+        };
+        self.sandboxed(Mutation::RemoveDir, "rmdir", path, move |dir| Ok(dir.remove_dir(&rel)?)).await
     }
 
     /// Removes a directory and everything below it. Links below it are removed, not followed.
     pub async fn remove_dir_all(&self, path: &Path) -> Result<()> {
-        self.check_entry(Mutation::RemoveDirAll, path)?;
-        // `remove_dir_all` on a link to a directory is platform dependent; refuse to guess.
-        let meta = tokio::fs::symlink_metadata(path).await.map_err(io("rmdir", path))?;
-        if meta.file_type().is_symlink() {
-            return Err(io("rmdir", path)(std::io::Error::other(
-                "is a symbolic link; remove the link with remove_file",
-            )));
-        }
-        tokio::fs::remove_dir_all(path).await.map_err(io("rmdir", path))
+        let Some(rel) = self.entry(Mutation::RemoveDirAll, path)? else {
+            // `remove_dir_all` on a link to a directory is platform dependent; refuse to guess.
+            // The check is made on the path without any trailing separator: with one, the
+            // operating system would look through the link and report a directory.
+            let entry: PathBuf = path.components().collect();
+            let meta = tokio::fs::symlink_metadata(&entry).await.map_err(io("rmdir", path))?;
+            if meta.file_type().is_symlink() {
+                return Err(io("rmdir", path)(std::io::Error::other(
+                    "is a symbolic link; remove the link with remove_file",
+                )));
+            }
+            return tokio::fs::remove_dir_all(&entry).await.map_err(io("rmdir", path));
+        };
+        self.sandboxed(Mutation::RemoveDirAll, "rmdir", path, move |dir| sandbox::remove_dir_all(dir, &rel))
+            .await
     }
 
     /// Renames or moves an entry. Both the old and the new entry are changed, so both are checked.
     pub async fn rename(&self, from: &Path, to: &Path) -> Result<()> {
-        self.check_entry(Mutation::Rename, from)?;
-        self.check_entry(Mutation::Rename, to)?;
-        tokio::fs::rename(from, to).await.map_err(io("rename", from))
+        let source = self.entry(Mutation::Rename, from)?;
+        let target = self.entry(Mutation::Rename, to)?;
+        let (Some(source), Some(target)) = (source, target) else {
+            return tokio::fs::rename(from, to).await.map_err(io("rename", from));
+        };
+        self.sandboxed(Mutation::Rename, "rename", from, move |dir| sandbox::rename(dir, &source, &target))
+            .await
     }
 
     /// Copies file contents. Returns the number of bytes copied.
     pub async fn copy(&self, from: &Path, to: &Path) -> Result<u64> {
-        self.check(Mutation::Copy, to)?;
-        tokio::fs::copy(from, to).await.map_err(io("copy", from))
+        let Some(rel) = self.target(Mutation::Copy, to, Last::Follow)? else {
+            return tokio::fs::copy(from, to).await.map_err(io("copy", from));
+        };
+        let source = from.to_path_buf();
+        self.sandboxed(Mutation::Copy, "copy", from, move |dir| sandbox::copy(dir, &source, &at(&rel))).await
     }
 
     /// Creates a hard link. Both ends are checked: linking changes the link count of the
     /// original, and the new name gives write access to the original's contents.
     pub async fn hard_link(&self, original: &Path, link: &Path) -> Result<()> {
-        self.check_both(Mutation::HardLink, original)?;
-        self.check_entry(Mutation::HardLink, link)?;
-        tokio::fs::hard_link(original, link).await.map_err(io("link", link))
+        let source = self.entry_strict(Mutation::HardLink, original)?;
+        let target = self.entry(Mutation::HardLink, link)?;
+        let (Some(source), Some(target)) = (source, target) else {
+            return tokio::fs::hard_link(original, link).await.map_err(io("link", link));
+        };
+        self.sandboxed(Mutation::HardLink, "link", link, move |dir| Ok(dir.hard_link(&source, dir, &target)?))
+            .await
     }
 
-    #[cfg(unix)]
+    /// Creates a symbolic link at `link` pointing to `original`.
+    ///
+    /// In safe mode the link must lead to a place inside the data directory, and it is written
+    /// as a relative link so that it keeps doing so.
     pub async fn symlink(&self, original: &Path, link: &Path) -> Result<()> {
-        self.check_entry(Mutation::Symlink, link)?;
-        tokio::fs::symlink(original, link).await.map_err(io("symlink", link))
-    }
-
-    #[cfg(windows)]
-    pub async fn symlink(&self, original: &Path, link: &Path) -> Result<()> {
-        self.check_entry(Mutation::Symlink, link)?;
-        let is_dir = tokio::fs::metadata(original).await.map(|m| m.is_dir()).unwrap_or(false);
-        if is_dir {
-            tokio::fs::symlink_dir(original, link).await.map_err(io("symlink", link))
-        } else {
-            tokio::fs::symlink_file(original, link).await.map_err(io("symlink", link))
-        }
+        let Some(rel) = self.entry(Mutation::Symlink, link)? else {
+            #[cfg(unix)]
+            return tokio::fs::symlink(original, link).await.map_err(io("symlink", link));
+            #[cfg(windows)]
+            {
+                let is_dir = tokio::fs::metadata(original).await.map(|m| m.is_dir()).unwrap_or(false);
+                return if is_dir {
+                    tokio::fs::symlink_dir(original, link).await.map_err(io("symlink", link))
+                } else {
+                    tokio::fs::symlink_file(original, link).await.map_err(io("symlink", link))
+                };
+            }
+        };
+        // Where the link will live, and where it would lead from there.
+        let holder = self.inner.app_data.join(&rel);
+        let holder = holder.parent().unwrap_or(&self.inner.app_data).to_path_buf();
+        let leads_to = if original.is_absolute() { original.to_path_buf() } else { holder.join(original) };
+        let Some(inside) = self.locate(&leads_to, Last::Follow) else {
+            return Err(self.refuse(Mutation::Symlink, link));
+        };
+        let target = sandbox::relative(&holder, &self.inner.app_data.join(inside));
+        self.sandboxed(Mutation::Symlink, "symlink", link, move |dir| sandbox::symlink(dir, &target, &rel))
+            .await
     }
 
     pub async fn set_permissions(&self, path: &Path, perm: std::fs::Permissions) -> Result<()> {
-        self.check(Mutation::SetPermissions, path)?;
-        tokio::fs::set_permissions(path, perm).await.map_err(io("chmod", path))
+        let Some(rel) = self.target(Mutation::SetPermissions, path, Last::Follow)? else {
+            return tokio::fs::set_permissions(path, perm).await.map_err(io("chmod", path));
+        };
+        self.sandboxed(Mutation::SetPermissions, "chmod", path, move |dir| {
+            sandbox::set_permissions(dir, &at(&rel), perm)
+        })
+        .await
     }
 
     /// Sets the Unix permission bits. A no-op success on platforms without them.
     pub async fn set_mode(&self, path: &Path, mode: u32) -> Result<()> {
-        self.check(Mutation::SetPermissions, path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-                .await
-                .map_err(io("chmod", path))
+            self.set_permissions(path, std::fs::Permissions::from_mode(mode)).await
         }
         #[cfg(not(unix))]
         {
             let _ = mode;
-            Ok(())
+            self.check(Mutation::SetPermissions, path)
         }
     }
 
     pub async fn set_modified(&self, path: &Path, time: SystemTime) -> Result<()> {
-        self.check(Mutation::SetModified, path)?;
-        let owned = path.to_path_buf();
-        tokio::task::spawn_blocking(move || {
-            let f = std::fs::OpenOptions::new().write(true).open(&owned)?;
-            f.set_modified(time)
+        let Some(rel) = self.target(Mutation::SetModified, path, Last::Follow)? else {
+            let owned = path.to_path_buf();
+            return tokio::task::spawn_blocking(move || {
+                let f = std::fs::OpenOptions::new().write(true).open(&owned)?;
+                f.set_modified(time)
+            })
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))
+            .and_then(|r| r)
+            .map_err(io("utime", path));
+        };
+        self.sandboxed(Mutation::SetModified, "utime", path, move |dir| {
+            sandbox::set_modified(dir, &at(&rel), time)
         })
         .await
-        .map_err(|e| std::io::Error::other(e.to_string()))
-        .and_then(|r| r)
-        .map_err(io("utime", path))
     }
 
     /// Changes owner and/or group. A no-op success on platforms without Unix ownership.
     pub async fn chown(&self, path: &Path, uid: Option<u32>, gid: Option<u32>) -> Result<()> {
-        self.check(Mutation::Chown, path)?;
         #[cfg(unix)]
         {
-            let owned = path.to_path_buf();
-            tokio::task::spawn_blocking(move || std::os::unix::fs::chown(&owned, uid, gid))
-                .await
-                .map_err(|e| std::io::Error::other(e.to_string()))
-                .and_then(|r| r)
-                .map_err(io("chown", path))
+            let Some(rel) = self.target(Mutation::Chown, path, Last::Follow)? else {
+                let owned = path.to_path_buf();
+                return tokio::task::spawn_blocking(move || std::os::unix::fs::chown(&owned, uid, gid))
+                    .await
+                    .map_err(|e| std::io::Error::other(e.to_string()))
+                    .and_then(|r| r)
+                    .map_err(io("chown", path));
+            };
+            self.sandboxed(Mutation::Chown, "chown", path, move |dir| {
+                sandbox::chown(dir, &at(&rel), uid, gid)
+            })
+            .await
         }
         #[cfg(not(unix))]
         {
             let _ = (uid, gid);
-            Ok(())
+            self.check(Mutation::Chown, path)
         }
     }
+}
+
+/// The data directory itself, relative to its own handle, is `.`.
+fn at(rel: &Path) -> PathBuf {
+    if rel.as_os_str().is_empty() { PathBuf::from(".") } else { rel.to_path_buf() }
 }

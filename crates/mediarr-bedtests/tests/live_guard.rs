@@ -10,7 +10,7 @@
 
 use mediarr_bedtests::{guarded_client, ok, open_client, service};
 use mediarr_http::allowlist::services;
-use mediarr_http::{HttpClient, LiveEnv, Request};
+use mediarr_http::{HttpClient, LiveEnv, Policy, Request};
 use serde_json::{Value, json};
 
 /// Tests that look at NZBGet's pause state take this, so one test's deliberate pause is never
@@ -561,6 +561,12 @@ async fn searches_cannot_be_reached_with_case_or_encoding_tricks() {
         "/API/V1/SEARCH?query=mediarr-guard-probe",
         "/1/Api?t=search&q=mediarr-guard-probe",
         "/api/v1/search;x?query=mediarr-guard-probe",
+        // Prowlarr's routes accept these spellings of an indexer id; a digit pattern does not.
+        "/api/v1/indexer/+1/newznab?t=search&q=mediarr-guard-probe",
+        "/api/v1/indexer/%201/newznab?t=search&q=mediarr-guard-probe",
+        "/api/v1/indexer/1%20/newznab?t=search&q=mediarr-guard-probe",
+        "/api/v1/indexer/+1/download?link=mediarr-guard-probe",
+        "/+1/api?t=search&q=mediarr-guard-probe",
     ] {
         refused(&guarded, arr_request("GET", &p.url, &p.api_key, path)).await;
     }
@@ -604,8 +610,9 @@ async fn sabnzbd_benchmark_and_unknown_parameters_are_refused() {
 }
 
 #[tokio::test]
-async fn safe_mode_refuses_writes_to_services_nobody_registered() {
-    // A safe-mode client that was never told about these services still cannot change them.
+async fn safe_mode_sends_nothing_to_services_nobody_registered() {
+    // A safe-mode client that was never told about these services cannot reach them at all:
+    // several of them change state on a GET, so the method proves nothing.
     let client = HttpClient::builder().safe_mode(true).build().unwrap();
     let s = service("sonarr");
     let label = format!("safe-mode-test-{}", std::process::id());
@@ -622,6 +629,7 @@ async fn safe_mode_refuses_writes_to_services_nobody_registered() {
     )
     .await;
     refused(&client, arr_request("DELETE", &s.url, &s.api_key, "/api/v3/tag/1")).await;
+    refused(&client, arr_request("GET", &s.url, &s.api_key, "/api/v3/system/status")).await;
     let q = service("qbittorrent");
     refused(
         &client,
@@ -631,9 +639,57 @@ async fn safe_mode_refuses_writes_to_services_nobody_registered() {
             .unwrap(),
     )
     .await;
-    // Reads still work.
-    ok(&client, arr_request("GET", &s.url, &s.api_key, "/api/v3/system/status")).await;
+
+    // State changes that travel as GET.
+    let sab = service("sabnzbd");
+    let sab_api = |query: &str| {
+        Request::get(&format!("{}/api?{query}&output=json&apikey={}", sab.url, sab.api_key)).unwrap()
+    };
+    refused(&client, sab_api("mode=pause")).await;
+    refused(&client, sab_api("mode=queue&name=delete&value=all")).await;
+    let nzbget = service("nzbget");
+    refused(&client, Request::get(&format!("{}/jsonrpc/shutdown", nzbget.url)).unwrap()).await;
+    refused(&client, Request::get(&format!("{}/jsonrpc/pausedownload", nzbget.url)).unwrap()).await;
+    let plex = service("plex");
+    refused(&client, Request::get(&format!("{}/library/sections/1/refresh", plex.url)).unwrap()).await;
+
+    // Nothing arrived: the queue is not paused and the tag does not exist.
+    let open = open_client();
+    let queue: Value = ok(&open, sab_api("mode=queue")).await.json().await.unwrap();
+    assert_eq!(queue["queue"]["paused"], json!(false), "{queue}");
     let tags: Vec<Value> =
-        ok(&open_client(), arr_request("GET", &s.url, &s.api_key, "/api/v3/tag")).await.json().await.unwrap();
+        ok(&open, arr_request("GET", &s.url, &s.api_key, "/api/v3/tag")).await.json().await.unwrap();
     assert!(tags.iter().all(|t| t["label"] != label.as_str()));
+}
+
+#[tokio::test]
+async fn safe_mode_reads_registered_services_through_their_allowlists() {
+    let s = service("sonarr");
+    let sab = service("sabnzbd");
+    let mut policy = Policy::new();
+    policy.guard_service("sonarr", &s.url, services::arr()).unwrap();
+    policy.guard_service("sabnzbd", &sab.url, services::sabnzbd()).unwrap();
+    let client = HttpClient::builder().policy(policy).safe_mode(true).build().unwrap();
+
+    let status: Value = ok(&client, arr_request("GET", &s.url, &s.api_key, "/api/v3/system/status"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(status["version"].is_string());
+    refused(
+        &client,
+        arr_request("POST", &s.url, &s.api_key, "/api/v3/command")
+            .json(&json!({ "name": "RssSync" }))
+            .unwrap(),
+    )
+    .await;
+    let sab_api = |query: &str| {
+        Request::get(&format!("{}/api?{query}&output=json&apikey={}", sab.url, sab.api_key)).unwrap()
+    };
+    let queue: Value = ok(&client, sab_api("mode=queue")).await.json().await.unwrap();
+    assert_eq!(queue["queue"]["paused"], json!(false), "{queue}");
+    refused(&client, sab_api("mode=pause")).await;
+    let queue: Value = ok(&client, sab_api("mode=queue")).await.json().await.unwrap();
+    assert_eq!(queue["queue"]["paused"], json!(false), "{queue}");
 }

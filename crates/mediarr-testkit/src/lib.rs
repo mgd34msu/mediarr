@@ -10,7 +10,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use mediarr_db::sea_orm::{ConnectionTrait, Statement};
+use mediarr_db::sea_orm::ConnectionTrait;
 use mediarr_db::{Backend, Db, DbConfig};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -39,41 +39,16 @@ pub struct TestDb {
     _dir: Option<tempfile::TempDir>,
 }
 
-/// Appends what the database server says about itself to the file named by
-/// `MEDIARR_TEST_DB_LOG`. The verify script reads it to confirm that the PostgreSQL run really
-/// ran on PostgreSQL and the SQLite run on SQLite.
-async fn record_backend(db: &Db) {
-    let Ok(path) = std::env::var("MEDIARR_TEST_DB_LOG") else { return };
-    // Ask the engine itself rather than trusting the configuration: `sqlite_version()` exists
-    // only in SQLite, `version()` only in PostgreSQL.
-    let ask = |sql: &'static str| async move {
-        let statement = Statement::from_string(db.db_backend(), sql);
-        let row = db.conn().query_one_raw(statement).await.ok()??;
-        row.try_get::<String>("", "v").ok()
-    };
-    let line = if let Some(version) = ask("SELECT sqlite_version() AS v").await {
-        format!("sqlite\t{version}\n")
-    } else if let Some(version) = ask("SELECT version() AS v").await {
-        let engine = if version.starts_with("PostgreSQL") { "postgres" } else { "unknown" };
-        format!("{engine}\t{}\n", version.replace(['\t', '\n'], " "))
-    } else {
-        panic!("the test database did not answer a version query");
-    };
-    use std::io::Write as _;
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .and_then(|mut file| file.write_all(line.as_bytes()))
-        .expect("write the test database log");
+/// A filesystem gate for tests that need one and do not care which: not in safe mode, with the
+/// system's temporary directory as its data directory.
+pub fn fs() -> mediarr_fs::Fs {
+    mediarr_fs::Fs::new(mediarr_fs::FsConfig { safe_mode: false, app_data: std::env::temp_dir() })
 }
 
 impl TestDb {
     /// Creates a fresh, empty database with no migrations applied.
     pub async fn empty() -> Self {
-        let test_db = Self::create().await;
-        record_backend(&test_db.db).await;
-        test_db
+        Self::create().await
     }
 
     async fn create() -> Self {
@@ -81,7 +56,7 @@ impl TestDb {
             Backend::Sqlite => {
                 let dir = tempfile::tempdir().expect("temporary directory");
                 let config = DbConfig::Sqlite { path: dir.path().join("test.db") };
-                let db = Db::connect(&config).await.expect("open SQLite test database");
+                let db = Db::connect(&config, &fs()).await.expect("open SQLite test database");
                 Self { db, config, _dir: Some(dir) }
             }
             Backend::Postgres => {
@@ -95,7 +70,7 @@ impl TestDb {
                         .map(|d| d.subsec_nanos())
                         .unwrap_or(0)
                 );
-                let admin = Db::connect(&DbConfig::Postgres { url: url.clone(), schema: None })
+                let admin = Db::connect(&DbConfig::Postgres { url: url.clone(), schema: None }, &fs())
                     .await
                     .expect("connect to the PostgreSQL test server");
                 admin
@@ -105,7 +80,7 @@ impl TestDb {
                     .expect("create test schema");
                 admin.close().await.expect("close admin connection");
                 let config = DbConfig::Postgres { url, schema: Some(schema) };
-                let db = Db::connect(&config).await.expect("open PostgreSQL test database");
+                let db = Db::connect(&config, &fs()).await.expect("open PostgreSQL test database");
                 Self { db, config, _dir: None }
             }
         }
@@ -140,7 +115,7 @@ impl Drop for TestDb {
                 return;
             };
             runtime.block_on(async move {
-                if let Ok(admin) = Db::connect(&DbConfig::Postgres { url, schema: None }).await {
+                if let Ok(admin) = Db::connect(&DbConfig::Postgres { url, schema: None }, &fs()).await {
                     let _ = admin
                         .conn()
                         .execute_unprepared(&format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"))

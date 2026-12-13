@@ -13,23 +13,31 @@
 //!
 //! # Hosts that are always guarded
 //!
-//! Every client built in this process also guards the services listed in a live environment
-//! file: the file named by `MEDIARR_LIVE_ENV`, or else a `.env.live` found in the working
-//! directory, the directory of the executable, or any directory above either. There is no way
-//! to build a client without those guards; if the file is present but cannot be understood, no
-//! client can be built at all. Requests to those services are also written to
-//! `evidence/live-guard.jsonl` beside the file.
+//! Every client built in this process also guards the services listed in the live environment
+//! files it can find: a `.env.live` in the working directory, the directory of the executable,
+//! the source tree the executable was built from, or any directory above those, plus the file
+//! named by `MEDIARR_LIVE_ENV`. Every file found counts; none replaces another. There is no way
+//! to build a client without those guards; if a file is present but cannot be understood, no
+//! client can be built at all. While such services are listed, every request the client makes
+//! is written to `evidence/live-guard.jsonl` beside the file, and private destinations the
+//! files do not list are not contacted (see [`policy`]).
 //!
 //! # Safe mode
 //!
-//! [`HttpClientBuilder::safe_mode`] makes hosts that are not registered read-only as well:
-//! only GET and HEAD are sent to them.
+//! [`HttpClientBuilder::safe_mode`] makes the client contact only registered services on this
+//! machine and private networks, and send only GET and HEAD to public hosts.
+//!
+//! # What a request cannot do
+//!
+//! A request cannot name its own `Host`, proxies from the environment are not used, and a
+//! redirect to another origin carries none of the caller's headers but the harmless ones.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This crate is the gate the lints point everyone else to.
 
 pub mod allowlist;
 mod ambient;
 pub mod audit;
+pub mod disposable;
 pub mod live_env;
 pub mod policy;
 
@@ -38,7 +46,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::{
-    AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HeaderMap, HeaderName, HeaderValue, LOCATION,
+    ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap, HeaderName,
+    HeaderValue, LOCATION, USER_AGENT,
 };
 pub use http::{Method, StatusCode};
 pub use url::Url;
@@ -113,6 +122,10 @@ impl Request {
 
     pub fn header(mut self, name: &str, value: &str) -> Result<Self> {
         let n = HeaderName::try_from(name).map_err(|_| Error::InvalidHeader(name.to_string()))?;
+        // The host is always the one in the URL: that is the one the guard judged.
+        if n == HOST {
+            return Err(Error::InvalidHeader(name.to_string()));
+        }
         let v = HeaderValue::try_from(value).map_err(|_| Error::InvalidHeader(name.to_string()))?;
         self.headers.insert(n, v);
         Ok(self)
@@ -268,6 +281,9 @@ impl HttpClientBuilder {
             .timeout(self.timeout)
             // Redirects are followed by `HttpClient::execute` so each hop passes the guard.
             .redirect(reqwest::redirect::Policy::none())
+            // A proxy from the environment would resolve names itself and connect wherever it
+            // likes, behind the guard's back.
+            .no_proxy()
             // Connections go to the addresses the guard checked.
             .dns_resolver(Arc::new(CheckedResolver { policy: policy.clone() }))
             .cookie_store(true)
@@ -322,13 +338,18 @@ impl HttpClient {
         &self.policy
     }
 
-    fn audit(&self, guard: &str, req: &Request, outcome: &str, detail: &str, sent: bool) {
+    async fn audit(&self, guard: &str, req: &Request, outcome: &str, detail: &str, sent: bool) {
+        if self.audit.is_empty() {
+            return;
+        }
+        let target = self.policy.target_of(&req.url).await;
         for sink in &self.audit {
             sink.record(AuditRecord {
                 at: audit::now(),
                 guard: guard.to_string(),
                 method: req.method.to_string(),
                 url: audit::redact(&req.url),
+                target: target.clone(),
                 outcome: outcome.to_string(),
                 detail: detail.to_string(),
                 sent,
@@ -345,7 +366,16 @@ impl HttpClient {
     pub async fn execute(&self, mut req: Request) -> Result<Response> {
         let origin = audit::redact(&req.url);
         for _ in 0..=self.max_redirects {
+            if req.headers.contains_key(HOST) {
+                return Err(Error::InvalidHeader(HOST.to_string()));
+            }
             match self.check(&req).await {
+                // While real services are protected the record must show everything that was
+                // sent, so that a refused request can be shown never to have gone out some
+                // other way.
+                Decision::Unrestricted if self.policy.protects_live() => {
+                    self.audit("none", &req, "unrestricted", "not a protected destination", true).await;
+                }
                 Decision::Unrestricted => {}
                 Decision::Allowed { guard, rule, body, .. } => {
                     // Send the bytes the guard judged, not a second reading of the caller's.
@@ -353,10 +383,10 @@ impl HttpClient {
                         req.body = Some(Bytes::from(body));
                         req.headers.remove(CONTENT_LENGTH);
                     }
-                    self.audit(&guard, &req, "allowed", rule, true);
+                    self.audit(&guard, &req, "allowed", rule, true).await;
                 }
                 Decision::Rejected { guard, reason } => {
-                    self.audit(&guard, &req, "rejected", &reason, false);
+                    self.audit(&guard, &req, "rejected", &reason, false).await;
                     tracing::warn!(target: "mediarr::guard", %guard, method = %req.method, url = %audit::redact(&req.url), %reason, "outbound request refused");
                     return Err(Error::Refused {
                         guard,
@@ -404,11 +434,16 @@ impl HttpClient {
                 && next.host_str() == req.url.host_str()
                 && next.port_or_known_default() == req.url.port_or_known_default();
             if !same_origin {
-                req.headers.remove(AUTHORIZATION);
-                req.headers.remove(COOKIE);
-                req.headers.remove("x-api-key");
-                req.headers.remove("x-plex-token");
-                req.headers.remove("x-emby-token");
+                // Services carry credentials in headers of their own invention; rather than
+                // know them all, another origin gets only the headers that say nothing.
+                let harmless = [ACCEPT, ACCEPT_ENCODING, ACCEPT_LANGUAGE, USER_AGENT, CONTENT_TYPE];
+                let mut kept = HeaderMap::new();
+                for name in harmless {
+                    for value in req.headers.get_all(&name) {
+                        kept.append(name.clone(), value.clone());
+                    }
+                }
+                req.headers = kept;
             }
             req.url = next;
         }

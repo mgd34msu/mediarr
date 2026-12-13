@@ -48,8 +48,11 @@ async fn safe_mode_closes_the_filesystem_and_outbound_writes_together() {
     }
     assert!(elsewhere.received_requests().await.unwrap().is_empty());
     assert_eq!(std::fs::read(&file).unwrap(), b"original");
-    // Reading stays possible, and the application can still write its own data.
-    safe.http().get(&elsewhere.uri()).await.unwrap();
+    // A service on this machine that nobody registered is not even read: download clients
+    // change state on GET.
+    assert!(safe.http().get(&format!("{}/api?mode=pause", elsewhere.uri())).await.unwrap_err().is_refused());
+    assert!(elsewhere.received_requests().await.unwrap().is_empty());
+    // The application can still write its own data.
     safe.fs().write(&safe.fs().app_data().join("own.txt"), b"ok").await.unwrap();
 
     let (normal, _dir) = state(&[]);
@@ -138,4 +141,35 @@ async fn built_assets_are_served_with_long_cache_and_missing_assets_are_404() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _, _) = get(&app, "/robots.txt").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A data directory that holds imported data stays in safe mode whatever the command line says.
+#[tokio::test]
+async fn a_marked_data_directory_is_always_in_safe_mode() {
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("library-file.mkv");
+    std::fs::write(&file, b"original").unwrap();
+
+    for flags in [&[][..], &["--safe-mode=false"][..]] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(mediarr_server::SAFE_MODE_MARKER), b"").unwrap();
+        let mut args = vec!["mediarr", "--data-dir", dir.path().to_str().unwrap()];
+        args.extend_from_slice(flags);
+        let state = AppState::new(Settings::try_parse_from(args).unwrap()).unwrap();
+        assert!(state.fs().safe_mode(), "{flags:?}");
+        assert!(state.settings().safe_mode, "{flags:?}");
+        assert!(state.fs().write(&file, b"changed").await.unwrap_err().is_safe_mode(), "{flags:?}");
+        let post = mediarr_http::Request::post("http://127.0.0.1:9/command").unwrap();
+        assert!(state.http().execute(post).await.unwrap_err().is_refused(), "{flags:?}");
+        let (_, _, body) = get(&router(state), "/api/v1/system/status").await;
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["safeMode"], true, "{flags:?}");
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), b"original");
+}
+
+#[test]
+fn a_filesystem_root_is_not_accepted_as_data_directory() {
+    let settings = Settings::try_parse_from(["mediarr", "--data-dir", "/", "--safe-mode"]).unwrap();
+    assert!(matches!(AppState::new(settings), Err(mediarr_server::StartError::DataDirIsRoot(_))));
 }

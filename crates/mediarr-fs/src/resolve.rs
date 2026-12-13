@@ -49,6 +49,8 @@ fn parts(path: &Path) -> impl DoubleEndedIterator<Item = Part> + '_ {
 /// Fails when the location cannot be determined: a link loop, or a component that cannot be
 /// inspected. Callers must treat failure as "outside".
 pub fn resolve_with(path: &Path, last: Last) -> io::Result<PathBuf> {
+    // `link/` and `link/.` name what the link leads to, never the link itself.
+    let last = if names_what_it_leads_to(path) { Last::Follow } else { last };
     let absolute = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir()?.join(path) };
     let mut pending: VecDeque<Part> = parts(&absolute).collect();
     let mut out = PathBuf::new();
@@ -60,6 +62,15 @@ pub fn resolve_with(path: &Path, last: Last) -> io::Result<PathBuf> {
         match part {
             Part::Root(r) => out.push(r),
             Part::Parent => {
+                // The operating system refuses to step through a directory that is not there.
+                // Stepping back out on paper instead would carry on from a place it never
+                // reached, with the links from there on unchecked.
+                if missing {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("{} goes through a directory that does not exist", path.display()),
+                    ));
+                }
                 out.pop();
             }
             Part::Name(name) => {
@@ -115,6 +126,18 @@ pub fn resolve_with(path: &Path, last: Last) -> io::Result<PathBuf> {
     Ok(out)
 }
 
+/// Whether the path is written with a trailing separator or a trailing `.`: the operating
+/// system then follows a final link even for operations that otherwise act on the link.
+fn names_what_it_leads_to(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let is_separator = |b: &u8| *b == b'/' || (cfg!(windows) && *b == b'\\');
+    match bytes {
+        [.., last] if is_separator(last) => true,
+        [.., before, b'.'] if is_separator(before) => true,
+        _ => false,
+    }
+}
+
 /// Resolves `path`, following a final symbolic link. See [`resolve_with`].
 pub fn resolve(path: &Path) -> io::Result<PathBuf> {
     resolve_with(path, Last::Follow)
@@ -138,10 +161,31 @@ mod tests {
     }
 
     #[test]
-    fn parent_components_in_a_missing_tail_do_not_hide_an_escape() {
+    fn parent_components_behind_a_missing_directory_cannot_be_located() {
+        // The operating system fails such a path; stepping back out on paper would carry on
+        // from a directory it never reached.
         let (_dir, real) = real_tempdir();
-        let sneaky = real.join("missing/../../outside.txt");
-        assert_eq!(resolve(&sneaky).unwrap(), real.parent().unwrap().join("outside.txt"));
+        std::fs::create_dir(real.join("there")).unwrap();
+        for sneaky in ["missing/../../outside.txt", "missing/../there/x", "missing/deeper/../../there"] {
+            let e = resolve(&real.join(sneaky)).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::NotFound, "{sneaky}");
+        }
+        assert_eq!(resolve(&real.join("there/../there/x")).unwrap(), real.join("there/x"));
+    }
+
+    #[test]
+    fn a_trailing_separator_or_dot_is_recognised() {
+        for (path, expected) in [
+            ("a/b/", true),
+            ("a/b/.", true),
+            ("a/b", false),
+            ("a/b.", false),
+            ("a/.b", false),
+            ("/", true),
+            (".", false),
+        ] {
+            assert_eq!(names_what_it_leads_to(Path::new(path)), expected, "{path}");
+        }
     }
 
     #[test]
@@ -197,6 +241,21 @@ mod tests {
             // A dangling link still leads somewhere: writing through it creates the target.
             assert_eq!(resolve_with(&real.join("dangling"), Last::Follow).unwrap(), real.join("nowhere"));
             assert_eq!(resolve_with(&real.join("dangling"), Last::Keep).unwrap(), real.join("dangling"));
+        }
+
+        #[test]
+        fn a_link_written_with_a_trailing_separator_is_followed_even_when_asked_to_keep_it() {
+            let (_dir, real) = real_tempdir();
+            std::fs::create_dir(real.join("target")).unwrap();
+            symlink(real.join("target"), real.join("link")).unwrap();
+            assert_eq!(resolve_with(&real.join("link"), Last::Keep).unwrap(), real.join("link"));
+            for spelling in ["link/", "link/.", "link//", "link/./"] {
+                assert_eq!(
+                    resolve_with(&real.join(spelling), Last::Keep).unwrap(),
+                    real.join("target"),
+                    "{spelling}"
+                );
+            }
         }
 
         #[test]

@@ -1,5 +1,7 @@
 //! Connection and migration behavior, on the backend under test.
 
+#![allow(clippy::disallowed_methods)] // Tests build fixtures with std::fs directly.
+
 use mediarr_db::sea_orm::{ConnectionTrait, DbErr, Statement};
 use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
@@ -151,7 +153,7 @@ async fn data_survives_reopening_the_database() {
         )
         .await
         .unwrap();
-    let again = Db::connect(test.config()).await.unwrap();
+    let again = Db::connect(test.config(), &mediarr_testkit::fs()).await.unwrap();
     assert_eq!(count(&again, "widget").await.unwrap(), 1);
     assert_eq!(again.backend(), mediarr_testkit::backend_under_test());
     assert!(!again.server_version().await.unwrap().is_empty());
@@ -164,14 +166,50 @@ async fn configuration_errors_are_reported_without_leaking_the_password() {
         DbConfig::Postgres { url: "postgres://user:hunter2@db.example:6543/media".into(), schema: None };
     assert_eq!(config.describe(), "postgres:db.example:6543/media");
     assert!(!format!("{config:?}").contains("hunter2"));
-    let err = Db::connect(&DbConfig::Postgres { url: "mysql://x/y".into(), schema: None }).await.unwrap_err();
+    let err =
+        Db::connect(&DbConfig::Postgres { url: "mysql://x/y".into(), schema: None }, &mediarr_testkit::fs())
+            .await
+            .unwrap_err();
     assert!(matches!(err, Error::Config(_)));
-    let err = Db::connect(&DbConfig::Postgres {
-        url: "postgres://u:p@127.0.0.1:1/x".into(),
-        schema: Some("bad name; drop".into()),
-    })
+    let err = Db::connect(
+        &DbConfig::Postgres {
+            url: "postgres://u:p@127.0.0.1:1/x".into(),
+            schema: Some("bad name; drop".into()),
+        },
+        &mediarr_testkit::fs(),
+    )
     .await
     .unwrap_err();
     assert!(matches!(err, Error::Config(_)));
     assert_eq!(DbConfig::Sqlite { path: "/tmp/x.db".into() }.backend(), Backend::Sqlite);
+}
+
+/// Opening a SQLite database creates a file, so it is subject to safe mode like any other write.
+/// This holds whichever database the rest of the suite runs on; it opens no database.
+#[tokio::test]
+async fn safe_mode_keeps_a_sqlite_database_inside_the_data_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let data = root.join("data");
+    std::fs::create_dir(&data).unwrap();
+    let safe = mediarr_fs::Fs::new(mediarr_fs::FsConfig { safe_mode: true, app_data: data.clone() });
+
+    let outside = root.join("elsewhere.db");
+    let err = Db::connect(&DbConfig::Sqlite { path: outside.clone() }, &safe).await.unwrap_err();
+    assert!(matches!(&err, Error::Fs(e) if e.is_safe_mode()), "{err}");
+    assert!(!outside.exists(), "the refused database file was created");
+
+    std::os::unix::fs::symlink(&root, data.join("out")).unwrap();
+    let through_link = data.join("out/linked.db");
+    let err = Db::connect(&DbConfig::Sqlite { path: through_link }, &safe).await.unwrap_err();
+    assert!(matches!(&err, Error::Fs(e) if e.is_safe_mode()), "{err}");
+    assert!(!root.join("linked.db").exists());
+}
+
+#[tokio::test]
+async fn the_server_reports_the_engine_under_test() {
+    let test = TestDb::empty().await;
+    let (engine, version) = test.server().await.unwrap();
+    assert_eq!(engine, mediarr_testkit::backend_under_test());
+    assert!(version.chars().any(|c| c.is_ascii_digit()), "{version}");
 }

@@ -286,7 +286,12 @@ impl ReadAllowlist {
                 }
             }
         }
-        Err(format!("{} {} is not on the {} read allowlist", c.method, c.path, self.name))
+        Err(format!(
+            "{} {} is not on the {} read allowlist",
+            c.method,
+            crate::audit::redact_path(c.path),
+            self.name
+        ))
     }
 }
 
@@ -359,16 +364,21 @@ impl Builder {
 pub mod services {
     use super::ReadAllowlist;
 
+    /// One path segment of an arr API: a plain word or a plain number. The servers accept
+    /// other spellings of a number in a route (`+1`, ` 1`), so a rule written for digits could
+    /// be dodged by them; here they match nothing at all.
+    const SEGMENT: &str = r"(?:[A-Za-z][A-Za-z0-9_.-]*|[0-9]+)";
+
     /// Sonarr, Radarr, Lidarr. GET under `/api` is a read, except interactive release search,
     /// which sends queries out through the user's indexers.
     pub fn arr() -> ReadAllowlist {
         ReadAllowlist::builder("arr")
-            .deny("interactive release search queries real indexers", r"/api/v\d+/release(/.*)?")
-            .deny("indexer feed proxy", r"/api/v\d+/indexer/\d+/(newznab|download)(/.*)?")
-            .get("api", r"/api(/v\d+)?(/.*)?")
-            .get("feed", r"/feed/v\d+/calendar/[\w.]+")
+            .deny("interactive release search queries real indexers", r"/api/v[0-9]+/release(/.*)?")
+            .deny("indexer feed proxy", r"/api/v[0-9]+/indexer/[^/]+/(newznab|download)(/.*)?")
+            .get("api", &format!(r"/api(/v[0-9]+(/{SEGMENT})*)?"))
+            .get("feed", r"/feed/v[0-9]+/calendar/[A-Za-z][A-Za-z0-9_.-]*")
             .get("ping", r"/ping")
-            .get("artwork", r"/MediaCover(Proxy)?/.*")
+            .get("artwork", &format!(r"/MediaCover(Proxy)?(/{SEGMENT})+"))
             .build()
     }
 
@@ -376,10 +386,10 @@ pub mod services {
     /// and spends the user's indexer API quota.
     pub fn prowlarr() -> ReadAllowlist {
         ReadAllowlist::builder("prowlarr")
-            .deny("search is recorded in history and queries real indexers", r"/api/v\d+/search(/.*)?")
-            .deny("indexer feed proxy", r"/api/v\d+/indexer/\d+/(newznab|download)(/.*)?")
-            .deny("indexer feed proxy", r"/\d+/(api|download)(/.*)?")
-            .get("api", r"/api(/v\d+)?(/.*)?")
+            .deny("search is recorded in history and queries real indexers", r"/api/v[0-9]+/search(/.*)?")
+            .deny("indexer feed proxy", r"/api/v[0-9]+/indexer/[^/]+/(newznab|download)(/.*)?")
+            .deny("indexer feed proxy", r"/[^/]+/(api|download)(/.*)?")
+            .get("api", &format!(r"/api(/v[0-9]+(/{SEGMENT})*)?"))
             .get("ping", r"/ping")
             .build()
     }
