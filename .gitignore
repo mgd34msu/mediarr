@@ -1,0 +1,12 @@
+.env.live
+.env*.local
+/reference/
+/scratch/
+/target/
+node_modules/
+dist/
+.goodvibes/
+/evidence/live-guard.jsonl
+/web/dist/
+/web/test-results/
+/web/playwright-report/
