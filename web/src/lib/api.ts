@@ -5,7 +5,7 @@ export class ApiError extends Error {
   constructor(
     /** HTTP status; 0 when no answer came. */
     readonly status: number,
-    /** The server's name for the kind of error: `not_found`, `invalid`, `conflict`, `safe_mode`, `refused`, `internal`; `network` when no answer came. */
+    /** The server's name for the kind of error: `not_found`, `invalid`, `conflict`, `safe_mode`, `refused`, `internal`; `network` when no answer came, `unreadable` when the answer was not the server's. */
     readonly code: string,
     message: string,
   ) {
@@ -73,7 +73,13 @@ async function send(path: string, { method, json, raw, accept, signal }: Send): 
 async function parsed<T>(response: Response): Promise<T> {
   if (response.status === 204) return undefined as T;
   const text = await response.text();
-  return (text === "" ? undefined : JSON.parse(text)) as T;
+  if (text === "") return undefined as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    // A page of a proxy or a sign-in wall, answered with 200 in the server's place.
+    throw new ApiError(response.status, "unreadable", "The answer was not one the server gives. Something between this page and the server may have answered in its place.");
+  }
 }
 
 const JSON_TYPE = "application/json";
