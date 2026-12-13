@@ -395,11 +395,13 @@ pub mod services {
     }
 
     /// Bazarr. Explicit list: several Bazarr GET handlers write configuration or query providers.
+    /// Left out although they look like reads: `providers` (listing them rewrites the file of
+    /// throttled providers) and `system/backups` (listing them creates the backup folder).
     pub fn bazarr() -> ReadAllowlist {
         ReadAllowlist::builder("bazarr")
             .get(
                 "api",
-                r"/api/(badges|episodes|episodes/(blacklist|history|wanted)|movies|movies/(blacklist|history|wanted|tags)|series|series/tags|history/stats|providers|files|files/(sonarr|radarr)|subtitles/info|system/(announcements|backups|health|jobs|languages|languages/profiles|logs|ping|releases|searches|settings|status|tasks))",
+                r"/api/(badges|episodes|episodes/(blacklist|history|wanted)|movies|movies/(blacklist|history|wanted|tags)|series|series/tags|history/stats|files|files/(sonarr|radarr)|subtitles/info|system/(announcements|health|jobs|languages|languages/profiles|logs|ping|releases|searches|settings|status|tasks))",
             )
             .build()
     }
@@ -464,7 +466,11 @@ pub mod services {
         ReadAllowlist::builder("nzbget")
             .post_json_field(
                 "jsonrpc",
-                r"/([^/]+/)?jsonrpc",
+                // This address and no other. NZBGet picks the protocol by the first part of the
+                // address and reads an XML-RPC method out of the body as text, so a part of any
+                // other name in front (`/xmlrpc/jsonrpc`) would run whatever the body names.
+                // Credentials go in the header, never in the address.
+                r"/jsonrpc",
                 "method",
                 &[
                     "version",
