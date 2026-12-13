@@ -27,14 +27,15 @@ async function answered<T>(response: APIResponse, what: string): Promise<T> {
   return (response.status() === 204 ? undefined : await response.json()) as T;
 }
 
-/** The API, for putting the application into the state a test starts from. */
-export function api(request: APIRequestContext) {
+/** The API, for putting the application into the state a test starts from. `base` is the URL base of a server that has one. */
+export function api(request: APIRequestContext, base = "") {
+  const at = (path: string) => `${base}/api/v1${path}`;
   return {
-    get: async <T>(path: string) => answered<T>(await request.get(`/api/v1${path}`), `GET ${path}`),
-    post: async <T>(path: string, data?: unknown) => answered<T>(await request.post(`/api/v1${path}`, data === undefined ? {} : { data }), `POST ${path}`),
-    put: async <T>(path: string, data: unknown) => answered<T>(await request.put(`/api/v1${path}`, { data }), `PUT ${path}`),
+    get: async <T>(path: string) => answered<T>(await request.get(at(path)), `GET ${path}`),
+    post: async <T>(path: string, data?: unknown) => answered<T>(await request.post(at(path), data === undefined ? {} : { data }), `POST ${path}`),
+    put: async <T>(path: string, data: unknown) => answered<T>(await request.put(at(path), { data }), `PUT ${path}`),
     delete: async (path: string): Promise<void> => {
-      await answered<unknown>(await request.delete(`/api/v1${path}`), `DELETE ${path}`);
+      await answered<unknown>(await request.delete(at(path)), `DELETE ${path}`);
     },
   };
 }
@@ -151,6 +152,58 @@ export async function rootFolder(request: APIRequestContext, info: TestInfo, med
 /** The width that sticks out past the window; a page that fits has none. */
 export async function overflow(page: Page): Promise<number> {
   return page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+}
+
+/** A name of exactly `length` characters with nowhere to break it: letters and digits only, no space and no dash. */
+export function unbroken(word: string, length = 120): string {
+  return `${word}${randomBytes(4).toString("hex")}`.padEnd(length, "W0m8");
+}
+
+/**
+ * Everything on the page that does not fit the window, each said in words; a page that fits
+ * gives an empty list. Three things do not fit: a page that scrolls sideways, a box that
+ * reaches past an edge of the window without a box around it cutting it off, and a box that
+ * scrolls sideways within itself (other than the strips of tabs, which are made to).
+ */
+export async function misfits(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const width = document.documentElement.clientWidth;
+    const found: string[] = [];
+    const say = (what: string, element: Element) => {
+      const words = (element.textContent ?? "").trim().replace(/\s+/g, " ");
+      found.push(`${what}: <${element.tagName.toLowerCase()} class="${element.getAttribute("class") ?? ""}"> ${words.length > 50 ? `${words.slice(0, 50)}...` : words}`);
+    };
+    const inside = (rect: DOMRect) => rect.right <= width + 1 && rect.left >= -1;
+    if (document.documentElement.scrollWidth > width) {
+      say("the page scrolls sideways", document.documentElement);
+      // Whatever pushes it wider, seen or not: the boxes that reach furthest, the innermost of them.
+      const furthest = [...document.body.querySelectorAll("*")]
+        .map((element) => ({ element, right: element.getBoundingClientRect().right }))
+        .filter(({ right }) => right > width + 1)
+        .sort((a, b) => b.right - a.right || (a.element.contains(b.element) ? 1 : -1))
+        .slice(0, 3);
+      for (const { element, right } of furthest) say(`it reaches ${Math.round(right - width)} pixels past the window`, element);
+    }
+    for (const element of document.body.querySelectorAll("*")) {
+      const style = getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      if (style.display === "none" || style.visibility === "hidden" || rect.width === 0 || rect.height === 0) continue;
+      const scrolls = style.overflowX === "auto" || style.overflowX === "scroll";
+      if (scrolls && element.scrollWidth > element.clientWidth + 1 && !element.hasAttribute("data-scrolls-sideways")) say("scrolls sideways within itself", element);
+      if (inside(rect)) continue;
+      let cut = false;
+      for (let around = element.parentElement; around && around !== document.body && !cut; around = around.parentElement) {
+        cut = getComputedStyle(around).overflowX !== "visible" && inside(around.getBoundingClientRect());
+      }
+      if (!cut) say("reaches past the edge of the window", element);
+    }
+    return found;
+  });
+}
+
+/** Fails, saying what does not fit, when something on the page as it is now does not fit the window. */
+export async function expectFits(page: Page, where?: string): Promise<void> {
+  expect(await misfits(page), where).toEqual([]);
 }
 
 /** Fails with the rules broken, by name, when the page as it is now has accessibility violations. */
