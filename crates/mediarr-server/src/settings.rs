@@ -7,8 +7,9 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, clap::Parser)]
 #[command(name = "mediarr", version)]
 pub struct Settings {
-    /// Address to listen on.
-    #[arg(long, env = "MEDIARR_BIND", default_value = "0.0.0.0")]
+    /// Address to listen on. Only this machine by default: there are no accounts yet, so
+    /// listening on the network is a decision for whoever starts the server.
+    #[arg(long, env = "MEDIARR_BIND", default_value = "127.0.0.1")]
     pub bind: IpAddr,
 
     /// Port to listen on.

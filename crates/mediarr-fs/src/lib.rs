@@ -37,7 +37,7 @@ mod resolve;
 mod sandbox;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
@@ -126,9 +126,39 @@ fn io(op: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> FsError {
     move |source| FsError::Io { op, path, source }
 }
 
+/// Name of the file in the data directory that keeps safe mode on, whatever anyone asks for.
+/// It is written when data from real installs is imported (see [`Fs::mark_safe_mode`]); the
+/// application itself never removes or changes it. Only removing the file by hand turns safe
+/// mode off for that data directory.
+pub const SAFE_MODE_MARKER: &str = "safe-mode";
+
+/// The gate the whole process is held to (see [`Fs::hold_process_to_safe_mode`]).
+static PROCESS: OnceLock<Fs> = OnceLock::new();
+
+/// The data directory this process is confined to, when it has been held to safe mode.
+/// Everything that must behave differently in safe mode, the outbound HTTP client included,
+/// reads this, so that no part of the process can be in a different mode than the rest.
+pub fn process_safe_mode() -> Option<&'static Path> {
+    PROCESS.get().map(|fs| fs.inner.app_data.as_path())
+}
+
+/// Whether the data directory at `app_data` (its real location) is marked. Anything that is
+/// not a clear "there is no marker" counts as marked.
+fn marked(app_data: &Path) -> bool {
+    match std::fs::symlink_metadata(app_data.join(SAFE_MODE_MARKER)) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+fn is_marker(rel: &Path) -> bool {
+    rel.to_str().is_some_and(|name| name.eq_ignore_ascii_case(SAFE_MODE_MARKER))
+}
+
 #[derive(Debug)]
 struct Inner {
-    safe_mode: bool,
+    /// Set at creation or by marking; never cleared.
+    safe_mode: AtomicBool,
     app_data: PathBuf,
     /// False when the data directory is a filesystem root: everything would count as
     /// application data, so in safe mode nothing does.
@@ -159,19 +189,88 @@ impl Fs {
         // The data directory may not exist yet; what exists of it is resolved through links.
         let app_data = resolve(&config.app_data).unwrap_or_else(|_| config.app_data.clone());
         let app_data_usable = app_data.is_absolute() && app_data.parent().is_some();
+        // A marked data directory is in safe mode whoever builds the gate and whatever they ask.
+        let safe_mode = config.safe_mode || marked(&app_data);
+        let root = OnceLock::new();
+        if safe_mode
+            && app_data_usable
+            && let Ok(dir) = sandbox::open_root(&app_data, false)
+        {
+            // Taken now, so that nothing done to the path later can move the gate elsewhere.
+            let _ = root.set(Arc::new(dir));
+        }
         Self {
             inner: Arc::new(Inner {
-                safe_mode: config.safe_mode,
+                safe_mode: AtomicBool::new(safe_mode),
                 app_data,
                 app_data_usable,
                 refused: AtomicU64::new(0),
-                root: OnceLock::new(),
+                root,
             }),
         }
     }
 
+    /// Whether this gate refuses changes outside the data directory: because it was created
+    /// so, because its data directory is marked, or because the process is held to safe mode.
     pub fn safe_mode(&self) -> bool {
-        self.inner.safe_mode
+        self.held().is_some()
+    }
+
+    /// The rules that apply to this gate right now: those the process is held to if there are
+    /// any, else its own if it is in safe mode, else none.
+    fn held(&self) -> Option<&Inner> {
+        if let Some(process) = PROCESS.get() {
+            return Some(&process.inner);
+        }
+        self.inner.safe_mode.load(Ordering::SeqCst).then_some(&*self.inner)
+    }
+
+    /// Makes this gate's safe mode the rule for the whole process, for good: from now on every
+    /// gate in the process, however and whenever it was built, refuses what this one refuses
+    /// and is confined to this one's data directory.
+    ///
+    /// The application calls this at start when it runs in safe mode. Fails when this gate is
+    /// not in safe mode, or when the process is already held to another data directory.
+    pub fn hold_process_to_safe_mode(&self) -> Result<()> {
+        let refuse = |why: String| Err(io("safe mode", &self.inner.app_data)(std::io::Error::other(why)));
+        if !self.inner.safe_mode.load(Ordering::SeqCst) {
+            return refuse("this gate is not in safe mode".into());
+        }
+        if !self.inner.app_data_usable {
+            return refuse("a filesystem root cannot be a data directory".into());
+        }
+        let held = PROCESS.get_or_init(|| self.clone());
+        if held.inner.app_data != self.inner.app_data {
+            return refuse(format!(
+                "this process is already held to safe mode on {}",
+                held.inner.app_data.display()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Marks the data directory as holding imported data and puts this gate, and the process,
+    /// in safe mode from this moment. The mark survives restarts; the application has no way
+    /// to take it back.
+    pub async fn mark_safe_mode(&self) -> Result<()> {
+        let marker = self.inner.app_data.join(SAFE_MODE_MARKER);
+        if !self.inner.app_data_usable {
+            return Err(io("mark", &marker)(std::io::Error::other(
+                "a filesystem root cannot be a data directory",
+            )));
+        }
+        // Safe first: if the mark cannot be written, the process is at least confined until it
+        // stops, and the caller is told.
+        self.inner.safe_mode.store(true, Ordering::SeqCst);
+        self.hold_process_to_safe_mode()?;
+        let fs = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let root = Self::root_with(&fs.inner, true)?;
+            sandbox::ensure_file(&root, Path::new(SAFE_MODE_MARKER))
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+        .map_err(io("mark", &marker))
     }
 
     pub fn app_data(&self) -> &Path {
@@ -186,17 +285,17 @@ impl Fs {
     /// True when the file `path` leads to (following links) lies inside the application data
     /// directory. False when that cannot be determined.
     pub fn is_app_data(&self, path: &Path) -> bool {
-        self.locate(path, Last::Follow).is_some()
+        Self::locate(self.held().unwrap_or(&self.inner), path, Last::Follow).is_some()
     }
 
-    /// Where `path` leads, relative to the data directory; `None` when it leads outside or
-    /// that cannot be determined.
-    fn locate(&self, path: &Path, last: Last) -> Option<PathBuf> {
-        if !self.inner.app_data_usable {
+    /// Where `path` leads, relative to the data directory of `rule`; `None` when it leads
+    /// outside or that cannot be determined.
+    fn locate(rule: &Inner, path: &Path, last: Last) -> Option<PathBuf> {
+        if !rule.app_data_usable {
             return None;
         }
         let real = resolve_with(path, last).ok()?;
-        real.strip_prefix(&self.inner.app_data).ok().map(Path::to_path_buf)
+        real.strip_prefix(&rule.app_data).ok().map(Path::to_path_buf)
     }
 
     fn refuse(&self, op: Mutation, path: &Path) -> FsError {
@@ -220,12 +319,13 @@ impl Fs {
     /// mode: the location relative to the data directory to carry the operation out at, or a
     /// refusal.
     fn target(&self, op: Mutation, path: &Path, last: Last) -> Result<Option<PathBuf>> {
-        if !self.inner.safe_mode {
+        let Some(rule) = self.held() else {
             return Ok(None);
-        }
-        match self.locate(path, last) {
-            Some(rel) => Ok(Some(rel)),
-            None => Err(self.refuse(op, path)),
+        };
+        match Self::locate(rule, path, last) {
+            // The mark that keeps safe mode on is not the application's to change.
+            Some(rel) if !is_marker(&rel) => Ok(Some(rel)),
+            _ => Err(self.refuse(op, path)),
         }
     }
 
@@ -246,12 +346,47 @@ impl Fs {
         Ok(rel)
     }
 
-    fn root(&self) -> std::io::Result<Arc<cap_std::fs::Dir>> {
-        if let Some(root) = self.inner.root.get() {
+    /// The handle on the data directory of `rule`. Opened once and kept: after that the path
+    /// of the data directory is never used again to reach it.
+    fn root_of(rule: &Inner) -> std::io::Result<Arc<cap_std::fs::Dir>> {
+        Self::root_with(rule, false)
+    }
+
+    /// As [`Fs::root_of`], creating the data directory first if it is not there yet.
+    fn root_with(rule: &Inner, create: bool) -> std::io::Result<Arc<cap_std::fs::Dir>> {
+        if let Some(root) = rule.root.get() {
             return Ok(root.clone());
         }
-        let opened = Arc::new(sandbox::open_root(&self.inner.app_data)?);
-        Ok(self.inner.root.get_or_init(|| opened).clone())
+        let opened = Arc::new(sandbox::open_root(&rule.app_data, create)?);
+        Ok(rule.root.get_or_init(|| opened).clone())
+    }
+
+    /// Where a database engine that opens its own files may open the database at `path`.
+    ///
+    /// Such an engine cannot be handed a file handle, and it creates files of its own beside
+    /// the database. It is given the real location of the file, with every link already
+    /// followed, so that what it opens is what was checked here even if it reads paths
+    /// differently. In safe mode that location must be inside the data directory, and neither
+    /// the database nor the files the engine keeps beside it may be a link or have a second
+    /// name, through which writing them would change a file somewhere else.
+    pub fn database_file(&self, path: &Path) -> Result<PathBuf> {
+        let real = resolve_with(path, Last::Follow).map_err(io("resolve", path))?;
+        let Some(rule) = self.held() else {
+            return Ok(real);
+        };
+        let rel = match Self::locate(rule, &real, Last::Keep) {
+            Some(rel) if !rel.as_os_str().is_empty() && !is_marker(&rel) => rel,
+            _ => return Err(self.refuse(Mutation::CreateFile, path)),
+        };
+        let root = Self::root_of(rule).map_err(io("open", &rule.app_data))?;
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut name = rel.as_os_str().to_owned();
+            name.push(suffix);
+            if !sandbox::plain_file_or_nothing(&root, Path::new(&name)).map_err(io("stat", path))? {
+                return Err(self.refuse(Mutation::Write, path));
+            }
+        }
+        Ok(real)
     }
 
     /// Carries out a safe-mode mutation through the handle on the data directory.
@@ -262,7 +397,10 @@ impl Fs {
     {
         let fs = self.clone();
         let outcome = tokio::task::spawn_blocking(move || {
-            let root = fs.root()?;
+            let Some(rule) = fs.held() else {
+                return Err(Stop::Io(std::io::Error::other("safe mode ended while a change was under way")));
+            };
+            let root = Self::root_of(rule)?;
             work(&root)
         })
         .await
@@ -343,28 +481,28 @@ impl Fs {
     /// Writes to a sibling temporary file and renames it over `path`, so readers never see a
     /// partially written file. If `path` is a symbolic link, the link is replaced, not followed.
     pub async fn write_atomic(&self, path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
-        let suffix = format!(".tmp-{}", std::process::id());
-        let Some(rel) = self.entry(Mutation::Write, path)? else {
-            let mut tmp = path.as_os_str().to_owned();
-            tmp.push(&suffix);
-            let tmp = PathBuf::from(tmp);
-            tokio::fs::write(&tmp, contents).await.map_err(io("write", &tmp))?;
-            return match tokio::fs::rename(&tmp, path).await {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    let _ = tokio::fs::remove_file(&tmp).await;
-                    Err(io("rename", path)(e))
-                }
-            };
-        };
-        let mut tmp = rel.as_os_str().to_owned();
-        tmp.push(&suffix);
-        let tmp = PathBuf::from(tmp);
         let contents = contents.as_ref().to_vec();
-        self.sandboxed(Mutation::Write, "write", path, move |dir| {
-            sandbox::write_atomic(dir, &rel, &tmp, &contents)
-        })
-        .await
+        let Some(rel) = self.entry(Mutation::Write, path)? else {
+            let target = path.to_path_buf();
+            return tokio::task::spawn_blocking(move || {
+                use std::io::Write as _;
+                // A file of this call's own making: one that is already there is not written
+                // through, whatever it is.
+                let (tmp, mut file) = sandbox::new_beside(&target, |tmp| {
+                    std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)
+                })?;
+                let written = file.write_all(&contents).and_then(|()| file.flush());
+                drop(file);
+                written.and_then(|()| std::fs::rename(&tmp, &target)).inspect_err(|_| {
+                    let _ = std::fs::remove_file(&tmp);
+                })
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+            .map_err(io("write", path));
+        };
+        self.sandboxed(Mutation::Write, "write", path, move |dir| sandbox::write_atomic(dir, &rel, &contents))
+            .await
     }
 
     pub async fn append(&self, path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
@@ -439,10 +577,16 @@ impl Fs {
         let Some(rel) = self.target(Mutation::CreateDir, path, Last::Follow)? else {
             return tokio::fs::create_dir_all(path).await.map_err(io("mkdir", path));
         };
-        // The data directory itself is the one thing created by path: there is no handle on it
-        // until it exists.
-        let app_data = self.inner.app_data.clone();
-        tokio::fs::create_dir_all(&app_data).await.map_err(io("mkdir", &app_data))?;
+        // The data directory itself may not exist yet. It is made on the way to taking the
+        // handle on it, one step at a time and never through a link.
+        let fs = self.clone();
+        tokio::task::spawn_blocking(move || match fs.held() {
+            Some(rule) => Self::root_with(rule, true).map(drop),
+            None => Ok(()),
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+        .map_err(io("mkdir", path))?;
         self.sandboxed(Mutation::CreateDir, "mkdir", path, move |dir| Ok(dir.create_dir_all(at(&rel))?)).await
     }
 
@@ -508,7 +652,7 @@ impl Fs {
         let (Some(source), Some(target)) = (source, target) else {
             return tokio::fs::hard_link(original, link).await.map_err(io("link", link));
         };
-        self.sandboxed(Mutation::HardLink, "link", link, move |dir| Ok(dir.hard_link(&source, dir, &target)?))
+        self.sandboxed(Mutation::HardLink, "link", link, move |dir| sandbox::hard_link(dir, &source, &target))
             .await
     }
 
@@ -531,13 +675,14 @@ impl Fs {
             }
         };
         // Where the link will live, and where it would lead from there.
-        let holder = self.inner.app_data.join(&rel);
-        let holder = holder.parent().unwrap_or(&self.inner.app_data).to_path_buf();
+        let app_data = self.held().unwrap_or(&self.inner).app_data.clone();
+        let holder = app_data.join(&rel);
+        let holder = holder.parent().unwrap_or(&app_data).to_path_buf();
         let leads_to = if original.is_absolute() { original.to_path_buf() } else { holder.join(original) };
-        let Some(inside) = self.locate(&leads_to, Last::Follow) else {
+        let Some(inside) = Self::locate(self.held().unwrap_or(&self.inner), &leads_to, Last::Follow) else {
             return Err(self.refuse(Mutation::Symlink, link));
         };
-        let target = sandbox::relative(&holder, &self.inner.app_data.join(inside));
+        let target = sandbox::relative(&holder, &app_data.join(inside));
         self.sandboxed(Mutation::Symlink, "symlink", link, move |dir| sandbox::symlink(dir, &target, &rel))
             .await
     }

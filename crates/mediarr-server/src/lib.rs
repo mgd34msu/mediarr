@@ -27,10 +27,7 @@ struct Inner {
     started_at: DateTime<Utc>,
 }
 
-/// Name of the file in the data directory that keeps safe mode on, whatever the command line
-/// says. It is written when data from real installs is imported; only removing the file by
-/// hand turns safe mode off for that data directory.
-pub const SAFE_MODE_MARKER: &str = "safe-mode";
+pub use mediarr_fs::SAFE_MODE_MARKER;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -38,6 +35,8 @@ pub enum StartError {
     DataDirIsRoot(String),
     #[error(transparent)]
     Http(#[from] mediarr_http::Error),
+    #[error("safe mode could not be made the rule for the process: {0}")]
+    SafeMode(#[from] mediarr_fs::FsError),
 }
 
 impl AppState {
@@ -53,19 +52,32 @@ impl AppState {
         if located.parent().is_none() {
             return Err(StartError::DataDirIsRoot(settings.data_dir.display().to_string()));
         }
-        if located.join(SAFE_MODE_MARKER).exists() && !settings.safe_mode {
+        // The gate itself reads the mark: a marked data directory is in safe mode whatever
+        // was asked for here.
+        let fs = Fs::new(mediarr_fs::FsConfig {
+            safe_mode: settings.safe_mode,
+            app_data: settings.data_dir.clone(),
+        });
+        if fs.safe_mode() && !settings.safe_mode {
             tracing::warn!(
                 data_dir = %located.display(),
                 "the data directory is marked as holding imported data: safe mode is on"
             );
             settings.safe_mode = true;
         }
-        let fs = Fs::new(mediarr_fs::FsConfig {
-            safe_mode: settings.safe_mode,
-            app_data: settings.data_dir.clone(),
-        });
         let http = HttpClient::builder().safe_mode(settings.safe_mode).build()?;
         Ok(Self { inner: Arc::new(Inner { settings, fs, http, started_at: Utc::now() }) })
+    }
+
+    /// In safe mode, makes safe mode the rule for the whole process, for as long as it runs:
+    /// no gate built anywhere in it, by any code, can then do what this state's gates refuse.
+    /// The binary calls this once at start. It is separate from [`AppState::new`] because a
+    /// process can only ever be held to one data directory.
+    pub fn hold_process(&self) -> Result<(), StartError> {
+        if self.inner.fs.safe_mode() {
+            self.inner.fs.hold_process_to_safe_mode()?;
+        }
+        Ok(())
     }
 
     pub fn settings(&self) -> &Settings {

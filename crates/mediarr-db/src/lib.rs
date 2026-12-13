@@ -18,7 +18,7 @@ mod time;
 
 use std::path::{Path, PathBuf};
 
-use mediarr_fs::{Fs, Mutation};
+use mediarr_fs::Fs;
 use std::time::Duration;
 
 use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
@@ -140,16 +140,17 @@ impl Db {
     pub async fn connect(config: &DbConfig, fs: &Fs) -> Result<Self, Error> {
         let options = match config {
             DbConfig::Sqlite { path } => {
-                fs.check(Mutation::CreateFile, path)?;
-                let Some(path_str) = path.to_str() else {
-                    return Err(Error::Config(format!(
-                        "database path is not valid UTF-8: {}",
-                        path.display()
-                    )));
-                };
-                let mut options = ConnectOptions::new(format!("sqlite://{path_str}?mode=rwc"));
-                options.map_sqlx_sqlite_opts(|o| {
-                    o.journal_mode(SqliteJournalMode::Wal)
+                // SQLite opens its files itself, by path, so the gate cannot do it for us. It
+                // says where the file really is and refuses, in safe mode, a location from
+                // which writing could reach a file outside the data directory.
+                let real = fs.database_file(path)?;
+                // The location is handed over as a path, never inside a URL: a URL is decoded
+                // before use, and `%2E%2E` in a file name would become `..`.
+                let mut options = ConnectOptions::new("sqlite://unused?mode=rwc");
+                options.map_sqlx_sqlite_opts(move |o| {
+                    o.filename(&real)
+                        .create_if_missing(true)
+                        .journal_mode(SqliteJournalMode::Wal)
                         .synchronous(SqliteSynchronous::Normal)
                         .foreign_keys(true)
                         .busy_timeout(Duration::from_secs(30))
@@ -207,7 +208,15 @@ impl Db {
                 engine.name(),
                 version.replace(['\t', '\n'], " ")
             );
-            fs.append(Path::new(&log), line).await?;
+            match fs.append(Path::new(&log), line).await {
+                Ok(()) => {}
+                // The record is an aid for the test runner. In safe mode a file outside the
+                // data directory is not written for it, and connecting goes on without.
+                Err(e) if e.is_safe_mode() => {
+                    tracing::warn!(log = %Path::new(&log).display(), "safe mode: the connection was not recorded");
+                }
+                Err(e) => return Err(e.into()),
+            }
         }
         Ok(db)
     }

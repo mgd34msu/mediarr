@@ -26,6 +26,7 @@ async fn main() -> ExitCode {
 
 async fn run(settings: Settings) -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState::new(settings.clone())?;
+    state.hold_process()?;
     // The data directory is inside the application zone, so this is allowed in safe mode too.
     state.fs().create_dir_all(state.fs().app_data()).await?;
 
