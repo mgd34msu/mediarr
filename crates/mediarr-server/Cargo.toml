@@ -16,22 +16,30 @@ path = "src/main.rs"
 axum.workspace = true
 chrono.workspace = true
 clap.workspace = true
+mediarr-core.workspace = true
+mediarr-db.workspace = true
 mediarr-fs.workspace = true
 mediarr-http.workspace = true
+mediarr-movies.workspace = true
+mediarr-music.workspace = true
+mediarr-tv.workspace = true
 mime_guess.workspace = true
 rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tower.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+futures-util.workspace = true
+mediarr-testkit.workspace = true
+tokio-tungstenite.workspace = true
 wiremock.workspace = true
 http-body-util.workspace = true
 tempfile.workspace = true
-tower.workspace = true
 
 [lints]
 workspace = true

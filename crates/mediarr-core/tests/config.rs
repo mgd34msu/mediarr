@@ -27,7 +27,7 @@ safe-mode = true
 workers = 2
 
 [server]
-bind = "127.0.0.1"
+bind = "192.0.2.7"
 port = 8123
 url-base = "media/"
 
@@ -42,7 +42,7 @@ level = "debug"
 #[test]
 fn defaults_apply_when_nothing_is_given() {
     let config = Config::resolve(&Overrides::default(), None).unwrap();
-    assert_eq!(config.bind, "0.0.0.0".parse::<IpAddr>().unwrap());
+    assert_eq!(config.bind, "127.0.0.1".parse::<IpAddr>().unwrap());
     assert_eq!(
         (config.port, config.url_base.as_str(), config.safe_mode, config.workers),
         (7979, "", false, 4)
@@ -58,7 +58,7 @@ fn the_file_fills_in_what_the_command_line_and_environment_leave_open() {
     let from_file =
         Config::resolve(&Overrides::default(), Some((&parsed, Path::new("/etc/mediarr/config.toml"))))
             .unwrap();
-    assert_eq!(from_file.bind, "127.0.0.1".parse::<IpAddr>().unwrap());
+    assert_eq!(from_file.bind, "192.0.2.7".parse::<IpAddr>().unwrap());
     assert_eq!(
         (from_file.port, from_file.url_base.as_str(), from_file.safe_mode, from_file.workers),
         (8123, "/media", true, 2)

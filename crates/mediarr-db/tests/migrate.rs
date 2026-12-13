@@ -162,13 +162,12 @@ async fn data_survives_reopening_the_database() {
 
 #[tokio::test]
 async fn a_settled_transaction_is_over_whichever_way_the_work_went() {
-    use mediarr_db::sea_orm::TransactionTrait;
     const INSERT: &str = "INSERT INTO widget (name, created_at, data, enabled) VALUES ('w', '2026-01-02T03:04:05Z', '{}', true)";
     let test = TestDb::empty().await;
     test.migrate(set(vec![Box::new(CreateWidget)])).await.unwrap();
 
     // Failed work: nothing of it is kept, and the error is the work's own.
-    let txn = test.conn().begin().await.unwrap();
+    let txn = test.begin().await.unwrap();
     txn.execute_unprepared(INSERT).await.unwrap();
     let outcome: Result<(), DbErr> = Err(DbErr::Custom("the work failed".into()));
     let err = mediarr_db::settle(txn, outcome).await.unwrap_err();
@@ -177,7 +176,7 @@ async fn a_settled_transaction_is_over_whichever_way_the_work_went() {
 
     // The transaction is over and holds nothing: the table it used can be changed at once.
     // A transaction left open would keep this waiting on PostgreSQL.
-    let txn = test.conn().begin().await.unwrap();
+    let txn = test.begin().await.unwrap();
     assert_eq!(
         txn.query_all_raw(Statement::from_string(txn.get_database_backend(), "SELECT id FROM widget"))
             .await
@@ -196,7 +195,7 @@ async fn a_settled_transaction_is_over_whichever_way_the_work_went() {
     .unwrap();
 
     // Successful work is kept.
-    let txn = test.conn().begin().await.unwrap();
+    let txn = test.begin().await.unwrap();
     txn.execute_unprepared(INSERT).await.unwrap();
     let outcome: Result<u8, DbErr> = Ok(7);
     assert_eq!(mediarr_db::settle(txn, outcome).await.unwrap(), 7);
@@ -255,4 +254,40 @@ async fn the_server_reports_the_engine_under_test() {
     let (engine, version) = test.server().await.unwrap();
     assert_eq!(engine, mediarr_testkit::backend_under_test());
     assert!(version.chars().any(|c| c.is_ascii_digit()), "{version}");
+}
+
+/// Work that reads and then writes inside a transaction, done by many at once, as happens when
+/// a request arrives while background commands run. On SQLite a transaction that starts by
+/// reading cannot always be turned into a writing one later: the engine refuses at once, with
+/// no waiting, when someone else wrote in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn transactions_that_read_then_write_do_not_fail_when_run_together() {
+    let test = TestDb::empty().await;
+    test.migrate(set(vec![Box::new(CreateWidget)])).await.unwrap();
+
+    let mut workers = Vec::new();
+    for worker in 0..8 {
+        let db = test.db().clone();
+        workers.push(tokio::spawn(async move {
+            for round in 0..25 {
+                let insert = format!(
+                    "INSERT INTO widget (name, created_at, data, enabled) VALUES ('w{worker}-{round}', '2026-01-02T03:04:05Z', '{{}}', true)"
+                );
+                let txn = db.begin().await?;
+                let work = async {
+                    txn.query_all_raw(Statement::from_string(txn.get_database_backend(), "SELECT id FROM widget")).await?;
+                    tokio::task::yield_now().await;
+                    txn.execute_unprepared(&insert).await?;
+                    Ok::<(), DbErr>(())
+                }
+                .await;
+                mediarr_db::settle(txn, work).await?;
+            }
+            Ok::<(), DbErr>(())
+        }));
+    }
+    for worker in workers {
+        worker.await.unwrap().unwrap();
+    }
+    assert_eq!(count(test.db(), "widget").await.unwrap(), 200);
 }

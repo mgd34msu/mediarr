@@ -236,12 +236,14 @@ impl RootFolders {
             root_folder::Entity::find().order_by_asc(root_folder::Column::Path).all(self.db.conn()).await?;
         candidates.extend(rows.into_iter().map(|r| (PathBuf::from(&r.path), r.name)));
         let mut out: Vec<DiskSpace> = Vec::new();
+        let mut listed = Vec::new();
         for (path, label) in candidates {
             let Ok(space) = self.fs.disk_space(&path).await else { continue };
-            // Two paths on one filesystem report the same numbers; list the filesystem once.
-            if out.iter().any(|d| d.free_space == space.free && d.total_space == space.total) {
+            // Each filesystem is listed once, under the first path found on it.
+            if listed.contains(&space.volume) {
                 continue;
             }
+            listed.push(space.volume);
             out.push(DiskSpace {
                 path: path.display().to_string(),
                 label,
@@ -281,7 +283,7 @@ impl RootFolders {
                 }
                 unmapped_folders.push(UnmappedFolder { name, path: full });
             }
-            unmapped_folders.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            unmapped_folders.sort_by_key(|a| a.name.to_lowercase());
         }
         Ok(RootFolder {
             id: row.id,

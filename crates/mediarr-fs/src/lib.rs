@@ -150,6 +150,26 @@ pub struct DiskSpace {
     /// Bytes available to the user the application runs as.
     pub free: u64,
     pub total: u64,
+    /// Identifies the filesystem: equal for two paths exactly when they are on the same one.
+    /// The byte counts cannot serve for that, because they change while they are being read.
+    pub volume: u64,
+}
+
+/// What the operating system uses to tell filesystems apart.
+#[cfg(unix)]
+fn volume_of(path: &Path) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(std::fs::metadata(path)?.dev())
+}
+
+/// Where there is no device number, the drive or share a path lives on tells filesystems apart.
+#[cfg(not(unix))]
+fn volume_of(path: &Path) -> std::io::Result<u64> {
+    use std::hash::{Hash, Hasher};
+    let full = std::fs::canonicalize(path)?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    full.components().next().map(|c| c.as_os_str().to_ascii_lowercase()).hash(&mut hasher);
+    Ok(hasher.finish())
 }
 
 #[derive(Debug, Clone)]
@@ -315,6 +335,7 @@ impl Fs {
             Ok::<_, std::io::Error>(DiskSpace {
                 free: fs4::available_space(&owned)?,
                 total: fs4::total_space(&owned)?,
+                volume: volume_of(&owned)?,
             })
         })
         .await

@@ -68,6 +68,9 @@ pub struct Config {
     /// Path prefix the application is served under behind a reverse proxy: empty, or a path
     /// that starts with `/` and does not end with one.
     pub url_base: String,
+    /// Host names, besides IP addresses and `localhost`, that the server answers to. `*`
+    /// accepts any name.
+    pub allowed_hosts: Vec<String>,
     pub data_dir: PathBuf,
     pub database: DatabaseChoice,
     pub log_level: LogLevel,
@@ -114,6 +117,7 @@ pub struct Overrides {
     pub bind: Option<IpAddr>,
     pub port: Option<u16>,
     pub url_base: Option<String>,
+    pub allowed_hosts: Option<Vec<String>>,
     pub data_dir: Option<PathBuf>,
     pub postgres_url: Option<String>,
     pub postgres_schema: Option<String>,
@@ -145,6 +149,8 @@ pub struct ServerSection {
     pub bind: Option<IpAddr>,
     pub port: Option<u16>,
     pub url_base: Option<String>,
+    /// Host names the server answers to, besides IP addresses and `localhost`.
+    pub allowed_hosts: Option<Vec<String>>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, serde::Deserialize)]
@@ -181,6 +187,28 @@ impl FileConfig {
 }
 
 /// `sonarr/`, `/sonarr` and `/sonarr/` all mean `/sonarr`; nothing or `/` means no prefix.
+/// Host names as they are compared: lower case, without a port, no empty entries.
+pub fn normalize_hosts(raw: &[String]) -> Result<Vec<String>> {
+    let mut hosts = Vec::new();
+    for entry in raw {
+        let host = entry.trim().trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty() {
+            continue;
+        }
+        let fits =
+            host == "*" || host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
+        if !fits {
+            return Err(Error::invalid(format!(
+                "allowed-hosts takes host names without scheme, port or path, not {entry:?}"
+            )));
+        }
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    Ok(hosts)
+}
+
 pub fn normalize_url_base(raw: &str) -> Result<String> {
     let trimmed = raw.trim().trim_matches('/');
     if trimmed.is_empty() {
@@ -231,6 +259,9 @@ impl Config {
         if !(1..=64).contains(&workers) {
             return Err(Error::invalid(format!("workers must be between 1 and 64, not {workers}")));
         }
+        let allowed_hosts = normalize_hosts(
+            overrides.allowed_hosts.as_deref().or(from_file.server.allowed_hosts.as_deref()).unwrap_or(&[]),
+        )?;
         let url_base = normalize_url_base(
             overrides.url_base.as_deref().or(from_file.server.url_base.as_deref()).unwrap_or(""),
         )?;
@@ -277,9 +308,12 @@ impl Config {
         };
 
         Ok(Config {
-            bind: overrides.bind.or(from_file.server.bind).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+            // Until accounts exist the API has no login, so by default only this machine can
+            // reach it; listening on the network is a decision the operator makes.
+            bind: overrides.bind.or(from_file.server.bind).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
             port,
             url_base,
+            allowed_hosts,
             data_dir,
             database,
             log_level: overrides.log_level.or(from_file.log.level).unwrap_or_default(),

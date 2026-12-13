@@ -11,7 +11,7 @@ use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, ModelTrait,
-    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
 
 use super::MediaRegistry;
@@ -298,7 +298,7 @@ impl Library {
         }
         check_items(&descriptor, &new.items, 0)?;
 
-        let txn = self.db.conn().begin().await?;
+        let txn = self.db.begin().await?;
         let outcome = self.store_title(&txn, &descriptor, &new, name, foreign_id).await;
         let row = mediarr_db::settle(txn, outcome).await?;
         let detail = self.get_title(row.id).await?;
@@ -412,7 +412,7 @@ impl Library {
 
     /// Adds another tracked version to a title. Every item starts in the version's monitored state.
     pub async fn add_version(&self, title_id: i64, new: NewVersion) -> Result<Version> {
-        let txn = self.db.conn().begin().await?;
+        let txn = self.db.begin().await?;
         let outcome = self.store_version(&txn, title_id, &new).await;
         let version = Version::from(mediarr_db::settle(txn, outcome).await?);
         self.announce(title_id).await?;
@@ -476,7 +476,7 @@ impl Library {
     /// Stops tracking a version. The last version of a title cannot be removed; delete the
     /// title instead.
     pub async fn delete_version(&self, version_id: i64) -> Result<()> {
-        let txn = self.db.conn().begin().await?;
+        let txn = self.db.begin().await?;
         let outcome = remove_version(&txn, version_id).await;
         let title_id = mediarr_db::settle(txn, outcome).await?;
         self.announce(title_id).await
@@ -491,7 +491,7 @@ impl Library {
         monitored: bool,
         with_descendants: bool,
     ) -> Result<()> {
-        let txn = self.db.conn().begin().await?;
+        let txn = self.db.begin().await?;
         let outcome = store_monitored(&txn, version_id, item_ids, monitored, with_descendants).await;
         let title_id = mediarr_db::settle(txn, outcome).await?;
         self.announce(title_id).await
@@ -505,7 +505,7 @@ impl Library {
         parent_id: Option<i64>,
         items: Vec<NewItem>,
     ) -> Result<Vec<i64>> {
-        let txn = self.db.conn().begin().await?;
+        let txn = self.db.begin().await?;
         let outcome = self.store_items(&txn, title_id, parent_id, &items).await;
         let ids = mediarr_db::settle(txn, outcome).await?;
         self.announce(title_id).await?;
@@ -557,7 +557,7 @@ impl Library {
     }
 
     pub async fn delete_title(&self, title_id: i64) -> Result<()> {
-        let txn = self.db.conn().begin().await?;
+        let txn = self.db.begin().await?;
         let outcome = remove_title(&txn, title_id).await;
         mediarr_db::settle(txn, outcome).await?;
         self.events.deleted("title", title_id);

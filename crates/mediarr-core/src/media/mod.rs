@@ -113,18 +113,30 @@ pub trait MediaModule: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// Sections of settings the module owns, registered so they can be read and changed by
+    /// name.
+    fn register_settings(&self, _settings: &crate::settings::SettingsStore) {}
+
     /// Commands the module can run.
-    fn commands(&self) -> Vec<Arc<dyn crate::commands::CommandHandler>> {
+    ///
+    /// The hooks that receive the core take from it the services they need. They must not
+    /// keep the core itself: it owns what they return, and would never be released.
+    fn commands(&self, _core: &crate::Core) -> Vec<Arc<dyn crate::commands::CommandHandler>> {
         Vec::new()
     }
 
-    /// Work the module wants done on a schedule.
+    /// Work the module wants done on a schedule, by the name of one of its commands.
     fn scheduled_tasks(&self) -> Vec<crate::scheduler::TaskDefinition> {
         Vec::new()
     }
 
     /// Conditions the module wants reported on the health page.
-    fn health_checks(&self) -> Vec<Arc<dyn crate::health::HealthCheck>> {
+    fn health_checks(&self, _core: &crate::Core) -> Vec<Arc<dyn crate::health::HealthCheck>> {
+        Vec::new()
+    }
+
+    /// History the module keeps and wants trimmed by the daily housekeeping.
+    fn housekeeping(&self, _core: &crate::Core) -> Vec<Arc<dyn crate::housekeeping::HousekeepingJob>> {
         Vec::new()
     }
 }

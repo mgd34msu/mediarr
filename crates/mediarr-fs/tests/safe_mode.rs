@@ -580,3 +580,19 @@ async fn safe_mode_creates_its_own_data_directory_and_nothing_beside_it() {
     assert!(fs.rename(&app_data, &root.join("elsewhere")).await.unwrap_err().is_safe_mode());
     assert!(!root.join("beside.txt").exists());
 }
+
+/// Free space is reported with something that tells filesystems apart, because the byte counts
+/// themselves change from one moment to the next.
+#[tokio::test]
+async fn free_space_says_which_filesystem_it_is_about() {
+    let w = world();
+    let fs = gate(&w, true);
+    let here = fs.disk_space(&w.app_data).await.unwrap();
+    let beside = fs.disk_space(&w.library.join("dir")).await.unwrap();
+    assert!(here.total >= here.free && here.total > 0);
+    assert_eq!(here.volume, beside.volume, "two folders in one directory are on one filesystem");
+    // The filesystem that holds device nodes is never the one that holds a temporary directory.
+    #[cfg(unix)]
+    assert_ne!(here.volume, fs.disk_space(Path::new("/dev")).await.unwrap().volume);
+    assert!(fs.disk_space(&w.library.join("missing")).await.is_err());
+}

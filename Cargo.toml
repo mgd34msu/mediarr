@@ -15,6 +15,9 @@ mediarr-core = { path = "crates/mediarr-core" }
 mediarr-db = { path = "crates/mediarr-db" }
 mediarr-fs = { path = "crates/mediarr-fs" }
 mediarr-http = { path = "crates/mediarr-http" }
+mediarr-movies = { path = "crates/mediarr-movies" }
+mediarr-music = { path = "crates/mediarr-music" }
+mediarr-tv = { path = "crates/mediarr-tv" }
 mediarr-testkit = { path = "crates/mediarr-testkit" }
 
 async-trait = "0.1"
@@ -33,6 +36,7 @@ tower = { version = "0.5", features = ["util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 http = "1"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip", "brotli", "json", "cookies", "stream"] }
@@ -43,6 +47,7 @@ cap-std = "4"
 cap-fs-ext = "4"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.29"
 toml = "1"
 tracing = "0.1"
 url = "2"

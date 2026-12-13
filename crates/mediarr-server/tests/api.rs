@@ -1,0 +1,478 @@
+//! The JSON API, end to end: HTTP request in, database and files behind it, JSON out.
+
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // Tests build fixtures with std::fs.
+
+mod common;
+
+use axum::http::{Method, StatusCode, header};
+use common::{App, shown};
+use mediarr_db::Backend;
+use serde_json::{Value, json};
+
+#[tokio::test]
+async fn status_describes_the_running_application() {
+    let app = App::start().await;
+    assert_eq!(app.get("/api/v1/ping").await.expect(StatusCode::OK), json!({ "status": "OK" }));
+
+    let reply = app.get("/api/v1/system/status").await;
+    assert!(reply.headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("application/json"));
+    let status = reply.expect(StatusCode::OK);
+    assert_eq!(status["appName"], "Mediarr");
+    assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(status["safeMode"], false);
+    assert_eq!(status["urlBase"], "");
+    assert!(status["startedAt"].as_str().unwrap().parse::<chrono::DateTime<chrono::Utc>>().is_ok());
+    let engine = match mediarr_testkit::backend_under_test() {
+        Backend::Sqlite => "sqlite",
+        Backend::Postgres => "postgres",
+    };
+    assert_eq!(status["databaseEngine"], engine);
+    assert!(status["databaseVersion"].as_str().unwrap().chars().next().unwrap().is_ascii_digit(), "{status}");
+    assert_eq!(status["dataDir"], shown(&app.dir.path().join("data").canonicalize().unwrap()));
+
+    // The three shipped media types, each with what the interface needs to give it an area.
+    let types = app.get("/api/v1/mediatype").await.expect(StatusCode::OK);
+    assert_eq!(types, status["mediaTypes"]);
+    let summary: Vec<(String, String, Vec<String>)> = types
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            let kinds =
+                t["itemKinds"].as_array().unwrap().iter().map(|k| k["id"].as_str().unwrap().to_string());
+            (t["id"].as_str().unwrap().to_string(), t["area"].as_str().unwrap().to_string(), kinds.collect())
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("movie".to_string(), "movies".to_string(), vec![]),
+            ("series".to_string(), "tv".to_string(), vec!["season".to_string(), "episode".to_string()]),
+            ("artist".to_string(), "music".to_string(), vec!["album".to_string(), "track".to_string()]),
+        ]
+    );
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn every_refusal_has_the_same_shape() {
+    let app = App::start().await;
+
+    let unknown = app.get("/api/v1/does/not/exist").await;
+    assert!(unknown.headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("application/json"));
+    assert_eq!(unknown.error(StatusCode::NOT_FOUND), "not_found");
+    assert!(unknown.json()["message"].as_str().unwrap().contains("/does/not/exist"));
+
+    assert_eq!(app.delete("/api/v1/ping").await.error(StatusCode::METHOD_NOT_ALLOWED), "invalid");
+    assert_eq!(app.get("/api/v1/tag/999").await.error(StatusCode::NOT_FOUND), "not_found");
+    // An id that is not a number names nothing.
+    assert_eq!(app.get("/api/v1/tag/abc").await.error(StatusCode::NOT_FOUND), "not_found");
+    assert_eq!(app.delete("/api/v1/tag/1%20OR%201=1").await.error(StatusCode::NOT_FOUND), "not_found");
+
+    // Bodies that are not what the endpoint takes.
+    let not_json = App::request(Method::POST, "/api/v1/tag", None);
+    assert_eq!(app.send(not_json).await.error(StatusCode::UNSUPPORTED_MEDIA_TYPE), "invalid");
+    let mut broken = App::request(Method::POST, "/api/v1/tag", Some(&json!({})));
+    *broken.body_mut() = axum::body::Body::from("{\"label\": ");
+    assert_eq!(app.send(broken).await.error(StatusCode::BAD_REQUEST), "invalid");
+    assert_eq!(
+        app.post("/api/v1/tag", json!({ "label": 7 })).await.error(StatusCode::UNPROCESSABLE_ENTITY),
+        "invalid"
+    );
+    assert_eq!(
+        app.post("/api/v1/tag", json!({ "label": "a", "extra": true }))
+            .await
+            .error(StatusCode::UNPROCESSABLE_ENTITY),
+        "invalid"
+    );
+    assert_eq!(app.get("/api/v1/command?finished=many").await.error(StatusCode::BAD_REQUEST), "invalid");
+    // None of that created anything.
+    assert_eq!(app.get("/api/v1/tag").await.expect(StatusCode::OK), json!([]));
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn tags_are_created_renamed_listed_and_deleted() {
+    let app = App::start().await;
+    let created = app.post("/api/v1/tag", json!({ "label": " Kids " })).await.expect(StatusCode::CREATED);
+    assert_eq!(created["label"], "kids");
+    let id = created["id"].as_i64().unwrap();
+    app.post("/api/v1/tag", json!({ "label": "4k" })).await.expect(StatusCode::CREATED);
+
+    assert_eq!(
+        app.post("/api/v1/tag", json!({ "label": "KIDS" })).await.error(StatusCode::CONFLICT),
+        "conflict"
+    );
+    assert_eq!(
+        app.post("/api/v1/tag", json!({ "label": "no spaces" })).await.error(StatusCode::BAD_REQUEST),
+        "invalid"
+    );
+
+    let renamed =
+        app.put(&format!("/api/v1/tag/{id}"), json!({ "label": "family" })).await.expect(StatusCode::OK);
+    assert_eq!(renamed, json!({ "id": id, "label": "family" }));
+    assert_eq!(
+        app.put(&format!("/api/v1/tag/{id}"), json!({ "label": "4k" })).await.error(StatusCode::CONFLICT),
+        "conflict"
+    );
+
+    let labels: Vec<Value> = app
+        .get("/api/v1/tag")
+        .await
+        .expect(StatusCode::OK)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].clone())
+        .collect();
+    assert_eq!(labels, vec![json!("4k"), json!("family")]);
+    let detail = app.get(&format!("/api/v1/tag/{id}")).await.expect(StatusCode::OK);
+    assert_eq!(detail, json!({ "id": id, "label": "family", "usage": {}, "usageCount": 0 }));
+    assert_eq!(app.get("/api/v1/tag/detail").await.expect(StatusCode::OK).as_array().unwrap().len(), 2);
+
+    app.delete(&format!("/api/v1/tag/{id}")).await.expect(StatusCode::NO_CONTENT);
+    assert_eq!(app.delete(&format!("/api/v1/tag/{id}")).await.error(StatusCode::NOT_FOUND), "not_found");
+    assert_eq!(app.get("/api/v1/tag").await.expect(StatusCode::OK).as_array().unwrap().len(), 1);
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn root_folders_are_added_checked_and_removed_without_touching_what_is_in_them() {
+    let app = App::start().await;
+    let movies = app.folder("movies");
+    std::fs::create_dir(movies.join("Some Film (1999)")).unwrap();
+    std::fs::write(movies.join("Some Film (1999)").join("film.mkv"), b"film").unwrap();
+
+    let added = app
+        .post("/api/v1/rootfolder", json!({ "mediaType": "movie", "path": shown(&movies) }))
+        .await
+        .expect(StatusCode::CREATED);
+    let id = added["id"].as_i64().unwrap();
+    assert_eq!(added["path"], shown(&movies));
+    assert_eq!(added["name"], "movies");
+    assert_eq!(added["accessible"], true);
+    assert!(added["freeSpace"].as_u64().unwrap() > 0 && added["totalSpace"].as_u64().unwrap() > 0);
+    assert_eq!(added["unmappedFolders"][0]["name"], "Some Film (1999)");
+    // The check that the folder is writable left nothing behind.
+    assert_eq!(std::fs::read_dir(&movies).unwrap().count(), 1);
+
+    for (body, status, code) in [
+        (json!({ "mediaType": "movie", "path": shown(&movies) }), StatusCode::CONFLICT, "conflict"),
+        (
+            json!({ "mediaType": "book", "path": shown(&app.folder("books")) }),
+            StatusCode::BAD_REQUEST,
+            "invalid",
+        ),
+        (json!({ "mediaType": "movie", "path": "relative/path" }), StatusCode::BAD_REQUEST, "invalid"),
+        (
+            json!({ "mediaType": "movie", "path": shown(&app.dir.path().join("missing")) }),
+            StatusCode::BAD_REQUEST,
+            "invalid",
+        ),
+        (
+            json!({ "mediaType": "movie", "path": shown(&app.dir.path().join("data")) }),
+            StatusCode::BAD_REQUEST,
+            "invalid",
+        ),
+        (json!({ "mediaType": "movie", "path": "/" }), StatusCode::BAD_REQUEST, "invalid"),
+    ] {
+        assert_eq!(app.post("/api/v1/rootfolder", body.clone()).await.error(status), code, "{body}");
+    }
+
+    let tv = app.folder("tv");
+    app.post("/api/v1/rootfolder", json!({ "mediaType": "series", "path": shown(&tv), "name": "Shows" }))
+        .await
+        .expect(StatusCode::CREATED);
+    assert_eq!(app.get("/api/v1/rootfolder").await.expect(StatusCode::OK).as_array().unwrap().len(), 2);
+    let only_tv = app.get("/api/v1/rootfolder?mediaType=series").await.expect(StatusCode::OK);
+    assert_eq!(only_tv.as_array().unwrap().len(), 1);
+    assert_eq!(only_tv[0]["name"], "Shows");
+    assert_eq!(
+        app.get(&format!("/api/v1/rootfolder/{id}")).await.expect(StatusCode::OK)["path"],
+        shown(&movies)
+    );
+
+    let space = app.get("/api/v1/diskspace").await.expect(StatusCode::OK);
+    assert!(!space.as_array().unwrap().is_empty());
+    assert!(
+        space
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["totalSpace"].as_u64().unwrap() >= d["freeSpace"].as_u64().unwrap())
+    );
+
+    app.delete(&format!("/api/v1/rootfolder/{id}")).await.expect(StatusCode::NO_CONTENT);
+    assert_eq!(app.get(&format!("/api/v1/rootfolder/{id}")).await.error(StatusCode::NOT_FOUND), "not_found");
+    assert_eq!(std::fs::read(movies.join("Some Film (1999)").join("film.mkv")).unwrap(), b"film");
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn a_title_with_two_versions_lives_through_the_api() {
+    let app = App::start().await;
+    let folder = app.folder("tv");
+    let root = app
+        .post("/api/v1/rootfolder", json!({ "mediaType": "series", "path": shown(&folder) }))
+        .await
+        .expect(StatusCode::CREATED)["id"]
+        .as_i64()
+        .unwrap();
+    let tag = app.post("/api/v1/tag", json!({ "label": "anime" })).await.expect(StatusCode::CREATED)["id"]
+        .as_i64()
+        .unwrap();
+
+    let new = json!({
+        "mediaType": "series",
+        "foreignId": "tvdb:1",
+        "name": "The Show",
+        "year": 2020,
+        "tags": [tag],
+        "versions": [{ "name": "HD", "rootFolderId": root }],
+        "items": [{
+            "kind": "season", "number": 1, "name": "Season 1",
+            "children": [
+                { "kind": "episode", "number": 1, "name": "Pilot" },
+                { "kind": "episode", "number": 2, "name": "Second" },
+            ],
+        }],
+    });
+    let title = app.post("/api/v1/title", new.clone()).await.expect(StatusCode::CREATED);
+    let id = title["id"].as_i64().unwrap();
+    assert_eq!(title["name"], "The Show");
+    assert_eq!(title["tags"], json!([tag]));
+    assert_eq!(title["versions"].as_array().unwrap().len(), 1);
+    assert_eq!(title["items"].as_array().unwrap().len(), 3);
+    // Adding it created no folder: nothing has been imported yet.
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+
+    assert_eq!(app.post("/api/v1/title", new).await.error(StatusCode::CONFLICT), "conflict");
+    let mut wrong_kind = json!({ "mediaType": "movie", "foreignId": "tmdb:1", "name": "A Film", "versions": [{ "name": "HD", "rootFolderId": root }] });
+    assert_eq!(app.post("/api/v1/title", wrong_kind.clone()).await.error(StatusCode::BAD_REQUEST), "invalid");
+    wrong_kind["mediaType"] = json!("book");
+    assert_eq!(app.post("/api/v1/title", wrong_kind).await.error(StatusCode::BAD_REQUEST), "invalid");
+
+    // A second version of the same title, tracked on its own.
+    let second = app
+        .post(
+            &format!("/api/v1/title/{id}/version"),
+            json!({ "name": "4K", "rootFolderId": root, "folder": "The Show (2020) [4K]" }),
+        )
+        .await
+        .expect(StatusCode::CREATED);
+    assert_eq!(
+        app.post(&format!("/api/v1/title/{id}/version"), json!({ "name": "4k", "rootFolderId": root }))
+            .await
+            .error(StatusCode::CONFLICT),
+        "conflict"
+    );
+    let detail = app.get(&format!("/api/v1/title/{id}")).await.expect(StatusCode::OK);
+    let paths: Vec<&str> =
+        detail["versions"].as_array().unwrap().iter().map(|v| v["path"].as_str().unwrap()).collect();
+    assert_eq!(paths.len(), 2);
+    assert_ne!(paths[0], paths[1]);
+
+    let listed = app.get("/api/v1/library/series?search=show").await.expect(StatusCode::OK);
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["records"][0]["id"], id);
+    assert_eq!(app.get("/api/v1/library/series?search=100%25").await.expect(StatusCode::OK)["total"], 0);
+    assert_eq!(app.get("/api/v1/library/movie").await.expect(StatusCode::OK)["total"], 0);
+    assert_eq!(app.get("/api/v1/library/book").await.error(StatusCode::NOT_FOUND), "not_found");
+    assert_eq!(app.get("/api/v1/library/counts").await.expect(StatusCode::OK)["series"], 1);
+
+    let untagged =
+        app.put(&format!("/api/v1/title/{id}/tags"), json!({ "tags": [] })).await.expect(StatusCode::OK);
+    assert_eq!(untagged["tags"], json!([]));
+    assert_eq!(
+        app.put(&format!("/api/v1/title/{id}/tags"), json!({ "tags": [tag + 100] }))
+            .await
+            .error(StatusCode::BAD_REQUEST),
+        "invalid"
+    );
+
+    app.delete(&format!("/api/v1/version/{}", second["id"])).await.expect(StatusCode::NO_CONTENT);
+    assert_eq!(
+        app.get(&format!("/api/v1/title/{id}")).await.expect(StatusCode::OK)["versions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    app.delete(&format!("/api/v1/title/{id}")).await.expect(StatusCode::NO_CONTENT);
+    assert_eq!(app.get(&format!("/api/v1/title/{id}")).await.error(StatusCode::NOT_FOUND), "not_found");
+    assert_eq!(app.get("/api/v1/library/counts").await.expect(StatusCode::OK)["series"], 0);
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn commands_are_queued_run_and_remembered() {
+    let app = App::start().await;
+    let names = app.get("/api/v1/command/names").await.expect(StatusCode::OK);
+    assert!(
+        names.as_array().unwrap().contains(&json!("CheckHealth"))
+            && names.as_array().unwrap().contains(&json!("Housekeeping"))
+    );
+
+    let queued =
+        app.post("/api/v1/command", json!({ "name": "Housekeeping" })).await.expect(StatusCode::CREATED);
+    let id = queued["id"].as_i64().unwrap();
+    assert_eq!((queued["name"].as_str(), queued["trigger"].as_str()), (Some("Housekeeping"), Some("manual")));
+    let done = app.until(&format!("/api/v1/command/{id}"), |c| c["status"] == "completed").await;
+    assert!(done["message"].as_str().unwrap().contains("command history"), "{done}");
+    assert!(done["durationMs"].as_i64().unwrap() >= 0);
+    let listed = app.get("/api/v1/command").await.expect(StatusCode::OK);
+    assert!(listed.as_array().unwrap().iter().any(|c| c["id"] == id));
+    assert!(
+        app.get("/api/v1/command?finished=0")
+            .await
+            .expect(StatusCode::OK)
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["id"] != id)
+    );
+
+    assert_eq!(
+        app.post("/api/v1/command", json!({ "name": "Nonsense" })).await.error(StatusCode::BAD_REQUEST),
+        "invalid"
+    );
+    assert_eq!(
+        app.post("/api/v1/command", json!({ "name": "Housekeeping", "priority": "urgent" }))
+            .await
+            .error(StatusCode::UNPROCESSABLE_ENTITY),
+        "invalid"
+    );
+    assert_eq!(app.get("/api/v1/command/99999").await.error(StatusCode::NOT_FOUND), "not_found");
+    // A command that already ended cannot be cancelled.
+    assert_eq!(app.delete(&format!("/api/v1/command/{id}")).await.error(StatusCode::CONFLICT), "conflict");
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn scheduled_tasks_run_on_their_own_and_on_request() {
+    let app = App::start().await;
+    // The health check is due at every start; nobody asked for it.
+    let tasks = app
+        .until("/api/v1/task", |t| {
+            t.as_array().unwrap().iter().any(|t| t["name"] == "CheckHealth" && !t["lastStart"].is_null())
+        })
+        .await;
+    let names: Vec<&str> = tasks.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["CheckHealth", "Housekeeping"]);
+    let housekeeping = app.get("/api/v1/task/Housekeeping").await.expect(StatusCode::OK);
+    assert_eq!(housekeeping["intervalSecs"], 24 * 3600);
+    // A task that is new counts from now: a fresh install does not run everything at once.
+    assert!(housekeeping["lastStart"].is_null());
+    let next =
+        housekeeping["nextExecution"].as_str().unwrap().parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+    assert!(next > chrono::Utc::now() + chrono::Duration::hours(23), "{housekeeping}");
+
+    let changed =
+        app.put("/api/v1/task/Housekeeping", json!({ "intervalSecs": 7200 })).await.expect(StatusCode::OK);
+    assert_eq!(changed["intervalSecs"], 7200);
+    assert_eq!(
+        app.put("/api/v1/task/Housekeeping", json!({ "intervalSecs": 60 }))
+            .await
+            .error(StatusCode::BAD_REQUEST),
+        "invalid"
+    );
+    assert_eq!(app.get("/api/v1/task/Housekeeping").await.expect(StatusCode::OK)["intervalSecs"], 7200);
+    assert_eq!(app.get("/api/v1/task/Nonsense").await.error(StatusCode::NOT_FOUND), "not_found");
+
+    let run = app.post("/api/v1/task/Housekeeping/run", json!({})).await.expect(StatusCode::CREATED);
+    app.until(&format!("/api/v1/command/{}", run["id"]), |c| c["status"] == "completed").await;
+    let ran = app.until("/api/v1/task/Housekeeping", |t| !t["lastStart"].is_null()).await;
+    assert!(ran["lastDurationMs"].as_i64().unwrap() >= 0);
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn settings_are_read_and_changed_by_section() {
+    let app = App::start().await;
+    assert_eq!(app.get("/api/v1/settings").await.expect(StatusCode::OK), json!(["history"]));
+    assert_eq!(
+        app.get("/api/v1/settings/history").await.expect(StatusCode::OK),
+        json!({ "commandHistoryDays": 7 })
+    );
+
+    let saved =
+        app.put("/api/v1/settings/history", json!({ "commandHistoryDays": 30 })).await.expect(StatusCode::OK);
+    assert_eq!(saved, json!({ "commandHistoryDays": 30 }));
+    for refused in
+        [json!({ "commandHistoryDays": 0 }), json!({ "commandHistoryDays": "many" }), json!([30]), json!(30)]
+    {
+        assert_eq!(
+            app.put("/api/v1/settings/history", refused.clone()).await.error(StatusCode::BAD_REQUEST),
+            "invalid",
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        app.get("/api/v1/settings/history").await.expect(StatusCode::OK),
+        json!({ "commandHistoryDays": 30 })
+    );
+    // A field left out gets its default rather than keeping an old value by accident.
+    assert_eq!(
+        app.put("/api/v1/settings/history", json!({})).await.expect(StatusCode::OK),
+        json!({ "commandHistoryDays": 7 })
+    );
+    assert_eq!(app.get("/api/v1/settings/nonsense").await.error(StatusCode::NOT_FOUND), "not_found");
+    assert_eq!(
+        app.put("/api/v1/settings/nonsense", json!({})).await.error(StatusCode::NOT_FOUND),
+        "not_found"
+    );
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn what_was_saved_is_there_after_a_restart() {
+    let app = App::start().await;
+    let folder = app.folder("music");
+    let tag = app.post("/api/v1/tag", json!({ "label": "keep" })).await.expect(StatusCode::CREATED);
+    let root = app
+        .post("/api/v1/rootfolder", json!({ "mediaType": "artist", "path": shown(&folder) }))
+        .await
+        .expect(StatusCode::CREATED);
+    app.put("/api/v1/settings/history", json!({ "commandHistoryDays": 12 })).await.expect(StatusCode::OK);
+    app.put("/api/v1/task/Housekeeping", json!({ "intervalSecs": 7200 })).await.expect(StatusCode::OK);
+    let command =
+        app.post("/api/v1/command", json!({ "name": "Housekeeping" })).await.expect(StatusCode::CREATED);
+    app.until(&format!("/api/v1/command/{}", command["id"]), |c| c["status"] == "completed").await;
+
+    let app = app.restart(mediarr_server::media_modules()).await;
+    assert_eq!(app.get("/api/v1/tag").await.expect(StatusCode::OK), json!([tag]));
+    assert_eq!(app.get("/api/v1/rootfolder").await.expect(StatusCode::OK)[0]["id"], root["id"]);
+    assert_eq!(
+        app.get("/api/v1/settings/history").await.expect(StatusCode::OK),
+        json!({ "commandHistoryDays": 12 })
+    );
+    assert_eq!(app.get("/api/v1/task/Housekeeping").await.expect(StatusCode::OK)["intervalSecs"], 7200);
+    assert_eq!(
+        app.get(&format!("/api/v1/command/{}", command["id"])).await.expect(StatusCode::OK)["status"],
+        "completed"
+    );
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn health_reports_what_needs_attention() {
+    let app = App::start().await;
+    let folder = app.folder("movies");
+    app.post("/api/v1/rootfolder", json!({ "mediaType": "movie", "path": shown(&folder) }))
+        .await
+        .expect(StatusCode::CREATED);
+    // The check that every start begins with has run and found nothing.
+    app.until("/api/v1/task/CheckHealth", |t| !t["lastStart"].is_null()).await;
+    app.until("/api/v1/command?finished=0", |c| c.as_array().unwrap().is_empty()).await;
+    assert_eq!(app.get("/api/v1/health").await.expect(StatusCode::OK), json!([]));
+
+    // The folder disappears; the next check says so.
+    std::fs::remove_dir(&folder).unwrap();
+    let run = app.post("/api/v1/task/CheckHealth/run", json!({})).await.expect(StatusCode::CREATED);
+    app.until(&format!("/api/v1/command/{}", run["id"]), |c| c["status"] == "completed").await;
+    let issues = app.get("/api/v1/health").await.expect(StatusCode::OK);
+    assert_eq!(issues.as_array().unwrap().len(), 1, "{issues}");
+    assert_eq!(issues[0]["level"], "error");
+    assert!(issues[0]["message"].as_str().unwrap().contains(&shown(&folder)), "{issues}");
+    app.stop().await;
+}

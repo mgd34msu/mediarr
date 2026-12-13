@@ -240,6 +240,21 @@ impl Db {
         Ok(db)
     }
 
+    /// Starts a transaction for work that changes data. End it with [`settle`].
+    ///
+    /// On SQLite the transaction takes the write lock when it starts, waiting its turn if
+    /// someone else is writing. A transaction that started by reading and only later wrote
+    /// would be refused at once, without waiting, whenever another writer got in between; with
+    /// requests and background commands running side by side that happens all the time.
+    pub async fn begin(&self) -> Result<sea_orm::DatabaseTransaction, DbErr> {
+        use sea_orm::{SqliteTransactionMode, TransactionOptions, TransactionTrait};
+        let sqlite_transaction_mode =
+            (self.backend == Backend::Sqlite).then_some(SqliteTransactionMode::Immediate);
+        self.conn
+            .begin_with_options(TransactionOptions { sqlite_transaction_mode, ..Default::default() })
+            .await
+    }
+
     /// The engine and version the database server reports about itself.
     pub async fn server(&self) -> Result<(Backend, String), Error> {
         // Asked of the server, not read from the configuration: `sqlite_version()` exists only

@@ -6,12 +6,14 @@
 //! any later addition) plug into it through the traits in [`media`]; nothing in this crate
 //! names a particular media type.
 
+pub mod app;
 pub mod commands;
 pub mod config;
 pub mod entity;
 pub mod error;
 pub mod events;
 pub mod health;
+pub mod housekeeping;
 pub mod media;
 pub mod migrations;
 pub mod root_folders;
@@ -19,5 +21,6 @@ pub mod scheduler;
 pub mod settings;
 pub mod tags;
 
+pub use app::{Background, Core};
 pub use error::{Error, Result};
 pub use events::{Action, Event, EventBus};

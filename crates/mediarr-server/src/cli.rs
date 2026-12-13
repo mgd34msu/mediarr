@@ -1,0 +1,84 @@
+//! The command line and the environment.
+//!
+//! Every option can also be given as an environment variable. Options that are not given are
+//! left to the configuration file and the built-in defaults (see `mediarr_core::config`).
+
+use std::net::IpAddr;
+use std::path::PathBuf;
+
+use mediarr_core::config::{LogLevel, Overrides};
+
+/// Mediarr: movies, series, music, indexers, subtitles and requests in one application.
+#[derive(Debug, Clone, Default, clap::Parser)]
+#[command(name = "mediarr", version)]
+pub struct Cli {
+    /// Configuration file. Without this, config.toml in the data directory is used if present.
+    #[arg(long, env = "MEDIARR_CONFIG", value_name = "FILE")]
+    pub config: Option<PathBuf>,
+
+    /// Address to listen on [default: 127.0.0.1].
+    #[arg(long, env = "MEDIARR_BIND", value_name = "ADDRESS")]
+    pub bind: Option<IpAddr>,
+
+    /// Port to listen on [default: 7979].
+    #[arg(long, env = "MEDIARR_PORT")]
+    pub port: Option<u16>,
+
+    /// Path the application is served under behind a reverse proxy, for example /mediarr.
+    #[arg(long, env = "MEDIARR_URL_BASE", value_name = "PATH")]
+    pub url_base: Option<String>,
+
+    /// Host name the server answers to, besides IP addresses and localhost. Repeat the option
+    /// or separate names with commas; * accepts any name.
+    #[arg(long = "allowed-host", env = "MEDIARR_ALLOWED_HOSTS", value_name = "NAME", value_delimiter = ',')]
+    pub allowed_hosts: Option<Vec<String>>,
+
+    /// Directory for the database, logs, caches and backups [default: ./data].
+    #[arg(long, env = "MEDIARR_DATA_DIR", value_name = "DIR")]
+    pub data_dir: Option<PathBuf>,
+
+    /// PostgreSQL connection URL. Prefer the environment variable or the configuration file:
+    /// command lines are visible to other users of the machine.
+    #[arg(long, env = "MEDIARR_POSTGRES_URL", value_name = "URL", hide_env_values = true)]
+    pub postgres_url: Option<String>,
+
+    /// PostgreSQL schema the tables live in.
+    #[arg(long, env = "MEDIARR_POSTGRES_SCHEMA", value_name = "NAME")]
+    pub postgres_schema: Option<String>,
+
+    /// SQLite database file [default: mediarr.db in the data directory].
+    #[arg(long, env = "MEDIARR_SQLITE_PATH", value_name = "FILE")]
+    pub sqlite_path: Option<PathBuf>,
+
+    /// Log level: trace, debug, info, warn or error [default: info].
+    #[arg(long, env = "MEDIARR_LOG_LEVEL", value_name = "LEVEL")]
+    pub log_level: Option<LogLevel>,
+
+    /// Run read-only: no filesystem changes outside the data directory and no state-changing
+    /// calls to download clients or media servers.
+    #[arg(long, env = "MEDIARR_SAFE_MODE", num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    pub safe_mode: Option<bool>,
+
+    /// How many background commands may run at once [default: 4].
+    #[arg(long, env = "MEDIARR_WORKERS", value_name = "N")]
+    pub workers: Option<usize>,
+}
+
+impl Cli {
+    pub fn overrides(&self) -> Overrides {
+        Overrides {
+            config_file: self.config.clone(),
+            bind: self.bind,
+            port: self.port,
+            url_base: self.url_base.clone(),
+            allowed_hosts: self.allowed_hosts.clone(),
+            data_dir: self.data_dir.clone(),
+            postgres_url: self.postgres_url.clone(),
+            postgres_schema: self.postgres_schema.clone(),
+            sqlite_path: self.sqlite_path.clone(),
+            log_level: self.log_level,
+            safe_mode: self.safe_mode,
+            workers: self.workers,
+        }
+    }
+}

@@ -7,7 +7,6 @@ use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::OnConflict;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseTransaction, EntityTrait, ModelTrait, QueryFilter, QueryOrder,
-    TransactionTrait,
 };
 
 use crate::entity::{tag, tag_link};
@@ -222,7 +221,7 @@ impl Tags {
         if kind.is_empty() || kind.len() > 60 {
             return Err(Error::invalid("a resource kind must be 1 to 60 characters"));
         }
-        let txn = self.db.conn().begin().await?;
+        let txn = self.db.begin().await?;
         let outcome = replace_links(&txn, kind, resource_id, tag_ids).await;
         mediarr_db::settle(txn, outcome).await?;
         self.events.publish("tag", Action::Sync, None, &serde_json::Value::Null);

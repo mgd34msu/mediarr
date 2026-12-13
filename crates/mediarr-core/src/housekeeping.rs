@@ -1,0 +1,130 @@
+//! Housekeeping: the daily tidy-up of things that would otherwise grow without bound.
+//!
+//! Each part of the application that keeps history registers a job; the `Housekeeping`
+//! command runs them all. One job failing does not stop the others.
+
+use std::sync::{Arc, RwLock};
+
+use crate::commands::{CommandContext, CommandHandler, CommandQueue, Exclusivity};
+use crate::settings::{Section, SettingsStore};
+
+pub const HOUSEKEEPING: &str = "Housekeeping";
+
+#[async_trait::async_trait]
+pub trait HousekeepingJob: Send + Sync + 'static {
+    /// What the job tidies, as shown in the command's progress, for example `command history`.
+    fn name(&self) -> &'static str;
+
+    /// Does the work and says what was done, for example `removed 12 entries`.
+    async fn run(&self) -> std::result::Result<String, String>;
+}
+
+#[derive(Clone, Default)]
+pub struct Housekeeping {
+    jobs: Arc<RwLock<Vec<Arc<dyn HousekeepingJob>>>>,
+}
+
+impl std::fmt::Debug for Housekeeping {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.jobs().iter().map(|j| j.name())).finish()
+    }
+}
+
+impl Housekeeping {
+    pub fn register(&self, job: Arc<dyn HousekeepingJob>) {
+        self.jobs.write().unwrap_or_else(|e| e.into_inner()).push(job);
+    }
+
+    fn jobs(&self) -> Vec<Arc<dyn HousekeepingJob>> {
+        self.jobs.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl CommandHandler for Housekeeping {
+    fn name(&self) -> &'static str {
+        HOUSEKEEPING
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    async fn run(
+        &self,
+        ctx: &CommandContext,
+        _body: serde_json::Value,
+    ) -> std::result::Result<Option<String>, String> {
+        let mut done = Vec::new();
+        let mut failed = Vec::new();
+        for job in self.jobs() {
+            if ctx.is_cancelled() {
+                return Err("stopped on request".into());
+            }
+            ctx.progress(format!("Tidying {}", job.name())).await;
+            match job.run().await {
+                Ok(result) => done.push(format!("{}: {result}", job.name())),
+                Err(reason) => {
+                    tracing::warn!(job = job.name(), %reason, "a housekeeping job failed");
+                    failed.push(format!("{}: {reason}", job.name()));
+                }
+            }
+        }
+        if failed.is_empty() {
+            Ok(Some(if done.is_empty() { "Nothing to tidy".to_string() } else { done.join("; ") }))
+        } else {
+            Err(format!(
+                "{} of {} jobs failed: {}",
+                failed.len(),
+                failed.len() + done.len(),
+                failed.join("; ")
+            ))
+        }
+    }
+}
+
+/// How long finished things are kept.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HistorySettings {
+    /// Days a finished command stays in the command history.
+    pub command_history_days: u32,
+}
+
+impl Default for HistorySettings {
+    fn default() -> Self {
+        Self { command_history_days: 7 }
+    }
+}
+
+impl Section for HistorySettings {
+    const KEY: &'static str = "history";
+
+    fn validate(&self) -> std::result::Result<(), String> {
+        if !(1..=3650).contains(&self.command_history_days) {
+            return Err("command history is kept for 1 to 3650 days".into());
+        }
+        Ok(())
+    }
+}
+
+/// Removes finished commands older than the configured number of days.
+#[derive(Debug)]
+pub struct CommandHistoryJob {
+    pub commands: CommandQueue,
+    pub settings: SettingsStore,
+}
+
+#[async_trait::async_trait]
+impl HousekeepingJob for CommandHistoryJob {
+    fn name(&self) -> &'static str {
+        "command history"
+    }
+
+    async fn run(&self) -> std::result::Result<String, String> {
+        let days = self.settings.get::<HistorySettings>().command_history_days;
+        let before = mediarr_db::now() - chrono::Duration::days(i64::from(days));
+        let removed = self.commands.trim_history(before).await.map_err(|e| e.to_string())?;
+        Ok(format!("removed {removed} older than {days} days"))
+    }
+}

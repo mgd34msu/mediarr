@@ -27,11 +27,22 @@ pub trait Section: serde::Serialize + serde::de::DeserializeOwned + Default + Se
     }
 }
 
-#[derive(Debug, Clone)]
+/// Turns a document into the section's full, validated form.
+type Check = Arc<dyn Fn(serde_json::Value) -> std::result::Result<serde_json::Value, String> + Send + Sync>;
+
+#[derive(Clone)]
 pub struct SettingsStore {
     db: Db,
     events: EventBus,
     cache: Arc<RwLock<HashMap<String, serde_json::Value>>>,
+    /// The sections that can be read and written by name.
+    known: Arc<RwLock<HashMap<&'static str, Check>>>,
+}
+
+impl std::fmt::Debug for SettingsStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SettingsStore").field("sections", &self.sections()).finish_non_exhaustive()
+    }
 }
 
 impl SettingsStore {
@@ -39,7 +50,7 @@ impl SettingsStore {
     pub async fn load(db: Db, events: EventBus) -> Result<Self> {
         let rows = setting::Entity::find().order_by_asc(setting::Column::Key).all(db.conn()).await?;
         let cache = rows.into_iter().map(|r| (r.key, r.value)).collect();
-        Ok(Self { db, events, cache: Arc::new(RwLock::new(cache)) })
+        Ok(Self { db, events, cache: Arc::new(RwLock::new(cache)), known: Arc::default() })
     }
 
     /// The section as saved, with defaults for anything missing.
@@ -58,6 +69,55 @@ impl SettingsStore {
         section.validate().map_err(Error::Invalid)?;
         let value = serde_json::to_value(section).map_err(|e| Error::Internal(e.to_string()))?;
         self.set_raw(S::KEY, value).await
+    }
+
+    /// Makes a section readable and writable by its name, for callers that do not know its
+    /// type, such as the settings API.
+    pub fn register<S: Section>(&self) {
+        let check: Check = Arc::new(|value| {
+            let section: S = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            section.validate()?;
+            serde_json::to_value(&section).map_err(|e| e.to_string())
+        });
+        self.known.write().unwrap_or_else(|e| e.into_inner()).insert(S::KEY, check);
+    }
+
+    /// Names of the registered sections, sorted.
+    pub fn sections(&self) -> Vec<&'static str> {
+        let mut names: Vec<&'static str> =
+            self.known.read().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
+        names.sort_unstable();
+        names
+    }
+
+    fn check(&self, key: &str) -> Result<Check> {
+        self.known
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned()
+            .ok_or_else(|| Error::not_found(format!("settings section {key}")))
+    }
+
+    /// A registered section as a document: what is saved, with defaults for anything missing.
+    pub fn get_named(&self, key: &str) -> Result<serde_json::Value> {
+        let check = self.check(key)?;
+        let stored = self.get_raw(key).unwrap_or_else(|| serde_json::json!({}));
+        // The same fallback as `get`: a stored document that no longer fits gives defaults.
+        check(stored).or_else(|_| check(serde_json::json!({}))).map_err(Error::Internal)
+    }
+
+    /// Validates and saves a registered section given as a document. Fields that are left
+    /// out get their defaults; a field of the wrong type or a value the section refuses is an
+    /// error and nothing is saved.
+    pub async fn set_named(&self, key: &str, value: serde_json::Value) -> Result<serde_json::Value> {
+        let check = self.check(key)?;
+        if !value.is_object() {
+            return Err(Error::invalid("settings are given as an object"));
+        }
+        let full = check(value).map_err(Error::Invalid)?;
+        self.set_raw(key, full.clone()).await?;
+        Ok(full)
     }
 
     /// The raw stored document of a section, if it was ever saved.
