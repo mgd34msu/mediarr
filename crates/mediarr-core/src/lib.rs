@@ -14,6 +14,7 @@ pub mod error;
 pub mod events;
 pub mod health;
 pub mod housekeeping;
+pub mod logs;
 pub mod media;
 pub mod migrations;
 pub mod root_folders;

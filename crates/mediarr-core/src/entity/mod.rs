@@ -2,6 +2,7 @@
 
 pub mod command;
 pub mod item;
+pub mod log;
 pub mod root_folder;
 pub mod scheduled_task;
 pub mod setting;
