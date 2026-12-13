@@ -135,8 +135,11 @@ impl Health {
                 vec![HealthIssue::new(
                     Level::Warning,
                     format!(
-                        "The health check {name} did not finish within {} seconds; what it looks at may be unreachable",
-                        limit.as_secs().max(1)
+                        "The health check {name} did not finish within {}; what it looks at may be unreachable",
+                        match limit.as_secs() {
+                            0 | 1 => "a second".to_string(),
+                            n => format!("{n} seconds"),
+                        }
                     ),
                 )]
             }

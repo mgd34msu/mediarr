@@ -709,3 +709,65 @@ async fn the_built_in_checks_report_lost_root_folders_low_space_and_safe_mode() 
     assert_eq!(issues[0].level, Level::Notice);
     assert!(issues[0].message.starts_with("Safe mode is on"));
 }
+
+/// A check that never comes back, as one looking at a network share that went away does.
+struct Hangs {
+    runs: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl HealthCheck for Hangs {
+    fn name(&self) -> &'static str {
+        "HangingCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["disk"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn a_check_that_does_not_finish_in_time_is_reported_and_holds_up_nothing() {
+    let bed = Bed::new().await;
+    let health = Health::with_time_limit(bed.events.clone(), Duration::from_millis(200));
+    let (hung, quick) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    health.register(Arc::new(Hangs { runs: hung.clone() }));
+    health.register(Arc::new(Scripted {
+        name: "DiskCheck",
+        findings: Arc::new(Mutex::new(vec![HealthIssue::new(Level::Warning, "Disk is filling up")])),
+        crashes: false,
+        watches: vec!["disk"],
+        runs: quick.clone(),
+    }));
+
+    let issues = health.run_all().await;
+    let shown: Vec<(Level, &str, &str)> =
+        issues.iter().map(|i| (i.level, i.source.as_str(), i.message.as_str())).collect();
+    assert_eq!(
+        shown,
+        [
+            (Level::Warning, "DiskCheck", "Disk is filling up"),
+            (
+                Level::Warning,
+                "HangingCheck",
+                "The health check HangingCheck did not finish within a second; what it looks at may be unreachable"
+            ),
+        ]
+    );
+
+    // The loop that runs checks after changes goes on: every change reaches the checks again,
+    // though one of them never finishes.
+    health.start();
+    let ran = |c: &Arc<AtomicUsize>| c.load(Ordering::SeqCst);
+    for round in 2..=4 {
+        bed.events.publish("disk", Action::Updated, Some(round), &json!({}));
+        eventually("the checks ran again after a change", || ran(&quick) == round as usize).await;
+        eventually("the hanging check was tried again", || ran(&hung) == round as usize).await;
+    }
+    health.shutdown();
+}

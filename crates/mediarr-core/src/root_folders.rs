@@ -252,6 +252,11 @@ fn one_per_filesystem(candidates: Vec<(String, String, mediarr_fs::DiskSpace)>) 
     out
 }
 
+/// What `work` gives, or nothing when it takes longer than `limit`; then it is given up.
+async fn within<T>(limit: Duration, work: impl Future<Output = T>) -> Option<T> {
+    tokio::time::timeout(limit, work).await.ok()
+}
+
 /// What a look at a root folder on disk found.
 struct Probe {
     entries: Option<Vec<mediarr_fs::Entry>>,
@@ -550,7 +555,7 @@ impl RootFolders {
 
     /// What `work` gives, or nothing when it takes longer than a look at a folder may.
     async fn within_limit<T>(&self, work: impl Future<Output = T>) -> Option<T> {
-        tokio::time::timeout(self.probe_limit, work).await.ok()
+        within(self.probe_limit, work).await
     }
 
     /// Looks at one root folder on disk, within the time limit.
@@ -768,6 +773,15 @@ mod tests {
         for bad in ["/media/fi\0lms", "/media/fi\nlms", long.as_str()] {
             assert!(matches!(validate_path(Path::new(bad)), Err(Error::Invalid(_))), "{} characters", bad.len());
         }
+    }
+
+    /// A folder that does not answer (a network share that went away) is given up at the
+    /// limit; one that answers in time is used.
+    #[tokio::test]
+    async fn a_look_that_does_not_come_back_is_given_up_at_the_limit() {
+        let limit = Duration::from_millis(50);
+        assert_eq!(within(limit, std::future::pending::<u8>()).await, None);
+        assert_eq!(within(limit, async { 7 }).await, Some(7));
     }
 
     /// Filesystems as the gate reports them. On a filesystem with subvolumes each subvolume
