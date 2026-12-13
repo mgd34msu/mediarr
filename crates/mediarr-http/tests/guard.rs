@@ -177,7 +177,10 @@ async fn bazarr_only_listed_reads_are_allowed() {
             ("GET", "/api/movies/history", None, true),
             ("GET", "/api/system/settings", None, true),
             ("GET", "/api/system/languages/profiles", None, true),
-            ("GET", "/api/providers", None, true),
+            // Reads by name that write when asked: the throttle file, the backup folder.
+            ("GET", "/api/providers", None, false),
+            ("GET", "/api/providers?history=true", None, false),
+            ("GET", "/api/system/backups", None, false),
             ("GET", "/api/providers/movies?radarrid=1", None, false),
             ("GET", "/api/providers/episodes?episodeid=1", None, false),
             ("GET", "/api/plex/oauth/servers", None, false),
@@ -238,7 +241,21 @@ async fn json_rpc_services_allow_reads_and_refuse_mutations() {
         services::nzbget,
         &[
             ("POST", "/jsonrpc", Some(r#"{"method":"listgroups","params":[]}"#), true),
-            ("POST", "/user:pass/jsonrpc", Some(r#"{"method":"history","params":[false]}"#), true),
+            ("POST", "/jsonrpc", Some(r#"{"method":"history","params":[false]}"#), true),
+            // Nothing may stand in front of the address: NZBGet chooses the protocol by it, and
+            // as XML-RPC it would take the method from text inside the body.
+            ("POST", "/user:pass/jsonrpc", Some(r#"{"method":"history","params":[false]}"#), false),
+            (
+                "POST",
+                "/xmlrpc/jsonrpc",
+                Some(r#"{"method":"status","params":["<methodName>shutdown</methodName>"]}"#),
+                false,
+            ),
+            ("POST", "/jsonprpc/jsonrpc", Some(r#"{"method":"version","params":[]}"#), false),
+            ("POST", "/xmlrpc", Some(r#"{"method":"version","params":[]}"#), false),
+            ("POST", "/jsonrpc/", Some(r#"{"method":"version","params":[]}"#), false),
+            ("POST", "/jsonrpc/shutdown", Some(r#"{"method":"version","params":[]}"#), false),
+            ("GET", "/jsonrpc/status", None, false),
             ("POST", "/jsonrpc", Some(r#"{"method":"append","params":[]}"#), false),
             ("POST", "/jsonrpc", Some(r#"{"method":"editqueue","params":["GroupDelete",0,"",[1]]}"#), false),
             ("POST", "/jsonrpc", Some(r#"[{"method":"status"},{"method":"shutdown"}]"#), false),
