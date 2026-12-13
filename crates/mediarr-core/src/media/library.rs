@@ -23,7 +23,7 @@ use crate::tags::Tags;
 /// Resource kind under which titles carry tags.
 pub const TAG_KIND: &str = "title";
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NewTitle {
     pub media_type: String,
@@ -44,7 +44,7 @@ pub struct NewTitle {
     pub tags: Vec<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NewItem {
     pub kind: String,
@@ -55,11 +55,13 @@ pub struct NewItem {
     pub foreign_id: Option<String>,
     #[serde(default)]
     pub data: serde_json::Value,
+    // Items nest; the description names the type again here instead of unfolding it forever.
+    #[schema(no_recursion)]
     #[serde(default)]
     pub children: Vec<NewItem>,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NewVersion {
     pub name: String,
@@ -77,12 +79,13 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct VersionChange {
     #[serde(default)]
     pub name: Option<String>,
-    /// `Some(None)` clears the profile.
+    /// Left out: the profile stays as it is. Null clears it. (`Some(None)` clears the profile.)
+    #[schema(value_type = Option<i64>)]
     #[serde(default, with = "double_option")]
     pub profile_id: Option<Option<i64>>,
     #[serde(default)]
@@ -110,14 +113,18 @@ mod double_option {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Version {
     pub id: i64,
     pub title_id: i64,
     pub name: String,
     pub position: i32,
+    // Written as null when there is none, never left out; the same goes for the other
+    // optional fields here.
+    #[schema(required = true)]
     pub profile_id: Option<i64>,
+    #[schema(required = true)]
     pub root_folder_id: Option<i64>,
     pub path: String,
     pub monitored: bool,
@@ -140,7 +147,7 @@ impl From<title_version::Model> for Version {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Title {
     pub id: i64,
@@ -148,7 +155,11 @@ pub struct Title {
     pub foreign_id: String,
     pub name: String,
     pub sort_name: String,
+    // Written as null when there is none, never left out; the same goes for the other
+    // optional fields here.
+    #[schema(required = true)]
     pub year: Option<i32>,
+    #[schema(required = true)]
     pub overview: Option<String>,
     pub data: serde_json::Value,
     pub added_at: DateTime<Utc>,
@@ -157,22 +168,27 @@ pub struct Title {
     pub versions: Vec<Version>,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
     pub id: i64,
     pub title_id: i64,
+    // Written as null when there is none, never left out; the same goes for the other
+    // optional fields here.
+    #[schema(required = true)]
     pub parent_id: Option<i64>,
     pub kind: String,
+    #[schema(required = true)]
     pub number: Option<i32>,
     pub name: String,
+    #[schema(required = true)]
     pub foreign_id: Option<String>,
     pub data: serde_json::Value,
     /// Ids of the versions in which this item is monitored.
     pub monitored_in: Vec<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TitleDetail {
     #[serde(flatten)]
@@ -180,7 +196,9 @@ pub struct TitleDetail {
     pub items: Vec<Item>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum SortBy {
     #[default]
@@ -189,14 +207,20 @@ pub enum SortBy {
     Year,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::IntoParams)]
 #[serde(default, rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
 pub struct ListQuery {
+    /// Page to return, counted from 1.
     pub page: u64,
+    /// Titles per page, at most 1000.
     pub page_size: u64,
+    #[param(inline)]
     pub sort_by: SortBy,
     pub descending: bool,
     /// Case-insensitive text the name must contain.
+    // An address has no way to say null: the parameter is given or it is not.
+    #[param(value_type = String, required = false)]
     pub search: Option<String>,
 }
 
@@ -213,6 +237,38 @@ pub struct Page<T> {
     pub page_size: u64,
     pub total: u64,
     pub records: Vec<T>,
+}
+
+// Written out rather than derived: the derive would copy the whole description of `T` into
+// every kind of page, where this names it. A page of titles is described as `Page_Title`.
+impl<T: utoipa::ToSchema> utoipa::PartialSchema for Page<T> {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{ArrayBuilder, ObjectBuilder, Ref};
+
+        let count = <u64 as utoipa::PartialSchema>::schema;
+        ObjectBuilder::new()
+            .description(Some("One page of a longer list."))
+            .property("page", count())
+            .required("page")
+            .property("pageSize", count())
+            .required("pageSize")
+            .property("total", count())
+            .required("total")
+            .property("records", ArrayBuilder::new().items(Ref::from_schema_name(T::name())))
+            .required("records")
+            .into()
+    }
+}
+
+impl<T: utoipa::ToSchema> utoipa::ToSchema for Page<T> {
+    fn name() -> std::borrow::Cow<'static, str> {
+        format!("Page_{}", T::name()).into()
+    }
+
+    fn schemas(schemas: &mut Vec<(String, utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>)>) {
+        schemas.push((T::name().into_owned(), T::schema()));
+        T::schemas(schemas);
+    }
 }
 
 /// The name a title is sorted by: lower case, without a leading article.

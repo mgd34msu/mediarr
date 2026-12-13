@@ -87,8 +87,9 @@ tokio::task_local! {
 // ----- settings -----------------------------------------------------------------------------------
 
 /// Log settings that can be changed while the application runs.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(default, rename_all = "camelCase")]
+#[schema(default)]
 pub struct LogSettings {
     /// Lowest level written to the log file.
     pub file_level: LogLevel,
@@ -98,7 +99,7 @@ pub struct LogSettings {
     pub rotate_size_bytes: u64,
     /// How many log files exist at most, counting the one being written.
     pub files_kept: u32,
-    /// Age in days at which database records are deleted by the [`TRIM_LOGS`] command.
+    /// Age in days at which database records are deleted by the `TrimLogs` command.
     pub database_retention_days: u32,
 }
 
@@ -171,7 +172,7 @@ fn label(level: LogLevel) -> &'static str {
 // ----- what callers see ---------------------------------------------------------------------------
 
 /// A log record as stored in the database.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LogRecord {
     pub id: i64,
@@ -181,6 +182,7 @@ pub struct LogRecord {
     pub logger: String,
     pub message: String,
     /// The event's named values other than the message.
+    #[schema(value_type = std::collections::BTreeMap<String, Value>)]
     pub fields: Map<String, Value>,
 }
 
@@ -201,14 +203,20 @@ impl From<log::Model> for LogRecord {
 }
 
 /// Which records to list.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::IntoParams)]
 #[serde(default, rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
 pub struct LogQuery {
+    /// Page to return, counted from 1.
     pub page: u64,
+    /// Records per page, at most 1000.
     pub page_size: u64,
     /// Only records at this level or above.
+    // An address has no way to say null: a parameter is given or it is not.
+    #[param(value_type = LogLevel, inline, required = false)]
     pub min_level: Option<LogLevel>,
     /// Text the message or the logger must contain, in any case.
+    #[param(value_type = String, required = false)]
     pub search: Option<String>,
 }
 
@@ -219,7 +227,7 @@ impl Default for LogQuery {
 }
 
 /// A log file in the log directory.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LogFile {
     pub name: String,

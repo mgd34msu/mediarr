@@ -84,8 +84,9 @@ impl CommandHandler for Housekeeping {
 }
 
 /// How long finished things are kept.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(default, rename_all = "camelCase")]
+#[schema(default)]
 pub struct HistorySettings {
     /// Days a finished command stays in the command history.
     pub command_history_days: u32,

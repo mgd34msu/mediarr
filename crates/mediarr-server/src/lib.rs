@@ -79,6 +79,18 @@ pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> 
     Ok(Core::open(config, fs, http, modules).await?)
 }
 
+/// The OpenAPI description of the HTTP API: what `GET /api/v1/openapi.json` serves.
+pub fn openapi() -> utoipa::openapi::OpenApi {
+    api::openapi().clone()
+}
+
+/// Writes the description of the HTTP API as indented JSON, ending with a line break.
+pub fn write_openapi(mut out: impl std::io::Write) -> std::io::Result<()> {
+    serde_json::to_writer_pretty(&mut out, api::openapi())?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
 /// Builds the complete application router, under the configured URL base.
 pub fn router(core: Core) -> Router {
     let base = core.config().url_base.clone();

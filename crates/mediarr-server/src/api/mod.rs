@@ -2,6 +2,12 @@
 //!
 //! Every endpoint answers with JSON. Errors have one shape, [`ErrorBody`], with a stable
 //! `code` for programs and a `message` for people.
+//!
+//! The API describes itself. Each handler carries `#[utoipa::path]`, and [`described`] puts
+//! handlers into the router with `routes!`, which adds them to the OpenAPI document in the
+//! same step: a route cannot be served without being described. The document is what
+//! [`openapi`] returns, what `GET /api/v1/openapi.json` serves and what the web interface's
+//! types are generated from.
 
 pub mod commands;
 pub mod events;
@@ -10,53 +16,123 @@ pub mod logs;
 pub mod resources;
 pub mod system;
 
+use std::sync::LazyLock;
+
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{FromRequest, FromRequestParts};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use mediarr_core::Core;
+use utoipa::OpenApi as _;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+/// What every reader of the description is told first.
+const ABOUT: &str = "\
+The HTTP API of Mediarr. Everything the web interface does, it does through this API.
+
+Addresses are relative to `/api/v1` below the address the application is served at (its URL \
+base, if one is configured). Bodies are JSON, sent with `Content-Type: application/json`. \
+Times are RFC 3339 strings in UTC.
+
+Every error has the same body, `ErrorBody`: a stable `code` for programs and a `message` for \
+people. Besides the answers listed with each operation, any request can be answered with:
+
+- `400` or `421`, code `refused`: the request does not name a host, or names one this server \
+does not answer to (see `allowed-hosts` in the configuration);
+- `404`, code `not_found`: there is no such address;
+- `405`, code `invalid`: the address does not take that method.
+
+Requests that change something, and the realtime channel, are only accepted from the \
+application's own pages and from programs; a page of another site gets `403`, code `refused`.";
+
+/// The parts of the description that do not come from a handler: what the API is, how its
+/// operations are grouped, and the schemas no operation names in its signature.
+#[derive(Debug, utoipa::OpenApi)]
+#[openapi(
+    info(
+        title = "Mediarr API",
+        description = ABOUT,
+        license(name = "GPL-3.0-or-later", identifier = "GPL-3.0-or-later")
+    ),
+    // Relative to where the description itself is served, so it is right under any URL base.
+    servers((url = ".", description = "The server this description was fetched from")),
+    tags(
+        (name = "System", description = "What is running, and how it is doing"),
+        (name = "Tags", description = "Short labels that can be attached to any resource"),
+        (name = "Root folders", description = "The directories a media type's library lives under"),
+        (name = "Settings", description = "Settings that can change while the application runs, by section"),
+        (name = "Commands", description = "Background work: the queue and its history"),
+        (name = "Tasks", description = "Commands that run on a schedule"),
+        (name = "Library", description = "Titles, their items and the versions tracked of each"),
+        (name = "Logs", description = "The stored log: records in the database, and the log files"),
+        (name = "Events", description = "The realtime channel"),
+    ),
+    components(schemas(
+        ErrorBody,
+        events::EventFrame<'static>,
+        mediarr_core::housekeeping::HistorySettings,
+        mediarr_core::logs::LogSettings,
+    ))
+)]
+struct Description;
+
+/// The API's routes together with their description.
+///
+/// A handler is added with `routes!`, never with a plain `route`: that is what keeps the
+/// description complete. Handlers in one `routes!` share an address.
+pub fn described() -> OpenApiRouter<Core> {
+    OpenApiRouter::with_openapi(Description::openapi())
+        .routes(routes!(system::ping))
+        .routes(routes!(system::status))
+        .routes(routes!(system::media_types))
+        .routes(routes!(system::health))
+        .routes(routes!(system::openapi_document))
+        .routes(routes!(resources::disk_space))
+        .routes(routes!(events::connect))
+        .routes(routes!(resources::list_tags, resources::create_tag))
+        .routes(routes!(resources::tag_details))
+        .routes(routes!(resources::get_tag, resources::rename_tag, resources::delete_tag))
+        .routes(routes!(resources::list_root_folders, resources::add_root_folder))
+        .routes(routes!(resources::get_root_folder, resources::delete_root_folder))
+        .routes(routes!(resources::settings_sections))
+        .routes(routes!(resources::get_settings, resources::put_settings))
+        .routes(routes!(commands::list, commands::push))
+        .routes(routes!(commands::names))
+        .routes(routes!(commands::get, commands::cancel))
+        .routes(routes!(commands::tasks))
+        .routes(routes!(commands::task, commands::set_task))
+        .routes(routes!(commands::run_task))
+        .routes(routes!(logs::list, logs::clear))
+        .routes(routes!(logs::files))
+        .routes(routes!(logs::file))
+        .routes(routes!(library::counts))
+        .routes(routes!(library::list))
+        .routes(routes!(library::add_title))
+        .routes(routes!(library::get_title, library::delete_title))
+        .routes(routes!(library::set_tags))
+        .routes(routes!(library::add_version))
+        .routes(routes!(library::add_items))
+        .routes(routes!(library::update_version, library::delete_version))
+        .routes(routes!(library::set_monitored))
+}
 
 pub fn router() -> Router<Core> {
-    Router::new()
-        .route("/ping", get(system::ping))
-        .route("/system/status", get(system::status))
-        .route("/mediatype", get(system::media_types))
-        .route("/health", get(system::health))
-        .route("/diskspace", get(resources::disk_space))
-        .route("/events", get(events::connect))
-        .route("/tag", get(resources::list_tags).post(resources::create_tag))
-        .route("/tag/detail", get(resources::tag_details))
-        .route("/tag/{id}", get(resources::get_tag).put(resources::rename_tag).delete(resources::delete_tag))
-        .route("/rootfolder", get(resources::list_root_folders).post(resources::add_root_folder))
-        .route("/rootfolder/{id}", get(resources::get_root_folder).delete(resources::delete_root_folder))
-        .route("/settings", get(resources::settings_sections))
-        .route("/settings/{section}", get(resources::get_settings).put(resources::put_settings))
-        .route("/command", get(commands::list).post(commands::push))
-        .route("/command/names", get(commands::names))
-        .route("/command/{id}", get(commands::get).delete(commands::cancel))
-        .route("/task", get(commands::tasks))
-        .route("/task/{name}", get(commands::task).put(commands::set_task))
-        .route("/task/{name}/run", post(commands::run_task))
-        .route("/log", get(logs::list).delete(logs::clear))
-        .route("/log/file", get(logs::files))
-        .route("/log/file/{name}", get(logs::file))
-        .route("/library/counts", get(library::counts))
-        .route("/library/{media_type}", get(library::list))
-        .route("/title", post(library::add_title))
-        .route("/title/{id}", get(library::get_title).delete(library::delete_title))
-        .route("/title/{id}/tags", put(library::set_tags))
-        .route("/title/{id}/version", post(library::add_version))
-        .route("/title/{id}/items", post(library::add_items))
-        .route("/version/{id}", put(library::update_version).delete(library::delete_version))
-        .route("/version/{id}/monitored", put(library::set_monitored))
-        .method_not_allowed_fallback(method_not_allowed)
-        .fallback(not_found)
+    let (router, _) = described().split_for_parts();
+    router.method_not_allowed_fallback(method_not_allowed).fallback(not_found)
+}
+
+/// Built once: the description is the same for the life of the process.
+static DOCUMENT: LazyLock<utoipa::openapi::OpenApi> = LazyLock::new(|| described().into_openapi());
+
+/// The OpenAPI description of the API.
+pub fn openapi() -> &'static utoipa::openapi::OpenApi {
+    &DOCUMENT
 }
 
 /// Error body returned by every API endpoint.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ErrorBody {
     /// Stable identifier of the kind of error: `not_found`, `invalid`, `conflict`,
@@ -152,6 +228,56 @@ impl From<PathRejection> for ApiError {
     fn from(_: PathRejection) -> Self {
         Self::not_found("nothing has that id")
     }
+}
+
+/// The error answers operations share, each described once. An operation lists the ones it
+/// can actually give.
+pub mod answers {
+    use super::ErrorBody;
+
+    /// `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+    /// parameter that does not parse, a body that is not JSON. The message says what to change.
+    #[derive(Debug, utoipa::IntoResponses)]
+    #[response(status = 400)]
+    pub struct Invalid(pub ErrorBody);
+
+    /// `refused`: the request was made by a page of another site.
+    #[derive(Debug, utoipa::IntoResponses)]
+    #[response(status = 403)]
+    pub struct OtherSite(pub ErrorBody);
+
+    /// `not_found`: what the address names does not exist.
+    #[derive(Debug, utoipa::IntoResponses)]
+    #[response(status = 404)]
+    pub struct NotFound(pub ErrorBody);
+
+    /// `conflict`: the request cannot be carried out in the current state, for example
+    /// because the name is taken.
+    #[derive(Debug, utoipa::IntoResponses)]
+    #[response(status = 409)]
+    pub struct Conflict(pub ErrorBody);
+
+    /// `invalid`: the body is larger than the server reads (2 MiB).
+    #[derive(Debug, utoipa::IntoResponses)]
+    #[response(status = 413)]
+    pub struct BodyTooLarge(pub ErrorBody);
+
+    /// `invalid`: the body was not sent as JSON (`Content-Type: application/json`).
+    #[derive(Debug, utoipa::IntoResponses)]
+    #[response(status = 415)]
+    pub struct BodyNotJson(pub ErrorBody);
+
+    /// `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+    /// wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+    /// instead: anything but text where one of a fixed set of words is expected.)
+    #[derive(Debug, utoipa::IntoResponses)]
+    #[response(status = 422)]
+    pub struct BodyOfWrongShape(pub ErrorBody);
+
+    /// `internal`: something went wrong on the server; its log has the details.
+    #[derive(Debug, utoipa::IntoResponses)]
+    #[response(status = 500)]
+    pub struct Internal(pub ErrorBody);
 }
 
 async fn not_found(uri: axum::http::Uri) -> ApiError {

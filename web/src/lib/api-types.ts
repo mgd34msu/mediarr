@@ -1,0 +1,50 @@
+// Generated from openapi.json by scripts/gen-api. Do not edit: change the API and run the script.
+
+import type { components } from "./api-schema";
+
+export type Action = components["schemas"]["Action"];
+export type Cleared = components["schemas"]["Cleared"];
+export type Command = components["schemas"]["Command"];
+export type DiskSpace = components["schemas"]["DiskSpace"];
+export type ErrorBody = components["schemas"]["ErrorBody"];
+export type Event = components["schemas"]["Event"];
+export type EventFrame = components["schemas"]["EventFrame"];
+export type HealthIssue = components["schemas"]["HealthIssue"];
+export type HistorySettings = components["schemas"]["HistorySettings"];
+export type Item = components["schemas"]["Item"];
+export type ItemKind = components["schemas"]["ItemKind"];
+export type ItemsInput = components["schemas"]["ItemsInput"];
+export type Level = components["schemas"]["Level"];
+export type LogFile = components["schemas"]["LogFile"];
+export type LogLevel = components["schemas"]["LogLevel"];
+export type LogRecord = components["schemas"]["LogRecord"];
+export type LogSettings = components["schemas"]["LogSettings"];
+export type MediaTypeDescriptor = components["schemas"]["MediaTypeDescriptor"];
+export type MonitoredInput = components["schemas"]["MonitoredInput"];
+export type NewCommand = components["schemas"]["NewCommand"];
+export type NewItem = components["schemas"]["NewItem"];
+export type NewRootFolder = components["schemas"]["NewRootFolder"];
+export type NewTitle = components["schemas"]["NewTitle"];
+export type NewVersion = components["schemas"]["NewVersion"];
+export type Page_LogRecord = components["schemas"]["Page_LogRecord"];
+export type Page_Title = components["schemas"]["Page_Title"];
+export type Pong = components["schemas"]["Pong"];
+export type Priority = components["schemas"]["Priority"];
+export type RootFolder = components["schemas"]["RootFolder"];
+export type SettingsDocument = components["schemas"]["SettingsDocument"];
+export type Status = components["schemas"]["Status"];
+export type SystemStatus = components["schemas"]["SystemStatus"];
+export type Tag = components["schemas"]["Tag"];
+export type TagDetail = components["schemas"]["TagDetail"];
+export type TagInput = components["schemas"]["TagInput"];
+export type TagsInput = components["schemas"]["TagsInput"];
+export type Task = components["schemas"]["Task"];
+export type TaskChange = components["schemas"]["TaskChange"];
+export type Title = components["schemas"]["Title"];
+export type TitleDetail = components["schemas"]["TitleDetail"];
+export type Trigger = components["schemas"]["Trigger"];
+export type UnmappedFolder = components["schemas"]["UnmappedFolder"];
+export type Version = components["schemas"]["Version"];
+export type VersionChange = components["schemas"]["VersionChange"];
+
+export type Page<T> = Omit<components["schemas"]["Page_LogRecord"], "records"> & { records: T[] };
