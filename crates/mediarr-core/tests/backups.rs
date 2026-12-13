@@ -15,16 +15,19 @@ use common::{Bed, episode, film, season, show, text, version};
 use mediarr_core::Error;
 use mediarr_core::backups::zip::{Limits, ZipReader, ZipWriter};
 use mediarr_core::backups::{
-    BACKUP_COMMAND, BackupInfo, BackupKind, BackupSettings, Backups, Manifest, StartupRestore,
+    BACKUP_COMMAND, BackupInfo, BackupKind, BackupSettings, Backups, ConfigCopy, Manifest, StartupRestore,
 };
-use mediarr_core::commands::{CommandContext, CommandHandler, CommandQueue, Priority, Status, Trigger};
+use mediarr_core::commands::{
+    CommandContext, CommandHandler, CommandQueue, FROM_BACKUP, Priority, Status, Trigger,
+};
+use mediarr_core::entity::command;
 use mediarr_core::events::{Action, EventBus, Received, Subscription};
 use mediarr_core::media::library::{Library, TitleDetail, VersionChange};
 use mediarr_core::migrations;
 use mediarr_core::scheduler::{Scheduler, TaskDefinition};
 use mediarr_core::settings::SettingsStore;
 use mediarr_core::tags::Tags;
-use mediarr_db::sea_orm::{ConnectionTrait, DbErr, Statement};
+use mediarr_db::sea_orm::{ConnectionTrait, DbErr, EntityTrait, QueryOrder, Statement};
 use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 use mediarr_db::{Backend, Db, DbConfig, MigrationSet};
@@ -137,6 +140,44 @@ async fn dump(db: &Db) -> BTreeMap<String, Vec<String>> {
     out
 }
 
+/// Every command row, by id.
+async fn command_rows(db: &Db) -> Vec<command::Model> {
+    command::Entity::find().order_by_asc(command::Column::Id).all(db.conn()).await.unwrap()
+}
+
+/// Checks that `db` holds what a database held at the moment of a backup (`at_backup`, with
+/// its commands `commands`), as a restore of that backup leaves it: every row as it was,
+/// except that the commands that were waiting or running then have been ended as left behind
+/// by the backup, so that none of them answers for work asked for later. Returns how many
+/// were ended so.
+async fn assert_restored(db: &Db, at_backup: &BTreeMap<String, Vec<String>>, commands: &[command::Model]) -> usize {
+    let mut now = dump(db).await;
+    let mut then = at_backup.clone();
+    now.remove("command");
+    then.remove("command");
+    assert_eq!(now, then, "the data of the backup, to the last timestamp");
+    let restored = command_rows(db).await;
+    assert_eq!(restored.len(), commands.len());
+    let mut ended = 0;
+    for (now, then) in restored.iter().zip(commands) {
+        if matches!(then.status.as_str(), "queued" | "started") {
+            assert_eq!((now.status.as_str(), now.message.as_deref()), ("orphaned", Some(FROM_BACKUP)), "{now:?}");
+            assert!(now.ended_at.is_some_and(|ended| ended >= then.queued_at), "{now:?}");
+            let otherwise = command::Model {
+                status: now.status.clone(),
+                ended_at: now.ended_at,
+                message: now.message.clone(),
+                ..then.clone()
+            };
+            assert_eq!(now, &otherwise);
+            ended += 1;
+        } else {
+            assert_eq!(now, then);
+        }
+    }
+    ended
+}
+
 /// Names of what is in `dir`, sorted; nothing when there is no such folder.
 fn names(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
@@ -182,6 +223,10 @@ async fn restart(bed: &Bed) -> (StartupRestore, Db) {
     bed.db.close().await.unwrap();
     let applied = Backups::apply_pending_restore(&bed.fs, bed.db.config()).await.unwrap();
     let db = Db::connect(bed.db.config(), &mediarr_testkit::fs()).await.unwrap();
+    // As the application's start does after a restore was put in place.
+    if matches!(applied, StartupRestore::Applied { .. }) {
+        CommandQueue::end_unfinished_from_backup(&db).await.unwrap();
+    }
     (applied, db)
 }
 
@@ -414,6 +459,7 @@ async fn a_restored_backup_brings_back_exactly_the_data_it_was_made_from() {
     let k = kit().await;
     let ids = populate(&k).await;
     let before = dump(&k.bed.db).await;
+    let before_commands = command_rows(&k.bed.db).await;
     for table in FILLED_TABLES {
         assert!(!before[table].is_empty(), "{table} has no rows to prove anything with");
     }
@@ -445,7 +491,8 @@ async fn a_restored_backup_brings_back_exactly_the_data_it_was_made_from() {
         Backend::Postgres => {
             assert!(!outcome.pending);
             assert_eq!(k.backups.pending_restore().await.unwrap(), None);
-            assert_eq!(dump(&k.bed.db).await, before, "the data is replaced when the restore returns");
+            // The data is replaced when the restore returns.
+            assert_eq!(assert_restored(&k.bed.db, &before, &before_commands).await, 1);
         }
     }
 
@@ -466,9 +513,10 @@ async fn a_restored_backup_brings_back_exactly_the_data_it_was_made_from() {
         }
         Backend::Postgres => assert_eq!(applied, StartupRestore::Nothing),
     }
-    assert_eq!(dump(&db).await, before);
+    // The one command that was waiting in the backup is ended; everything else is as it was.
+    assert_eq!(assert_restored(&db, &before, &before_commands).await, 1);
     assert!(db.migrate(core_migrations()).await.unwrap().is_empty(), "a restored database is up to date");
-    assert_eq!(dump(&db).await, before);
+    assert_restored(&db, &before, &before_commands).await;
     assert_eq!(names(&k.data().join("restore")), Vec::<String>::new(), "nothing is left waiting");
 
     // The services read what they read before.
@@ -499,6 +547,7 @@ async fn a_backup_restores_into_another_installation_through_download_and_upload
     let ids = populate(&from).await;
     let backup = from.backups.create(BackupKind::Scheduled).await.unwrap();
     let source = dump(&from.bed.db).await;
+    let source_commands = command_rows(&from.bed.db).await;
 
     // Downloaded: the bytes of the archive, as they are on disk.
     let (info, mut file) = from.backups.open(backup.id).await.unwrap();
@@ -527,7 +576,7 @@ async fn a_backup_restores_into_another_installation_through_download_and_upload
 
     assert!(to.backups.restore(uploaded.id).await.unwrap().restart_required);
     let (_, db) = restart(&to.bed).await;
-    assert_eq!(dump(&db).await, source, "the other installation's data, to the last timestamp");
+    assert_eq!(assert_restored(&db, &source, &source_commands).await, 1);
     assert!(db.migrate(core_migrations()).await.unwrap().is_empty());
     let s = services(&db).await;
     assert_eq!(next_ids(&s, first_root(&db).await).await, (ids.last_tag + 1, ids.last_title + 1));
@@ -559,6 +608,7 @@ async fn data_larger_than_any_buffer_survives_backup_and_restore() {
         .unwrap();
     k.settings.set_raw("huge", json!(long(5_000_000, 3))).await.unwrap();
     let before = dump(&k.bed.db).await;
+    let before_commands = command_rows(&k.bed.db).await;
     assert_eq!(before["tag"].len(), 3003);
 
     let backup = k.backups.create(BackupKind::Manual).await.unwrap();
@@ -571,7 +621,7 @@ async fn data_larger_than_any_buffer_survives_backup_and_restore() {
     exec(&k.bed.db, "DELETE FROM setting").await;
     k.backups.restore(backup.id).await.unwrap();
     let (_, db) = restart(&k.bed).await;
-    assert_eq!(dump(&db).await, before);
+    assert_restored(&db, &before, &before_commands).await;
     let s = services(&db).await;
     assert_eq!(s.settings.get_raw("huge"), Some(json!(long(5_000_000, 3))));
     assert_eq!(s.tags.create("one-more").await.unwrap().id, 3004);
@@ -583,6 +633,7 @@ async fn an_older_backup_is_restored_and_migrated_forward_and_a_newer_one_is_ref
     let ids = populate(&k).await;
     let old = k.backups.create(BackupKind::Update).await.unwrap();
     let old_dump = dump(&k.bed.db).await;
+    let old_commands = command_rows(&k.bed.db).await;
     let core: Vec<String> = core_migrations().names();
     assert_eq!(k.backups.manifest(old.id).await.unwrap().migrations, core);
 
@@ -614,17 +665,19 @@ async fn an_older_backup_is_restored_and_migrated_forward_and_a_newer_one_is_ref
     assert!(outcome.restart_required);
     let (_, db) = restart(&k.bed).await;
     assert_eq!(db.applied_migrations().await.unwrap(), core, "the schema is the backup's");
-    assert_eq!(dump(&db).await, old_dump);
+    assert_eq!(assert_restored(&db, &old_dump, &old_commands).await, 1);
     assert!(!db.tables().await.unwrap().contains(&"note".to_string()));
 
     // The start after the restore brings it up to date, over the restored data.
     assert_eq!(db.migrate(later_migrations()).await.unwrap(), ["later_0001_notes"]);
     let migrated = dump(&db).await;
+    // The migration changes no row; the command rows are as the restore left them.
     for table in FILLED_TABLES {
-        if table != "tag" {
+        if !matches!(table, "tag" | "command") {
             assert_eq!(migrated[table], old_dump[table], "{table}");
         }
     }
+    assert_restored(&db, &migrated, &old_commands).await;
     assert!(migrated["note"].is_empty());
     assert_eq!(
         texts(&db, "SELECT label || ' ' || COALESCE(colour, 'no colour') FROM tag ORDER BY id").await,
@@ -683,6 +736,7 @@ async fn a_restore_that_cannot_succeed_changes_nothing() {
     populate(&k).await;
     let good = k.backups.create(BackupKind::Manual).await.unwrap();
     let at_backup = dump(&k.bed.db).await;
+    let commands_at_backup = command_rows(&k.bed.db).await;
     let bytes = k.archive(&good);
     // The installation moves on: this is the state every failed restore has to leave alone.
     k.bed.tags.create("since-the-backup").await.unwrap();
@@ -944,7 +998,7 @@ async fn a_restore_that_cannot_succeed_changes_nothing() {
     k.bed.tags.create("still-working").await.unwrap();
     k.backups.restore(good.id).await.unwrap();
     let (_, db) = restart(&k.bed).await;
-    assert_eq!(dump(&db).await, at_backup);
+    assert_eq!(assert_restored(&db, &at_backup, &commands_at_backup).await, 1);
 }
 
 #[tokio::test]
@@ -1204,16 +1258,63 @@ async fn a_backup_archive_holds_a_manifest_the_configuration_file_and_all_the_da
         }
     }
 
-    // With a configuration file in the data directory, the archive carries it, byte for byte.
-    let config = "# kept as written\n[server]\nport = 7000\n\n[auth]\nmethod = \"forms\"\n";
+    assert_eq!(manifest.config, ConfigCopy::Absent);
+
+    // With a configuration file in the data directory, the archive carries a copy of it with
+    // every secret taken out: the PostgreSQL password in the address, a password in its
+    // query, a setting named like a secret, and the comments, which may hold an old one.
+    let config = concat!(
+        "# the old password was hunter1\n",
+        "[server]\nport = 7000\n\n",
+        "[database]\n",
+        "postgres-url = \"postgres://mediarr:hunter2@db.example:5432/mediarr?sslmode=require&password=hunter3\"\n\n",
+        "[auth]\nmethod = \"forms\"\napi-key = \"hunter4\"\n",
+    );
     std::fs::write(k.data().join("config.toml"), config).unwrap();
     let second = k.backups.create(BackupKind::Manual).await.unwrap();
-    let entries = unpack(&k.archive(&second)).await;
+    let archive = k.archive(&second);
+    let entries = unpack(&archive).await;
     let entry_names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
     expected.insert(expected.len() - 1, "config.toml".into());
     assert_eq!(entry_names, expected);
-    assert_eq!(entry(&mut entries.clone(), "config.toml"), config.as_bytes());
+    let copy = String::from_utf8(entry(&mut entries.clone(), "config.toml").clone()).unwrap();
+    let read: toml::Table = copy.parse().unwrap();
+    let wanted: toml::Table = concat!(
+        "[server]\nport = 7000\n",
+        "[database]\n",
+        "postgres-url = \"postgres://mediarr:(removed)@db.example:5432/mediarr?sslmode=require&password=(removed)\"\n",
+        "[auth]\nmethod = \"forms\"\napi-key = \"(removed)\"\n",
+    )
+    .parse()
+    .unwrap();
+    assert_eq!(read, wanted, "{copy}");
+    // Nowhere in the archive, in no entry, compressed or not.
+    for (name, data) in &entries {
+        assert!(!String::from_utf8_lossy(data).contains("hunter"), "{name} holds a secret");
+    }
+    assert_eq!(manifest_in(&entries).config, ConfigCopy::SecretsRemoved);
+    // The file itself is left as it is.
     assert_eq!(std::fs::read_to_string(k.data().join("config.toml")).unwrap(), config);
+
+    // The file the application was started with is the one that is backed up, wherever it is.
+    let elsewhere = k.bed.base().join("etc-mediarr.toml");
+    std::fs::write(&elsewhere, "[server]\nport = 7100\n").unwrap();
+    k.backups.use_config_file(Some(elsewhere.clone()));
+    let third = unpack(&k.archive(&k.backups.create(BackupKind::Manual).await.unwrap())).await;
+    let copy = String::from_utf8(entry(&mut third.clone(), "config.toml").clone()).unwrap();
+    assert_eq!(copy.parse::<toml::Table>().unwrap(), "[server]\nport = 7100\n".parse::<toml::Table>().unwrap());
+
+    // A file that cannot be read as a configuration file cannot be made free of secrets for
+    // sure: no copy of it is kept, and the manifest says so.
+    std::fs::write(&elsewhere, "password = hunter5\nthis is not TOML [").unwrap();
+    let fourth = unpack(&k.archive(&k.backups.create(BackupKind::Manual).await.unwrap())).await;
+    assert!(fourth.iter().all(|(name, data)| name != "config.toml" && !String::from_utf8_lossy(data).contains("hunter")));
+    assert_eq!(manifest_in(&fourth).config, ConfigCopy::LeftOut);
+    // Started without any: none, whatever lies in the data directory.
+    k.backups.use_config_file(None);
+    let fifth = unpack(&k.archive(&k.backups.create(BackupKind::Manual).await.unwrap())).await;
+    assert!(fifth.iter().all(|(name, _)| name != "config.toml"));
+    assert_eq!(manifest_in(&fifth).config, ConfigCopy::Absent);
 }
 
 /// An upload whose connection breaks after the first bytes.
@@ -1828,6 +1929,7 @@ async fn a_restore_and_an_upload_wait_for_a_backup_that_is_being_made() {
     let earlier = k.backups.create(BackupKind::Manual).await.unwrap();
     let bytes = k.archive(&earlier);
     let at_backup = dump(&k.bed.db).await;
+    let commands_at_backup = command_rows(&k.bed.db).await;
     k.bed.tags.create("after-the-backup").await.unwrap();
     let staging = k.data().join("restore");
 
@@ -1885,19 +1987,29 @@ async fn a_restore_and_an_upload_wait_for_a_backup_that_is_being_made() {
     gate.open();
     let slow = slow.await.unwrap().unwrap();
     let outcome = restore.await.unwrap().unwrap();
-    let second = second.await.unwrap().unwrap();
+    let second = second.await.unwrap();
     let upload = upload.await.unwrap().unwrap();
     assert!(outcome.restart_required);
     assert!(!staged_meanwhile.load(Ordering::SeqCst), "a restore was staged while the backup looked");
     assert_eq!(upload.name, "meanwhile.zip");
     // The held backup is whole and has the data of the moment it was made, whatever came after.
     assert_eq!(k.backups.manifest(slow.id).await.unwrap().tables["tag"], 4);
-    assert!(k.backups.manifest(second.id).await.is_ok());
+    // The restore and the second backup waited for the same turn; whichever came second
+    // waited for the other. A backup after a restore on PostgreSQL is refused, as everything
+    // that changes something is until a restart; otherwise it is made and whole.
+    match second {
+        Ok(second) => assert!(k.backups.manifest(second.id).await.is_ok()),
+        Err(refused) => assert!(
+            backend_under_test() == Backend::Postgres
+                && matches!(&refused, Error::Conflict(m) if m.contains("until Mediarr is restarted")),
+            "{refused:?}"
+        ),
+    }
     for kind in BackupKind::ALL {
         assert!(unfinished(&k.dir(kind)).is_empty());
     }
     let (_, db) = restart(&k.bed).await;
-    assert_eq!(dump(&db).await, at_backup);
+    assert_eq!(assert_restored(&db, &at_backup, &commands_at_backup).await, 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2132,10 +2244,12 @@ async fn unfinished_files_left_by_an_earlier_run_are_removed_by_the_next_backup(
         assert!(names(&k.data().join("restore")).is_empty());
         assert!(!k.backups.cancel_pending_restore().await.unwrap(), "nothing waits any more");
     } else {
-        // PostgreSQL stages nothing: a restore there never writes a file.
+        // PostgreSQL stages nothing: a restore there never writes a file. Nothing waits to be
+        // given up, and nothing is changed until a restart, giving up included.
+        assert!(!k.backups.cancel_pending_restore().await.unwrap());
         k.backups.restore(made.id).await.unwrap();
         assert!(names(&k.data().join("restore")).is_empty());
-        assert!(!k.backups.cancel_pending_restore().await.unwrap());
+        assert!(matches!(k.backups.cancel_pending_restore().await, Err(Error::Conflict(_))));
     }
 }
 
@@ -2185,6 +2299,112 @@ async fn a_cancelled_backup_command_makes_no_backup() {
     assert_eq!(done.status, Status::Completed, "{:?}", done.message);
     assert_eq!(names(&k.dir(BackupKind::Update)).len(), 1);
     queue.shutdown(LONG).await;
+}
+
+/// A backup made through the queue holds its own command, marked as running. Restored, that
+/// row neither stays running nor answers for the next backup asked for: on PostgreSQL, where
+/// the data is replaced under the running application, nothing is changed any more until a
+/// restart; after the restart (on both engines) the next backup is made anew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_backup_made_through_the_queue_restores_and_the_next_one_is_made_anew() {
+    let k = kit().await;
+    populate(&k).await;
+    let queue = queue_for(&k, 2).await;
+    queue.start().await.unwrap();
+    let made = queue.run(BACKUP_COMMAND, json!({"kind": "manual"}), LONG).await.unwrap();
+    assert_eq!(made.status, Status::Completed, "{:?}", made.message);
+    let backup = k.backups.list().await.unwrap().pop().unwrap();
+    assert_eq!(backup.kind, BackupKind::Manual);
+
+    let mut events = k.bed.events.subscribe();
+    let outcome = k.backups.restore(backup.id).await.unwrap();
+    assert!(outcome.restart_required);
+    match backend_under_test() {
+        Backend::Postgres => {
+            assert!(!outcome.pending);
+            // The command that made the backup was running in it; it is ended as left behind.
+            let row = queue.get(made.id).await.unwrap();
+            assert_eq!((row.status, row.message.as_deref()), (Status::Orphaned, Some(FROM_BACKUP)));
+            // The running application describes the data that was replaced: it says so, once,
+            // and changes nothing any more.
+            let required = k.bed.events.restart_required().expect("a restart is required");
+            assert!(required.reason.contains(&backup.name), "{}", required.reason);
+            let mut announced = 0;
+            while let Some(received) = events.try_recv() {
+                if let Received::Event(e) = received
+                    && e.resource == "system"
+                {
+                    assert_eq!(e.body["reason"], json!(required.reason));
+                    announced += 1;
+                }
+            }
+            assert_eq!(announced, 1);
+            let refused = queue.push(BACKUP_COMMAND, json!({"kind": "manual"}), Priority::Normal, Trigger::Manual).await;
+            assert!(
+                matches!(&refused, Err(Error::Conflict(m)) if m.contains("until Mediarr is restarted")),
+                "{refused:?}"
+            );
+            let refused = k.backups.create(BackupKind::Manual).await;
+            assert!(matches!(&refused, Err(Error::Conflict(_))), "{refused:?}");
+            let refused = k.bed.tags.create("after-the-restore").await;
+            assert!(matches!(&refused, Err(Error::Conflict(_))), "{refused:?}");
+            assert_eq!(k.backups.list().await.unwrap(), [backup.clone()], "no backup was made");
+        }
+        Backend::Sqlite => {
+            // Nothing is replaced until the restart; until then the application goes on.
+            assert!(outcome.pending);
+            assert_eq!(k.bed.events.restart_required(), None);
+            assert_eq!(queue.get(made.id).await.unwrap().status, Status::Completed);
+        }
+    }
+    queue.shutdown(LONG).await;
+
+    // The next start.
+    let (_, db) = restart(&k.bed).await;
+    let events = EventBus::default();
+    let settings = SettingsStore::load(db.clone(), events.clone()).await.unwrap();
+    let backups = Backups::new(db.clone(), k.bed.fs.clone(), settings, events.clone(), core_migrations);
+    let queue = CommandQueue::new(db.clone(), events, 1);
+    queue.register(backups.command()).unwrap();
+    queue.start().await.unwrap();
+    let row = queue.get(made.id).await.unwrap();
+    assert_eq!((row.status, row.message.as_deref()), (Status::Orphaned, Some(FROM_BACKUP)));
+    assert_eq!(queue.pending_count().await.unwrap(), 0, "nothing from the backup waits or runs");
+    let again = queue.run(BACKUP_COMMAND, json!({"kind": "manual"}), LONG).await.unwrap();
+    assert_ne!(again.id, made.id, "the new request is new work");
+    assert_eq!(again.status, Status::Completed, "{:?}", again.message);
+    assert_eq!(backups.list().await.unwrap().len(), 2);
+    queue.shutdown(LONG).await;
+}
+
+/// An upload that cannot fit is refused before any of it is read when it says how long it is,
+/// and given up when the room runs out while it is written; either way nothing of it is left.
+#[tokio::test]
+async fn an_upload_that_does_not_fit_is_refused_and_leaves_nothing_behind() {
+    let k = kit().await;
+    let good = k.backups.create(BackupKind::Manual).await.unwrap();
+    let bytes = k.archive(&good);
+    let dir = k.dir(BackupKind::Manual);
+    let free = || async { k.bed.fs.disk_space(&k.dir(BackupKind::Manual)).await.unwrap().free };
+
+    // It says it is as long as all the free space: that leaves nothing of the margin.
+    let refused = k.backups.import_sized("big.zip", Some(free().await), Cursor::new(bytes.clone())).await;
+    assert!(matches!(&refused, Err(Error::Conflict(m)) if m.contains("no room for the upload")), "{refused:?}");
+    assert_eq!(names(&dir), [good.name.clone()]);
+    // Longer than any backup is: refused as such.
+    let refused = k.backups.import_sized("huge.zip", Some(64 << 30 | 1), Cursor::new(bytes.clone())).await;
+    assert!(matches!(&refused, Err(Error::Invalid(m)) if m.contains("larger than")), "{refused:?}");
+    // What fits is kept.
+    let kept = k.backups.import_sized("fits.zip", Some(bytes.len() as u64), Cursor::new(bytes.clone())).await.unwrap();
+    assert_eq!(kept.name, "fits.zip");
+
+    // An upload that does not say how long it is, while the room runs out: only a few MiB
+    // more than the margin are free, and it is far longer than that.
+    k.backups.keep_free(free().await.saturating_sub(4 << 20));
+    let refused = k.backups.import("endless.zip", Cursor::new(vec![0u8; 64 << 20])).await;
+    assert!(matches!(&refused, Err(Error::Conflict(m)) if m.contains("no room")), "{refused:?}");
+    assert_eq!(names(&dir), ["fits.zip".to_string(), good.name.clone()]);
+    assert!(unfinished(&dir).is_empty());
 }
 
 /// Bytes that start the way a SQLite database file does.
@@ -2424,6 +2644,7 @@ async fn after_a_crash_the_old_log_stays_with_the_old_database_and_away_from_the
     populate(&k).await;
     let backup = k.backups.create(BackupKind::Manual).await.unwrap();
     let at_backup = dump(&k.bed.db).await;
+    let commands_at_backup = command_rows(&k.bed.db).await;
     k.bed.tags.create("only-in-the-log").await.unwrap();
     exec(&k.bed.db, "DELETE FROM title WHERE name = 'Brazil'").await;
     let latest = dump(&k.bed.db).await;
@@ -2433,13 +2654,14 @@ async fn after_a_crash_the_old_log_stays_with_the_old_database_and_away_from_the
         // PostgreSQL has no file and no log to shuffle: the restore is complete when it
         // returns, nothing waits for the start, and the start does nothing.
         assert!(!outcome.pending);
-        assert_eq!(dump(&k.bed.db).await, at_backup);
+        assert_eq!(assert_restored(&k.bed.db, &at_backup, &commands_at_backup).await, 1);
+        let restored = dump(&k.bed.db).await;
         assert!(names(&k.data().join("restore")).is_empty());
         assert_eq!(
             Backups::apply_pending_restore(&k.bed.fs, k.bed.db.config()).await.unwrap(),
             StartupRestore::Nothing
         );
-        assert_eq!(dump(&k.bed.db).await, at_backup);
+        assert_eq!(dump(&k.bed.db).await, restored);
         return;
     }
     assert!(outcome.pending);
