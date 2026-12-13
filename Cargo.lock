@@ -2070,6 +2070,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "flate2",
  "mediarr-db",
  "mediarr-fs",
  "mediarr-http",

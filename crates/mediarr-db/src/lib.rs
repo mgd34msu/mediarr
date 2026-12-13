@@ -14,6 +14,7 @@
 //! list, and [`Db::migrate`] applies the combined list in order, so a module can add tables
 //! without any change to the crates below it.
 
+mod backup;
 mod time;
 
 use std::path::{Path, PathBuf};
@@ -28,6 +29,7 @@ use sea_orm::{
 };
 use sea_orm_migration::{MigrationTrait, SchemaManager};
 
+pub use backup::{Contents, Exported, Incoming};
 pub use sea_orm;
 pub use sea_orm_migration;
 pub use time::{Timestamp, now};
@@ -59,6 +61,11 @@ where
         }
     }
 }
+
+/// The table in which applied migrations are recorded.
+pub const SCHEMA_MIGRATION_TABLE: &str = "schema_migration";
+
+const CREATE_SCHEMA_MIGRATION: &str = "CREATE TABLE IF NOT EXISTS schema_migration (name VARCHAR(255) NOT NULL PRIMARY KEY, applied_at BIGINT NOT NULL)";
 
 /// Which database engine a connection talks to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +141,20 @@ pub enum Error {
         "the database was last used by a newer version of Mediarr: it contains migration {0}, which this version does not know"
     )]
     NewerSchema(String),
+    #[error("{operation} needs a {} database, but this one is {}", .needs.name(), .actual.name())]
+    WrongEngine { operation: &'static str, needs: Backend, actual: Backend },
+    #[error("{0} already exists")]
+    Exists(PathBuf),
+    #[error("{path} is not a usable database file: {reason}")]
+    Damaged { path: PathBuf, reason: String },
+    #[error("the database has no table named {0}")]
+    UnknownTable(String),
+    #[error("the rows do not fit the database: {0}")]
+    Mismatch(String),
+    #[error("the transfer was abandoned before it was complete")]
+    Abandoned,
+    #[error("{0} cannot be copied exactly")]
+    Unsupported(String),
 }
 
 /// Environment variable naming a file in which every connection is recorded.
@@ -147,12 +168,34 @@ fn program_name(file_name: &str) -> &str {
     }
 }
 
+/// The file connections are recorded in, when the environment names one.
+fn connect_log() -> Option<std::ffi::OsString> {
+    std::env::var_os(CONNECT_LOG).filter(|v| !v.is_empty())
+}
+
+/// Adds a line to the connection record, if there is one. Every place in this crate that
+/// opens a connection calls this, so the record shows each engine a program really used.
+async fn record_connection(fs: &Fs, engine: Backend, version: &str) -> Result<(), Error> {
+    let Some(log) = connect_log() else { return Ok(()) };
+    let program = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    let line =
+        format!("{}\t{}\t{}\n", program_name(&program), engine.name(), version.replace(['\t', '\n'], " "));
+    fs.append(Path::new(&log), line).await?;
+    Ok(())
+}
+
 /// A connection pool to the application database. Cheap to clone.
 #[derive(Debug, Clone)]
 pub struct Db {
     conn: DatabaseConnection,
     backend: Backend,
     config: DbConfig,
+    /// The gate the database was opened through. Connections opened later on its behalf are
+    /// recorded through the same one.
+    fs: Fs,
 }
 
 impl Db {
@@ -215,8 +258,8 @@ impl Db {
             .connect_timeout(Duration::from_secs(15))
             .acquire_timeout(Duration::from_secs(30));
         let conn = Database::connect(options).await?;
-        let db = Self { conn, backend: config.backend(), config: config.clone() };
-        if let Some(log) = std::env::var_os(CONNECT_LOG).filter(|v| !v.is_empty()) {
+        let db = Self { conn, backend: config.backend(), config: config.clone(), fs: fs.clone() };
+        if connect_log().is_some() {
             let (engine, version) = db.server().await?;
             if engine != db.backend {
                 return Err(Error::Config(format!(
@@ -225,17 +268,7 @@ impl Db {
                     engine.name()
                 )));
             }
-            let program = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-                .unwrap_or_default();
-            let line = format!(
-                "{}\t{}\t{}\n",
-                program_name(&program),
-                engine.name(),
-                version.replace(['\t', '\n'], " ")
-            );
-            fs.append(Path::new(&log), line).await?;
+            record_connection(fs, engine, &version).await?;
         }
         Ok(db)
     }
@@ -291,11 +324,7 @@ impl Db {
     /// migrations this build does not know: that database belongs to a newer version and
     /// running against it could corrupt it.
     pub async fn migrate(&self, migrations: MigrationSet) -> Result<Vec<String>, Error> {
-        self.conn
-            .execute_unprepared(
-                "CREATE TABLE IF NOT EXISTS schema_migration (name VARCHAR(255) NOT NULL PRIMARY KEY, applied_at BIGINT NOT NULL)",
-            )
-            .await?;
+        self.conn.execute_unprepared(CREATE_SCHEMA_MIGRATION).await?;
         let applied = self.applied_migrations().await?;
         let known = migrations.names();
         if let Some(unknown) = applied.iter().find(|a| !known.contains(a)) {
@@ -400,6 +429,12 @@ impl MigrationSet {
 
     pub fn names(&self) -> Vec<String> {
         self.list.iter().map(|m| m.name().to_string()).collect()
+    }
+
+    /// The same set without the migrations that are not named in `names`, order unchanged.
+    pub fn only(mut self, names: &[String]) -> Self {
+        self.list.retain(|m| names.iter().any(|n| n == m.name()));
+        self
     }
 
     pub fn len(&self) -> usize {

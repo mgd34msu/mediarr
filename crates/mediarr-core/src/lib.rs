@@ -6,6 +6,7 @@
 //! any later addition) plug into it through the traits in [`media`]; nothing in this crate
 //! names a particular media type.
 
+pub mod backups;
 pub mod commands;
 pub mod config;
 pub mod entity;
