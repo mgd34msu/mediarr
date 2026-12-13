@@ -7,7 +7,7 @@ import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { SelectField, Switch, TextField } from "@/ui/form";
 
-type Document = Record<string, unknown>;
+export type Document = Record<string, unknown>;
 
 interface FieldSpec {
   label: string;
@@ -18,7 +18,7 @@ interface FieldSpec {
   scale?: number;
 }
 
-interface SectionSpec {
+export interface SectionSpec {
   title: string;
   about?: string;
   fields: Record<string, FieldSpec>;
@@ -93,7 +93,7 @@ function Field({ value, numeric, spec, error, onChange }: { value: unknown; nume
  * The form holds numbers as the text being typed. `toDraft` turns a stored document into
  * that; `fromDraft` turns it back, or says which fields are not numbers.
  */
-function toDraft(document: Document, spec: SectionSpec | undefined): Document {
+export function toDraft(document: Document, spec: SectionSpec | undefined): Document {
   const draft: Document = {};
   for (const [key, value] of Object.entries(document)) {
     draft[key] = typeof value === "number" ? String(value / (spec?.fields[key]?.scale ?? 1)) : value;
@@ -101,7 +101,7 @@ function toDraft(document: Document, spec: SectionSpec | undefined): Document {
   return draft;
 }
 
-function fromDraft(draft: Document, stored: Document, spec: SectionSpec | undefined): { document: Document; errors: Record<string, string> } {
+export function fromDraft(draft: Document, stored: Document, spec: SectionSpec | undefined): { document: Document; errors: Record<string, string> } {
   const document: Document = {};
   const errors: Record<string, string> = {};
   for (const [key, value] of Object.entries(draft)) {
