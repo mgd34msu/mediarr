@@ -1,0 +1,368 @@
+# Configuring Mediarr
+
+Mediarr has two kinds of settings:
+
+- **Process configuration**: where it listens, where it keeps its data, which database it
+  uses, how it sits behind a reverse proxy. These are read once at start, from the command
+  line, the environment and a configuration file. This page describes all of them.
+- **Settings**: everything else (media management, profiles, indexers, download clients,
+  sign-in, notifications and the rest). They live in the database and are changed in the web
+  interface under **Settings** while Mediarr runs.
+
+Where both name the same thing (the sign-in method, trusted proxies, the user header), the
+process configuration wins over the stored setting. See [Sign-in](#sign-in-and-auth-modes).
+
+## Where values come from
+
+For each value, the first of these that gives it is used:
+
+1. the command line (`--port 8080`),
+2. the environment (`MEDIARR_PORT=8080`),
+3. the configuration file (`port = 8080` under `[server]`),
+4. the built-in default.
+
+The database is the exception to mixing: the most specific place that names a database
+(a PostgreSQL URL or a SQLite path) decides it as a whole, so a PostgreSQL URL in the
+environment is never combined with a SQLite path from the file.
+
+## Options and environment variables
+
+| Option | Environment variable | Config file key | Default | Meaning |
+|---|---|---|---|---|
+| `--config FILE` | `MEDIARR_CONFIG` | | `config.toml` in the data directory, if present | The configuration file. A file named here must exist. |
+| `--data-dir DIR` | `MEDIARR_DATA_DIR` | `data-dir` | `./data` | Directory for the database, logs, caches and backups. In the file, only allowed in a file named with `--config` (a file found in the data directory cannot move it). A relative path in the file is taken from the file's folder. |
+| `--bind ADDRESS` | `MEDIARR_BIND` | `[server] bind` | `127.0.0.1` | Address to listen on. `0.0.0.0` listens on every IPv4 address, `::` on every address. The default reaches only this machine. |
+| `--port PORT` | `MEDIARR_PORT` | `[server] port` | `7979` | Port to listen on. |
+| `--url-base PATH` | `MEDIARR_URL_BASE` | `[server] url-base` | none | Path Mediarr is served under behind a reverse proxy, such as `/mediarr`. `mediarr`, `/mediarr` and `/mediarr/` mean the same. Letters, digits, `-`, `_`, `.` and `~` in each segment. |
+| `--allowed-host NAME` (repeatable) | `MEDIARR_ALLOWED_HOSTS` (comma-separated) | `[server] allowed-hosts` (list) | none | Host names Mediarr answers to, besides IP addresses and `localhost`. `*` accepts any name. |
+| `--postgres-url URL` | `MEDIARR_POSTGRES_URL` | `[database] postgres-url` | none | Use PostgreSQL. `postgres://USER:PASSWORD@HOST:PORT/DATABASE`. Prefer the environment or the file: command lines are visible to other users. |
+| `--postgres-schema NAME` | `MEDIARR_POSTGRES_SCHEMA` | `[database] postgres-schema` | the server's default (`public`) | PostgreSQL schema the tables live in. Only with a PostgreSQL URL. |
+| `--sqlite-path FILE` | `MEDIARR_SQLITE_PATH` | `[database] sqlite-path` | `mediarr.db` | SQLite database file. A relative path is inside the data directory. |
+| `--log-level LEVEL` | `MEDIARR_LOG_LEVEL` | `[log] level` | `info` | Lowest level shown on the console: `trace`, `debug`, `info`, `warn` or `error`. |
+| `--safe-mode [BOOL]` | `MEDIARR_SAFE_MODE` | `safe-mode` | `false` | Run in safe mode. `--safe-mode` alone means `true`. See [Safe mode](#safe-mode). |
+| `--workers N` | `MEDIARR_WORKERS` | `workers` | `4` | How many background commands may run at once, 1 to 64. |
+| `--auth-method METHOD` | `MEDIARR_AUTH_METHOD` | `[auth] method` | the stored setting (`forms`) | Sign-in method: `none`, `basic`, `forms` or `external`. Overrides Settings › Users. |
+| `--trusted-proxy NETWORK` (repeatable) | `MEDIARR_TRUSTED_PROXIES` (comma-separated) | `[auth] trusted-proxies` (list) | none | Address (`192.168.1.2`) or network (`172.16.0.0/12`, `fd00::/8`) of a reverse proxy whose forwarded headers are believed. Added to the proxies named in Settings › Users. |
+| `--auth-user-header HEADER` | `MEDIARR_AUTH_USER_HEADER` | `[auth] user-header` | the stored setting (`Remote-User`) | Header a trusted proxy names the signed-in user in, with the `external` method. |
+| `--openapi` | | | | Print the description of the HTTP API (OpenAPI 3.1, JSON) and exit. |
+| `--help`, `--version` | | | | Print help or the version and exit. |
+
+Other environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `MEDIARR_LOG` | Console levels per component, for troubleshooting: levels separated by commas, each for everything (`debug`) or for one component (`mediarr_db=debug`), such as `warn,mediarr_indexers=debug`. A value that is not understood stops the start. |
+| `MEDIARR_LIVE_ENV` | Names a read-only services file. See [Read-only services](#read-only-services). |
+| `TZ` | Time zone of schedules and log times, where the system does not set one (containers). |
+| `PATH` | Where `ffprobe`, `ffmpeg` and `fpcalc` are looked for, unless their location is set in Settings. |
+| `MEDIARR_DB_CONNECT_LOG` | Development only: names a file where each database connection is recorded. An installation has no use for it. |
+
+The container image also reads `PUID`, `PGID`, `UMASK` and `EXTRA_GIDS`; see
+[install.md](install.md#docker).
+
+### Subcommands
+
+| Command | Meaning |
+|---|---|
+| `mediarr` | Run the application. |
+| `mediarr migrate --from SOURCE … [--sqlite [NAME=]PATH …] [--dry-run] [--markdown]` | Import existing installs while Mediarr is stopped. See [migration.md](migration.md). |
+| `mediarr lift-safe-mode --real-data-may-change` | Take the safe-mode mark off the data while Mediarr is stopped. See [Safe mode](#safe-mode). |
+
+The subcommands use the same options as the application (`--data-dir`, `--postgres-url`,
+`--config` and so on), given before the subcommand:
+`mediarr --data-dir /var/lib/mediarr migrate --dry-run --from radarr=http://192.168.1.10:7878,KEY`.
+
+## The configuration file
+
+The file is TOML. Every key is optional; a key Mediarr does not know is an error, so a
+misspelling is noticed. Without `--config`, `config.toml` in the data directory is read when it
+exists.
+
+```toml
+# Only in a file named with --config:
+# data-dir = "/var/lib/mediarr"
+
+safe-mode = false
+workers = 4
+
+[server]
+bind = "0.0.0.0"
+port = 7979
+url-base = "/mediarr"
+allowed-hosts = ["mediarr.example.com", "media.example.com"]
+
+[database]
+# Either PostgreSQL ...
+postgres-url = "postgres://mediarr:secret@localhost:5432/mediarr"
+postgres-schema = "mediarr"
+# ... or SQLite, not both:
+# sqlite-path = "mediarr.db"
+
+[log]
+level = "info"
+
+[auth]
+method = "external"
+trusted-proxies = ["127.0.0.1", "172.16.0.0/12"]
+user-header = "Remote-User"
+```
+
+The file may hold a database password: keep it readable only by the user Mediarr runs as.
+A backup holds a copy of the file with every secret removed.
+
+## The data directory
+
+The data directory belongs to Mediarr. It holds:
+
+| Path | What |
+|---|---|
+| `mediarr.db` (with `-wal` and `-shm` files) | The SQLite database, unless PostgreSQL is used or `sqlite-path` points elsewhere. |
+| `config.toml` | The configuration file, when you write one here. |
+| `logs/` | Log files. Their level, size and how many are kept are set in Settings › General, Logging. |
+| `backups/` | Backups, in a folder per kind (`manual/`, `scheduled/`). The folder can be moved in Settings › General. |
+| `cache/` and other folders | Metadata answers, artwork, subtitle and guide data Mediarr keeps to work offline and faster. They can be deleted while Mediarr is stopped; it fills them again. |
+| `mediarr.lock` | Held while Mediarr runs, so that a second process on the same data stops at once. |
+| `safe-mode` | Present when the data holds an import from real installs. See [Safe mode](#safe-mode). |
+
+Defaults per installation method:
+
+| Installation | Data directory |
+|---|---|
+| Docker | `/config` (a volume) |
+| systemd unit | `/var/lib/mediarr` |
+| macOS launchd agent | `~/Library/Application Support/Mediarr` |
+| Windows service | `C:\ProgramData\Mediarr` |
+| Running `mediarr` by hand | `./data`, below the working directory |
+
+## Databases
+
+### SQLite
+
+The default. Nothing to set up: the file is created in the data directory on first start.
+SQLite suits most installations, up to libraries of tens of thousands of titles. Keep the data
+directory on a local disk; a database on a network share (NFS, SMB) can be damaged by the
+share's locking.
+
+### PostgreSQL
+
+Set a connection URL with `--postgres-url`, `MEDIARR_POSTGRES_URL` or `[database] postgres-url`.
+Mediarr needs an existing, empty database and a user that may create tables in it; it creates
+and upgrades its tables itself on start.
+
+```sql
+CREATE USER mediarr WITH PASSWORD 'a-long-random-password';
+CREATE DATABASE mediarr OWNER mediarr;
+```
+
+```sh
+MEDIARR_POSTGRES_URL='postgres://mediarr:a-long-random-password@db.lan:5432/mediarr'
+```
+
+To keep Mediarr's tables apart from others in a shared database, give a schema with
+`MEDIARR_POSTGRES_SCHEMA`. Use percent-encoding for special characters in the password
+(`@` as `%40`). Options of the connection go into the URL's query, such as
+`?sslmode=require`.
+
+Moving between SQLite and PostgreSQL: make a backup (System › Backups), start Mediarr on the
+other database, and restore the backup there.
+
+## URL base
+
+Without a URL base, Mediarr is served at the root of its address
+(`https://mediarr.example.com/`). Behind a reverse proxy that serves several applications
+under paths of one host name, set the URL base to the path:
+
+```sh
+MEDIARR_URL_BASE=/mediarr
+```
+
+Mediarr then serves everything (the web interface, `/mediarr/api/v1/…`, the realtime channel,
+the Newznab and Torznab feeds) below `/mediarr`, sends `/` to `/mediarr/`, and answers `404`
+elsewhere. The proxy passes the path on unchanged: do not strip it. Changing the URL base
+takes a restart. Example proxy configurations are in
+[`packaging/reverse-proxy/`](../packaging/reverse-proxy/).
+
+## Allowed hosts
+
+A browser can be made to send requests to any address on behalf of a page it shows (DNS
+rebinding). To keep other sites out, Mediarr answers only to IP addresses, `localhost`, and
+the host names listed in allowed hosts; any other name gets `421 Misdirected Request`, and a
+warning is logged that names the host.
+
+List every name Mediarr is opened under:
+
+```sh
+MEDIARR_ALLOWED_HOSTS=mediarr.example.com,mediarr.lan
+```
+
+Behind a trusted proxy that sends `X-Forwarded-Host`, the forwarded name is the one checked.
+`*` turns the check off; use it only when Mediarr is reachable through nothing but a proxy
+that checks the name itself.
+
+Requests that change something, and the realtime channel, must also come from a page of the
+same origin; requests from programs (with an API key, no browser) are not affected.
+
+## Trusted proxies
+
+Behind a reverse proxy, every connection comes from the proxy. The proxy tells who the
+visitor is in headers, and Mediarr believes them only from a trusted proxy:
+
+| Header | Used for |
+|---|---|
+| `X-Forwarded-For` | The visitor's address: the last address in the chain that is not itself a trusted proxy. It is what sessions record, what the sign-in limit counts, and what "local addresses" sign-in exemption looks at. |
+| `X-Forwarded-Proto` | `https` marks the session cookie `Secure`. |
+| `X-Forwarded-Host`, `X-Forwarded-Port` | The host name and port the browser used, for the allowed-hosts and same-origin checks. |
+| The user header (`Remote-User`) | The signed-in user, with the `external` method. |
+
+From any other address these headers are ignored: a visitor cannot claim another address or
+user by sending them.
+
+Name the proxy by the address it connects to Mediarr from, or by a network:
+
+```sh
+MEDIARR_TRUSTED_PROXIES=127.0.0.1                 # proxy on the same machine
+MEDIARR_TRUSTED_PROXIES=172.16.0.0/12             # a proxy container on a Docker network
+MEDIARR_TRUSTED_PROXIES=10.0.0.5,fd00:10::5       # two proxies
+```
+
+Trusted proxies can also be listed in Settings › Users; both lists count.
+
+## Sign-in and auth modes
+
+The sign-in method is chosen in Settings › Users, or fixed with `--auth-method` /
+`MEDIARR_AUTH_METHOD` / `[auth] method`. When fixed, the configuration wins over the stored
+setting, and the start-up log says so.
+
+| Method | Behaviour |
+|---|---|
+| `forms` (default) | Mediarr's sign-in page with a session cookie. People sign in with a Mediarr account, or with a Plex, Jellyfin or Emby account of the servers set up in Settings › Media servers, as enabled in Settings › Users. |
+| `basic` | The browser asks for a user name and password (HTTP Basic) of a Mediarr account. |
+| `external` | A proxy in front signs people in and names the user in a header. Mediarr believes the header only from a trusted proxy. |
+| `none` | Nobody signs in: every visitor acts as the owner. Only for an installation nobody else can reach. |
+
+With every method, programs use an API key (`X-Api-Key` header or `apikey` query parameter),
+made per user in the profile page. The first visit to a new installation asks for the owner
+account.
+
+**Local addresses.** Settings › Users, "Signing in is needed", can be set to "Except from
+this network (as the owner)": requests from private and loopback addresses then act as the
+owner without signing in. Behind a proxy, name it as trusted, or every visitor
+looks local.
+
+**Locked out.** If a proxy that signs people in stops working, restart Mediarr with
+`--auth-method forms` (or `MEDIARR_AUTH_METHOD=forms`) and sign in with a Mediarr account.
+
+### Forward authentication
+
+With Authelia, Authentik or another proxy that signs people in:
+
+1. Set up the owner first with the `forms` method, using the same user name (or email) the
+   proxy will send. Or turn on "Make users the proxy names" in Settings › Users: a user the
+   proxy names who is not known yet is then made with the default permissions (the very
+   first one becomes the owner).
+2. Configure the proxy to send the user name in a header on every request and to remove that
+   header from what browsers send. Authelia sends `Remote-User`; Authentik sends
+   `X-authentik-username`.
+3. Start Mediarr with:
+
+   ```sh
+   MEDIARR_AUTH_METHOD=external
+   MEDIARR_TRUSTED_PROXIES=172.16.0.0/12     # where the proxy connects from
+   MEDIARR_AUTH_USER_HEADER=Remote-User      # or X-authentik-username
+   ```
+
+A request from a trusted proxy without the header is not signed in; one with a user name
+Mediarr does not know is refused (unless users are created). Programs with an API key need no
+user header: let the proxy pass the Newznab/Torznab feeds (`/<id>/api`, `/<id>/download`) and
+requests with an `apikey` parameter through without signing in, because Mediarr checks the key
+itself. Ready-made configurations for nginx, Caddy and Traefik with Authelia and Authentik
+are in [`packaging/reverse-proxy/`](../packaging/reverse-proxy/).
+
+## Safe mode
+
+In safe mode Mediarr reads but does not change anything outside its own data directory:
+
+- no file in the library or the download folders is created, moved, renamed, changed or
+  deleted, and no folder is made there;
+- no programs are run except the readers `ffprobe`, `mediainfo` and `fpcalc`;
+- no state-changing call goes to download clients or media servers (no grabs, no removals,
+  no library scans);
+- everything else works: browsing, searching, metadata, the request workflow, reports.
+
+Turn it on with `--safe-mode`, `MEDIARR_SAFE_MODE=true` or `safe-mode = true`.
+
+An import from real installs ([migration.md](migration.md)) puts the data into safe mode for
+good: it marks the database and the data directory, and from then on Mediarr only runs on that
+data in safe mode, whatever the options say. To end it, stop Mediarr and run:
+
+```sh
+mediarr --data-dir /var/lib/mediarr lift-safe-mode --real-data-may-change
+```
+
+with the same data directory and database options the application uses. There is no way to
+lift it from the web interface or the API.
+
+## Read-only services
+
+A read-only services file lists services that Mediarr may only read from: GET requests and
+the sign-in handshakes needed to read, nothing that changes state. It guards existing
+installs while Mediarr is tried beside them. Mediarr reads every file named `.env.live` in its
+working directory, the directory of its executable, or a directory above either, and the
+file `MEDIARR_LIVE_ENV` names.
+
+```sh
+# Address and key of each service; a second install gets _2, _3 ...
+RADARR_URL=http://192.168.1.10:7878
+RADARR_API_KEY=0123456789abcdef0123456789abcdef
+RADARR_2_URL=http://192.168.1.10:7879
+RADARR_2_API_KEY=fedcba9876543210fedcba9876543210
+SONARR_URL=http://192.168.1.10:8989
+SONARR_API_KEY=00112233445566778899aabbccddeeff
+QBITTORRENT_URL=http://192.168.1.10:8080
+QBITTORRENT_USERNAME=admin
+QBITTORRENT_PASSWORD=secret
+```
+
+Known services: `SONARR`, `RADARR`, `LIDARR`, `PROWLARR`, `BAZARR`, `QBITTORRENT` (or `QBIT`),
+`SABNZBD`, `NZBGET`, `TRANSMISSION`, `DELUGE`, `PLEX`, `JELLYFIN`, `EMBY`, `JELLYSEERR`,
+`OVERSEERR`. Keys end in `_URL`, `_API_KEY`, `_USERNAME`, `_PASSWORD`, `_TOKEN` or `_CONTACT`. A
+line that is not understood stops Mediarr from starting, so that no service is left unguarded
+by a typing error. System › Status lists the read-only services.
+
+## Metadata provider keys
+
+Mediarr gathers metadata through its own gateway and its own cache, with your API keys. Keys
+are entered in Settings › Metadata and kept in the database; the interface never shows them
+again. A backup holds the database, keys included, so keep backups private.
+
+| Provider | Key | Used for |
+|---|---|---|
+| TMDB | API key or API read access token (free account at themoviedb.org) | Movies, series details and artwork, Discover, people, collections |
+| TheTVDB | API key, and a subscriber PIN for keys that need one | Series and episodes |
+| fanart.tv | API key; optionally a personal client key | Artwork |
+| AcoustID | Application API key | Identifying music files by their audio fingerprint |
+| MusicBrainz, Cover Art Archive, TVmaze, TheXEM, anime-lists | none | Music, album art, series, scene and anime numbering |
+
+Settings › Metadata also sets the order providers are asked in per media type, the contact
+address sent to providers that ask for one (MusicBrainz), how long to wait for rate limits,
+and the cache size. When a provider cannot be reached, answers come from the cache.
+
+## Backups
+
+Mediarr backs itself up: a zip archive with the database (on PostgreSQL, one file of rows per
+table) and a copy of the configuration file with its secrets removed.
+
+- **On schedule**: every 7 days by default, kept 28 days (Settings › General, Backups; 0
+  days between backups turns them off).
+- **By hand**: System › Backups › Back up now. Kept until you delete them.
+
+Backups are in `backups/` in the data directory unless another folder is set. Restore from
+System › Backups, from a listed backup or an uploaded archive, then restart Mediarr: what it
+holds in memory describes the old data. On PostgreSQL the restore replaces the data in one
+transaction at once; on SQLite the checked copy waits and is put in place at the next start,
+before the database is opened (System › Backups shows a restore that is waiting, and can call
+it off).
+
+A backup does not hold the media, the caches or the log files. To keep a full copy of the
+data directory instead, stop Mediarr and copy the directory. With PostgreSQL, the server's own
+tools (`pg_dump`) work as well.
