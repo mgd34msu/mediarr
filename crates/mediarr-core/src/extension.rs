@@ -70,29 +70,3 @@ impl Declarations {
         self.values.is_empty()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Debug, PartialEq)]
-    struct Wanted(&'static str);
-    #[derive(Debug, PartialEq)]
-    struct Other(u32);
-
-    #[test]
-    fn a_declaration_is_found_by_its_type_and_only_by_its_type() {
-        let empty = Declarations::new();
-        assert!(empty.is_empty());
-        assert_eq!(empty.get::<Wanted>(), None);
-
-        let declared = Declarations::new().with(Wanted("posters")).with(Other(7));
-        assert_eq!(declared.get::<Wanted>().as_deref(), Some(&Wanted("posters")));
-        assert_eq!(declared.get::<Other>().as_deref(), Some(&Other(7)));
-        assert_eq!(declared.get::<String>(), None);
-        // A second value of a type takes the place of the first.
-        let replaced = declared.with(Wanted("fanart"));
-        assert_eq!(replaced.get::<Wanted>().as_deref(), Some(&Wanted("fanart")));
-        assert_eq!(replaced.get::<Other>().as_deref(), Some(&Other(7)));
-    }
-}

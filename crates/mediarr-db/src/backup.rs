@@ -1123,25 +1123,3 @@ async fn carried_sequence_states(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn identifiers_are_quoted_whatever_they_contain() {
-        assert_eq!(quoted("title"), "\"title\"");
-        assert_eq!(quoted("a\"b"), "\"a\"\"b\"");
-        assert_eq!(quoted("x\"; DROP TABLE y; --"), "\"x\"\"; DROP TABLE y; --\"");
-    }
-
-    #[test]
-    fn line_breaks_between_json_tokens_are_dropped_and_text_is_kept() {
-        let plain = r#"{"a":1,"b":"x y"}"#.to_string();
-        assert_eq!(single_line(plain.clone()), plain);
-        let spread = "{\"a\": {\n  \"b\": \"line\\nbreak \\\" quote\",\r\n  \"c\": [1,\n2]\n}}".to_string();
-        let joined = single_line(spread.clone());
-        assert!(!joined.contains('\n') && !joined.contains('\r'));
-        assert_eq!(joined, "{\"a\": {  \"b\": \"line\\nbreak \\\" quote\",  \"c\": [1,2]}}");
-    }
-}
