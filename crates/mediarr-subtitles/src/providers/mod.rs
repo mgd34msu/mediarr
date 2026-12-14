@@ -17,6 +17,7 @@ mod assrt;
 mod avistaz;
 mod betaseries;
 mod bsplayer;
+mod bulgarian;
 mod embedded;
 mod hdbits;
 mod jimaku;
@@ -663,6 +664,11 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(avistaz::CINEMAZ),
         Arc::new(betaseries::BetaSeries),
         Arc::new(bsplayer::BsPlayer),
+        Arc::new(bulgarian::Bayflix),
+        Arc::new(bulgarian::SubsSabBz),
+        Arc::new(bulgarian::SubsUnacs),
+        Arc::new(bulgarian::VladoonMooo),
+        Arc::new(bulgarian::YavkaNet),
         Arc::new(embedded::Embedded),
         Arc::new(hdbits::HdBits),
         Arc::new(jimaku::Jimaku),
