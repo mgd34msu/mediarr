@@ -642,3 +642,33 @@ fn the_option_table_is_read_from_what_the_program_declares() {
         "{keys:?}"
     );
 }
+
+/// The program keeps its data in the database it was given: on PostgreSQL the schema under
+/// test, on SQLite the file in its data directory. Opened again after the program has
+/// stopped, that database holds every migration of the core.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::disallowed_methods)] // Opens, after the program stopped, the database it used.
+async fn the_program_keeps_its_data_in_the_database_it_was_given() {
+    let engine = Engine::new().await;
+    let (s, port) = setup(&engine, &[]);
+    let ran = run(&s, port, "", || {});
+    let expected = match engine.database.as_ref() {
+        Some(_) => "postgres",
+        None => "sqlite",
+    };
+    assert_eq!(ran.status["databaseEngine"], expected);
+
+    let reopened = match engine.database.as_ref() {
+        Some(database) => database.db().clone(),
+        None => {
+            let file = s.root.join("data").join("mediarr.db");
+            assert!(file.is_file(), "the program made no database in its data directory");
+            mediarr_db::Db::connect(&DbConfig::Sqlite { path: file }, &mediarr_testkit::fs()).await.unwrap()
+        }
+    };
+    let applied = reopened.applied_migrations().await.unwrap();
+    for migration in mediarr_core::migrations::all() {
+        let name = migration.name().to_string();
+        assert!(applied.contains(&name), "{name} was not applied: {applied:?}");
+    }
+}
