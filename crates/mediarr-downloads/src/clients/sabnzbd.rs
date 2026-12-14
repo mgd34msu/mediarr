@@ -34,6 +34,8 @@ pub fn kind() -> ClientKind {
         description: "A free usenet downloader with a web interface.",
         info_url: "https://sabnzbd.org/",
         fields: settings_fields,
+        allowlist: mediarr_http::allowlist::services::sabnzbd,
+        service_url: super::usual_service_url,
         host: usual_host,
         build,
     }

@@ -28,6 +28,8 @@ pub fn kind() -> ClientKind {
         description: "A free BitTorrent client with a web interface.",
         info_url: "https://www.qbittorrent.org/",
         fields: settings_fields,
+        allowlist: mediarr_http::allowlist::services::qbittorrent,
+        service_url: super::usual_service_url,
         host: usual_host,
         build,
     }
