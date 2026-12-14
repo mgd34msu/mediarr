@@ -70,6 +70,9 @@ pub struct Context {
     /// The download handling settings as they are now: the history limit, the names of
     /// working folders.
     pub handling: crate::settings::DownloadHandling,
+    /// The database, for what a client must look up in the grabs Mediarr recorded, such as
+    /// the seed goals of a torrent added before a restart.
+    pub db: mediarr_db::Db,
 }
 
 impl Context {

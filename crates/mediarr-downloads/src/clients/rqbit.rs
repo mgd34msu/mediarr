@@ -278,7 +278,7 @@ impl DownloadClient for RQBit {
                 ItemStatus::Paused
             };
             if self.context.definition.remove_completed && stats.finished {
-                let done = self.seeds.reached(&hash, ratio, None);
+                let done = self.seeds.reached(&self.context, &hash, ratio, None).await;
                 item.can_be_removed = done;
                 item.can_move_files = done;
             }

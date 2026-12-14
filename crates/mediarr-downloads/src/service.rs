@@ -497,6 +497,7 @@ impl Downloads {
             remap: remap.clone(),
             scopes: self.inner.scopes.clone(),
             handling: handling.clone(),
+            db: self.inner.db.clone(),
         };
         let client = (kind.build)(context, &settings)?;
         if let Some(at) = cache

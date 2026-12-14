@@ -351,7 +351,7 @@ impl DownloadClient for Flood {
                     .date_finished
                     .filter(|t| *t > 0)
                     .and_then(|t| chrono::DateTime::<chrono::Utc>::from_timestamp(t, 0));
-                let done = self.seeds.reached(&hash, torrent.ratio, finished);
+                let done = self.seeds.reached(&self.context, &hash, torrent.ratio, finished).await;
                 item.can_be_removed = done;
                 item.can_move_files = done;
             }
