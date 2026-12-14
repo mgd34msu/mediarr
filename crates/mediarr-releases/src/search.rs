@@ -93,6 +93,147 @@ pub struct AutomaticSearchResult {
     pub failed: Vec<String>,
 }
 
+/// What an RSS sync did.
+#[derive(Debug, Clone, Default, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = RssSyncResult)]
+pub struct RssSyncResult {
+    /// Releases the indexers listed.
+    pub found: usize,
+    /// Releases that are of a title of the library.
+    pub mapped: usize,
+    pub approved: usize,
+    pub grabbed: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+/// The files of a version as the engine reads them.
+pub async fn existing_files(
+    core: &Core,
+    kind: ReleaseKind,
+    version_id: i64,
+) -> Result<Vec<crate::decision::ExistingFile>> {
+    let files = core.files().of_version(version_id).await?;
+    Ok(files
+        .into_iter()
+        .map(|f| crate::decision::ExistingFile {
+            id: f.id,
+            item_ids: f.item_ids,
+            quality: serde_json::from_value::<crate::quality::StoredQuality>(f.quality)
+                .map(|q| q.resolve(kind))
+                .unwrap_or_else(|_| crate::quality::QualityModel::unknown(kind)),
+            formats: f.custom_formats,
+            languages: f.languages.iter().filter_map(|l| Language::by_name(l)).collect(),
+            release_group: f.release_group,
+            date_added: f.added_at,
+            path: Some(f.path),
+        })
+        .collect())
+}
+
+/// The titles of a media type by their ids at the sources and their cleaned names, to tell
+/// which title a release from a feed is of.
+struct TitleIndex {
+    by_name: HashMap<String, Vec<(i64, Option<i32>)>>,
+    by_tmdb: HashMap<i64, i64>,
+    by_imdb: HashMap<i64, i64>,
+    by_tvdb: HashMap<i64, i64>,
+}
+
+impl TitleIndex {
+    fn new(kind: ReleaseKind, titles: &[mediarr_core::media::library::Title]) -> Self {
+        let mut index = Self {
+            by_name: HashMap::new(),
+            by_tmdb: HashMap::new(),
+            by_imdb: HashMap::new(),
+            by_tvdb: HashMap::new(),
+        };
+        let imdb_number = |s: &str| s.trim().trim_start_matches("tt").parse::<i64>().ok().filter(|n| *n > 0);
+        for title in titles {
+            let mut names = vec![title.name.clone()];
+            names.extend(text(&title.data, "originalTitle"));
+            if let Some(alternates) = title.data.get("alternateTitles").and_then(Value::as_array) {
+                names.extend(alternates.iter().filter_map(|a| {
+                    a.as_str()
+                        .map(str::to_string)
+                        .or_else(|| a.get("title").and_then(Value::as_str).map(str::to_string))
+                }));
+            }
+            for name in names {
+                let clean = clean_title_for(kind, &name);
+                if !clean.is_empty() {
+                    let entry = index.by_name.entry(clean).or_default();
+                    if !entry.iter().any(|(id, _)| *id == title.id) {
+                        entry.push((title.id, title.year));
+                    }
+                }
+            }
+            let link = |source: &str| title.links.get(source).cloned();
+            if let Some(tmdb) =
+                link("tmdb").and_then(|v| v.parse().ok()).or_else(|| number(&title.data, "tmdbId"))
+            {
+                index.by_tmdb.insert(tmdb, title.id);
+            }
+            if let Some(imdb) =
+                link("imdb").or_else(|| text(&title.data, "imdbId")).and_then(|v| imdb_number(&v))
+            {
+                index.by_imdb.insert(imdb, title.id);
+            }
+            if let Some(tvdb) =
+                link("tvdb").and_then(|v| v.parse().ok()).or_else(|| number(&title.data, "tvdbId"))
+            {
+                index.by_tvdb.insert(tvdb, title.id);
+            }
+        }
+        index
+    }
+
+    fn by_names(&self, kind: ReleaseKind, names: &[String], year: Option<i32>) -> Option<i64> {
+        for name in names {
+            let Some(found) = self.by_name.get(&clean_title_for(kind, name)) else { continue };
+            let fitting: Vec<i64> = found
+                .iter()
+                .filter(|(_, y)| match (year, y) {
+                    (Some(a), Some(b)) if a > 0 => (a - b).abs() <= 1,
+                    _ => true,
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            if fitting.len() == 1 {
+                return fitting.first().copied();
+            }
+        }
+        None
+    }
+
+    fn find(&self, kind: ReleaseKind, parsed: &ParsedRelease, resource: &ReleaseResource) -> Option<i64> {
+        let release = &resource.release;
+        match kind {
+            ReleaseKind::Movie => {
+                if let Some(id) = self.by_tmdb.get(&release.tmdb_id).filter(|_| release.tmdb_id > 0) {
+                    return Some(*id);
+                }
+                if let Some(id) = self.by_imdb.get(&release.imdb_id).filter(|_| release.imdb_id > 0) {
+                    return Some(*id);
+                }
+                let movie = parsed.movie.as_ref()?;
+                self.by_names(kind, &movie.titles, movie.year)
+            }
+            ReleaseKind::Episode => {
+                if let Some(id) = self.by_tvdb.get(&release.tvdb_id).filter(|_| release.tvdb_id > 0) {
+                    return Some(*id);
+                }
+                let episode = parsed.episode.as_ref()?;
+                self.by_names(kind, std::slice::from_ref(&episode.series_title), None)
+            }
+            ReleaseKind::Music => {
+                let album = parsed.album.as_ref()?;
+                self.by_names(kind, std::slice::from_ref(&album.artist_name), None)
+            }
+        }
+    }
+}
+
 /// A release found by a search, kept so a person can grab it.
 #[derive(Debug, Clone)]
 struct Cached {
@@ -114,6 +255,13 @@ pub struct ReleaseSearch {
 impl ReleaseSearch {
     pub fn new(core: Core, releases: Arc<Releases>, uses: HashMap<String, IndexerUse>) -> Self {
         Self { core, releases, uses: Arc::new(uses), cache: Arc::new(Mutex::new(HashMap::new())) }
+    }
+
+    /// The media types that search indexers for releases.
+    pub fn media_types(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.uses.keys().cloned().collect();
+        out.sort();
+        out
     }
 
     fn indexers(&self) -> Result<Arc<Indexers>> {
@@ -185,9 +333,21 @@ impl ReleaseSearch {
         source: DecisionSource,
     ) -> Result<AutomaticSearchResult> {
         let (ctx, decisions, found) = self.search(request, source, false).await?;
-        let downloads = self.downloads()?;
-        let target = grab_target(&ctx);
         let mut result = AutomaticSearchResult { found, ..Default::default() };
+        self.grab_best(&ctx, &decisions, source, &mut result).await?;
+        Ok(result)
+    }
+
+    /// Grabs the best approved release of each part of what the decisions are about, once.
+    async fn grab_best(
+        &self,
+        ctx: &DecisionContext,
+        decisions: &[Decision],
+        source: DecisionSource,
+        result: &mut AutomaticSearchResult,
+    ) -> Result<()> {
+        let downloads = self.downloads()?;
+        let target = grab_target(ctx);
         // Upstream's ProcessDecisions: the best approved release of each item, once.
         let mut taken: BTreeSet<i64> = BTreeSet::new();
         let mut whole_taken = false;
@@ -218,7 +378,92 @@ impl ReleaseSearch {
                 }
             }
         }
-        Ok(result)
+        Ok(())
+    }
+
+    /// Reads the newest releases of every indexer for every media type that searches them,
+    /// and grabs those the library wants (upstream's `RssSyncService`).
+    pub async fn rss_sync(&self) -> Result<RssSyncResult> {
+        let indexers = self.indexers()?;
+        let mut total = RssSyncResult::default();
+        let mut media: Vec<(&String, &IndexerUse)> = self.uses.iter().collect();
+        media.sort_by(|a, b| a.0.cmp(b.0));
+        for (media_type, usage) in media {
+            let kind = self.releases.kind_of(media_type)?;
+            let query = SearchQuery {
+                kind: match kind {
+                    ReleaseKind::Movie => SearchType::Movie,
+                    ReleaseKind::Episode => SearchType::Tv,
+                    ReleaseKind::Music => SearchType::Music,
+                },
+                ..Default::default()
+            };
+            let results = indexers.search_for(usage, query, SearchMode::Rss, "rss").await?;
+            total.found += results.releases.len();
+            let known: HashMap<i64, IndexerResource> =
+                indexers.for_use(usage).await?.into_iter().map(|i| (i.id, i)).collect();
+            let titles = self.core.library().all_titles(media_type).await?;
+            let index = TitleIndex::new(kind, &titles);
+            let mut by_title: HashMap<i64, Vec<(ReleaseResource, ParsedRelease)>> = HashMap::new();
+            for resource in results.releases {
+                let name = resource.release.title.clone().unwrap_or_default();
+                let parsed = parser::parse(kind, &name);
+                if let Some(title_id) = index.find(kind, &parsed, &resource) {
+                    by_title.entry(title_id).or_default().push((resource, parsed));
+                }
+            }
+            for (title_id, releases) in by_title {
+                total.mapped += releases.len();
+                let detail = match self.core.library().get_title(title_id).await {
+                    Ok(detail) => detail,
+                    Err(error) => {
+                        tracing::debug!(title_id, %error, "a title RSS releases were mapped to is gone");
+                        continue;
+                    }
+                };
+                for version in detail.title.versions.iter().filter(|v| v.monitored) {
+                    let ctx = match self.context(kind, &detail, version, DecisionSource::Rss, None).await {
+                        Ok(ctx) => ctx,
+                        Err(error) => {
+                            total.failed.push(format!("{}: {error}", detail.title.name));
+                            continue;
+                        }
+                    };
+                    let mut candidates = Vec::new();
+                    for (resource, parsed) in &releases {
+                        let Ok(items) = map_items(kind, &detail, &SearchScope::Title, &[], parsed, resource)
+                        else {
+                            continue;
+                        };
+                        let indexer = candidate_indexer(resource, known.get(&resource.indexer_id));
+                        let languages = languages_of(parsed, resource);
+                        let candidate = Candidate::new(
+                            &ctx,
+                            resource.release.clone(),
+                            indexer,
+                            resource.protocol,
+                            parsed.clone(),
+                            languages,
+                            Vec::new(),
+                        );
+                        candidates.push(Candidate { item_ids: items, ..candidate });
+                    }
+                    let decisions = prioritize(evaluate(&ctx, candidates).await, &ctx);
+                    let mut result = AutomaticSearchResult::default();
+                    self.grab_best(&ctx, &decisions, DecisionSource::Rss, &mut result).await?;
+                    total.approved += result.approved;
+                    total.grabbed.extend(result.grabbed);
+                    total.failed.extend(result.failed);
+                }
+            }
+        }
+        tracing::info!(
+            found = total.found,
+            mapped = total.mapped,
+            grabbed = total.grabbed.len(),
+            "RSS sync done"
+        );
+        Ok(total)
     }
 
     /// The decision context, the prioritised decisions and how many releases were found.
@@ -320,7 +565,7 @@ impl ReleaseSearch {
             settings: self.core.settings().get::<DecisionSettings>(),
             completed_download_handling: handling,
             target: target_of(kind, detail, version, tags),
-            files: Vec::new(),
+            files: existing_files(&self.core, kind, version.id).await?,
             pending: Vec::new(),
             source,
             search,
@@ -889,5 +1134,37 @@ fn map_items(
             }
             Ok(found)
         }
+    }
+}
+
+/// Name of the command that reads the indexers' newest releases.
+pub const RSS_SYNC: &str = "RssSync";
+
+/// Reads the indexers' newest releases and grabs what the library wants.
+#[derive(Debug, Clone)]
+pub struct RssSyncCommand(pub ReleaseSearch);
+
+#[async_trait::async_trait]
+impl mediarr_core::commands::CommandHandler for RssSyncCommand {
+    fn name(&self) -> &'static str {
+        RSS_SYNC
+    }
+
+    fn exclusivity(&self) -> mediarr_core::commands::Exclusivity {
+        mediarr_core::commands::Exclusivity::Type
+    }
+
+    async fn run(
+        &self,
+        _ctx: &mediarr_core::commands::CommandContext,
+        _body: serde_json::Value,
+    ) -> std::result::Result<Option<String>, String> {
+        let result = self.0.rss_sync().await.map_err(|e| e.to_string())?;
+        Ok(Some(format!(
+            "{} releases listed, {} of the library, {} grabbed",
+            result.found,
+            result.mapped,
+            result.grabbed.len()
+        )))
     }
 }

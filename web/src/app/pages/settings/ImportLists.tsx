@@ -1,0 +1,844 @@
+import { useQuery } from "@tanstack/react-query";
+import { type FormEvent, useEffect, useState } from "react";
+import { QueryView } from "@/app/QueryView";
+import { apiDelete, apiPost, apiPut } from "@/lib/api";
+import { PAGE_SIZE, importListExclusionsQuery, importListSchemaQuery, importListsQuery, mediaTypesQuery, rootFoldersQuery, tagsQuery, tasksQuery } from "@/lib/queries";
+import type {
+  Command,
+  ImportListActionResult,
+  ImportListExclusionInput,
+  ImportListExclusionResource,
+  ImportListInput,
+  ImportListKindResource,
+  ImportListResource,
+  ImportListSchema,
+  ImportListTestResult,
+  ListField,
+  MediaTypeDescriptor,
+  Task,
+  TagDetail,
+} from "@/lib/shapes";
+import { useAction } from "@/lib/useAction";
+import { Button, IconButton } from "@/ui/Button";
+import type { Column } from "@/ui/DataList";
+import { DataList } from "@/ui/DataList";
+import { ConfirmDialog, Dialog } from "@/ui/Dialog";
+import { Badge, EmptyState } from "@/ui/feedback";
+import { SelectField, Switch, TextField } from "@/ui/form";
+import { Pagination } from "@/ui/Pagination";
+import { SearchBox } from "@/ui/SearchBox";
+import { LoadedSection } from "./General";
+import { qualityProfilesQuery } from "./profiles/common";
+
+const REFRESH = ["importList", "health"];
+const SYNC_TASK = "ImportListSync";
+const card = "rounded-xl border border-line bg-surface";
+
+/** What the form holds for a setting: text as typed (numbers too), switches, lists of values; hidden settings as the server gave them. */
+type Draft = Record<string, unknown>;
+
+const GROUPS: [string, string][] = [
+  ["program", "Programs"],
+  ["tmdb", "TMDb"],
+  ["trakt", "Trakt"],
+  ["plex", "Plex"],
+  ["simkl", "Simkl"],
+  ["other", "Other"],
+  ["advanced", "Advanced"],
+];
+
+function toDraft(field: ListField, value: unknown): unknown {
+  switch (field.kind.type) {
+    case "checkbox":
+      return value === true;
+    case "number":
+      return typeof value === "number" ? String(value) : "";
+    case "multiSelect":
+      return Array.isArray(value) ? value.map(String) : [];
+    default:
+      return typeof value === "string" ? value : "";
+  }
+}
+
+function draftOf(fields: ListField[], settings: Record<string, unknown>): Draft {
+  const draft: Draft = {};
+  for (const field of fields) {
+    if (field.kind.type === "signIn") continue;
+    draft[field.key] = field.hidden ? (field.key in settings ? settings[field.key] : field.default) : toDraft(field, field.key in settings ? settings[field.key] : field.default);
+  }
+  return draft;
+}
+
+/** The settings to send for the form, and what is wrong with them. */
+function settingsOf(fields: ListField[], draft: Draft): { settings: Record<string, unknown>; errors: Record<string, string> } {
+  const settings: Record<string, unknown> = {};
+  const errors: Record<string, string> = {};
+  for (const field of fields) {
+    const value = draft[field.key];
+    const kind = field.kind;
+    if (kind.type === "signIn" || value === undefined) continue;
+    if (field.hidden) {
+      settings[field.key] = value;
+    } else if (kind.type === "number") {
+      const text = String(value).trim();
+      const number = Number(text);
+      if (text === "" || !Number.isInteger(number)) errors[field.key] = "A whole number.";
+      else if (number < kind.min || number > kind.max) errors[field.key] = `From ${kind.min} to ${kind.max}.`;
+      else settings[field.key] = number;
+    } else {
+      if (field.required && typeof value === "string" && value.trim() === "") errors[field.key] = "Required.";
+      settings[field.key] = value;
+    }
+  }
+  return { settings, errors };
+}
+
+function OptionBoxes({ label, help, options, value, onChange }: { label: string; help: string; options: { value: string; name: string }[]; value: string[]; onChange: (value: string[]) => void }) {
+  return (
+    <fieldset className="flex min-w-0 flex-col gap-1.5">
+      <legend className="mb-1.5 text-sm font-medium">{label}</legend>
+      {options.length === 0 ? (
+        <p className="text-sm text-ink-muted">There is nothing to choose from yet.</p>
+      ) : (
+        <ul className="grid gap-x-4 sm:grid-cols-2">
+          {options.map((option) => (
+            <li key={option.value}>
+              <label className="flex min-h-11 cursor-pointer items-center gap-3">
+                <input
+                  type="checkbox"
+                  className="size-5 shrink-0 accent-(--color-accent)"
+                  checked={value.includes(option.value)}
+                  onChange={(event) => onChange(event.target.checked ? [...value, option.value] : value.filter((other) => other !== option.value))}
+                />
+                <span className="min-w-0 text-sm wrap-anywhere">{option.name}</span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
+      {help ? <p className="text-sm text-ink-muted">{help}</p> : null}
+    </fieldset>
+  );
+}
+
+/** The choices of a setting that the other service gives, asked for once the connection settings are filled in. */
+function ActionChoices({ field, ready, value, onChange, request }: { field: ListField; ready: boolean; value: string[]; onChange: (value: string[]) => void; request: ActionRequest }) {
+  const [options, setOptions] = useState<{ value: string; name: string }[]>([]);
+  const action = field.kind.type === "multiSelect" ? (field.kind.action ?? "") : "";
+  const load = useAction(() => apiPost<ImportListActionResult>(`/importlist/action/${action}`, request), {
+    refresh: [],
+    failed: "The choices could not be loaded.",
+    onDone: (result) => {
+      const data = result.data as { options?: { value: string; name: string }[] };
+      setOptions(data.options ?? []);
+    },
+  });
+  return (
+    <div className="flex flex-col gap-2">
+      <OptionBoxes label={field.label} help={field.help} options={options.length > 0 ? options : value.map((one) => ({ value: one, name: one }))} value={value} onChange={onChange} />
+      <div>
+        <Button icon="refresh" busy={load.isPending} disabled={!ready} onClick={() => load.mutate(undefined)}>
+          Load choices
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+interface ActionRequest {
+  implementation: string;
+  mediaType: string;
+  id: number | null;
+  settings: Record<string, unknown>;
+  query: Record<string, unknown>;
+}
+
+/** The sign-in of a kind: the service gives a code to enter at its site, and this asks until it is entered. */
+function SignIn({ field, request, signedIn, onSignedIn }: { field: ListField; request: ActionRequest; signedIn: boolean; onSignedIn: (settings: Record<string, unknown>) => void }) {
+  const [session, setSession] = useState<{ data: Record<string, unknown>; expiresAt: number } | null>(null);
+  const [waiting, setWaiting] = useState<string | null>(null);
+  const start = useAction(() => apiPost<ImportListActionResult>("/importlist/action/startAuth", request), {
+    refresh: [],
+    failed: "The sign-in could not be started.",
+    onDone: (result) => {
+      const data = result.data as Record<string, unknown>;
+      setSession({ data, expiresAt: Date.now() + Math.max(60, Number(data.expiresIn ?? 600)) * 1000 });
+      setWaiting("Waiting for you to approve it.");
+    },
+  });
+  const finish = useAction((data: Record<string, unknown>) => apiPost<ImportListActionResult>("/importlist/action/finishAuth", { ...request, query: data }), {
+    refresh: [],
+    failed: "The sign-in could not be finished.",
+    onDone: (result) => {
+      if (result.pending) {
+        const message = (result.data as { message?: string }).message;
+        setWaiting(message ?? "Waiting for you to approve it.");
+        return;
+      }
+      setSession(null);
+      setWaiting(null);
+      onSignedIn(result.settings);
+    },
+  });
+
+  const started = session?.data ?? null;
+  const interval = Math.max(2, Number(started?.interval ?? 5)) * 1000;
+  const polling = session !== null && !finish.isPending;
+  useEffect(() => {
+    if (!polling || !session) return;
+    const timer = setTimeout(() => {
+      if (Date.now() > session.expiresAt) {
+        setSession(null);
+        setWaiting(null);
+      } else {
+        finish.mutate(session.data);
+      }
+    }, interval);
+    return () => clearTimeout(timer);
+  }, [polling, session, interval, finish]);
+
+  const url = typeof started?.url === "string" ? started.url : null;
+  const code = typeof started?.userCode === "string" ? started.userCode : null;
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-line p-3">
+      <p className="text-sm font-medium">{field.label}</p>
+      <p className="text-sm text-ink-muted">{field.help}</p>
+      {signedIn && !started ? <Badge tone="ok">Signed in</Badge> : null}
+      {started ? (
+        <div role="status" className="flex flex-col gap-1 text-sm">
+          {url ? (
+            <p>
+              Open{" "}
+              <a href={url} target="_blank" rel="noreferrer noopener" className="text-accent underline wrap-anywhere">
+                {url}
+              </a>
+              {code ? "" : " and approve the request."}
+            </p>
+          ) : null}
+          {code ? (
+            <p>
+              Enter the code <strong className="font-mono text-base">{code}</strong> there.
+            </p>
+          ) : null}
+          {typeof started.instructions === "string" ? <p className="text-ink-muted">{started.instructions}</p> : null}
+          {waiting ? <p className="text-ink-muted">{waiting}</p> : null}
+        </div>
+      ) : null}
+      <div>
+        <Button icon="play" busy={start.isPending} onClick={() => start.mutate(undefined)}>
+          {signedIn ? "Sign in again" : "Sign in"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function SettingControl({ field, value, error, onChange }: { field: ListField; value: unknown; error: string | undefined; onChange: (value: unknown) => void }) {
+  const kind = field.kind;
+  const placeholder = field.placeholder ?? undefined;
+  switch (kind.type) {
+    case "checkbox":
+      return <Switch label={field.label} help={field.help} checked={value === true} onChange={onChange} />;
+    case "select":
+      return (
+        <SelectField label={field.label} help={field.help} error={error} value={String(value ?? "")} onChange={(event) => onChange(event.target.value)}>
+          {kind.options.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </SelectField>
+      );
+    case "multiSelect":
+      return (
+        <OptionBoxes
+          label={field.label}
+          help={field.help}
+          options={kind.options.map((option) => ({ value: option.value, name: option.label }))}
+          value={Array.isArray(value) ? (value as string[]) : []}
+          onChange={onChange}
+        />
+      );
+    default:
+      return (
+        <TextField
+          label={field.label}
+          help={field.help}
+          error={error}
+          type={kind.type === "password" ? "password" : "text"}
+          inputMode={kind.type === "number" ? "numeric" : undefined}
+          value={String(value ?? "")}
+          placeholder={placeholder}
+          onChange={(event) => onChange(event.target.value)}
+          autoComplete={kind.type === "password" ? "new-password" : "off"}
+          autoCapitalize="none"
+          spellCheck={false}
+          required={field.required}
+        />
+      );
+  }
+}
+
+function TestResult({ result }: { result: ImportListTestResult }) {
+  if (result.failures.length === 0) {
+    return (
+      <p role="status" className="rounded-lg border border-ok/50 p-3 text-sm text-ok">
+        The list answered with {result.count} {result.count === 1 ? "title" : "titles"}.
+      </p>
+    );
+  }
+  return (
+    <ul role="status" className="flex flex-col gap-2">
+      {result.failures.map((failure, index) => (
+        <li key={`${failure.field ?? ""}-${index}`} className={`rounded-lg border p-3 text-sm ${failure.warning ? "border-warn/50 text-warn" : "border-danger/50 text-danger"}`}>
+          {failure.message}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: ImportListKindResource; list: ImportListResource | null; schema: ImportListSchema; descriptors: MediaTypeDescriptor[]; tags: TagDetail[]; onClose: () => void }) {
+  const [mediaType, setMediaType] = useState(list?.mediaType ?? kind.mediaTypes[0] ?? "");
+  const media = schema.mediaTypes.find((one) => one.id === mediaType);
+  const descriptor = descriptors.find((one) => one.id === mediaType);
+  const [name, setName] = useState(list?.name ?? kind.name);
+  const [enabled, setEnabled] = useState(list?.enabled ?? true);
+  const [enableAuto, setEnableAuto] = useState(list?.enableAuto ?? true);
+  const [monitor, setMonitor] = useState(list?.monitor ?? media?.monitorOptions[0]?.value ?? "");
+  const [searchOnAdd, setSearchOnAdd] = useState(list?.searchOnAdd ?? true);
+  const [rootFolder, setRootFolder] = useState(list?.rootFolderId != null ? String(list.rootFolderId) : "");
+  const [profile, setProfile] = useState(list?.profileId != null ? String(list.profileId) : "");
+  const [versionData, setVersionData] = useState<Record<string, unknown>>((list?.versionData as Record<string, unknown> | undefined) ?? {});
+  const [chosenTags, setChosenTags] = useState<number[]>(list?.tags ?? []);
+  const [draft, setDraft] = useState(() => draftOf(kind.fields, (list?.settings as Record<string, unknown> | undefined) ?? {}));
+  const [advanced, setAdvanced] = useState(false);
+  const [tried, setTried] = useState(false);
+  const [test, setTest] = useState<ImportListTestResult | null>(null);
+  const roots = useQuery(rootFoldersQuery());
+  const profiles = useQuery(qualityProfilesQuery(mediaType));
+
+  const { settings, errors } = settingsOf(kind.fields, draft);
+  const nameError = name.trim() === "" ? "Required." : undefined;
+  const rootError = enableAuto && rootFolder === "" ? "A list that adds titles needs a root folder." : undefined;
+  const valid = Object.keys(errors).length === 0 && !nameError && !rootError;
+  const input: ImportListInput = {
+    name: name.trim(),
+    implementation: kind.id,
+    mediaType,
+    enabled,
+    enableAuto,
+    monitor,
+    searchOnAdd,
+    rootFolderId: rootFolder === "" ? null : Number(rootFolder),
+    profileId: profile === "" ? null : Number(profile),
+    versionData,
+    settings,
+    tags: chosenTags,
+  };
+  const request: ActionRequest = { implementation: kind.id, mediaType, id: list?.id ?? null, settings, query: {} };
+
+  const save = useAction(() => (list ? apiPut<ImportListResource>(`/importlist/${list.id}`, input) : apiPost<ImportListResource>("/importlist", input)), {
+    refresh: REFRESH,
+    done: (saved) => `${saved.name} was saved`,
+    failed: "The import list was not saved.",
+    onDone: onClose,
+  });
+  const testing = useAction(() => apiPost<ImportListTestResult>(list ? `/importlist/${list.id}/test` : "/importlist/test", input), {
+    refresh: list ? REFRESH : [],
+    failed: "The test could not be run.",
+    onDone: (result) => setTest(result),
+  });
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    setTried(true);
+    if (valid) save.mutate(undefined);
+  };
+  const visible = kind.fields.filter((field) => !field.hidden && (advanced || !field.advanced));
+  const hasAdvanced = kind.fields.some((field) => field.advanced && !field.hidden);
+  const rootFolders = (roots.data ?? []).filter((folder) => folder.mediaType === mediaType);
+  const connectionReady = kind.fields.filter((field) => field.required && field.kind.type !== "multiSelect").every((field) => String(draft[field.key] ?? "").trim() !== "");
+  const formId = "import-list-form";
+  const shownErrors = tried ? errors : {};
+
+  return (
+    <Dialog
+      open
+      title={list ? `Edit ${list.name}` : `Add ${kind.name}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            icon="play"
+            busy={testing.isPending}
+            disabled={Object.keys(errors).length > 0}
+            onClick={() => {
+              setTried(true);
+              setTest(null);
+              testing.mutate(undefined);
+            }}
+          >
+            Test
+          </Button>
+          <Button variant="primary" type="submit" form={formId} busy={save.isPending}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="flex flex-col gap-4" noValidate>
+        <p className="text-sm text-ink-muted">
+          {kind.description}{" "}
+          {kind.infoUrl ? (
+            <a href={kind.infoUrl} target="_blank" rel="noreferrer noopener" className="text-accent underline">
+              About {kind.name}
+            </a>
+          ) : null}
+        </p>
+        <TextField label="Name" value={name} error={tried ? nameError : undefined} onChange={(event) => setName(event.target.value)} autoComplete="off" required />
+        {kind.mediaTypes.length > 1 && !list ? (
+          <SelectField
+            label="Media type"
+            value={mediaType}
+            onChange={(event) => {
+              setMediaType(event.target.value);
+              setRootFolder("");
+              setProfile("");
+              setMonitor(schema.mediaTypes.find((one) => one.id === event.target.value)?.monitorOptions[0]?.value ?? "");
+            }}
+          >
+            {kind.mediaTypes.map((id) => (
+              <option key={id} value={id}>
+                {schema.mediaTypes.find((one) => one.id === id)?.label ?? id}
+              </option>
+            ))}
+          </SelectField>
+        ) : null}
+        <Switch label="Enabled" help="The list is read on schedule." checked={enabled} onChange={setEnabled} />
+        <Switch label="Add automatically" help="Titles the list returns are added to the library. Off, they are only shown." checked={enableAuto} onChange={setEnableAuto} />
+        <SelectField label="Root folder" help="Where titles from this list are added." error={tried ? rootError : undefined} value={rootFolder} onChange={(event) => setRootFolder(event.target.value)}>
+          <option value="">None</option>
+          {rootFolders.map((folder) => (
+            <option key={folder.id} value={folder.id}>
+              {folder.path}
+            </option>
+          ))}
+        </SelectField>
+        <SelectField label="Quality profile" help="The first in the list when none is chosen." value={profile} onChange={(event) => setProfile(event.target.value)}>
+          <option value="">Default</option>
+          {(profiles.data ?? []).map((one) => (
+            <option key={one.id} value={one.id}>
+              {one.name}
+            </option>
+          ))}
+        </SelectField>
+        <SelectField label="Monitor" help="What is monitored of a title that is added." value={monitor} onChange={(event) => setMonitor(event.target.value)}>
+          {(media?.monitorOptions ?? []).map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </SelectField>
+        {(descriptor?.versionFields ?? []).map((field) => {
+          const current = field.key in versionData ? versionData[field.key] : field.default;
+          if (field.kind.type === "oneOf") {
+            return (
+              <SelectField key={field.key} label={field.label} help={field.help} value={String(current ?? "")} onChange={(event) => setVersionData({ ...versionData, [field.key]: event.target.value })}>
+                {field.kind.options.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </SelectField>
+            );
+          }
+          if (field.kind.type === "boolean") return <Switch key={field.key} label={field.label} help={field.help} checked={current === true} onChange={(on) => setVersionData({ ...versionData, [field.key]: on })} />;
+          return null;
+        })}
+        <Switch label="Search on add" help="Look for releases right after a title is added. Not done when nothing is monitored." checked={searchOnAdd} onChange={setSearchOnAdd} />
+        {visible.map((field) => {
+          const kindOfField = field.kind;
+          if (kindOfField.type === "signIn") {
+            return (
+              <SignIn
+                key={field.key}
+                field={field}
+                request={request}
+                signedIn={kind.fields.some((other) => other.hidden && other.key === "accessToken" && typeof draft[other.key] === "string" && draft[other.key] !== "")}
+                onSignedIn={(got) => setDraft({ ...draft, ...got })}
+              />
+            );
+          }
+          if (kindOfField.type === "multiSelect" && kindOfField.action) {
+            return (
+              <ActionChoices
+                key={field.key}
+                field={field}
+                ready={connectionReady}
+                value={Array.isArray(draft[field.key]) ? (draft[field.key] as string[]) : []}
+                onChange={(value) => setDraft({ ...draft, [field.key]: value })}
+                request={request}
+              />
+            );
+          }
+          return <SettingControl key={field.key} field={field} value={draft[field.key]} error={shownErrors[field.key]} onChange={(value) => setDraft({ ...draft, [field.key]: value })} />;
+        })}
+        {hasAdvanced ? <Switch label="Show advanced settings" checked={advanced} onChange={setAdvanced} /> : null}
+        {tags.length > 0 ? (
+          <fieldset className="flex flex-col gap-2">
+            <legend className="mb-1 text-sm font-medium">Tags</legend>
+            <p className="text-sm text-ink-muted">Added to every title this list adds.</p>
+            {tags.map((tag) => (
+              <Switch key={tag.id} label={tag.label} checked={chosenTags.includes(tag.id)} onChange={(on) => setChosenTags(on ? [...chosenTags, tag.id] : chosenTags.filter((id) => id !== tag.id))} />
+            ))}
+          </fieldset>
+        ) : null}
+        {test ? <TestResult result={test} /> : null}
+      </form>
+    </Dialog>
+  );
+}
+
+function KindPicker({ kinds, onPick, onClose }: { kinds: ImportListKindResource[]; onPick: (kind: ImportListKindResource) => void; onClose: () => void }) {
+  return (
+    <Dialog open title="Add an import list" onClose={onClose}>
+      <div className="flex flex-col gap-6">
+        {GROUPS.map(([type, label]) => {
+          const list = kinds.filter((kind) => kind.listType === type);
+          if (list.length === 0) return null;
+          return (
+            <section key={type} aria-label={label}>
+              <h3 className="mb-2 text-sm font-semibold text-ink-muted">{label}</h3>
+              <ul className="grid gap-2 sm:grid-cols-2">
+                {list.map((kind) => (
+                  <li key={kind.id}>
+                    <button type="button" onClick={() => onPick(kind)} className="flex min-h-11 w-full flex-col items-start rounded-lg border border-line px-3 py-2 text-left hover:border-accent">
+                      <span className="font-medium">{kind.name}</span>
+                      <span className="text-xs text-ink-muted">{kind.description}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          );
+        })}
+      </div>
+    </Dialog>
+  );
+}
+
+function ListRow({ list, onEdit, onRemove, onSync }: { list: ImportListResource; onEdit: () => void; onRemove: () => void; onSync: () => void }) {
+  const failing = list.health.disabledTill !== null && new Date(list.health.disabledTill) > new Date();
+  return (
+    <li className="flex items-start justify-between gap-3 px-4 py-3" data-testid="import-list">
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">{list.name}</p>
+        <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ink-muted">
+          <span>{list.implementationName}</span>
+          {list.enabled ? <Badge tone="ok">Enabled</Badge> : <Badge>Disabled</Badge>}
+          {list.enableAuto ? <Badge tone="accent">Adds automatically</Badge> : <Badge>Only shown</Badge>}
+          {failing ? <Badge tone="danger">Left alone after failures</Badge> : null}
+          {list.health.lastSync ? <span>Read {new Date(list.health.lastSync).toLocaleString()}</span> : <span>Not read yet</span>}
+        </p>
+        {list.health.lastError ? <p className="mt-1 text-sm wrap-anywhere text-danger">{list.health.lastError}</p> : null}
+      </div>
+      <div className="flex shrink-0 gap-1">
+        <IconButton icon="refresh" label={`Read ${list.name} now`} onClick={onSync} />
+        <IconButton icon="edit" label={`Edit ${list.name}`} onClick={onEdit} />
+        <IconButton icon="trash" label={`Remove ${list.name}`} onClick={onRemove} />
+      </div>
+    </li>
+  );
+}
+
+/** How often the lists are read: the task's interval, which cannot go below what the services allow. */
+function SyncOptions() {
+  const tasks = useQuery(tasksQuery());
+  const task = tasks.data?.find((one: Task) => one.name === SYNC_TASK);
+  const [hours, setHours] = useState<string | null>(null);
+  const shown = hours ?? (task ? String(Math.round((task.intervalSecs / 3600) * 100) / 100) : "");
+  const number = Number(shown);
+  const min = task ? task.minIntervalSecs / 3600 : 6;
+  const max = task ? task.maxIntervalSecs / 3600 : 168;
+  const error = Number.isFinite(number) && number >= min && number <= max ? undefined : `From ${min} to ${max} hours.`;
+  const save = useAction(() => apiPut<Task>(`/task/${SYNC_TASK}`, { intervalSecs: Math.round(number * 3600) }), {
+    refresh: ["task"],
+    done: () => "The interval was saved",
+    failed: "The interval was not saved.",
+    onDone: () => setHours(null),
+  });
+  const sync = useAction(() => apiPost<Command>("/importlist/sync", {}), { refresh: ["command", "importList"], done: () => "Reading the lists", failed: "The lists could not be read." });
+  return (
+    <section aria-labelledby="sync-heading" className={`${card} flex flex-col gap-3 p-4`}>
+      <h2 id="sync-heading" className="text-lg font-semibold">
+        Reading the lists
+      </h2>
+      <TextField
+        label="Hours between readings"
+        help="A list is read no more often than its service allows, whatever is set here."
+        inputMode="decimal"
+        value={shown}
+        error={error}
+        disabled={!task}
+        onChange={(event) => setHours(event.target.value)}
+      />
+      <div className="flex gap-2">
+        <Button variant="primary" busy={save.isPending} disabled={!task || error !== undefined || hours === null} onClick={() => save.mutate(undefined)}>
+          Save
+        </Button>
+        <Button icon="refresh" busy={sync.isPending} onClick={() => sync.mutate(undefined)}>
+          Read lists now
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+function ExclusionForm({ mediaTypes, onClose }: { mediaTypes: ImportListSchema["mediaTypes"]; onClose: () => void }) {
+  const [mediaType, setMediaType] = useState(mediaTypes[0]?.id ?? "");
+  const [title, setTitle] = useState("");
+  const [year, setYear] = useState("");
+  const [tmdb, setTmdb] = useState("");
+  const [imdb, setImdb] = useState("");
+  const [tried, setTried] = useState(false);
+  const yearNumber = year.trim() === "" ? null : Number(year);
+  const yearError = yearNumber === null || (Number.isInteger(yearNumber) && yearNumber > 0 && yearNumber < 10000) ? undefined : "A four digit year.";
+  const linksError = tmdb.trim() === "" && imdb.trim() === "" ? "Give the TMDb id or the IMDb id." : undefined;
+  const titleError = title.trim() === "" ? "Required." : undefined;
+  const links: Record<string, string> = {};
+  if (tmdb.trim()) links.tmdb = tmdb.trim();
+  if (imdb.trim()) links.imdb = imdb.trim();
+  const input: ImportListExclusionInput = { mediaType, links, title: title.trim(), year: yearNumber };
+  const save = useAction(() => apiPost<ImportListExclusionResource>("/exclusions", input), {
+    refresh: ["importListExclusion"],
+    done: (saved) => `${saved.title} is excluded`,
+    failed: "The exclusion was not saved.",
+    onDone: onClose,
+  });
+  const valid = !yearError && !linksError && !titleError;
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    setTried(true);
+    if (valid) save.mutate(undefined);
+  };
+  return (
+    <Dialog
+      open
+      title="Exclude a title"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" form="exclusion-form" busy={save.isPending}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <form id="exclusion-form" onSubmit={submit} className="flex flex-col gap-4" noValidate>
+        {mediaTypes.length > 1 ? (
+          <SelectField label="Media type" value={mediaType} onChange={(event) => setMediaType(event.target.value)}>
+            {mediaTypes.map((one) => (
+              <option key={one.id} value={one.id}>
+                {one.label}
+              </option>
+            ))}
+          </SelectField>
+        ) : null}
+        <TextField label="Title" value={title} error={tried ? titleError : undefined} onChange={(event) => setTitle(event.target.value)} autoComplete="off" required />
+        <TextField label="Year" inputMode="numeric" value={year} error={tried ? yearError : undefined} onChange={(event) => setYear(event.target.value)} autoComplete="off" />
+        <TextField label="TMDb id" inputMode="numeric" value={tmdb} error={tried ? linksError : undefined} onChange={(event) => setTmdb(event.target.value)} autoComplete="off" />
+        <TextField label="IMDb id" placeholder="tt0000000" value={imdb} onChange={(event) => setImdb(event.target.value)} autoComplete="off" />
+      </form>
+    </Dialog>
+  );
+}
+
+function Exclusions({ schema }: { schema: ImportListSchema }) {
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [selected, setSelected] = useState<Set<string | number>>(new Set());
+  const [removing, setRemoving] = useState<number[] | null>(null);
+  const exclusions = useQuery(importListExclusionsQuery({ page, search }));
+  const remove = useAction((ids: number[]) => (ids.length === 1 ? apiDelete(`/exclusions/${ids[0]}`) : apiDelete("/exclusions/bulk", { ids })), {
+    refresh: ["importListExclusion"],
+    done: (_, ids) => (ids.length === 1 ? "The exclusion was removed" : `${ids.length} exclusions were removed`),
+    failed: "The exclusions were not removed.",
+    onDone: () => {
+      setRemoving(null);
+      setSelected(new Set());
+    },
+  });
+  const columns: Column<ImportListExclusionResource>[] = [
+    { id: "title", header: "Title", primary: true, cell: (row) => row.title },
+    { id: "year", header: "Year", cell: (row) => row.year ?? "" },
+    {
+      id: "links",
+      header: "Identifiers",
+      wideOnly: true,
+      cell: (row) =>
+        Object.entries(row.links)
+          .map(([source, value]) => `${source}: ${value}`)
+          .join(", "),
+    },
+  ];
+  return (
+    <section aria-labelledby="exclusions-heading" className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="exclusions-heading" className="text-lg font-semibold">
+          Exclusions
+        </h2>
+        <div className="flex gap-2">
+          {selected.size > 0 ? (
+            <Button variant="danger" icon="trash" onClick={() => setRemoving([...selected].map(Number))}>
+              Remove {selected.size}
+            </Button>
+          ) : null}
+          <Button icon="plus" onClick={() => setAdding(true)}>
+            Add exclusion
+          </Button>
+        </div>
+      </div>
+      <p className="text-sm text-ink-muted">Titles on this list are never added by an import list, whichever list returns them.</p>
+      <SearchBox
+        key={search}
+        label="Search exclusions"
+        value={search}
+        onSearch={(text) => {
+          setSearch(text);
+          setPage(1);
+          setSelected(new Set());
+        }}
+      />
+      <QueryView query={exclusions} loading="Loading exclusions" failure="The exclusions could not be loaded.">
+        {(result) =>
+          result.records.length === 0 ? (
+            <EmptyState icon="shield" title="No exclusions">
+              {search ? "No exclusion matches the search." : "Titles you exclude are listed here."}
+            </EmptyState>
+          ) : (
+            <>
+              <DataList
+                label="Exclusions"
+                columns={columns}
+                rows={result.records}
+                rowKey={(row) => row.id}
+                actions={(row) => <IconButton icon="trash" label={`Remove the exclusion of ${row.title}`} onClick={() => setRemoving([row.id])} />}
+                selection={{ selected, onChange: setSelected, label: (row) => `Select ${row.title}` }}
+              />
+              <Pagination page={result.page} pageSize={PAGE_SIZE} total={result.total} onPage={setPage} />
+            </>
+          )
+        }
+      </QueryView>
+      {adding ? <ExclusionForm mediaTypes={schema.mediaTypes} onClose={() => setAdding(false)} /> : null}
+      <ConfirmDialog
+        open={removing !== null}
+        title="Remove the exclusions?"
+        confirmLabel="Remove"
+        destructive
+        busy={remove.isPending}
+        onConfirm={() => removing && remove.mutate(removing)}
+        onClose={() => setRemoving(null)}
+      >
+        Lists may add {removing && removing.length === 1 ? "this title" : "these titles"} again.
+      </ConfirmDialog>
+    </section>
+  );
+}
+
+export function ImportListsPage() {
+  const schema = useQuery(importListSchemaQuery());
+  const lists = useQuery(importListsQuery());
+  const tags = useQuery(tagsQuery());
+  const descriptors = useQuery(mediaTypesQuery());
+  const [picking, setPicking] = useState(false);
+  const [editing, setEditing] = useState<{ kind: ImportListKindResource; list: ImportListResource | null } | null>(null);
+  const [removing, setRemoving] = useState<ImportListResource | null>(null);
+  const remove = useAction((list: ImportListResource) => apiDelete(`/importlist/${list.id}`), {
+    refresh: REFRESH,
+    done: (_, list) => `${list.name} was removed`,
+    failed: "The import list was not removed.",
+    onDone: () => setRemoving(null),
+  });
+  const sync = useAction((list: ImportListResource) => apiPost<Command>("/importlist/sync", { listId: list.id }), {
+    refresh: ["command", "importList"],
+    done: (_, list) => `Reading ${list.name}`,
+    failed: "The list could not be read.",
+  });
+
+  return (
+    <>
+      <p className="mb-6 max-w-3xl text-ink-muted">Import lists tell Mediarr what to add: the lists of the services you use, and of other programs. Each list is read on schedule and what it returns is added to the library.</p>
+      <QueryView query={schema} loading="Loading" failure="The kinds of import list could not be loaded.">
+        {(kindSchema) => (
+          <div className="flex flex-col gap-10">
+            <QueryView query={lists} loading="Loading import lists" failure="The import lists could not be loaded.">
+              {(list) => (
+                <section aria-labelledby="lists-heading" className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <h2 id="lists-heading" className="text-lg font-semibold">
+                      Import lists
+                    </h2>
+                    <Button icon="plus" onClick={() => setPicking(true)}>
+                      Add list
+                    </Button>
+                  </div>
+                  {list.length === 0 ? (
+                    <EmptyState icon="library" title="No import list yet">
+                      Add one to have titles added from a service or another program.
+                    </EmptyState>
+                  ) : (
+                    GROUPS.map(([type, label]) => {
+                      const group = list.filter((one) => one.listType === type);
+                      if (group.length === 0) return null;
+                      return (
+                        <div key={type} className="flex flex-col gap-2">
+                          <h3 className="text-sm font-semibold text-ink-muted">{label}</h3>
+                          <ul className={`${card} divide-y divide-line`}>
+                            {group.map((one) => {
+                              const kind = kindSchema.kinds.find((k) => k.id === one.implementation);
+                              return <ListRow key={one.id} list={one} onEdit={() => kind && setEditing({ kind, list: one })} onRemove={() => setRemoving(one)} onSync={() => sync.mutate(one)} />;
+                            })}
+                          </ul>
+                        </div>
+                      );
+                    })
+                  )}
+                </section>
+              )}
+            </QueryView>
+            <SyncOptions />
+            <LoadedSection name="importLists" />
+            <Exclusions schema={kindSchema} />
+            {picking ? (
+              <KindPicker
+                kinds={kindSchema.kinds}
+                onClose={() => setPicking(false)}
+                onPick={(kind) => {
+                  setPicking(false);
+                  setEditing({ kind, list: null });
+                }}
+              />
+            ) : null}
+            {editing ? <ListForm kind={editing.kind} list={editing.list} schema={kindSchema} descriptors={descriptors.data ?? []} tags={tags.data ?? []} onClose={() => setEditing(null)} /> : null}
+          </div>
+        )}
+      </QueryView>
+      <ConfirmDialog
+        open={removing !== null}
+        title="Remove this import list?"
+        confirmLabel="Remove list"
+        destructive
+        busy={remove.isPending}
+        onConfirm={() => removing && remove.mutate(removing)}
+        onClose={() => setRemoving(null)}
+      >
+        Mediarr stops reading {removing?.name}. Titles it added stay in the library.
+      </ConfirmDialog>
+    </>
+  );
+}

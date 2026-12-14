@@ -2272,18 +2272,66 @@ dependencies = [
 name = "mediarr-http"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
+ "chrono",
  "http",
  "if-addrs",
  "mediarr-fs",
  "regex",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
+ "webpki-roots",
+]
+
+[[package]]
+name = "mediarr-import"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "mediarr-core",
+ "mediarr-db",
+ "mediarr-downloads",
+ "mediarr-fs",
+ "mediarr-releases",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "utoipa",
+]
+
+[[package]]
+name = "mediarr-importlists"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "hex",
+ "mediarr-core",
+ "mediarr-db",
+ "mediarr-fs",
+ "mediarr-http",
+ "mediarr-metadata",
+ "regex",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "utoipa",
 ]
 
 [[package]]
@@ -2358,14 +2406,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "mediarr-metafiles"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "hex",
+ "mediarr-core",
+ "mediarr-db",
+ "mediarr-fs",
+ "mediarr-metadata",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "utoipa",
+]
+
+[[package]]
 name = "mediarr-movies"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "chrono",
  "mediarr-core",
+ "mediarr-db",
+ "mediarr-import",
+ "mediarr-importlists",
  "mediarr-indexers",
  "mediarr-metadata",
+ "mediarr-metafiles",
+ "mediarr-notifications",
  "mediarr-releases",
+ "serde",
  "serde_json",
+ "tracing",
+ "utoipa",
 ]
 
 [[package]]
@@ -2377,6 +2455,30 @@ dependencies = [
  "mediarr-metadata",
  "mediarr-releases",
  "serde_json",
+]
+
+[[package]]
+name = "mediarr-notifications"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "futures-util",
+ "hmac",
+ "mediarr-core",
+ "mediarr-db",
+ "mediarr-fs",
+ "mediarr-http",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "utoipa",
 ]
 
 [[package]]
@@ -2415,11 +2517,15 @@ dependencies = [
  "mediarr-downloads",
  "mediarr-fs",
  "mediarr-http",
+ "mediarr-import",
+ "mediarr-importlists",
  "mediarr-indexers",
  "mediarr-mediaservers",
  "mediarr-metadata",
+ "mediarr-metafiles",
  "mediarr-movies",
  "mediarr-music",
+ "mediarr-notifications",
  "mediarr-releases",
  "mediarr-tv",
  "mediarr-users",

@@ -85,6 +85,7 @@ impl MediaModule for Music {
             settings: Vec::new(),
             // An artist has no year.
             sort_keys: vec![SortKey::new("name", "Name"), SortKey::new("added", "Added")],
+            calendar: vec![mediarr_core::media::CalendarDate::of_item("album", "releaseDate", "Released")],
         }
     }
 

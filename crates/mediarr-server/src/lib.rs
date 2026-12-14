@@ -78,7 +78,8 @@ pub(crate) async fn gates(overrides: &Overrides) -> Result<(Config, Fs, HttpClie
     }
     // The hosts of the metadata providers, which are web content: read, and in safe mode
     // read only from these.
-    let hosts = mediarr_metadata::hosts()?;
+    let mut hosts = mediarr_metadata::hosts()?;
+    hosts.merge(&mediarr_importlists::hosts()?);
     #[allow(clippy::disallowed_methods)] // The one place the HTTP client is built.
     let http = HttpClient::builder().policy(hosts).safe_mode(config.safe_mode).build()?;
     Ok((config, fs, http))
@@ -195,6 +196,11 @@ pub fn extensions() -> Vec<Arc<dyn mediarr_core::extension::Extension>> {
         mediarr_releases::extension::extension(),
         mediarr_mediaservers::extension(),
         mediarr_users::extension(),
+        mediarr_import::extension(),
+        mediarr_metafiles::extension(),
+        mediarr_notifications::extension(),
+        mediarr_importlists::extension(),
+        mediarr_movies::extension(),
     ]
 }
 

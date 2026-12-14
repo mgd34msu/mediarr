@@ -1,0 +1,61 @@
+//! A custom list: an address that answers with a JSON list of movies, each with its TMDb id
+//! (`id`, as TMDb writes it, or `tmdbId`), optionally an IMDb id.
+
+use serde_json::Value;
+
+use super::util::{self, int, string};
+use super::{Context, Fetched, Implementation, MAX_ITEMS, Source, hours};
+use crate::error::{Error, Result};
+use crate::fields::{Field, text};
+use crate::model::{ListItem, ListKind, ListType};
+
+pub const CUSTOM: Implementation = Implementation {
+    id: "RadarrListImport",
+    name: "Custom Lists",
+    description: "An address that gives a JSON list of movies with their TMDb ids.",
+    info_url: "https://wiki.servarr.com/radarr/settings#import-lists",
+    list_type: ListType::Advanced,
+    min_refresh: hours(12),
+    serves: &[ListKind::Movie],
+    fields: || vec![Field::text("url", "List URL", "The address of the movie list.", "").required()],
+    source: || Box::new(Custom),
+};
+
+struct Custom;
+
+#[async_trait::async_trait]
+impl Source for Custom {
+    fn validate(&self, s: &Value) -> Vec<(String, String)> {
+        util::web_address("url", text(s, "url")).err().into_iter().collect()
+    }
+
+    async fn fetch(&self, cx: &Context, s: &Value) -> Result<Fetched> {
+        let answer = cx.json(text(s, "url"), &[("accept", "application/json")]).await?;
+        if let Some(errors) = answer["errors"].as_array().filter(|e| !e.is_empty()) {
+            let said: Vec<String> = errors
+                .iter()
+                .filter_map(|e| e["message"].as_str().or(e.as_str()))
+                .map(str::to_string)
+                .collect();
+            return Err(Error::fetch(format!("the list answered with an error: {}", said.join("; "))));
+        }
+        let entries =
+            answer.as_array().ok_or_else(|| Error::fetch("the address did not answer with a JSON list"))?;
+        let items = entries
+            .iter()
+            .filter_map(|entry| {
+                let tmdb = int(&entry["id"]).or_else(|| int(&entry["tmdbId"])).filter(|id| *id > 0);
+                let imdb = util::imdb_id(&string(&entry["imdb_id"]))
+                    .or_else(|| util::imdb_id(&string(&entry["imdbId"])));
+                let item = ListItem {
+                    tmdb_id: tmdb,
+                    imdb_id: imdb,
+                    title: string(&entry["title"]),
+                    year: int(&entry["year"]).map(|y| y as i32),
+                };
+                (item.tmdb_id.is_some() || item.imdb_id.is_some()).then_some(item)
+            })
+            .collect();
+        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+    }
+}

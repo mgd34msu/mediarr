@@ -12,14 +12,20 @@
 pub mod auth;
 pub mod backups;
 pub mod commands;
+pub mod core_extras;
 pub mod discover;
 pub mod downloads;
 pub mod events;
+pub mod importlists;
 pub mod indexers;
 pub mod library;
+pub mod library_files;
 pub mod logs;
 pub mod mediaservers;
 pub mod metadata;
+pub mod metafiles;
+pub mod movies;
+pub mod notifications;
 pub mod releases;
 pub mod resources;
 pub mod system;
@@ -79,12 +85,19 @@ application's own pages and from programs; a page of another site gets `403`, co
         (name = "Backups", description = "Archives of the database and the configuration file"),
         (name = "Events", description = "The realtime channel"),
         (name = "Metadata", description = "What the metadata providers know about titles, through the gateway and its cache"),
+        (name = "Notifications", description = "The services Mediarr tells about what happened: messengers, mail, scripts, webhooks, media servers"),
         (name = "Download clients", description = "The torrent and usenet clients releases are sent to"),
         (name = "Remote path mappings", description = "How folders a download client names are reached from this machine"),
         (name = "Queue", description = "Downloads that were grabbed and are followed until they are imported"),
         (name = "Blocklist", description = "Releases that are not grabbed again"),
         (name = "Indexers", description = "The indexers releases are searched on, their history and statistics"),
         (name = "Search", description = "Searches across indexers, and each indexer as a Newznab or Torznab API"),
+        (name = "Library files", description = "Media files of titles, renaming, rescans, manual import, what is wanted, the calendar"),
+        (name = "Movies", description = "Movies: refreshing from TMDB, the movie editor, importing existing folders, collections"),
+        (name = "Metadata files", description = "The writers of the files that media players read beside the media files: Kodi, Emby, Roksbox and WDTV"),
+        (name = "History", description = "What happened to the titles of the library: grabs, imports, failures, deletions"),
+        (name = "Custom filters", description = "Filters people save for the lists of the interface"),
+        (name = "Auto tagging", description = "Rules that tag titles by themselves"),
         (name = "Releases", description = "Qualities, quality, release and delay profiles, custom formats, naming, parsing and decisions on releases"),
         (name = "Auth", description = "Signing in and out, the first owner, and one's own account"),
         (name = "Users", description = "Users, their permissions, settings and quotas, and importing them from media servers"),
@@ -99,6 +112,7 @@ application's own pages and from programs; a page of another site gets `403`, co
         mediarr_core::backups::BackupSettings,
         mediarr_core::housekeeping::HistorySettings,
         mediarr_core::logs::LogSettings,
+        mediarr_core::media_settings::MediaManagementSettings,
         mediarr_downloads::settings::DownloadHandling,
         mediarr_indexers::service::IndexerSettings,
         mediarr_releases::decision::DecisionSettings,
@@ -152,6 +166,25 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(library::add_items))
         .routes(routes!(library::update_version, library::delete_version))
         .routes(routes!(library::set_monitored))
+        .routes(routes!(library_files::add_from_source))
+        .routes(routes!(library_files::title_files))
+        .routes(routes!(library_files::get_file, library_files::delete_file))
+        .routes(routes!(library_files::rename_preview, library_files::rename_files))
+        .routes(routes!(library_files::rescan))
+        .routes(routes!(library_files::stats))
+        .routes(routes!(library_files::manual_candidates, library_files::manual_import))
+        .routes(routes!(library_files::missing))
+        .routes(routes!(library_files::cutoff_unmet))
+        .routes(routes!(library_files::calendar))
+        .routes(routes!(library_files::calendar_feed))
+        .routes(routes!(movies::refresh))
+        .routes(routes!(movies::delete))
+        .routes(routes!(movies::edit, movies::delete_many))
+        .routes(routes!(movies::import_candidates))
+        .routes(routes!(movies::import_existing))
+        .routes(routes!(movies::collections, movies::edit_collections))
+        .routes(routes!(movies::collection, movies::update_collection, movies::delete_collection))
+        .routes(routes!(movies::refresh_collection))
         .routes(routes!(metadata::list_providers))
         .routes(routes!(metadata::get_provider, metadata::set_credentials))
         .routes(routes!(metadata::test_provider))
@@ -320,6 +353,10 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(mediaservers::scan_library))
         .routes(routes!(mediaservers::sync))
         .routes(routes!(mediaservers::accounts))
+        .merge(metafiles::routes())
+        .merge(core_extras::routes())
+        .merge(notifications::routes())
+        .merge(importlists::routes())
 }
 
 pub fn router() -> Router<Core> {

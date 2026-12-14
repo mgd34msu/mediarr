@@ -111,6 +111,8 @@ function useNav(): { requesting: NavLink[]; managing: NavLink[]; library: boolea
   const managing: NavLink[] = [];
   if (hasAny(permissions, "MANAGE_USERS")) managing.push({ to: "/users", label: "Users", icon: "users" });
   if (admin) {
+    managing.push({ to: "/calendar", label: "Calendar", icon: "history" });
+    managing.push({ to: "/wanted", label: "Wanted", icon: "search" });
     managing.push({ to: "/activity", label: "Activity", icon: "download" });
     managing.push({ to: "/indexers", label: "Indexers", icon: "indexer" });
   }

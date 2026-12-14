@@ -3,7 +3,20 @@
 //! The core knows this media type only through [`MediaModule`]; everything specific to it
 //! lives in this crate.
 
+pub mod collections;
+pub mod commands;
+pub mod data;
+pub mod import;
+pub mod service;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use mediarr_core::Core;
+use mediarr_core::extension::Extension;
+use mediarr_core::health::{HealthCheck, HealthIssue, Level};
 use mediarr_core::media::{DataField, DataKind, MediaModule, MediaTypeDescriptor, SettingField, SortKey};
+use mediarr_core::scheduler::TaskDefinition;
 
 /// Identifier stored with every title of this media type.
 pub const MEDIA_TYPE: &str = "movie";
@@ -23,7 +36,45 @@ impl MediaModule for Movies {
         mediarr_core::Declarations::new()
             .with(mediarr_metadata::Needs::of(mediarr_metadata::Kind::Movie))
             .with(mediarr_indexers::service::IndexerUse { categories: vec![2000] })
+            .with(mediarr_importlists::ImportListUse { kind: mediarr_importlists::ListKind::Movie })
             .with(mediarr_releases::ReleasesUse::of(mediarr_releases::ReleaseKind::Movie))
+            .with(mediarr_metafiles::MetadataFilesUse { kind: mediarr_metafiles::MetadataKind::Movie })
+            .with(mediarr_notifications::NotificationUse {
+                label: "Movie",
+                env_prefix: "Radarr",
+                env_title: "Movie",
+                date_variables: &["In_Cinemas_Date", "Physical_Release_Date"],
+                plex_section: "movie",
+                emby_item: "Movie",
+                kodi: Some(mediarr_notifications::KodiLibrary {
+                    method: "VideoLibrary.GetMovies",
+                    list: "movies",
+                    identifier: "imdbnumber",
+                    source: "imdb",
+                }),
+                trakt_list: Some("movies"),
+                notifiarr_app: "radarr",
+                links: &[
+                    mediarr_notifications::LinkTemplate {
+                        id: "tmdb",
+                        label: "TMDb",
+                        source: "tmdb",
+                        url: "https://www.themoviedb.org/movie/{}",
+                    },
+                    mediarr_notifications::LinkTemplate {
+                        id: "imdb",
+                        label: "IMDb",
+                        source: "imdb",
+                        url: "https://www.imdb.com/title/{}",
+                    },
+                    mediarr_notifications::LinkTemplate {
+                        id: "trakt",
+                        label: "Trakt",
+                        source: "imdb",
+                        url: "https://trakt.tv/movies/{}",
+                    },
+                ],
+            })
     }
 
     fn descriptor(&self) -> MediaTypeDescriptor {
@@ -68,7 +119,16 @@ impl MediaModule for Movies {
                 SortKey::new("data.runtime", "Runtime"),
                 SortKey::new("data.inCinemas", "In cinemas"),
             ],
+            calendar: vec![
+                mediarr_core::media::CalendarDate::of_title("inCinemas", "In cinemas"),
+                mediarr_core::media::CalendarDate::of_title("digitalRelease", "Digital release"),
+                mediarr_core::media::CalendarDate::of_title("physicalRelease", "Physical release"),
+            ],
         }
+    }
+
+    fn migrations(&self) -> Vec<Box<dyn mediarr_db::sea_orm_migration::MigrationTrait>> {
+        vec![Box::new(collections::CollectionsMigration)]
     }
 
     fn check_title_data(&self, data: &serde_json::Value) -> Result<(), String> {
@@ -78,5 +138,128 @@ impl MediaModule for Movies {
             }
             _ => Ok(()),
         }
+    }
+}
+
+/// What movies need of the services the extensions bring: adding from TMDB, the import
+/// pipeline, collections, the commands and their schedule. Attached after the metadata,
+/// release and import extensions.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MoviesExtension;
+
+pub fn extension() -> Arc<dyn Extension> {
+    Arc::new(MoviesExtension)
+}
+
+#[async_trait::async_trait]
+impl Extension for MoviesExtension {
+    fn name(&self) -> &'static str {
+        "movies"
+    }
+
+    fn migrations(&self) -> Vec<Box<dyn mediarr_db::sea_orm_migration::MigrationTrait>> {
+        Vec::new()
+    }
+
+    async fn attach(&self, core: &Core) -> mediarr_core::Result<()> {
+        if core.library().registry().get(MEDIA_TYPE).is_none() {
+            return Ok(());
+        }
+        let movies = Arc::new(service::MovieService::new(core.clone()));
+        core.library().set_adder(MEDIA_TYPE, movies.clone());
+        if let Some(pipeline) = core.service::<mediarr_import::Pipeline>() {
+            pipeline.register(MEDIA_TYPE, Arc::new(import::MovieImport));
+        }
+        for command in commands::all(core, &movies) {
+            core.commands().register(command)?;
+        }
+        core.scheduler().register(
+            TaskDefinition::every(commands::REFRESH_MOVIE, Duration::from_secs(24 * 3600))
+                .min(Duration::from_secs(6 * 3600)),
+        )?;
+        core.scheduler().register(
+            TaskDefinition::every(commands::REFRESH_COLLECTIONS, Duration::from_secs(24 * 3600))
+                .min(Duration::from_secs(6 * 3600)),
+        )?;
+        core.health().register(Arc::new(RemovedMovieCheck(core.clone())));
+        core.health().register(Arc::new(CollectionRootFolderCheck(movies.clone())));
+        core.provide(movies);
+        Ok(())
+    }
+}
+
+/// Upstream's `RemovedMovieCheck`: films TMDB no longer knows.
+struct RemovedMovieCheck(Core);
+
+#[async_trait::async_trait]
+impl HealthCheck for RemovedMovieCheck {
+    fn name(&self) -> &'static str {
+        "RemovedMovieCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["title"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let Ok(titles) = self.0.library().all_titles(MEDIA_TYPE).await else { return Vec::new() };
+        let removed: Vec<String> = titles
+            .iter()
+            .filter(|t| t.data.get("status").and_then(serde_json::Value::as_str) == Some("deleted"))
+            .map(|t| match t.links.get("tmdb") {
+                Some(id) => format!("{} (tmdbid {id})", t.name),
+                None => t.name.clone(),
+            })
+            .collect();
+        match removed.as_slice() {
+            [] => Vec::new(),
+            [one] => vec![HealthIssue {
+                source: self.name().into(),
+                level: Level::Error,
+                message: format!("Movie {one} was removed from TMDb"),
+            }],
+            many => vec![HealthIssue {
+                source: self.name().into(),
+                level: Level::Error,
+                message: format!("Movies {} were removed from TMDb", many.join(", ")),
+            }],
+        }
+    }
+}
+
+/// Upstream's `MovieCollectionRootFolderCheck`: monitored collections whose root folder is
+/// gone.
+struct CollectionRootFolderCheck(Arc<service::MovieService>);
+
+#[async_trait::async_trait]
+impl HealthCheck for CollectionRootFolderCheck {
+    fn name(&self) -> &'static str {
+        "MovieCollectionRootFolderCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["collection", "rootFolder"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let Ok(collections) = self.0.collections.list().await else { return Vec::new() };
+        let mut missing = Vec::new();
+        for collection in collections.iter().filter(|c| c.monitored) {
+            let ok = match collection.root_folder_id {
+                Some(id) => self.0.core().root_folders().get(id).await.map(|r| r.accessible).unwrap_or(false),
+                None => false,
+            };
+            if !ok {
+                missing.push(collection.title.clone());
+            }
+        }
+        if missing.is_empty() {
+            return Vec::new();
+        }
+        vec![HealthIssue {
+            source: self.name().into(),
+            level: Level::Error,
+            message: format!("Missing root folder for movie collection: {}", missing.join(", ")),
+        }]
     }
 }

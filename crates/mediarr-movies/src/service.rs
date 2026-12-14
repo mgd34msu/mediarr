@@ -1,0 +1,539 @@
+//! Movies in the library: adding them from TMDB, refreshing them, deleting them, changing
+//! many at once and taking in folders already on disk (upstream's `AddMovieService`,
+//! `RefreshMovieService`, `MovieService`, `MovieEditorController` and `ImportExistingMovies`).
+
+use std::path::Path;
+use std::sync::Arc;
+
+use chrono::{Duration, Utc};
+use mediarr_core::announce::Body;
+use mediarr_core::commands::{Priority, Trigger};
+use mediarr_core::media::library::{
+    AddFromSource, NewTitle, NewVersion, Title, TitleAdder, TitleChange, TitleDetail, VersionChange,
+};
+use mediarr_core::{Core, Error, Result};
+use mediarr_import::Pipeline;
+use mediarr_metadata::Gateway;
+use mediarr_metadata::fetch::Mode;
+use mediarr_metadata::model::{Hit, Movie};
+use mediarr_metadata::provider::{Query, Scope};
+use mediarr_releases::naming::build_folder_name;
+use mediarr_releases::service::Releases;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use utoipa::ToSchema;
+
+use crate::collections::Collections;
+use crate::{MEDIA_TYPE, data};
+
+/// Whether a film is on an import list exclusion: films there are not added by lists or
+/// collections.
+pub async fn is_excluded(core: &Core, tmdb_id: i64) -> bool {
+    match core.service::<mediarr_importlists::ImportLists>() {
+        Some(lists) => lists
+            .is_excluded(MEDIA_TYPE, &[("tmdb".to_string(), tmdb_id.to_string())].into_iter().collect())
+            .await
+            .unwrap_or(false),
+        None => false,
+    }
+}
+
+/// Upstream's `MonitorTypes` when adding a film.
+fn monitor_option(options: &Value) -> &str {
+    options.get("monitor").and_then(Value::as_str).unwrap_or("movieOnly")
+}
+
+fn meta_error(error: mediarr_metadata::Error) -> Error {
+    match error {
+        mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
+        other => Error::Conflict(other.to_string()),
+    }
+}
+
+/// How to delete movies.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase", default)]
+#[into_params(parameter_in = Query)]
+#[schema(as = MovieDeleteOptions)]
+pub struct DeleteOptions {
+    /// Delete the movie's folders too (into the recycle bin when one is set).
+    pub delete_files: bool,
+    /// Keep import lists and collections from adding the movie again.
+    pub add_import_exclusion: bool,
+}
+
+/// Many movies changed at once (upstream's movie editor).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+#[schema(as = MovieEditorChange)]
+pub struct EditorChange {
+    pub title_ids: Vec<i64>,
+    #[schema(required = false)]
+    pub monitored: Option<bool>,
+    #[schema(required = false)]
+    pub profile_id: Option<i64>,
+    #[schema(required = false)]
+    pub minimum_availability: Option<String>,
+    /// Moves every version to this root folder, keeping its folder name.
+    #[schema(required = false)]
+    pub root_folder_id: Option<i64>,
+    /// With a new root folder: move the files along.
+    pub move_files: bool,
+    #[schema(required = false)]
+    pub tags: Option<Vec<i64>>,
+    /// `add`, `remove` or `replace` (the default).
+    #[schema(required = false)]
+    pub apply_tags: Option<String>,
+}
+
+/// A folder of a root folder that no movie of the library uses, with what TMDB thinks it is.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = MovieImportCandidate)]
+pub struct ImportCandidate {
+    pub name: String,
+    pub path: String,
+    /// The films that fit the folder's name, the likeliest first.
+    pub matches: Vec<Hit>,
+    /// A film of the library already uses this TMDB id.
+    #[schema(required = true)]
+    pub existing_title_id: Option<i64>,
+}
+
+/// One folder to take in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schema(as = MovieImportExisting)]
+pub struct ImportExisting {
+    pub root_folder_id: i64,
+    /// The folder's name inside the root folder.
+    pub folder: String,
+    pub tmdb_id: i64,
+    #[serde(default)]
+    pub profile_id: Option<i64>,
+    #[serde(default = "yes")]
+    pub monitored: bool,
+    #[serde(default = "released")]
+    pub minimum_availability: String,
+    #[serde(default)]
+    pub tags: Vec<i64>,
+    #[serde(default)]
+    pub search: bool,
+    /// `movieOnly`, `movieAndCollection` or `none`.
+    #[serde(default)]
+    pub monitor: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn released() -> String {
+    "released".into()
+}
+
+/// What the library knows of movies besides the core: how to add and refresh them.
+#[derive(Debug, Clone)]
+pub struct MovieService {
+    core: Core,
+    pub collections: Collections,
+}
+
+impl MovieService {
+    pub fn new(core: Core) -> Self {
+        Self { collections: Collections::new(core.clone()), core }
+    }
+
+    pub fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn gateway(&self) -> Result<Arc<Gateway>> {
+        self.core
+            .service::<Gateway>()
+            .ok_or_else(|| Error::Internal("the metadata service is not running".into()))
+    }
+
+    fn pipeline(&self) -> Option<Arc<Pipeline>> {
+        self.core.service::<Pipeline>()
+    }
+
+    /// A film in full from the metadata providers.
+    pub async fn fetch(&self, source: &str, id: &str, mode: Mode) -> Result<Movie> {
+        let (title, _) = self.gateway()?.title(MEDIA_TYPE, source, id, mode).await.map_err(meta_error)?;
+        match title {
+            mediarr_metadata::gateway::Title::Movie(movie) => Ok(*movie),
+            _ => {
+                Err(Error::Internal("the metadata service answered with something that is not a film".into()))
+            }
+        }
+    }
+
+    /// The folder name the naming settings give a film.
+    async fn folder_name(&self, movie: &Movie) -> Result<String> {
+        let releases = self
+            .core
+            .service::<Releases>()
+            .ok_or_else(|| Error::Internal("the release pipeline is not running".into()))?;
+        let config = releases.naming(MEDIA_TYPE).await?;
+        let title = Title {
+            id: 0,
+            media_type: MEDIA_TYPE.into(),
+            foreign_id: data::foreign_id(movie).unwrap_or_default(),
+            name: movie.title.clone(),
+            sort_name: movie.title.to_lowercase(),
+            year: movie.year,
+            overview: None,
+            data: data::title_data(movie),
+            added_at: Utc::now(),
+            updated_at: Utc::now(),
+            tags: Vec::new(),
+            links: data::links_of(movie),
+            versions: Vec::new(),
+        };
+        build_folder_name(mediarr_releases::ReleaseKind::Movie, &config, &data::naming_title(&title))
+            .map_err(|e| Error::invalid(format!("the folder name could not be built: {e}")))
+    }
+
+    /// Adds a film from its metadata.
+    pub async fn add_movie(&self, request: AddFromSource) -> Result<TitleDetail> {
+        self.core.events().allow_change()?;
+        if request.media_type != MEDIA_TYPE {
+            return Err(Error::invalid(format!("this adds movies, not {}", request.media_type)));
+        }
+        let movie = self.fetch(&request.source, &request.id, Mode::Normal).await?;
+        let Some(tmdb) = movie.ids.get("tmdb").cloned() else {
+            return Err(Error::invalid("the film is not known to TMDB, which movies are kept by"));
+        };
+        if let Some(existing) = self.core.library().find_by_link(MEDIA_TYPE, "tmdb", &tmdb).await? {
+            return Err(Error::Conflict(format!(
+                "{} is already in the library (title {existing})",
+                movie.title
+            )));
+        }
+        let folder = match &request.folder {
+            Some(folder) if !folder.trim().is_empty() => folder.trim().to_string(),
+            _ => self.folder_name(&movie).await?,
+        };
+        let descriptor = self.core.library().registry().require(MEDIA_TYPE)?.clone();
+        let monitor = monitor_option(&request.options).to_string();
+        let mut version_data =
+            if request.version_data.is_object() { request.version_data.clone() } else { json!({}) };
+        if version_data.get("minimumAvailability").is_none() {
+            version_data["minimumAvailability"] = json!("released");
+        }
+        let new = NewTitle {
+            media_type: MEDIA_TYPE.into(),
+            foreign_id: data::foreign_id(&movie).unwrap_or_else(|| format!("tmdb:{tmdb}")),
+            name: movie.title.clone(),
+            sort_name: None,
+            year: movie.year,
+            overview: movie.overview.clone(),
+            data: data::title_data(&movie),
+            items: Vec::new(),
+            versions: vec![NewVersion {
+                name: request.version_name.clone().unwrap_or_else(|| descriptor.default_version_name.clone()),
+                root_folder_id: request.root_folder_id,
+                folder: Some(folder),
+                profile_id: request.profile_id,
+                monitored: request.monitored && monitor != "none",
+                data: version_data,
+                tags: Vec::new(),
+            }],
+            tags: request.tags.clone(),
+            links: data::links_of(&movie),
+        };
+        let detail = self.core.library().add_title(new).await?;
+        let title_id = detail.title.id;
+        tracing::info!(movie = %movie.title, title_id, "added a movie");
+        match self.collections.ensure_for(title_id).await {
+            Ok(Some(collection)) if monitor == "movieAndCollection" => {
+                let change =
+                    crate::collections::CollectionChange { monitored: Some(true), ..Default::default() };
+                if let Err(error) = self.collections.update(collection, change).await {
+                    tracing::warn!(%error, "the collection of an added movie could not be monitored");
+                }
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "the collection of an added movie could not be recorded"),
+        }
+        let version = detail.title.versions.first();
+        let info = mediarr_import::announce::title_info(&self.core, &detail.title, version).await;
+        self.core.events().announce(Body::TitleAdded { title: info });
+        if let Err(error) = self.core.apply_auto_tags(&[title_id]).await {
+            tracing::debug!(%error, "auto tags could not be applied to an added movie");
+        }
+        // The folder may already hold the film.
+        if let Some(pipeline) = self.pipeline()
+            && let Err(error) = pipeline.rescan_title(title_id).await
+        {
+            tracing::debug!(%error, "the folder of an added movie could not be scanned");
+        }
+        if request.search && request.monitored && monitor != "none" {
+            self.core
+                .commands()
+                .push(
+                    crate::commands::MOVIES_SEARCH,
+                    json!({ "movieIds": [title_id] }),
+                    Priority::Normal,
+                    Trigger::System,
+                )
+                .await?;
+        }
+        self.core.library().get_title(title_id).await
+    }
+
+    /// Reads a film's metadata again (upstream's `RefreshMovie`).
+    pub async fn refresh(&self, title_id: i64, trigger: Trigger) -> Result<Title> {
+        let detail = self.core.library().get_title(title_id).await?;
+        if detail.title.media_type != MEDIA_TYPE {
+            return Err(Error::invalid("that title is not a movie"));
+        }
+        let (source, id) = match (detail.title.links.get("tmdb"), data::tmdb_id(&detail)) {
+            (Some(tmdb), _) => ("tmdb", tmdb.clone()),
+            (None, Some(tmdb)) => ("tmdb", tmdb.to_string()),
+            (None, None) => match detail.title.links.get("imdb") {
+                Some(imdb) => ("imdb", imdb.clone()),
+                None => return Err(Error::invalid("the movie has no TMDB or IMDb id to refresh it by")),
+            },
+        };
+        let movie = self.fetch(source, &id, Mode::Refresh).await?;
+        let mut new_data = data::title_data(&movie);
+        // Keep what is the library's own and not the provider's.
+        if let (Some(object), Some(old)) = (new_data.as_object_mut(), detail.title.data.as_object()) {
+            for (key, value) in old {
+                if !object.contains_key(key) {
+                    object.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        let change = TitleChange {
+            name: Some(movie.title.clone()),
+            sort_name: None,
+            year: Some(movie.year),
+            overview: Some(movie.overview.clone()),
+            data: Some(new_data),
+            links: Some(data::links_of(&movie)),
+        };
+        let title = self.core.library().update_title(title_id, change).await?;
+        if let Err(error) = self.collections.ensure_for(title_id).await {
+            tracing::debug!(%error, "the collection of a refreshed movie could not be recorded");
+        }
+        let settings = self.core.settings().get::<mediarr_core::media_settings::MediaManagementSettings>();
+        use mediarr_core::media_settings::RescanAfterRefresh;
+        let rescan = match settings.rescan_after_refresh {
+            RescanAfterRefresh::Always => true,
+            RescanAfterRefresh::AfterManual => trigger == Trigger::Manual,
+            RescanAfterRefresh::Never => false,
+        };
+        if rescan && let Some(pipeline) = self.pipeline() {
+            pipeline.rescan_title(title_id).await?;
+        } else if let Err(error) = self.core.apply_auto_tags(&[title_id]).await {
+            tracing::debug!(%error, "auto tags could not be applied to a refreshed movie");
+        }
+        Ok(title)
+    }
+
+    /// Refreshes the films that are due (upstream's `ShouldRefreshMovie`): recent and coming
+    /// films every twelve hours, the rest once a week; all of them when `force` is set.
+    pub async fn refresh_due(&self, force: bool, trigger: Trigger) -> Result<String> {
+        let now = Utc::now();
+        let mut refreshed = 0;
+        let mut failed = 0;
+        for title in self.core.library().all_titles(MEDIA_TYPE).await? {
+            let age = now - title.updated_at;
+            let recent =
+                title.year.is_none_or(|y| y >= now.format("%Y").to_string().parse::<i32>().unwrap_or(0) - 1)
+                    || title.data.get("status").and_then(Value::as_str) != Some("released");
+            let due = force || age > Duration::days(7) || (recent && age > Duration::hours(12));
+            if !due {
+                continue;
+            }
+            match self.refresh(title.id, trigger).await {
+                Ok(_) => refreshed += 1,
+                Err(error) => {
+                    failed += 1;
+                    tracing::warn!(movie = %title.name, %error, "a movie could not be refreshed");
+                }
+            }
+        }
+        Ok(format!(
+            "Refreshed {refreshed} movies{}",
+            if failed > 0 { format!(", {failed} failed") } else { String::new() }
+        ))
+    }
+
+    /// Deletes a film from the library.
+    pub async fn delete(&self, title_id: i64, options: &DeleteOptions) -> Result<()> {
+        self.core.events().allow_change()?;
+        let detail = self.core.library().get_title(title_id).await?;
+        if detail.title.media_type != MEDIA_TYPE {
+            return Err(Error::invalid("that title is not a movie"));
+        }
+        let info =
+            mediarr_import::announce::title_info(&self.core, &detail.title, detail.title.versions.first())
+                .await;
+        let mut size = 0;
+        for version in &detail.title.versions {
+            size += self.core.files().of_version(version.id).await?.iter().map(|f| f.size).sum::<i64>();
+        }
+        if options.delete_files {
+            let pipeline = self
+                .pipeline()
+                .ok_or_else(|| Error::Internal("the import pipeline is not running".into()))?;
+            pipeline.delete_title_folders(title_id).await?;
+        }
+        if options.add_import_exclusion
+            && let Some(lists) = self.core.service::<mediarr_importlists::ImportLists>()
+        {
+            lists
+                .add_exclusion(MEDIA_TYPE, &detail.title.links, &detail.title.name, detail.title.year)
+                .await?;
+        }
+        self.core.library().delete_title(title_id).await?;
+        self.core.events().announce(Body::TitleDelete {
+            title: info,
+            deleted_files: options.delete_files,
+            size,
+        });
+        tracing::info!(movie = %detail.title.name, files = options.delete_files, "deleted a movie");
+        Ok(())
+    }
+
+    /// Changes many films at once.
+    pub async fn edit(&self, change: EditorChange) -> Result<Vec<Title>> {
+        self.core.events().allow_change()?;
+        if let Some(availability) = &change.minimum_availability
+            && !matches!(availability.as_str(), "announced" | "inCinemas" | "released")
+        {
+            return Err(Error::invalid(format!("{availability:?} is not a minimum availability")));
+        }
+        let pipeline = self.pipeline();
+        let mut out = Vec::new();
+        for title_id in &change.title_ids {
+            let detail = self.core.library().get_title(*title_id).await?;
+            if detail.title.media_type != MEDIA_TYPE {
+                return Err(Error::invalid(format!("title {title_id} is not a movie")));
+            }
+            for version in &detail.title.versions {
+                let mut version_change = VersionChange {
+                    monitored: change.monitored,
+                    profile_id: change.profile_id,
+                    data: change.minimum_availability.as_ref().map(|a| json!({ "minimumAvailability": a })),
+                    ..Default::default()
+                };
+                if let Some(root) = change.root_folder_id
+                    && version.root_folder_id != Some(root)
+                {
+                    let folder = self.core.root_folders().get(root).await?;
+                    let name = Path::new(&version.path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let target = Path::new(&folder.path).join(&name).display().to_string();
+                    match (&pipeline, change.move_files) {
+                        (Some(pipeline), true) => {
+                            pipeline.move_version(*title_id, version.id, &target, true).await?;
+                        }
+                        _ => {
+                            version_change.root_folder_id = Some(root);
+                            version_change.folder = Some(name);
+                        }
+                    }
+                }
+                self.core.library().update_version(version.id, version_change).await?;
+            }
+            if let Some(tags) = &change.tags {
+                let mut current = detail.title.tags.clone();
+                match change.apply_tags.as_deref().unwrap_or("replace") {
+                    "add" => current.extend(tags.iter().copied()),
+                    "remove" => current.retain(|t| !tags.contains(t)),
+                    "replace" => current = tags.clone(),
+                    other => {
+                        return Err(Error::invalid(format!(
+                            "{other:?} is not a way to apply tags (add, remove, replace)"
+                        )));
+                    }
+                }
+                current.sort_unstable();
+                current.dedup();
+                self.core.library().set_tags(*title_id, &current).await?;
+            }
+            out.push(self.core.library().get_title(*title_id).await?.title);
+        }
+        Ok(out)
+    }
+
+    /// The folders of a root folder no film uses, each with the films its name fits.
+    pub async fn import_candidates(&self, root_folder_id: i64) -> Result<Vec<ImportCandidate>> {
+        let root = self.core.root_folders().get(root_folder_id).await?;
+        if root.media_type != MEDIA_TYPE {
+            return Err(Error::invalid("that root folder is not for movies"));
+        }
+        let listed = self.core.root_folders().list_with(Some(MEDIA_TYPE), true).await?;
+        let folders = listed
+            .into_iter()
+            .find(|r| r.id == root_folder_id)
+            .map(|r| r.unmapped_folders)
+            .unwrap_or_default();
+        let gateway = self.gateway()?;
+        let links = self.core.library().links_of(MEDIA_TYPE, "tmdb").await?;
+        let mut out = Vec::new();
+        for folder in folders {
+            let parsed = mediarr_releases::parser::parse(mediarr_releases::ReleaseKind::Movie, &folder.name);
+            let (term, year) = match &parsed.movie {
+                Some(movie) => (movie.primary_title().to_string(), movie.year),
+                None => (folder.name.clone(), None),
+            };
+            // A folder named with its ids is looked up by them.
+            let by_id = parsed.movie.as_ref().and_then(|m| {
+                m.tmdb_id.map(|t| ("tmdb", t.to_string())).or_else(|| m.imdb_id.clone().map(|i| ("imdb", i)))
+            });
+            let matches = match by_id {
+                Some((scheme, id)) => gateway.lookup(MEDIA_TYPE, scheme, &id).await.map(|(h, _)| h),
+                None => gateway
+                    .search(MEDIA_TYPE, &Query { term, year, scope: Scope::Title, artist: None, limit: 10 })
+                    .await
+                    .map(|(h, _)| h),
+            };
+            let matches = matches.unwrap_or_else(|error| {
+                tracing::debug!(folder = %folder.name, %error, "no film could be looked up for a folder");
+                Vec::new()
+            });
+            let existing_title_id =
+                matches.first().and_then(|h| h.ids.get("tmdb")).and_then(|t| links.get(t)).copied();
+            out.push(ImportCandidate { name: folder.name, path: folder.path, matches, existing_title_id });
+        }
+        Ok(out)
+    }
+
+    /// Takes in folders already on disk as films of the library.
+    pub async fn import_existing(&self, folders: Vec<ImportExisting>) -> Result<Vec<TitleDetail>> {
+        let mut out = Vec::new();
+        for folder in folders {
+            let request = AddFromSource {
+                media_type: MEDIA_TYPE.into(),
+                source: "tmdb".into(),
+                id: folder.tmdb_id.to_string(),
+                root_folder_id: folder.root_folder_id,
+                profile_id: folder.profile_id,
+                monitored: folder.monitored,
+                version_data: json!({ "minimumAvailability": folder.minimum_availability }),
+                version_name: None,
+                folder: Some(folder.folder.clone()),
+                tags: folder.tags.clone(),
+                search: folder.search,
+                options: json!({ "monitor": folder.monitor.clone().unwrap_or_else(|| "movieOnly".into()), "addMethod": "import" }),
+            };
+            out.push(self.add_movie(request).await?);
+        }
+        Ok(out)
+    }
+}
+
+#[async_trait::async_trait]
+impl TitleAdder for MovieService {
+    async fn add(&self, request: AddFromSource) -> Result<TitleDetail> {
+        self.add_movie(request).await
+    }
+}

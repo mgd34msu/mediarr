@@ -1,0 +1,925 @@
+//! The import pipeline: from a file somewhere to a file of the library (upstream's
+//! `ImportDecisionMaker`, `ImportApprovedMovie`, `MovieFileMovingService`,
+//! `UpgradeMediaFileService` and `ImportScriptService`, for every media type).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+use mediarr_core::announce::{Body, DeleteReason, FileInfo};
+use mediarr_core::files::{MediaFile, NewMediaFile, relative_to};
+use mediarr_core::history::{HistoryEventType, NewHistory};
+use mediarr_core::media::library::{TitleDetail, Version};
+use mediarr_core::media_info::MediaInfo;
+use mediarr_core::media_settings::MediaManagementSettings;
+use mediarr_core::{Core, Error, Result};
+use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use mediarr_downloads::Downloads;
+use mediarr_downloads::import::{ImportJob, ImportOutcome, ImportedFile, Importer};
+use mediarr_fs::Program;
+use mediarr_releases::ReleaseKind;
+use mediarr_releases::custom_formats::CustomFormat;
+use mediarr_releases::decision::DecisionSettings;
+use mediarr_releases::language::Language;
+use mediarr_releases::naming::{NamingCustomFormat, NamingFile, NamingMediaInfo, build_file_name};
+use mediarr_releases::profiles::QualityProfile;
+use mediarr_releases::quality::StoredQuality;
+use mediarr_releases::service::Releases;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::announce::{file_info, item_infos, release_info, title_info};
+use crate::kind::MediaImport;
+use crate::local::{GrabInfo, LocalFile, Rejection, is_media};
+use crate::specs::{self, SpecContext};
+use crate::transfer::{self, ImportMode};
+
+/// One file to import.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = ImportFile)]
+pub struct ImportItem {
+    pub path: String,
+    /// The name of the release's folder the file came in.
+    #[serde(default)]
+    pub folder_name: Option<String>,
+    pub title_id: i64,
+    /// The version it goes to; the title's first when left out.
+    #[serde(default)]
+    pub version_id: Option<i64>,
+    /// The items it holds; read from its name when left out.
+    #[serde(default)]
+    pub item_ids: Option<Vec<i64>>,
+    /// The quality to record instead of the one read from its name.
+    #[serde(default)]
+    pub quality: Option<StoredQuality>,
+    /// Language names to record instead of those read from its name.
+    #[serde(default)]
+    pub languages: Option<Vec<String>>,
+    #[serde(default)]
+    pub release_group: Option<String>,
+    #[serde(default)]
+    pub edition: Option<String>,
+    /// The download it came from, to tie it to the grab.
+    #[serde(default)]
+    pub download_id: Option<String>,
+}
+
+/// What to import, and how.
+#[derive(Debug, Clone)]
+pub struct ImportRequest {
+    pub items: Vec<ImportItem>,
+    pub mode: ImportMode,
+    /// The download client still needs the source (a seeding torrent, or a client that does
+    /// not let go of its files).
+    pub source_must_stay: bool,
+    /// A person chose the titles.
+    pub manual: bool,
+    pub grab: Option<GrabInfo>,
+}
+
+/// What became of one file.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = ImportFileResult)]
+pub struct ImportResult {
+    pub path: String,
+    pub imported: bool,
+    #[schema(required = true)]
+    pub destination: Option<String>,
+    #[schema(required = true)]
+    pub file_id: Option<i64>,
+    pub rejections: Vec<Rejection>,
+    pub errors: Vec<String>,
+}
+
+impl ImportResult {
+    fn failed(path: &str, error: impl ToString) -> Self {
+        Self {
+            path: path.to_string(),
+            imported: false,
+            destination: None,
+            file_id: None,
+            rejections: Vec::new(),
+            errors: vec![error.to_string()],
+        }
+    }
+}
+
+/// The library's files, for every media type that registered its part.
+pub struct Pipeline {
+    core: Core,
+    releases: Arc<Releases>,
+    handlers: RwLock<HashMap<String, Arc<dyn MediaImport>>>,
+}
+
+impl std::fmt::Debug for Pipeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pipeline").finish_non_exhaustive()
+    }
+}
+
+/// The version of a title a request names, or its first.
+pub fn pick_version(detail: &TitleDetail, version_id: Option<i64>) -> Result<Version> {
+    match version_id {
+        Some(id) => detail
+            .title
+            .versions
+            .iter()
+            .find(|v| v.id == id)
+            .cloned()
+            .ok_or_else(|| Error::invalid(format!("version {id} is not of title {}", detail.title.id))),
+        None => detail
+            .title
+            .versions
+            .iter()
+            .min_by_key(|v| v.position)
+            .cloned()
+            .ok_or_else(|| Error::invalid("the title has no version")),
+    }
+}
+
+/// What names show of media info.
+pub fn naming_media_info(info: &MediaInfo) -> NamingMediaInfo {
+    NamingMediaInfo {
+        video_codec: info.video_codec.clone().unwrap_or_default(),
+        video_bit_depth: info.video_bit_depth.unwrap_or(0),
+        video_dynamic_range: info.video_dynamic_range.clone().unwrap_or_default(),
+        video_dynamic_range_type: info.video_dynamic_range_type.clone().unwrap_or_default(),
+        video_multi_view_count: info.video_multi_view_count,
+        audio_codec: info.audio_codec.clone().unwrap_or_default(),
+        audio_channels: info.audio_channels.unwrap_or(0.0),
+        audio_languages: info.audio_languages.clone(),
+        subtitle_languages: info.subtitles.clone(),
+        audio_bitrate: info.audio_bitrate.and_then(|b| i32::try_from(b / 1000).ok()).unwrap_or(0),
+        audio_bits_per_sample: info.audio_bits_per_sample.unwrap_or(0),
+        audio_sample_rate: info.audio_sample_rate.unwrap_or(0),
+    }
+}
+
+fn extension_of(path: &Path) -> String {
+    path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default()
+}
+
+fn grab_from_row(row: mediarr_downloads::entity::grab::Model) -> GrabInfo {
+    let release: Option<mediarr_downloads::model::Release> = serde_json::from_value(row.release).ok();
+    GrabInfo {
+        grab_id: Some(row.id),
+        title: row.source_title,
+        download_id: row.download_id,
+        client: Some(row.client_name),
+        indexer: row.indexer,
+        protocol: Some(row.protocol),
+        quality: release.as_ref().and_then(|r| r.quality.clone()),
+        languages: release.as_ref().map(|r| r.languages.clone()).unwrap_or_default(),
+        indexer_flags: release.as_ref().map(|r| r.indexer_flags.clone()).unwrap_or_default(),
+        size: release.as_ref().and_then(|r| r.size),
+        title_id: row.title_id,
+        item_ids: row
+            .item_ids
+            .as_array()
+            .map(|a| a.iter().filter_map(serde_json::Value::as_i64).collect())
+            .unwrap_or_default(),
+    }
+}
+
+impl Pipeline {
+    pub fn new(core: Core, releases: Arc<Releases>) -> Self {
+        Self { core, releases, handlers: RwLock::new(HashMap::new()) }
+    }
+
+    pub fn core(&self) -> &Core {
+        &self.core
+    }
+
+    pub fn releases(&self) -> &Arc<Releases> {
+        &self.releases
+    }
+
+    /// Takes over the imports of a media type, finished downloads included.
+    pub fn register(self: &Arc<Self>, media_type: &str, handler: Arc<dyn MediaImport>) {
+        self.handlers.write().unwrap_or_else(|e| e.into_inner()).insert(media_type.to_string(), handler);
+        if let Some(downloads) = self.core.service::<Downloads>() {
+            downloads.set_importer(media_type, Arc::new(DownloadImporter(self.clone())));
+        }
+    }
+
+    pub fn handler(&self, media_type: &str) -> Result<Arc<dyn MediaImport>> {
+        self.handlers.read().unwrap_or_else(|e| e.into_inner()).get(media_type).cloned().ok_or_else(|| {
+            Error::invalid(format!("files of {media_type} are not imported by the library pipeline"))
+        })
+    }
+
+    /// The media types whose files the pipeline handles.
+    pub fn media_types(&self) -> Vec<String> {
+        let mut out: Vec<String> =
+            self.handlers.read().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+        out.sort();
+        out
+    }
+
+    pub fn settings(&self) -> MediaManagementSettings {
+        self.core.settings().get::<MediaManagementSettings>()
+    }
+
+    /// The grab a download came from, the newest when the client reused the id.
+    pub async fn grab_by_download(&self, download_id: &str) -> Option<GrabInfo> {
+        use mediarr_downloads::entity::grab;
+        grab::Entity::find()
+            .filter(grab::Column::DownloadId.eq(download_id))
+            .order_by_desc(grab::Column::Id)
+            .one(self.core.db().conn())
+            .await
+            .ok()
+            .flatten()
+            .map(grab_from_row)
+    }
+
+    pub async fn grab_by_id(&self, grab_id: i64) -> Option<GrabInfo> {
+        use mediarr_downloads::entity::grab;
+        grab::Entity::find_by_id(grab_id).one(self.core.db().conn()).await.ok().flatten().map(grab_from_row)
+    }
+
+    /// What is in a media file, when media analysis is turned on and ffprobe is found.
+    pub async fn analyze(&self, path: &Path) -> Option<MediaInfo> {
+        let settings = self.settings();
+        if !settings.enable_media_info {
+            return None;
+        }
+        self.core.media_analyzer().analyze(&settings.ffprobe_path, path).await
+    }
+
+    /// Everything known of a file before it is matched to a title.
+    pub async fn local_file(
+        &self,
+        kind: ReleaseKind,
+        path: &Path,
+        folder_name: Option<String>,
+        grab: Option<GrabInfo>,
+        existing_file: bool,
+    ) -> Result<LocalFile> {
+        let meta = self.core.fs().metadata(path).await?;
+        let size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
+        let mut local = LocalFile::new(kind, path.to_path_buf(), size, folder_name, grab, existing_file);
+        local.media_info = self.analyze(path).await;
+        local.aggregate(kind);
+        Ok(local)
+    }
+
+    /// The profile of a version, or the media type's first.
+    pub async fn profile_of(&self, media_type: &str, version: &Version) -> Option<QualityProfile> {
+        match version.profile_id {
+            Some(id) => self.releases.quality_profile(id).await.ok(),
+            None => self.releases.quality_profiles(media_type).await.ok()?.into_iter().next(),
+        }
+    }
+
+    /// Fills in the formats and score of a file for its title and version.
+    pub async fn score(
+        &self,
+        local: &mut LocalFile,
+        detail: &TitleDetail,
+        version: &Version,
+    ) -> Vec<CustomFormat> {
+        let media_type = &detail.title.media_type;
+        let kind = local.file_info.kind;
+        let formats = self.releases.custom_formats(media_type).await.unwrap_or_default();
+        let profile = self.profile_of(media_type, version).await;
+        let original = detail
+            .title
+            .data
+            .get("originalLanguage")
+            .and_then(serde_json::Value::as_str)
+            .and_then(Language::by_name);
+        local.score(kind, &formats, profile.as_ref(), original, detail.title.year);
+        formats
+    }
+
+    /// The import decisions about a file for a title's version.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn decide(
+        &self,
+        local: &LocalFile,
+        detail: &TitleDetail,
+        version: &Version,
+        items: &[i64],
+        existing: &[MediaFile],
+        manual: bool,
+    ) -> Vec<Rejection> {
+        let handler = match self.handler(&detail.title.media_type) {
+            Ok(handler) => handler,
+            Err(error) => return vec![Rejection::permanent("unknownMediaType", error.to_string())],
+        };
+        let profile = self.profile_of(&detail.title.media_type, version).await;
+        let history = self.core.history().of_title(detail.title.id, None).await.unwrap_or_default();
+        let decision = self.core.settings().get::<DecisionSettings>();
+        let settings = self.settings();
+        let working_folders =
+            self.core.service::<Downloads>().map(|d| d.handling().working_folders()).unwrap_or_default();
+        let overlapping: Vec<&MediaFile> = existing
+            .iter()
+            .filter(|f| {
+                items.is_empty() || f.item_ids.is_empty() || f.item_ids.iter().any(|i| items.contains(i))
+            })
+            .collect();
+        let folder = PathBuf::from(&version.path);
+        let ctx = SpecContext {
+            kind: handler.kind(),
+            fs: self.core.fs(),
+            profile: profile.as_ref(),
+            propers: decision.download_propers_and_repacks,
+            existing: overlapping,
+            history: &history,
+            working_folders,
+            destination_folder: &folder,
+            skip_free_space_check: settings.skip_free_space_check_when_importing
+                || decision.skip_free_space_check,
+            minimum_free_space: i64::from(settings.minimum_free_space_when_importing),
+            runtime: handler.runtime(detail, items),
+            grabbed_for: local.grab.as_ref().and_then(|g| g.title_id.map(|t| (t, g.item_ids.clone()))),
+            title_id: detail.title.id,
+            item_ids: items,
+            manual,
+        };
+        if specs::grabbed_quality_differs(local) {
+            tracing::debug!(file = %local.path.display(), "the quality of the grabbed release differs from the file's");
+        }
+        specs::evaluate(local, &ctx).await
+    }
+
+    /// The name a file of a title gets below its version's folder.
+    pub async fn file_name_for(
+        &self,
+        detail: &TitleDetail,
+        items: &[i64],
+        local: &LocalFile,
+        formats: &[CustomFormat],
+    ) -> Result<String> {
+        let handler = self.handler(&detail.title.media_type)?;
+        let config = self.releases.naming(&detail.title.media_type).await?;
+        let original = local.file_name();
+        if !config.rename {
+            return Ok(original);
+        }
+        let file = NamingFile {
+            existing: local.existing_file,
+            quality: Some(local.quality),
+            quality_title: None,
+            scene_name: local.scene_name.clone(),
+            relative_path: None,
+            path: Some(local.path.display().to_string()),
+            release_group: local.release_group.clone(),
+            release_hash: local.file_info.release_hash.clone(),
+            edition: local.edition.clone(),
+            media_info: local.media_info.as_ref().map(naming_media_info),
+            custom_formats: formats
+                .iter()
+                .filter(|f| local.custom_formats.contains(&f.id))
+                .map(|f| NamingCustomFormat {
+                    name: f.name.clone(),
+                    include_when_renaming: f.include_custom_format_when_renaming,
+                })
+                .collect(),
+        };
+        let subject = handler.naming_subject(detail, items, file);
+        build_file_name(handler.kind(), &config, &subject, &extension_of(&local.path))
+            .map_err(|e| Error::invalid(format!("the file name could not be built: {e}")))
+    }
+
+    /// Imports files; each is decided on, put in place and recorded on its own.
+    pub async fn import(&self, request: ImportRequest) -> Vec<ImportResult> {
+        let mut results = Vec::with_capacity(request.items.len());
+        for item in &request.items {
+            let result = match self.import_one(&request, item).await {
+                Ok(result) => result,
+                Err(error) => {
+                    tracing::warn!(file = %item.path, %error, "a file could not be imported");
+                    ImportResult::failed(&item.path, error)
+                }
+            };
+            results.push(result);
+        }
+        results
+    }
+
+    async fn import_one(&self, request: &ImportRequest, item: &ImportItem) -> Result<ImportResult> {
+        let detail = self.core.library().get_title(item.title_id).await?;
+        let handler = self.handler(&detail.title.media_type)?;
+        let kind = handler.kind();
+        let version = pick_version(&detail, item.version_id)?;
+        let source = PathBuf::from(&item.path);
+        let grab = match (&request.grab, &item.download_id) {
+            (Some(grab), _) => Some(grab.clone()),
+            (None, Some(id)) => self.grab_by_download(id).await,
+            (None, None) => None,
+        };
+        let mut local = self.local_file(kind, &source, item.folder_name.clone(), grab, false).await?;
+        if let Some(quality) = item.quality {
+            local.quality = quality.resolve(kind);
+        }
+        if let Some(languages) = &item.languages {
+            local.languages = languages.iter().filter_map(|l| Language::by_name(l)).collect();
+        }
+        if let Some(group) = item.release_group.as_ref().filter(|g| !g.trim().is_empty()) {
+            local.release_group = Some(group.trim().to_string());
+        }
+        if let Some(edition) = item.edition.as_ref().filter(|e| !e.trim().is_empty()) {
+            local.edition = Some(edition.trim().to_string());
+        }
+        let items = match &item.item_ids {
+            Some(ids) => ids.clone(),
+            None => match handler.items_of(&detail, local.best_info()) {
+                Ok(ids) => ids,
+                Err(reason) => {
+                    return Ok(ImportResult {
+                        rejections: vec![Rejection::permanent("unknownItems", reason)],
+                        ..ImportResult::failed(&item.path, "the file could not be matched")
+                    });
+                }
+            },
+        };
+        let formats = self.score(&mut local, &detail, &version).await;
+        let existing = self.core.files().of_version(version.id).await?;
+        let rejections = self.decide(&local, &detail, &version, &items, &existing, request.manual).await;
+        if !rejections.is_empty() {
+            return Ok(ImportResult {
+                path: item.path.clone(),
+                imported: false,
+                destination: None,
+                file_id: None,
+                errors: Vec::new(),
+                rejections,
+            });
+        }
+        let relative = self.file_name_for(&detail, &items, &local, &formats).await?;
+        let destination = PathBuf::from(mediarr_core::files::join_path(&version.path, &relative));
+        let replaced: Vec<MediaFile> = existing
+            .iter()
+            .filter(|f| {
+                items.is_empty() || f.item_ids.is_empty() || f.item_ids.iter().any(|i| items.contains(i))
+            })
+            .cloned()
+            .collect();
+        if self.core.fs().exists(&destination).await
+            && !replaced.iter().any(|f| Path::new(&f.path) == destination)
+            && destination != source
+        {
+            return Ok(ImportResult::failed(
+                &item.path,
+                format!("{} already exists and is not a file of the library", destination.display()),
+            ));
+        }
+        let settings = self.settings();
+        let title = title_info(&self.core, &detail.title, Some(&version)).await;
+        let title_folder = Path::new(&version.path).file_name().map(|n| n.to_string_lossy().into_owned());
+        // Upgrades: the files it replaces go to the recycle bin first.
+        let mut deleted: Vec<FileInfo> = Vec::new();
+        for old in &replaced {
+            let names = format_names(&formats, &old.custom_formats);
+            crate::extras::delete_extras_of(self, old).await;
+            if self.core.fs().exists(Path::new(&old.path)).await {
+                self.core.recycle_bin().delete_file(Path::new(&old.path), title_folder.as_deref()).await?;
+            }
+            self.core.files().remove(old.id).await?;
+            let info = file_info(old, &names, None);
+            self.core
+                .history()
+                .record(NewHistory {
+                    media_type: detail.title.media_type.clone(),
+                    title_id: Some(detail.title.id),
+                    version_id: Some(version.id),
+                    item_ids: old.item_ids.clone(),
+                    event_type: Some(HistoryEventType::FileDeleted),
+                    source_title: old.relative_path.clone(),
+                    quality: Some(old.quality.clone()),
+                    quality_name: Some(old.quality_name.clone()),
+                    languages: old.languages.clone(),
+                    custom_formats: names,
+                    custom_format_score: old.custom_format_score,
+                    download_id: None,
+                    data: [("reason".to_string(), "Upgrade".to_string())].into_iter().collect(),
+                })
+                .await?;
+            self.core.events().announce(Body::FileDelete {
+                title: title.clone(),
+                items: item_infos(&detail.items, &old.item_ids),
+                file: info.clone(),
+                reason: DeleteReason::Upgrade,
+            });
+            deleted.push(info);
+        }
+        let moved = self
+            .put_in_place(handler.as_ref(), &detail, &version, &local, &source, &destination, request)
+            .await?;
+        tracing::info!(from = %source.display(), to = %destination.display(), how = ?moved, "imported a file");
+        transfer::set_file_date(
+            self.core.fs(),
+            &settings,
+            &destination,
+            handler.release_date(&detail, &items),
+        )
+        .await;
+        let media_info = match &local.media_info {
+            Some(info) => Some(info.clone()),
+            None => self.analyze(&destination).await,
+        };
+        let relative = relative_to(&version.path, &destination).unwrap_or(relative);
+        let record = self
+            .core
+            .files()
+            .add(NewMediaFile {
+                title_id: detail.title.id,
+                version_id: version.id,
+                item_ids: items.clone(),
+                relative_path: relative,
+                size: local.size,
+                quality: serde_json::to_value(local.quality.stored()).unwrap_or_default(),
+                quality_name: local.quality.quality.name.to_string(),
+                languages: local.languages.iter().map(|l| l.name().to_string()).collect(),
+                custom_formats: local.custom_formats.clone(),
+                custom_format_score: local.custom_format_score,
+                media_info,
+                release_group: local.release_group.clone(),
+                edition: local.edition.clone(),
+                scene_name: local.scene_name.clone(),
+                original_path: Some(source.display().to_string()),
+                indexer_flags: local.grab.as_ref().map(|g| g.indexer_flags.clone()).unwrap_or_default(),
+            })
+            .await?;
+        if settings.import_extra_files {
+            crate::extras::import_extras(self, &local, &record, request).await;
+        }
+        let mut data: std::collections::BTreeMap<String, String> = [
+            ("droppedPath".to_string(), source.display().to_string()),
+            ("importedPath".to_string(), destination.display().to_string()),
+            ("size".to_string(), local.size.to_string()),
+        ]
+        .into_iter()
+        .collect();
+        if let Some(grab) = &local.grab {
+            if let Some(client) = &grab.client {
+                data.insert("downloadClient".into(), client.clone());
+                data.insert("downloadClientName".into(), client.clone());
+            }
+            if let Some(indexer) = &grab.indexer {
+                data.insert("indexer".into(), indexer.clone());
+            }
+        }
+        if let Some(group) = &local.release_group {
+            data.insert("releaseGroup".into(), group.clone());
+        }
+        if !replaced.is_empty() {
+            data.insert("reason".into(), "Upgrade".into());
+        }
+        self.core
+            .history()
+            .record(NewHistory {
+                media_type: detail.title.media_type.clone(),
+                title_id: Some(detail.title.id),
+                version_id: Some(version.id),
+                item_ids: items.clone(),
+                event_type: Some(HistoryEventType::DownloadFolderImported),
+                source_title: local.scene_name.clone().unwrap_or_else(|| local.file_name()),
+                quality: Some(record.quality.clone()),
+                quality_name: Some(record.quality_name.clone()),
+                languages: record.languages.clone(),
+                custom_formats: local.custom_format_names.clone(),
+                custom_format_score: local.custom_format_score,
+                download_id: local.grab.as_ref().and_then(|g| g.download_id.clone()),
+                data,
+            })
+            .await?;
+        self.core.events().announce(Body::Download {
+            title,
+            items: item_infos(&detail.items, &items),
+            file: file_info(&record, &local.custom_format_names, Some(source.display().to_string())),
+            release: local.grab.as_ref().map(|g| {
+                release_info(
+                    g,
+                    Some(record.quality_name.clone()),
+                    &local.custom_format_names,
+                    local.custom_format_score,
+                )
+            }),
+            is_upgrade: !deleted.is_empty(),
+            deleted_files: deleted,
+        });
+        Ok(ImportResult {
+            path: item.path.clone(),
+            imported: true,
+            destination: Some(destination.display().to_string()),
+            file_id: Some(record.id),
+            rejections: Vec::new(),
+            errors: Vec::new(),
+        })
+    }
+
+    /// Transfers the file, through the import script when one is set.
+    #[allow(clippy::too_many_arguments)]
+    async fn put_in_place(
+        &self,
+        handler: &dyn MediaImport,
+        detail: &TitleDetail,
+        version: &Version,
+        local: &LocalFile,
+        source: &Path,
+        destination: &Path,
+        request: &ImportRequest,
+    ) -> Result<transfer::Transferred> {
+        let settings = self.settings();
+        if settings.use_script_import
+            && !settings.script_import_path.trim().is_empty()
+            && let Some(done) =
+                self.script_import(handler, detail, version, local, source, destination, request).await?
+        {
+            return Ok(done);
+        }
+        transfer::transfer(
+            self.core.fs(),
+            &settings,
+            source,
+            destination,
+            request.mode,
+            request.source_must_stay,
+        )
+        .await
+        .map_err(Error::invalid)
+    }
+
+    /// Upstream's `ImportScriptService`: the script does the transfer, or says to go on
+    /// with the usual one (`[MoveStatus] DeferMove`).
+    #[allow(clippy::too_many_arguments)]
+    async fn script_import(
+        &self,
+        handler: &dyn MediaImport,
+        detail: &TitleDetail,
+        version: &Version,
+        local: &LocalFile,
+        source: &Path,
+        destination: &Path,
+        request: &ImportRequest,
+    ) -> Result<Option<transfer::Transferred>> {
+        let settings = self.settings();
+        if let Some(parent) = destination.parent() {
+            transfer::ensure_folder(self.core.fs(), &settings, parent).await.map_err(Error::invalid)?;
+        }
+        let prefix = handler.script_prefix();
+        let label = self
+            .core
+            .library()
+            .registry()
+            .get(&detail.title.media_type)
+            .map(|d| d.title_label.replace(' ', "_"))
+            .unwrap_or_else(|| "Title".into());
+        let title = &detail.title;
+        let mode = match (request.mode, request.source_must_stay) {
+            (ImportMode::Copy, _) | (ImportMode::Auto, true) => {
+                if settings.copy_using_hardlinks {
+                    "HardLinkOrCopy"
+                } else {
+                    "Copy"
+                }
+            }
+            _ => "Move",
+        };
+        let mut program = Program::new()
+            .arg(source.display().to_string())
+            .arg(destination.display().to_string())
+            .env(format!("{prefix}_SourcePath"), source.display().to_string())
+            .env(format!("{prefix}_DestinationPath"), destination.display().to_string())
+            .env(format!("{prefix}_InstanceName"), "Mediarr")
+            .env(format!("{prefix}_TransferMode"), mode)
+            .env(format!("{prefix}_{label}_Id"), title.id.to_string())
+            .env(format!("{prefix}_{label}_Title"), title.name.clone())
+            .env(format!("{prefix}_{label}_Year"), title.year.map(|y| y.to_string()).unwrap_or_default())
+            .env(format!("{prefix}_{label}_Path"), version.path.clone());
+        for (source_name, value) in &title.links {
+            let key = match source_name.as_str() {
+                "tmdb" => "TmdbId",
+                "imdb" => "ImdbId",
+                "tvdb" => "TvdbId",
+                "tvmaze" => "TvMazeId",
+                _ => continue,
+            };
+            program = program.env(format!("{prefix}_{label}_{key}"), value.clone());
+        }
+        program = program
+            .env(format!("{prefix}_{label}File_Quality"), local.quality.quality.name.to_string())
+            .env(format!("{prefix}_{label}File_QualityVersion"), local.quality.revision.version.to_string())
+            .env(
+                format!("{prefix}_{label}File_ReleaseGroup"),
+                local.release_group.clone().unwrap_or_default(),
+            )
+            .env(format!("{prefix}_{label}File_SceneName"), local.scene_name.clone().unwrap_or_default());
+        if let Some(grab) = &local.grab {
+            program = program
+                .env(format!("{prefix}_Download_Client"), grab.client.clone().unwrap_or_default())
+                .env(format!("{prefix}_Download_Id"), grab.download_id.clone().unwrap_or_default());
+        }
+        let script = PathBuf::from(settings.script_import_path.trim());
+        let output = self.core.fs().run_program(&script, program).await?;
+        let text = output.stdout_text();
+        if !output.success() {
+            return Err(Error::invalid(format!(
+                "the import script failed ({}): {}",
+                output.status.map(|s| s.to_string()).unwrap_or_else(|| "killed".into()),
+                output.stderr_text().trim()
+            )));
+        }
+        if text.contains("[MoveStatus] DeferMove") {
+            return Ok(None);
+        }
+        let done =
+            if text.contains("[MoveStatus] MoveComplete") || text.contains("[MoveStatus] RenameRequested") {
+                transfer::Transferred::Moved
+            } else {
+                transfer::Transferred::Copied
+            };
+        if !self.core.fs().exists(destination).await {
+            return Err(Error::invalid("the import script did not put the file at its destination"));
+        }
+        transfer::apply_permissions(self.core.fs(), &settings, destination, false).await;
+        Ok(Some(done))
+    }
+
+    /// Every media file below a folder, or the file itself.
+    pub async fn media_files_in(&self, kind: ReleaseKind, root: &Path) -> Result<Vec<PathBuf>> {
+        let meta = self.core.fs().metadata(root).await?;
+        if meta.is_file() {
+            return Ok(if is_media(kind, root) { vec![root.to_path_buf()] } else { Vec::new() });
+        }
+        let mut out = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in self.core.fs().read_dir(&dir).await? {
+                if entry.is_symlink {
+                    continue;
+                }
+                let name = entry.file_name.to_string_lossy();
+                if entry.is_dir {
+                    if !name.starts_with('.') && !is_skipped_folder(&name) {
+                        pending.push(entry.path);
+                    }
+                } else if entry.is_file && is_media(kind, &entry.path) && !name.starts_with("._") {
+                    out.push(entry.path);
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+}
+
+/// Folders below a title's folder whose files are not the title's media.
+pub fn is_skipped_folder(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "extras"
+            | "extra"
+            | "featurettes"
+            | "behind the scenes"
+            | "deleted scenes"
+            | "interviews"
+            | "scenes"
+            | "shorts"
+            | "trailers"
+            | "other"
+            | "@eadir"
+            | "$recycle.bin"
+            | "lost+found"
+            | ".@__thumb"
+            | "extrafanart"
+            | "plex versions"
+    ) || lower.starts_with("._")
+}
+
+/// The names of formats by id.
+pub fn format_names(formats: &[CustomFormat], ids: &[i64]) -> Vec<String> {
+    formats.iter().filter(|f| ids.contains(&f.id)).map(|f| f.name.clone()).collect()
+}
+
+/// The import of finished downloads for the media types that registered.
+struct DownloadImporter(Arc<Pipeline>);
+
+#[async_trait::async_trait]
+impl Importer for DownloadImporter {
+    async fn import(&self, job: &ImportJob) -> ImportOutcome {
+        let pipeline = &self.0;
+        let fail = |message: String| ImportOutcome {
+            files: vec![ImportedFile {
+                path: job.output_path.clone(),
+                destination: None,
+                imported: false,
+                errors: vec![message],
+            }],
+            already_imported: false,
+        };
+        let (Some(media_type), Some(title_id)) = (job.media_type.as_deref(), job.title_id) else {
+            return fail("The release was not grabbed for a title of the library".into());
+        };
+        let handler = match pipeline.handler(media_type) {
+            Ok(handler) => handler,
+            Err(error) => return fail(error.to_string()),
+        };
+        let kind = handler.kind();
+        let root = PathBuf::from(&job.output_path);
+        let files = match pipeline.media_files_in(kind, &root).await {
+            Ok(files) => files,
+            Err(error) => return fail(format!("The download could not be read: {error}")),
+        };
+        if files.is_empty() {
+            return ImportOutcome::default();
+        }
+        let grab = pipeline.grab_by_id(job.grab_id).await.or_else(|| {
+            Some(GrabInfo {
+                grab_id: Some(job.grab_id),
+                title: job.release.title.clone(),
+                download_id: Some(job.download_id.clone()),
+                client: Some(job.client_name.clone()),
+                indexer: job.release.indexer.clone(),
+                protocol: Some(job.protocol.as_str().to_string()),
+                quality: job.release.quality.clone(),
+                languages: job.release.languages.clone(),
+                indexer_flags: job.release.indexer_flags.clone(),
+                size: job.release.size,
+                title_id: job.title_id,
+                item_ids: job.item_ids.clone(),
+            })
+        });
+        let announced_grab = grab.clone();
+        let single_folder =
+            root.is_dir().then(|| root.file_name().map(|n| n.to_string_lossy().into_owned())).flatten();
+        let items: Vec<ImportItem> = files
+            .iter()
+            .map(|path| ImportItem {
+                path: path.display().to_string(),
+                folder_name: single_folder.clone(),
+                title_id,
+                version_id: job.version_id,
+                item_ids: (!job.item_ids.is_empty() && kind == ReleaseKind::Movie)
+                    .then(|| job.item_ids.clone()),
+                quality: None,
+                languages: None,
+                release_group: None,
+                edition: None,
+                download_id: Some(job.download_id.clone()),
+            })
+            .collect();
+        let request = ImportRequest {
+            items,
+            mode: ImportMode::Auto,
+            source_must_stay: job.protocol == mediarr_downloads::model::Protocol::Torrent
+                || !job.can_move_files,
+            manual: false,
+            grab,
+        };
+        let results = pipeline.import(request).await;
+        // Samples and other files the decisions turned down permanently do not hold the
+        // download back once something of it was imported.
+        let imported_any = results.iter().any(|r| r.imported);
+        let already = !imported_any
+            && results.iter().all(|r| r.rejections.iter().any(|x| x.reason == "alreadyImported"));
+        let files: Vec<ImportedFile> = results
+            .into_iter()
+            .filter(|r| {
+                r.imported
+                    || !imported_any
+                    || r.rejections.iter().any(|x| x.kind == "temporary")
+                    || !r.errors.is_empty()
+            })
+            .map(|r| ImportedFile {
+                imported: r.imported,
+                destination: r.destination,
+                errors: r.errors.into_iter().chain(r.rejections.into_iter().map(|x| x.message)).collect(),
+                path: r.path,
+            })
+            .collect();
+        // Nothing of the download could be taken in: a person has to decide (upstream's
+        // `ManualInteractionRequiredEvent`).
+        if !imported_any && !already && !files.is_empty() {
+            let messages: Vec<String> = files.iter().flat_map(|f| f.errors.iter().cloned()).collect();
+            let title = match pipeline.core().library().get_title(title_id).await {
+                Ok(detail) => {
+                    let version = detail
+                        .title
+                        .versions
+                        .iter()
+                        .find(|v| Some(v.id) == job.version_id)
+                        .or(detail.title.versions.first());
+                    Some(crate::announce::title_info(pipeline.core(), &detail.title, version).await)
+                }
+                Err(_) => None,
+            };
+            if let Some(grab) = &announced_grab {
+                let release = crate::announce::release_info(grab, job.release.quality.clone(), &[], 0);
+                pipeline.core().events().announce(mediarr_core::announce::Body::ManualInteractionRequired {
+                    title,
+                    release,
+                    messages,
+                });
+            }
+        }
+        ImportOutcome { files, already_imported: already }
+    }
+}

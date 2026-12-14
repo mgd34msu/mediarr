@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { QueryView } from "@/app/QueryView";
+import { AutoTagging } from "./AutoTagging";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import { tagsQuery } from "@/lib/queries";
 import type { Tag, TagDetail } from "@/lib/shapes";
@@ -117,6 +118,7 @@ export function TagsPage() {
           )
         }
       </QueryView>
+      <AutoTagging />
       {editing ? <TagForm tag={editing === "new" ? undefined : editing} others={tags.data ?? []} onClose={() => setEditing(null)} /> : null}
       {/* A tag something carries is not deleted: the server refuses it, as the upstream applications do,
           so the dialog says what carries it instead of offering to delete it. */}
