@@ -177,6 +177,7 @@ const ALSO: Record<string, string[]> = {
   metadataCache: ["metadataSearch", "metadataTitle", "metadataAlbum", "metadataCredits", "metadataMappings"],
   // A client's state and the mappings are part of the health, and of what the queue shows.
   downloadClient: ["health", "queue"],
+  notification: ["health", "tag"],
   remotePathMapping: ["health", "queue"],
   // A grab adds to the queue; a failed download adds to the blocklist.
   grab: ["queue"],

@@ -15,6 +15,7 @@ pub mod core_extras;
 pub mod downloads;
 pub mod events;
 pub mod indexers;
+pub mod notifications;
 pub mod library;
 pub mod library_files;
 pub mod logs;
@@ -79,6 +80,7 @@ application's own pages and from programs; a page of another site gets `403`, co
         (name = "Backups", description = "Archives of the database and the configuration file"),
         (name = "Events", description = "The realtime channel"),
         (name = "Metadata", description = "What the metadata providers know about titles, through the gateway and its cache"),
+        (name = "Notifications", description = "The services Mediarr tells about what happened: messengers, mail, scripts, webhooks, media servers"),
         (name = "Download clients", description = "The torrent and usenet clients releases are sent to"),
         (name = "Remote path mappings", description = "How folders a download client names are reached from this machine"),
         (name = "Queue", description = "Downloads that were grabbed and are followed until they are imported"),
@@ -257,6 +259,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(indexers::get_proxy, indexers::update_proxy, indexers::delete_proxy))
         .merge(metafiles::routes())
         .merge(core_extras::routes())
+        .merge(notifications::routes())
 }
 
 pub fn router() -> Router<Core> {
