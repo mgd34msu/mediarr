@@ -796,6 +796,7 @@ impl Importer for DownloadImporter {
                 item_ids: job.item_ids.clone(),
             })
         });
+        let announced_grab = grab.clone();
         let single_folder = root.is_dir().then(|| root.file_name().map(|n| n.to_string_lossy().into_owned())).flatten();
         let items: Vec<ImportItem> = files
             .iter()
@@ -837,6 +838,22 @@ impl Importer for DownloadImporter {
                 path: r.path,
             })
             .collect();
+        // Nothing of the download could be taken in: a person has to decide (upstream's
+        // `ManualInteractionRequiredEvent`).
+        if !imported_any && !already && !files.is_empty() {
+            let messages: Vec<String> = files.iter().flat_map(|f| f.errors.iter().cloned()).collect();
+            let title = match pipeline.core().library().get_title(title_id).await {
+                Ok(detail) => {
+                    let version = detail.title.versions.iter().find(|v| Some(v.id) == job.version_id).or(detail.title.versions.first());
+                    Some(crate::announce::title_info(pipeline.core(), &detail.title, version).await)
+                }
+                Err(_) => None,
+            };
+            if let Some(grab) = &announced_grab {
+                let release = crate::announce::release_info(grab, job.release.quality.clone(), &[], 0);
+                pipeline.core().events().announce(mediarr_core::announce::Body::ManualInteractionRequired { title, release, messages });
+            }
+        }
         ImportOutcome { files, already_imported: already }
     }
 }
