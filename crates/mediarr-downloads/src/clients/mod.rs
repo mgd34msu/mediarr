@@ -18,16 +18,20 @@ use crate::fields::{Field, Scope};
 use crate::model::{AddRequest, ClientItem, ClientStatus, Protocol, TestFailure};
 use crate::paths::Remap;
 
+pub mod deluge;
 pub mod download_station;
 pub mod folder;
 pub mod freebox;
+pub mod hadouken;
 pub mod nzbget;
 pub mod nzbvortex;
 pub mod pneumatic;
 pub mod qbittorrent;
 pub mod sabnzbd;
 pub mod torrent_blackhole;
+pub mod transmission;
 pub mod usenet_blackhole;
+pub mod vuze;
 
 /// What the shared code knows of the client definition a working client was made from.
 #[derive(Debug, Clone)]
@@ -198,6 +202,10 @@ pub fn kinds() -> Vec<ClientKind> {
         download_station::torrent_kind(),
         freebox::kind(),
         download_station::usenet_kind(),
+        transmission::kind(),
+        deluge::kind(),
+        vuze::kind(),
+        hadouken::kind(),
     ]
 }
 
