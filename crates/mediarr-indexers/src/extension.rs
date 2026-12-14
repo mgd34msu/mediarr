@@ -95,7 +95,11 @@ impl Extension for IndexersExtension {
         core.commands().register(Arc::new(CleanUpHistory { indexers: service.clone() }))?;
         core.commands().register(Arc::new(ClearHistory { indexers: service.clone() }))?;
         core.commands().register(Arc::new(TestIndexers { indexers: service.clone() }))?;
+        core.commands().register(Arc::new(UpdateDefinitions { indexers: service.clone(), core: core.clone() }))?;
+        core.commands().register(Arc::new(ClearIndexerCache { indexers: service.clone() }))?;
         core.scheduler().register(TaskDefinition::every("CleanUpIndexerHistory", Duration::from_secs(24 * 3600)))?;
+        core.scheduler().register(TaskDefinition::every("IndexerDefinitionUpdate", Duration::from_secs(24 * 3600)))?;
+        core.scheduler().register(TaskDefinition::every("ClearIndexerCache", Duration::from_secs(5 * 60)))?;
         core.provide(service);
         Ok(())
     }
@@ -441,5 +445,58 @@ impl CommandHandler for TestIndexers {
         let results = self.indexers.test_all().await.map_err(|e| e.to_string())?;
         let failed = results.iter().filter(|(_, r)| !r.ok).count();
         Ok(Some(format!("{} indexers tested, {failed} failed", results.len())))
+    }
+}
+
+/// Reads the definitions again: the bundled ones and the custom folder. Definitions are never
+/// downloaded; a changed or added custom definition is taken up without a restart.
+#[derive(Debug)]
+struct UpdateDefinitions {
+    indexers: Arc<Indexers>,
+    core: Core,
+}
+
+#[async_trait::async_trait]
+impl CommandHandler for UpdateDefinitions {
+    fn name(&self) -> &'static str {
+        "IndexerDefinitionUpdate"
+    }
+
+    async fn run(&self, ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
+        ctx.progress("Reading the indexer definitions").await;
+        let catalog = Catalog::new(custom_definitions(&self.core).await);
+        let mut usable = 0;
+        let mut custom = 0;
+        for entry in catalog.entries() {
+            match &entry.definition {
+                Ok(_) => {
+                    usable += 1;
+                    if entry.custom {
+                        custom += 1;
+                    }
+                }
+                Err(e) => tracing::warn!(file = %e.file, problems = %e.problems.join("; "), "a definition does not follow the schema and is not offered"),
+            }
+        }
+        self.indexers.set_catalog(catalog);
+        Ok(Some(format!("{usable} definitions read, {custom} of them custom")))
+    }
+}
+
+/// Forgets what built indexers learned while running, as upstream clears its expired caches.
+#[derive(Debug)]
+struct ClearIndexerCache {
+    indexers: Arc<Indexers>,
+}
+
+#[async_trait::async_trait]
+impl CommandHandler for ClearIndexerCache {
+    fn name(&self) -> &'static str {
+        "ClearIndexerCache"
+    }
+
+    async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
+        let n = self.indexers.clear_cache();
+        Ok(Some(format!("{n} built indexers forgotten")))
     }
 }

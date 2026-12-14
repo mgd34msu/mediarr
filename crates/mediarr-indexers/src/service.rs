@@ -792,6 +792,19 @@ impl Indexers {
     }
 
     /// Replaces the definitions, after the custom folder changed.
+    /// Forgets what built indexers learned while running (capabilities, login pages), so the
+    /// next search builds them again from their records.
+    pub fn clear_cache(&self) -> usize {
+        match self.live.lock() {
+            Ok(mut live) => {
+                let n = live.len();
+                live.clear();
+                n
+            }
+            Err(_) => 0,
+        }
+    }
+
     pub fn set_catalog(&self, catalog: Catalog) {
         if let Ok(mut c) = self.catalog.write() {
             *c = catalog;
