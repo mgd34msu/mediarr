@@ -21,6 +21,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use mediarr_core::Core;
+use mediarr_core::host::HostSettings;
 use mediarr_users::Users;
 
 use crate::api::ApiError;
@@ -139,15 +140,57 @@ pub async fn check(State(core): State<Core>, request: Request, next: Next) -> Re
             ),
         );
     }
+    let host_settings: HostSettings = core.settings().get();
     let reads = matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);
     let upgrades = request.headers().contains_key(header::UPGRADE);
-    if (!reads || upgrades) && !same_origin(request.headers(), &host, port) {
+    let cross_site = !same_origin(request.headers(), &host, port);
+    // With cross-origin requests allowed, another site's page may call the API with an API key
+    // in a header: a header a page can only send after the browser asked first, and that no
+    // page can make the browser add by itself, unlike the sign-in cookie.
+    let keyed = host_settings.cors_enabled && request.headers().contains_key("x-api-key");
+    let preflight = host_settings.cors_enabled
+        && cross_site
+        && request.method() == Method::OPTIONS
+        && request.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
+    if preflight {
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        cors_headers(response.headers_mut());
+        return response;
+    }
+    if (!reads || upgrades) && cross_site && !(keyed && !upgrades) {
         return refuse(StatusCode::FORBIDDEN, "requests from other sites are not accepted".into());
     }
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
+    if host_settings.cors_enabled && cross_site {
+        cors_headers(headers);
+    }
     headers.entry(header::X_CONTENT_TYPE_OPTIONS).or_insert(HeaderValue::from_static("nosniff"));
     headers.entry(header::REFERRER_POLICY).or_insert(HeaderValue::from_static("same-origin"));
-    headers.entry(header::X_FRAME_OPTIONS).or_insert(HeaderValue::from_static("DENY"));
+    if host_settings.allow_iframe_embedding {
+        // The pages' own policy forbids framing too; it is relaxed for that one rule.
+        let relaxed = headers
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|policy| policy.to_str().ok())
+            .map(|policy| policy.replace("frame-ancestors 'none'", "frame-ancestors *"))
+            .and_then(|policy| HeaderValue::from_str(&policy).ok());
+        if let Some(relaxed) = relaxed {
+            headers.insert(header::CONTENT_SECURITY_POLICY, relaxed);
+        }
+    } else {
+        headers.entry(header::X_FRAME_OPTIONS).or_insert(HeaderValue::from_static("DENY"));
+    }
     response
+}
+
+/// What a browser needs to let another site's page read the answer of a request made with
+/// an API key. Credentials (cookies) are never allowed across sites.
+fn cors_headers(headers: &mut HeaderMap) {
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
+    );
+    headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("X-Api-Key, Content-Type"));
+    headers.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
 }

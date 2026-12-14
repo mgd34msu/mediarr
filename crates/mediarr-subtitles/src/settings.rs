@@ -363,6 +363,9 @@ pub struct SubtitleSettings {
     pub remove_profile_tags: Vec<String>,
     /// Titles with any of these tags get no subtitles searched automatically.
     pub excluded_tags: Vec<String>,
+    /// Series of these types (`standard`, `daily`, `anime`) get no subtitles searched
+    /// automatically (Bazarr's `excluded_series_types`).
+    pub excluded_series_types: Vec<String>,
     /// Specials (season 0) get no subtitles searched automatically.
     pub exclude_specials: bool,
     /// Only monitored titles and episodes get subtitles searched automatically.
@@ -374,6 +377,12 @@ pub struct SubtitleSettings {
     pub search_on_import: bool,
     /// Ask the media servers to look at the folder after a subtitle is written.
     pub refresh_media_servers: bool,
+    /// Make a film count as just added on the Plex servers that have it once it has a new
+    /// subtitle, so that it shows among what was added recently (Bazarr's Plex
+    /// `set_movie_added`).
+    pub plex_set_movie_added: bool,
+    /// The same for an episode (Bazarr's Plex `set_episode_added`).
+    pub plex_set_episode_added: bool,
     pub post_processing: PostProcessing,
     pub external_webhook: ExternalWebhook,
     pub whisper_fallback: WhisperFallback,
@@ -425,11 +434,14 @@ impl Default for SubtitleSettings {
             default_profiles: BTreeMap::new(),
             remove_profile_tags: Vec::new(),
             excluded_tags: Vec::new(),
+            excluded_series_types: Vec::new(),
             exclude_specials: false,
             only_monitored: true,
             dont_notify_manual_actions: false,
             search_on_import: true,
             refresh_media_servers: true,
+            plex_set_movie_added: false,
+            plex_set_episode_added: false,
             post_processing: PostProcessing::default(),
             external_webhook: ExternalWebhook::default(),
             whisper_fallback: WhisperFallback::default(),

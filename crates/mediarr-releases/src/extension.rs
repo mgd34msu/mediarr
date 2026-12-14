@@ -60,16 +60,25 @@ impl Extension for ReleasesExtension {
                 Some((module.descriptor().id, (*usage).clone()))
             })
             .collect();
+        core.housekeeping().register(Arc::new(ProfileFormatsJob(core.db().clone())));
         let releases = Releases::new(core.db().clone(), core.events().clone(), core.tags().clone(), media);
         releases.ensure_defaults().await?;
         core.library().set_profiles(Arc::new(releases.version_profile_rules()));
         let releases = Arc::new(releases);
         core.provide(releases.clone());
+        core.health().register(Arc::new(NamingConfigCheck(releases.clone())));
         let search = ReleaseSearch::new(core.clone(), releases, uses);
         // A failed download is searched for again through here.
         if let Some(downloads) = core.service::<Downloads>() {
             downloads.set_redownload(Arc::new(SearchRedownload(search.clone())));
+            downloads.set_pending(Arc::new(crate::pending::PendingQueue {
+                core: core.clone(),
+                releases: search.releases().clone(),
+                store: search.pending().clone(),
+            }));
         }
+        core.housekeeping().register(Arc::new(crate::pending::OrphanedPendingJob(core.db().clone())));
+        core.housekeeping().register(Arc::new(crate::pending::StalePendingJob(core.db().clone())));
         if !search_uses_empty(&search) {
             core.commands().register(Arc::new(crate::search::RssSyncCommand(search.clone())))?;
             core.scheduler().register(
@@ -82,10 +91,127 @@ impl Extension for ReleasesExtension {
             )?;
         }
         core.provide(Arc::new(search));
+        if let (Some(indexers), Some(downloads)) =
+            (core.service::<mediarr_indexers::service::Indexers>(), core.service::<Downloads>())
+        {
+            core.health().register(Arc::new(IndexerDownloadClientCheck { indexers, downloads }));
+        }
         Ok(())
+    }
+}
+
+/// Enabled indexers set to send their releases to a download client that is gone or
+/// disabled (upstream's IndexerDownloadClientCheck).
+struct IndexerDownloadClientCheck {
+    indexers: Arc<mediarr_indexers::service::Indexers>,
+    downloads: Arc<Downloads>,
+}
+
+#[async_trait::async_trait]
+impl mediarr_core::health::HealthCheck for IndexerDownloadClientCheck {
+    fn name(&self) -> &'static str {
+        "IndexerDownloadClientCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["indexer", "downloadClient"]
+    }
+
+    async fn check(&self) -> Vec<mediarr_core::health::HealthIssue> {
+        let (Ok(indexers), Ok(clients)) = (self.indexers.list().await, self.downloads.clients().await) else {
+            return Vec::new();
+        };
+        let names: Vec<String> = indexers
+            .into_iter()
+            .filter(|i| i.enable)
+            .filter(|i| {
+                let chosen = i
+                    .fields
+                    .iter()
+                    .find(|f| f.name == mediarr_indexers::service::DOWNLOAD_CLIENT_FIELD)
+                    .and_then(|f| {
+                        f.value.as_i64().or_else(|| f.value.as_str().and_then(|t| t.trim().parse().ok()))
+                    })
+                    .unwrap_or(0);
+                chosen > 0 && !clients.iter().any(|c| c.id == chosen && c.enable)
+            })
+            .map(|i| i.name)
+            .collect();
+        if names.is_empty() {
+            return Vec::new();
+        }
+        vec![mediarr_core::health::HealthIssue::new(
+            mediarr_core::health::Level::Warning,
+            format!(
+                "These indexers are set to a download client that is missing or disabled: {}",
+                names.join(", ")
+            ),
+        )]
+    }
+}
+
+/// A movie folder format with tokens taken from a file's properties, which a folder that
+/// holds several files cannot be named by (upstream's `NamingConfigCheck`). Saving refuses
+/// such a format; one kept from before, or restored from a backup, is reported here.
+struct NamingConfigCheck(Arc<Releases>);
+
+#[async_trait::async_trait]
+impl mediarr_core::health::HealthCheck for NamingConfigCheck {
+    fn name(&self) -> &'static str {
+        "NamingConfigCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["naming"]
+    }
+
+    async fn check(&self) -> Vec<mediarr_core::health::HealthIssue> {
+        let mut issues = Vec::new();
+        for media in self.0.media_types().iter().filter(|m| m.kind == crate::ReleaseKind::Movie) {
+            let Ok(config) = self.0.naming(&media.media_type).await else { continue };
+            let Some(format) = config.movie_folder_format.as_deref() else { continue };
+            let tokens: Vec<&str> = crate::naming::engine::patterns::DEPRECATED_MOVIE_FOLDER_TOKENS
+                .find_iter(format)
+                .map(|m| m.as_str())
+                .collect();
+            if !tokens.is_empty() {
+                issues.push(mediarr_core::health::HealthIssue::new(
+                    mediarr_core::health::Level::Error,
+                    format!(
+                        "The {} folder format contains tokens that only a file has, which folders are no longer named by: {}",
+                        media.label,
+                        tokens.join(", ")
+                    ),
+                ));
+            }
+        }
+        issues
     }
 }
 
 fn search_uses_empty(search: &ReleaseSearch) -> bool {
     search.media_types().is_empty()
+}
+
+/// Scores of custom formats or quality profiles that are gone, where the database did not
+/// remove them with the format (upstream's `CleanupQualityProfileFormatItems`). A format a
+/// profile has no score for counts 0, as upstream fills it in.
+struct ProfileFormatsJob(mediarr_db::Db);
+
+#[async_trait::async_trait]
+impl mediarr_core::housekeeping::HousekeepingJob for ProfileFormatsJob {
+    fn name(&self) -> &'static str {
+        "quality profile format scores"
+    }
+
+    async fn run(&self) -> std::result::Result<String, String> {
+        let removed = self
+            .0
+            .write(|txn| async move {
+                mediarr_db::cleanup::orphaned_profile_formats(&txn).await.map_err(mediarr_core::Error::from)
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(format!("removed {removed} scores"))
+    }
 }

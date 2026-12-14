@@ -174,6 +174,44 @@ impl Subtitles {
         }
     }
 
+    /// An autopulse configuration for the first Plex server, from the template autopulse
+    /// serves at the external webhook's address.
+    pub async fn autopulse_config(&self) -> Result<crate::output::AutopulseConfig> {
+        let servers = self
+            .inner
+            .core
+            .service::<mediarr_mediaservers::MediaServers>()
+            .ok_or_else(|| Error::Unavailable("the media server service is not running".into()))?;
+        let plex = servers.plex_target().await.map_err(|error| Error::Invalid(error.to_string()))?;
+        let kinds: HashMap<String, MediaKind> =
+            LibraryFiles::new(self.inner.core.clone()).media_types().into_iter().collect();
+        let mut movie_roots = Vec::new();
+        let mut series_roots = Vec::new();
+        for folder in self.inner.core.root_folders().list(None).await? {
+            match kinds.get(&folder.media_type) {
+                Some(MediaKind::Movie) => movie_roots.push(folder.path),
+                Some(MediaKind::Episode) => series_roots.push(folder.path),
+                None => {}
+            }
+        }
+        crate::output::autopulse_config(
+            self.inner.core.http(),
+            &self.settings(),
+            &self.secrets(),
+            crate::output::AutopulsePlex {
+                name: &plex.name,
+                url: &plex.url,
+                token: &plex.token,
+                movie_paths: &plex.movie_paths,
+                series_paths: &plex.series_paths,
+            },
+            &movie_roots,
+            &series_roots,
+        )
+        .await
+        .map_err(Error::Invalid)
+    }
+
     /// Translates a line with the translator the settings given name.
     pub async fn test_translation(&self, settings: Option<SubtitleSettings>) -> SubtitleTestResult {
         let settings = settings.unwrap_or_else(|| self.settings());

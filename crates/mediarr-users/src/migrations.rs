@@ -6,7 +6,14 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Users), Box::new(Requests), Box::new(Issues), Box::new(Discovery), Box::new(Accounts)]
+    vec![
+        Box::new(Users),
+        Box::new(Requests),
+        Box::new(Issues),
+        Box::new(Discovery),
+        Box::new(OidcSubject),
+        Box::new(Accounts),
+    ]
 }
 
 async fn index(
@@ -312,6 +319,27 @@ impl MigrationTrait for Discovery {
     }
 }
 
+/// The OpenID Connect account a user signs in with.
+#[derive(Debug)]
+pub struct OidcSubject;
+
+impl MigrationName for OidcSubject {
+    fn name(&self) -> &str {
+        "users_0005_oidc_subject"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for OidcSubject {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter().table("app_user").add_column(string_len_null("oidc_subject", 800)).to_owned(),
+        )
+        .await?;
+        index(m, "ix_app_user_oidc_subject", "app_user", &["oidc_subject"], false).await
+    }
+}
+
 /// Password resets by email, blocklist entries made from blocklisted keywords, and statuses
 /// set by hand.
 #[derive(Debug)]
@@ -319,7 +347,7 @@ pub struct Accounts;
 
 impl MigrationName for Accounts {
     fn name(&self) -> &str {
-        "users_0005_accounts_and_media_marks"
+        "users_0006_accounts_and_media_marks"
     }
 }
 

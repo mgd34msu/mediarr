@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { ApiError, apiPost } from "@/lib/api";
+import { ApiError, apiPost, urlBase } from "@/lib/api";
 import type { AuthMe, AuthPlexPin, AuthStatus } from "@/lib/shapes";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { ThemeButton } from "@/app/Shell";
@@ -248,6 +248,27 @@ function PlexForm() {
   );
 }
 
+/** The address that starts single sign-on, coming back to the page the visitor is on. */
+function ssoStart(): string {
+  const base = urlBase();
+  const path = window.location.pathname.startsWith(base) ? window.location.pathname.slice(base.length) || "/" : "/";
+  const query = new URLSearchParams(window.location.search);
+  query.delete("ssoError");
+  query.delete("local");
+  const rest = query.toString();
+  const back = rest ? `${path}?${rest}` : path;
+  return `${base}/api/v1/auth/oidc/start?${new URLSearchParams({ returnUrl: back, remember: "true" }).toString()}`;
+}
+
+/** Signing in at the OpenID Connect provider: the browser goes there and comes back signed in. */
+function SsoForm() {
+  return (
+    <Button variant="primary" icon="key" className="w-full" onClick={() => window.location.assign(ssoStart())}>
+      {t("Sign in with single sign-on")}
+    </Button>
+  );
+}
+
 /** Signing in, by each way the settings allow; on first start, making the owner. */
 export function LoginPage({ status }: { status: AuthStatus }) {
   const methods: Method[] = [];
@@ -256,27 +277,54 @@ export function LoginPage({ status }: { status: AuthStatus }) {
   if (status.jellyfinServer) methods.push("jellyfin");
   if (status.embyServer) methods.push("emby");
   const [chosen, setChosen] = useState<Method | null>(null);
+  const params = new URLSearchParams(window.location.search);
+  const ssoError = params.get("ssoError");
+  // With single sign-on as the method, the page goes on to the provider by itself, unless it
+  // just came back from there with a problem or the visitor asked for the other ways.
+  const straightToSso = status.oidcLogin && status.method === "oidc" && !status.setupRequired && ssoError === null && !params.has("local");
+  useEffect(() => {
+    if (straightToSso) window.location.replace(ssoStart());
+  }, [straightToSso]);
   if (status.setupRequired) return <Setup />;
   const method = chosen !== null && methods.includes(chosen) ? chosen : (methods[0] ?? "local");
+  const others = methods.length > 0 || !status.oidcLogin;
 
   return (
     <Frame title={t("Sign in")}>
-      {methods.length > 1 ? (
-        <TabList
-          label={t("How to sign in")}
-          className="mt-4 mb-5 grid grid-cols-2 gap-1 rounded-xl bg-surface-raised p-1 sm:flex"
-          panelId="sign-in-method"
-          tabs={methods.map((one) => [one, METHOD_LABEL[one]] as const)}
-          value={method}
-          onChange={setChosen}
-          tabClassName={(selected) => cn("min-h-11 flex-1 rounded-lg px-3 text-sm font-medium", selected ? "bg-surface text-ink shadow" : "text-ink-muted hover:text-ink")}
-        />
-      ) : (
-        <div className="mt-4" />
-      )}
-      <div id="sign-in-method" role="tabpanel">
-        {method === "plex" ? <PlexForm /> : <PasswordForm key={method} method={method} status={status} />}
-      </div>
+      {ssoError !== null ? (
+        <div className="mt-4">
+          <Banner tone="danger" title={t("Single sign-on did not sign you in.")}>
+            {ssoError}
+          </Banner>
+        </div>
+      ) : null}
+      {status.oidcLogin ? (
+        <div className="mt-4 flex flex-col gap-3">
+          {straightToSso ? <p className="text-sm text-ink-muted">{t("Going on to single sign-on…")}</p> : null}
+          <SsoForm />
+          {others ? <p className="text-center text-xs text-ink-muted">{t("or")}</p> : null}
+        </div>
+      ) : null}
+      {others ? (
+        <>
+          {methods.length > 1 ? (
+            <TabList
+              label={t("How to sign in")}
+              className="mt-4 mb-5 grid grid-cols-2 gap-1 rounded-xl bg-surface-raised p-1 sm:flex"
+              panelId="sign-in-method"
+              tabs={methods.map((one) => [one, METHOD_LABEL[one]] as const)}
+              value={method}
+              onChange={setChosen}
+              tabClassName={(selected) => cn("min-h-11 flex-1 rounded-lg px-3 text-sm font-medium", selected ? "bg-surface text-ink shadow" : "text-ink-muted hover:text-ink")}
+            />
+          ) : (
+            <div className="mt-4" />
+          )}
+          <div id="sign-in-method" role="tabpanel">
+            {method === "plex" ? <PlexForm /> : <PasswordForm key={method} method={method} status={status} />}
+          </div>
+        </>
+      ) : null}
       {status.method === "basic" ? (
         <p className="mt-4 text-xs text-ink-muted">{t("This installation also accepts the browser's own sign-in (Basic authentication) with a Mediarr account.")}</p>
       ) : null}

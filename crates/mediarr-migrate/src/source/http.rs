@@ -38,7 +38,8 @@ impl Api {
             return Err("the address must be an http or https address with a host".into());
         }
         let base = parsed.as_str().trim_end_matches('/').to_string();
-        let api_key = source.api_key.clone().filter(|k| !k.trim().is_empty()).ok_or("the install has no API key")?;
+        let api_key =
+            source.api_key.clone().filter(|k| !k.trim().is_empty()).ok_or("the install has no API key")?;
         Ok(Self { client, base, api_key: api_key.trim().to_string(), app: source.app })
     }
 
@@ -78,10 +79,12 @@ impl Api {
     async fn list(&self, path: &str, query: &[(&str, String)]) -> Result<Vec<Value>, String> {
         match self.get(path, query).await? {
             Value::Array(items) => Ok(items),
-            Value::Object(obj) => match obj.get("records").or_else(|| obj.get("data")).or_else(|| obj.get("results")) {
-                Some(Value::Array(items)) => Ok(items.clone()),
-                _ => Ok(vec![Value::Object(obj)]),
-            },
+            Value::Object(obj) => {
+                match obj.get("records").or_else(|| obj.get("data")).or_else(|| obj.get("results")) {
+                    Some(Value::Array(items)) => Ok(items.clone()),
+                    _ => Ok(vec![Value::Object(obj)]),
+                }
+            }
             _ => Err(format!("{path} did not answer with a list")),
         }
     }
@@ -116,8 +119,9 @@ impl Api {
     async fn bazarr_pages(&self, path: &str) -> Result<Vec<Value>, String> {
         let mut out = Vec::new();
         for page in 0..MAX_PAGES {
-            let answer =
-                self.get(path, &[("start", (page * PAGE_SIZE).to_string()), ("length", PAGE_SIZE.to_string())]).await?;
+            let answer = self
+                .get(path, &[("start", (page * PAGE_SIZE).to_string()), ("length", PAGE_SIZE.to_string())])
+                .await?;
             let records = v::arr(&answer, "data").to_vec();
             let total = v::i(&answer, "total").unwrap_or(0) as usize;
             let got = records.len();
@@ -134,7 +138,8 @@ impl Api {
         let mut out = Vec::new();
         let take = 100usize;
         for page in 0..MAX_PAGES {
-            let mut query: Vec<(&str, String)> = vec![("take", take.to_string()), ("skip", (page * take).to_string())];
+            let mut query: Vec<(&str, String)> =
+                vec![("take", take.to_string()), ("skip", (page * take).to_string())];
             query.extend(extra.iter().cloned());
             let answer = self.get(path, &query).await?;
             let records = v::arr(&answer, "results").to_vec();
@@ -157,18 +162,25 @@ impl Api {
         };
         let answer = self.get(path, &[]).await?;
         let data = v::get(&answer, "data").cloned().unwrap_or(answer);
-        let name = v::s(&data, "appName").or_else(|| v::s(&data, "instanceName")).or_else(|| match self.app {
-            SourceApp::Bazarr => Some("Bazarr".into()),
-            SourceApp::Jellyseerr | SourceApp::Overseerr => Some(self.app.label().into()),
-            _ => None,
-        });
+        let name =
+            v::s(&data, "appName").or_else(|| v::s(&data, "instanceName")).or_else(|| match self.app {
+                SourceApp::Bazarr => Some("Bazarr".into()),
+                SourceApp::Jellyseerr | SourceApp::Overseerr => Some(self.app.label().into()),
+                _ => None,
+            });
         let version = v::s(&data, "version").or_else(|| v::s(&data, "bazarr_version"));
         Ok((name, version))
     }
 }
 
 /// Reads one list into `data`; a failure is noted and the rest goes on.
-async fn take_list(api: &Api, data: &mut SourceData, kind: &'static str, path: &str, query: &[(&str, String)]) {
+async fn take_list(
+    api: &Api,
+    data: &mut SourceData,
+    kind: &'static str,
+    path: &str,
+    query: &[(&str, String)],
+) {
     match api.list(path, query).await {
         Ok(items) => data.put(kind, items),
         Err(e) => data.problem(kind, e),
@@ -198,7 +210,9 @@ pub async fn read(api: &Api, source: &Source, tell: Tell<'_>) -> SourceData {
         }
     }
     match source.app {
-        SourceApp::Radarr | SourceApp::Sonarr | SourceApp::Lidarr => read_servarr(api, source.app, &mut data, tell).await,
+        SourceApp::Radarr | SourceApp::Sonarr | SourceApp::Lidarr => {
+            read_servarr(api, source.app, &mut data, tell).await
+        }
         SourceApp::Prowlarr => read_prowlarr(api, &mut data, tell).await,
         SourceApp::Bazarr => read_bazarr(api, &mut data, tell).await,
         SourceApp::Jellyseerr | SourceApp::Overseerr => read_seerr(api, &mut data, tell).await,

@@ -23,6 +23,7 @@ mediarr-notifications.workspace = true
 mediarr-importlists.workspace = true
 mediarr-releases.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

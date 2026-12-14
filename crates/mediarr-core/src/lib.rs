@@ -20,6 +20,7 @@ pub mod files;
 pub mod filters;
 pub mod health;
 pub mod history;
+pub mod host;
 pub mod housekeeping;
 pub mod logs;
 pub mod media;

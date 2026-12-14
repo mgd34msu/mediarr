@@ -9,7 +9,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use mediarr_core::{Error, Result};
-use mediarr_indexers::service::{AppProfileInput, FieldValue, IndexerInput, IndexerResource, IndexerSchema, Indexers, ProxyInput};
+use mediarr_indexers::service::{
+    AppProfileInput, FieldValue, IndexerInput, IndexerResource, IndexerSchema, Indexers, ProxyInput,
+};
 use serde_json::{Map, Value};
 
 use super::basics::{real, tags_of};
@@ -55,7 +57,13 @@ fn flatten(settings: &Map<String, Value>) -> Map<String, Value> {
 
 /// The address an indexer reaches, for telling two of them apart.
 fn base_url(settings: &Map<String, Value>) -> String {
-    settings.get("baseUrl").and_then(Value::as_str).unwrap_or("").trim().trim_end_matches('/').to_ascii_lowercase()
+    settings
+        .get("baseUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
 }
 
 /// The fields of a schema an indexer of the source fills, with what is left over and what
@@ -77,7 +85,9 @@ fn fields_for(schema: Option<&IndexerSchema>, settings: &Map<String, Value>) -> 
             continue;
         }
         let known = match schema {
-            Some(schema) => schema.fields.iter().find(|f| f.name.eq_ignore_ascii_case(name)).map(|f| f.name.clone()),
+            Some(schema) => {
+                schema.fields.iter().find(|f| f.name.eq_ignore_ascii_case(name)).map(|f| f.name.clone())
+            }
             None => Some(name.clone()),
         };
         let value = match value {
@@ -173,8 +183,12 @@ pub async fn proxies(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 values.push(FieldValue { name: field.clone(), value: value.clone() });
             }
         }
-        let input =
-            ProxyInput { name: name.clone(), implementation, fields: values, tags: real(tags_of(ctx, src, record)) };
+        let input = ProxyInput {
+            name: name.clone(),
+            implementation,
+            fields: values,
+            tags: real(tags_of(ctx, src, record)),
+        };
         let target = ctx
             .mapped(src, "indexerProxy", &id)
             .filter(|t| existing.iter().any(|p| p.id == *t))
@@ -244,7 +258,11 @@ async fn profile_for(ctx: &mut Ctx, service: &Indexers, record: &Value) -> Resul
     if interactive {
         parts.push("interactive");
     }
-    let name = if parts.is_empty() { "Imported: disabled".to_string() } else { format!("Imported: {}", parts.join(", ")) };
+    let name = if parts.is_empty() {
+        "Imported: disabled".to_string()
+    } else {
+        format!("Imported: {}", parts.join(", "))
+    };
     let existing = service.profiles().await?;
     if let Some(found) = existing.iter().find(|p| p.name == name) {
         return Ok(Some(found.id));
@@ -284,7 +302,9 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             let synced_from_prowlarr = name.ends_with("(Prowlarr)")
                 || url::Url::parse(&url)
                     .ok()
-                    .and_then(|u| u.host_str().map(|h| format!("{h}:{}", u.port_or_known_default().unwrap_or(0))))
+                    .and_then(|u| {
+                        u.host_str().map(|h| format!("{h}:{}", u.port_or_known_default().unwrap_or(0)))
+                    })
                     .is_some_and(|host| prowlarr.hosts.contains(&host));
             if synced_from_prowlarr {
                 ctx.tally.skipped(
@@ -296,7 +316,12 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
                 continue;
             }
             if prowlarr.names.contains(&v::fold(name.trim_end_matches("(Prowlarr)"))) {
-                ctx.tally.skipped(&src.key, "indexer", &name, "Prowlarr has an indexer of the same name, which takes precedence");
+                ctx.tally.skipped(
+                    &src.key,
+                    "indexer",
+                    &name,
+                    "Prowlarr has an indexer of the same name, which takes precedence",
+                );
                 continue;
             }
         }
@@ -306,7 +331,8 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             .filter(|_| implementation == "Cardigann");
         let schema = schemas.iter().find(|s| {
             s.implementation.eq_ignore_ascii_case(&implementation)
-                && (definition.is_none() || s.definition.as_deref().is_some_and(|d| Some(d) == definition.as_deref()))
+                && (definition.is_none()
+                    || s.definition.as_deref().is_some_and(|d| Some(d) == definition.as_deref()))
         });
         let Some(schema) = schema else {
             let what = match &definition {
@@ -360,7 +386,9 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
                     || (!url.is_empty()
                         && r.fields.iter().any(|f| {
                             f.name == "baseUrl"
-                                && f.value.as_str().is_some_and(|s| s.trim().trim_end_matches('/').eq_ignore_ascii_case(&url))
+                                && f.value.as_str().is_some_and(|s| {
+                                    s.trim().trim_end_matches('/').eq_ignore_ascii_case(&url)
+                                })
                         })))
         };
         let target = ctx

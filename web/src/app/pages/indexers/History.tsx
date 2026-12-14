@@ -16,7 +16,12 @@ import { locale, t } from "@/lib/i18n";
 import { VirtualDataList } from "@/ui/VirtualDataList";
 import { usePagedRows } from "@/lib/paged";
 
-const EVENTS: Record<string, string> = { query: t("Search"), rss: t("RSS"), grab: t("Grab"), auth: t("Login") };
+const EVENTS: Record<string, string> = { query: t("Search"), rss: t("RSS"), grab: t("Grab"), auth: t("Login"), info: t("Capabilities") };
+
+/** The name of an event; one this version does not know (written by a newer one) is unknown. */
+function eventName(type: string): string {
+  return EVENTS[type] ?? t("Unknown event");
+}
 
 export function HistoryPage() {
   const [eventType, setEventType] = useState<HistoryView["eventType"]>("");
@@ -40,8 +45,8 @@ export function HistoryPage() {
   });
 
   const columns: Column<HistoryRecord>[] = [
-    { id: "what", header: t("What"), primary: true, cell: (record) => record.title ?? record.query ?? (record.eventType === "rss" ? t("Newest releases") : EVENTS[record.eventType] ?? record.eventType) },
-    { id: "event", header: t("Event"), cell: (record) => <Badge tone={record.successful ? "neutral" : "danger"}>{record.successful ? (EVENTS[record.eventType] ?? record.eventType) : t("{event}, failed", { event: EVENTS[record.eventType] ?? record.eventType })}</Badge> },
+    { id: "what", header: t("What"), primary: true, cell: (record) => record.title ?? record.query ?? (record.eventType === "rss" ? t("Newest releases") : (record.message ?? eventName(record.eventType))) },
+    { id: "event", header: t("Event"), cell: (record) => <Badge tone={record.successful ? "neutral" : "danger"}>{record.successful ? eventName(record.eventType) : t("{event}, failed", { event: eventName(record.eventType) })}</Badge> },
     { id: "indexer", header: t("Indexer"), cell: (record) => names.get(record.indexerId) ?? t("Indexer {id}", { id: record.indexerId }) },
     { id: "results", header: t("Results"), align: "end", cell: (record) => (record.results ?? "").toLocaleString(locale()), wideOnly: true },
     { id: "source", header: t("Source"), cell: (record) => record.source, wideOnly: true },
@@ -58,6 +63,7 @@ export function HistoryPage() {
             <option value="rss">{t("RSS")}</option>
             <option value="grab">{t("Grabs")}</option>
             <option value="auth">{t("Logins")}</option>
+            <option value="info">{t("Capabilities")}</option>
           </SelectField>
         </div>
         <Button icon="trash" onClick={() => setClearing(true)}>

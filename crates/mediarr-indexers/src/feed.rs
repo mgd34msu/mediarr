@@ -278,5 +278,6 @@ pub fn query_from(params: &HashMap<String, String>) -> Result<Option<SearchQuery
         author: text(params, "author"),
         publisher: text(params, "publisher"),
         interactive: false,
+        anime: false,
     }))
 }

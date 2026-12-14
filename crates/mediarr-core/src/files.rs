@@ -388,37 +388,54 @@ impl MediaFiles {
 
     /// Replaces what is recorded of a media file, but for where it belongs.
     pub async fn update(&self, id: i64, new: NewMediaFile) -> Result<MediaFile> {
-        let relative = check_relative(&new.relative_path)?;
-        let (new, relative) = (&new, &relative);
+        let mut files = self.update_many(vec![(id, new)]).await?;
+        files.pop().ok_or_else(|| Error::not_found(format!("media file {id}")))
+    }
+
+    /// Replaces what is recorded of several media files in one write: all of them or none.
+    pub async fn update_many(&self, changes: Vec<(i64, NewMediaFile)>) -> Result<Vec<MediaFile>> {
+        let mut checked = Vec::with_capacity(changes.len());
+        for (id, new) in changes {
+            let relative = check_relative(&new.relative_path)?;
+            checked.push((id, new, relative));
+        }
+        let rows = &checked;
         self.db
             .write(|txn| async move {
-                let row = media_file::Entity::find_by_id(id)
-                    .one(&*txn)
-                    .await?
-                    .ok_or_else(|| Error::not_found(format!("media file {id}")))?;
-                let mut active: media_file::ActiveModel = row.into();
-                active.item_ids = Set(serde_json::json!(new.item_ids));
-                active.relative_path = Set(relative.clone());
-                active.size = Set(new.size);
-                active.quality = Set(new.quality.clone());
-                active.quality_name = Set(new.quality_name.clone());
-                active.languages = Set(serde_json::json!(new.languages));
-                active.custom_formats = Set(serde_json::json!(new.custom_formats));
-                active.custom_format_score = Set(new.custom_format_score);
-                active.media_info = Set(new.media_info.as_ref().and_then(|m| serde_json::to_value(m).ok()));
-                active.release_group = Set(new.release_group.clone());
-                active.edition = Set(new.edition.clone());
-                active.scene_name = Set(new.scene_name.clone());
-                active.original_path = Set(new.original_path.clone());
-                active.indexer_flags = Set(serde_json::json!(new.indexer_flags));
-                active.updated_at = Set(mediarr_db::now());
-                active.update(&*txn).await?;
+                for (id, new, relative) in rows {
+                    let row = media_file::Entity::find_by_id(*id)
+                        .one(&*txn)
+                        .await?
+                        .ok_or_else(|| Error::not_found(format!("media file {id}")))?;
+                    let mut active: media_file::ActiveModel = row.into();
+                    active.item_ids = Set(serde_json::json!(new.item_ids));
+                    active.relative_path = Set(relative.clone());
+                    active.size = Set(new.size);
+                    active.quality = Set(new.quality.clone());
+                    active.quality_name = Set(new.quality_name.clone());
+                    active.languages = Set(serde_json::json!(new.languages));
+                    active.custom_formats = Set(serde_json::json!(new.custom_formats));
+                    active.custom_format_score = Set(new.custom_format_score);
+                    active.media_info =
+                        Set(new.media_info.as_ref().and_then(|m| serde_json::to_value(m).ok()));
+                    active.release_group = Set(new.release_group.clone());
+                    active.edition = Set(new.edition.clone());
+                    active.scene_name = Set(new.scene_name.clone());
+                    active.original_path = Set(new.original_path.clone());
+                    active.indexer_flags = Set(serde_json::json!(new.indexer_flags));
+                    active.updated_at = Set(mediarr_db::now());
+                    active.update(&*txn).await?;
+                }
                 Ok::<_, Error>(())
             })
             .await?;
-        let file = self.get(id).await?;
-        self.events.publish(MEDIA_FILE_RESOURCE, Action::Updated, Some(id), &file);
-        Ok(file)
+        let mut files = Vec::with_capacity(checked.len());
+        for (id, _, _) in &checked {
+            let file = self.get(*id).await?;
+            self.events.publish(MEDIA_FILE_RESOURCE, Action::Updated, Some(*id), &file);
+            files.push(file);
+        }
+        Ok(files)
     }
 
     /// What can be told of a file from a recorded one, as a new record would carry it.

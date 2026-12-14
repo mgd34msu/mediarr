@@ -37,7 +37,7 @@ impl MediaModule for Tv {
     fn declarations(&self) -> mediarr_core::Declarations {
         mediarr_core::Declarations::new()
             .with(mediarr_metadata::Needs::of(mediarr_metadata::Kind::Series))
-            .with(mediarr_indexers::service::IndexerUse { categories: vec![5000] })
+            .with(mediarr_indexers::service::IndexerUse { categories: vec![5000], setting: "tvCategories" })
             .with(mediarr_importlists::ImportListUse { kind: mediarr_importlists::ListKind::Series })
             .with(mediarr_releases::ReleasesUse::of(mediarr_releases::ReleaseKind::Episode))
             .with(mediarr_metafiles::MetadataFilesUse { kind: mediarr_metafiles::MetadataKind::Series })

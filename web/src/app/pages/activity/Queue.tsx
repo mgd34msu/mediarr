@@ -27,17 +27,34 @@ const STATES: Record<TrackedState, [string, Tone]> = {
   ignored: [t("Removed"), "neutral"],
 };
 
+/** A release that waits to be grabbed, not a download. */
+function isWaiting(item: QueueItem): boolean {
+  return item.status === "delay" || item.status === "downloadClientUnavailable" || item.status === "fallback";
+}
+
 function stateOf(item: QueueItem): [string, Tone] {
+  if (item.status === "delay") return [t("Delayed"), "neutral"];
+  if (item.status === "unknown") return [t("In a state the client did not explain"), "warn"];
+  if (item.status === "downloadClientUnavailable") return [t("Waiting for a download client"), "warn"];
+  if (item.status === "fallback") return [t("Kept in reserve"), "neutral"];
   if (item.trackedState === "downloading") {
     if (item.status === "paused") return [t("Paused"), "neutral"];
     if (item.status === "queued") return [t("Queued"), "neutral"];
     if (item.status === "completed") return [t("Finished"), "ok"];
-    if (item.status === "warning") return ["Downloading, with a warning", "warn"];
+    if (item.status === "warning") return [t("Downloading, with a warning"), "warn"];
   }
   return STATES[item.trackedState];
 }
 
 function Progress({ item }: { item: QueueItem }) {
+  if (isWaiting(item)) {
+    return (
+      <p className="mt-2 flex flex-wrap gap-x-3 text-xs text-ink-muted">
+        <span>{formatBytes(item.size)}</span>
+        {item.estimatedCompletion ? <span title={item.estimatedCompletion}>Grabbed {formatRelative(item.estimatedCompletion)} unless a better release comes</span> : null}
+      </p>
+    );
+  }
   const done = item.size > 0 ? Math.min(100, Math.max(0, ((item.size - item.sizeLeft) / item.size) * 100)) : item.status === "completed" ? 100 : 0;
   return (
     <div className="mt-2">
@@ -95,8 +112,12 @@ function RemoveDialog({ item, onClose }: { item: QueueItem; onClose: () => void 
     >
       <div className="flex flex-col gap-3">
         <p className="text-sm wrap-anywhere text-ink-muted">{item.title}</p>
-        <Switch label={t("Remove from the download client")} help={t("The download and its files are removed from the client.")} checked={removeFromClient} onChange={setRemoveFromClient} />
-        {!removeFromClient ? (
+        {isWaiting(item) ? (
+          <Switch label={t("Add the release to the blocklist")} help={t("It is not grabbed again.")} checked={blocklist} onChange={setBlocklist} />
+        ) : (
+          <Switch label={t("Remove from the download client")} help={t("The download and its files are removed from the client.")} checked={removeFromClient} onChange={setRemoveFromClient} />
+        )}
+        {!removeFromClient && !isWaiting(item) ? (
           <Switch
             label={t("Move to the post-import category")}
             help={t("The download stays in the client but leaves Mediarr's category, so it is not found again.")}
@@ -122,6 +143,11 @@ function Entry({ item, onRemove }: { item: QueueItem; onRemove: () => void }) {
     done: (after) => (after.trackedState === "imported" ? t("{title} was imported", { title: item.title }) : t("{title} was tried again", { title: item.title })),
     failed: t("It could not be tried again."),
   });
+  const grabNow = useAction(() => apiPost(`/queue/grab/${item.id}`), {
+    refresh: REFRESH,
+    done: () => `${item.title} was sent to a download client`,
+    failed: t("It could not be grabbed."),
+  });
   const canRetry = item.grabbed && (item.trackedState === "importBlocked" || item.trackedState === "importPending" || item.trackedState === "failed" || item.trackedState === "failedPending");
   return (
     <div className="px-4 py-3" data-testid="queue-item">
@@ -138,6 +164,7 @@ function Entry({ item, onRemove }: { item: QueueItem; onRemove: () => void }) {
           </p>
         </div>
         <div className="flex shrink-0 gap-1">
+          {isWaiting(item) ? <IconButton icon="download" label={t("Grab {title} now", { title: item.title })} busy={grabNow.isPending} onClick={() => grabNow.mutate(undefined)} /> : null}
           {canRetry ? <IconButton icon="refresh" label={t("Try {title} again", { title: item.title })} busy={retry.isPending} onClick={() => retry.mutate(undefined)} /> : null}
           <IconButton icon="trash" label={t("Remove {title}", { title: item.title })} onClick={onRemove} />
         </div>

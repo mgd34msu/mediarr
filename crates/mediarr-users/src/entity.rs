@@ -26,6 +26,9 @@ pub mod user {
         pub media_server_kind: Option<String>,
         pub media_server_user_id: Option<String>,
         pub media_server_username: Option<String>,
+        /// The OpenID Connect account the user signs in with: the issuer and the subject,
+        /// joined by a space.
+        pub oidc_subject: Option<String>,
         pub permissions: i64,
         pub is_owner: bool,
         pub disabled: bool,

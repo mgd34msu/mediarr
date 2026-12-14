@@ -261,6 +261,14 @@ impl Target for Slack {
                 )
                 .await
             }
+            Body::ReleaseGrab { release } => {
+                self.push(
+                    ctx,
+                    &format!("Grabbed: {}", note.body),
+                    vec![attachment(&release.title, &note.body, Some("warning"))],
+                )
+                .await
+            }
             Body::Download { title, .. } | Body::ImportComplete { title, .. } => {
                 self.push(
                     ctx,

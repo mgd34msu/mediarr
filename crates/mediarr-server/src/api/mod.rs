@@ -17,16 +17,18 @@ pub mod core_extras;
 pub mod discover;
 pub mod downloads;
 pub mod events;
+pub mod filesystem;
 pub mod importlists;
 pub mod indexers;
 pub mod library;
 pub mod library_files;
+pub mod localization;
 pub mod logs;
 pub mod maintenance;
 pub mod mediaservers;
-pub mod migration;
 pub mod metadata;
 pub mod metafiles;
+pub mod migration;
 pub mod movies;
 pub mod notifications;
 pub mod releases;
@@ -140,16 +142,31 @@ pub fn described() -> OpenApiRouter<Core> {
     OpenApiRouter::with_openapi(Description::openapi())
         .routes(routes!(system::ping))
         .routes(routes!(system::status))
+        .routes(routes!(system::restart))
+        .routes(routes!(system::shutdown))
+        .routes(routes!(system::updates))
+        .routes(routes!(system::announcements, system::dismiss_announcement))
+        .routes(routes!(system::routes))
+        .routes(routes!(system::duplicate_routes))
+        .routes(routes!(system::tls_password, system::set_tls_password))
+        .routes(routes!(system::oidc_secret, system::set_oidc_secret))
         .routes(routes!(system::media_types))
         .routes(routes!(system::health))
         .routes(routes!(system::openapi_document))
         .routes(routes!(resources::disk_space))
+        .routes(routes!(filesystem::list))
+        .routes(routes!(filesystem::kind))
+        .routes(routes!(filesystem::media_files))
         .routes(routes!(events::connect))
         .routes(routes!(resources::list_tags, resources::create_tag))
         .routes(routes!(resources::tag_details))
         .routes(routes!(resources::get_tag, resources::rename_tag, resources::delete_tag))
         .routes(routes!(resources::list_root_folders, resources::add_root_folder))
-        .routes(routes!(resources::get_root_folder, resources::delete_root_folder))
+        .routes(routes!(
+            resources::get_root_folder,
+            resources::rename_root_folder,
+            resources::delete_root_folder
+        ))
         .routes(routes!(resources::settings_sections))
         .routes(routes!(resources::get_settings, resources::put_settings))
         .routes(routes!(commands::list, commands::push))
@@ -177,7 +194,10 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(library::set_monitored))
         .routes(routes!(library_files::add_from_source))
         .routes(routes!(library_files::title_files))
-        .routes(routes!(library_files::get_file, library_files::delete_file))
+        .routes(routes!(library_files::get_file, library_files::update_file, library_files::delete_file))
+        .routes(routes!(library_files::update_files, library_files::delete_files))
+        .routes(routes!(library_files::title_extras))
+        .routes(routes!(library_files::get_item))
         .routes(routes!(library_files::rename_preview, library_files::rename_files))
         .routes(routes!(library_files::rescan))
         .routes(routes!(library_files::stats))
@@ -187,6 +207,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(library_files::calendar))
         .routes(routes!(library_files::calendar_feed))
         .routes(routes!(movies::refresh))
+        .routes(routes!(movies::set_alternate_titles))
         .routes(routes!(movies::delete))
         .routes(routes!(movies::edit, movies::delete_many))
         .routes(routes!(movies::import_candidates))
@@ -247,6 +268,12 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(downloads::get_client, downloads::update_client, downloads::delete_client))
         .routes(routes!(downloads::test_new_client))
         .routes(routes!(downloads::test_client))
+        .routes(routes!(downloads::bulk_update_clients, downloads::bulk_delete_clients))
+        .routes(routes!(downloads::test_all_clients))
+        .routes(routes!(downloads::client_action))
+        .routes(routes!(downloads::remove_many_from_queue))
+        .routes(routes!(downloads::grab_many_from_queue))
+        .routes(routes!(downloads::grab_from_queue))
         .routes(routes!(downloads::list_mappings, downloads::create_mapping))
         .routes(routes!(downloads::get_mapping, downloads::update_mapping, downloads::delete_mapping))
         .routes(routes!(downloads::queue))
@@ -263,6 +290,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(releases::media_types))
         .routes(routes!(releases::catalog))
         .routes(routes!(releases::definitions, releases::update_definitions))
+        .routes(routes!(releases::definition, releases::update_definition))
         .routes(routes!(releases::reset_definitions))
         .routes(routes!(releases::quality_profiles, releases::create_quality_profile))
         .routes(routes!(releases::quality_profile_schema))
@@ -274,7 +302,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(releases::custom_formats, releases::create_custom_format))
         .routes(routes!(releases::custom_format_schema))
         .routes(routes!(releases::import_custom_formats))
-        .routes(routes!(releases::delete_custom_formats))
+        .routes(routes!(releases::delete_custom_formats, releases::update_custom_formats))
         .routes(routes!(
             releases::custom_format,
             releases::update_custom_format,
@@ -299,10 +327,12 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(releases::naming_tokens))
         .routes(routes!(releases::parse_release))
         .routes(routes!(releases::search_releases))
+        .routes(routes!(releases::push_release))
         .routes(routes!(releases::grab_found_release))
         .routes(routes!(releases::search_and_grab))
         .routes(routes!(indexers::list, indexers::create))
         .routes(routes!(indexers::schema))
+        .routes(routes!(indexers::flags))
         .routes(routes!(indexers::categories))
         .routes(routes!(indexers::bulk_update, indexers::bulk_delete))
         .routes(routes!(indexers::test))
@@ -336,6 +366,8 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(auth::login_emby))
         .routes(routes!(auth::plex_pin))
         .routes(routes!(auth::login_plex))
+        .routes(routes!(auth::oidc_start))
+        .routes(routes!(auth::oidc_callback))
         .routes(routes!(auth::logout))
         .routes(routes!(auth::profile, auth::update_profile))
         .routes(routes!(auth::change_password))
@@ -402,6 +434,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .merge(trash::routes())
         .merge(maintenance::routes())
         .merge(migration::routes())
+        .merge(localization::routes())
 }
 
 pub fn router() -> Router<Core> {

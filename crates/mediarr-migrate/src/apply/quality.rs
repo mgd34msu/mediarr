@@ -27,7 +27,9 @@ use crate::source::SourceData;
 use crate::value as v;
 
 fn releases(ctx: &Ctx) -> Result<Arc<Releases>> {
-    ctx.core.service::<Releases>().ok_or_else(|| Error::Internal("the release pipeline is not running".into()))
+    ctx.core
+        .service::<Releases>()
+        .ok_or_else(|| Error::Internal("the release pipeline is not running".into()))
 }
 
 fn media_type(src: &SourceData) -> Option<&'static str> {
@@ -38,7 +40,9 @@ fn media_type(src: &SourceData) -> Option<&'static str> {
 pub fn quality_id(record: &Value) -> Option<i32> {
     let q = v::get(record, "quality")?;
     let id = match q {
-        Value::Object(_) => v::i(q, "id").or_else(|| v::at(q, &["quality", "id"]).and_then(v::as_i64)).or_else(|| v::i(q, "quality")),
+        Value::Object(_) => v::i(q, "id")
+            .or_else(|| v::at(q, &["quality", "id"]).and_then(v::as_i64))
+            .or_else(|| v::i(q, "quality")),
         other => v::as_i64(other),
     }?;
     i32::try_from(id).ok()
@@ -137,21 +141,22 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             include_custom_format_when_renaming: draft.include_custom_format_when_renaming,
             specifications: draft.specifications,
         };
-        let target = match ctx.mapped(src, "customFormat", &id).filter(|t| existing.iter().any(|f| f.id == *t)) {
-            Some(target) => Some(target),
-            None => match existing.iter().find(|f| f.name.eq_ignore_ascii_case(&input.name)) {
-                Some(found) => {
-                    let same = found.specifications == input.specifications;
-                    if same || ctx.owner_other_than(src, "customFormat", found.id).is_none() {
-                        Some(found.id)
-                    } else {
-                        input.name = format!("{} ({})", input.name, src.key);
-                        existing.iter().find(|f| f.name.eq_ignore_ascii_case(&input.name)).map(|f| f.id)
+        let target =
+            match ctx.mapped(src, "customFormat", &id).filter(|t| existing.iter().any(|f| f.id == *t)) {
+                Some(target) => Some(target),
+                None => match existing.iter().find(|f| f.name.eq_ignore_ascii_case(&input.name)) {
+                    Some(found) => {
+                        let same = found.specifications == input.specifications;
+                        if same || ctx.owner_other_than(src, "customFormat", found.id).is_none() {
+                            Some(found.id)
+                        } else {
+                            input.name = format!("{} ({})", input.name, src.key);
+                            existing.iter().find(|f| f.name.eq_ignore_ascii_case(&input.name)).map(|f| f.id)
+                        }
                     }
-                }
-                None => None,
-            },
-        };
+                    None => None,
+                },
+            };
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {
@@ -295,19 +300,23 @@ pub async fn quality_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     .iter()
                     .all(|f| input.format_items.iter().any(|g| g.format == f.format && g.score == f.score))
         };
-        let target = match ctx.mapped(src, "qualityProfile", &id).filter(|t| existing.iter().any(|p| p.id == *t)) {
-            Some(target) => Some(target),
-            None => match existing.iter().find(|p| p.name.eq_ignore_ascii_case(&input.name)) {
-                Some(found) if same_as(found, &input) || ctx.owner_other_than(src, "qualityProfile", found.id).is_none() => {
-                    Some(found.id)
-                }
-                Some(_) => {
-                    input.name = format!("{} ({})", input.name, src.key);
-                    existing.iter().find(|p| p.name.eq_ignore_ascii_case(&input.name)).map(|p| p.id)
-                }
-                None => None,
-            },
-        };
+        let target =
+            match ctx.mapped(src, "qualityProfile", &id).filter(|t| existing.iter().any(|p| p.id == *t)) {
+                Some(target) => Some(target),
+                None => match existing.iter().find(|p| p.name.eq_ignore_ascii_case(&input.name)) {
+                    Some(found)
+                        if same_as(found, &input)
+                            || ctx.owner_other_than(src, "qualityProfile", found.id).is_none() =>
+                    {
+                        Some(found.id)
+                    }
+                    Some(_) => {
+                        input.name = format!("{} ({})", input.name, src.key);
+                        existing.iter().find(|p| p.name.eq_ignore_ascii_case(&input.name)).map(|p| p.id)
+                    }
+                    None => None,
+                },
+            };
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {
@@ -365,7 +374,8 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let Some(id) = v::source_id(record) else { continue };
         let source_tags = v::ids(record, "tags");
         let tags = tags_of(ctx, src, record);
-        let name = if source_tags.is_empty() { "Default".to_string() } else { format!("Delay profile #{id}") };
+        let name =
+            if source_tags.is_empty() { "Default".to_string() } else { format!("Delay profile #{id}") };
         if !source_tags.is_empty() && tags.is_empty() {
             ctx.tally.skipped(&src.key, "delayProfile", &name, "none of its tags was imported");
             continue;
@@ -438,7 +448,9 @@ fn terms(record: &Value, key: &str) -> Vec<String> {
     match v::get(record, key) {
         Some(Value::Array(items)) => items
             .iter()
-            .filter_map(|t| t.as_str().map(str::to_string).or_else(|| v::s(t, "term")).or_else(|| v::s(t, "key")))
+            .filter_map(|t| {
+                t.as_str().map(str::to_string).or_else(|| v::s(t, "term")).or_else(|| v::s(t, "key"))
+            })
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
             .collect(),
@@ -462,7 +474,10 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             .iter()
             .filter_map(|p| {
                 let term = v::s(p, "key").or_else(|| v::s(p, "term"))?;
-                Some(PreferredTerm { term, score: v::i32_of(p, "value").or_else(|| v::i32_of(p, "score")).unwrap_or(0) })
+                Some(PreferredTerm {
+                    term,
+                    score: v::i32_of(p, "value").or_else(|| v::i32_of(p, "score")).unwrap_or(0),
+                })
             })
             .collect();
         let indexer = match v::i(record, "indexerId").filter(|i| *i > 0) {
@@ -499,7 +514,12 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let target = ctx
             .mapped(src, "releaseProfile", &id)
             .filter(|t| existing.iter().any(|p| p.id == *t))
-            .or_else(|| existing.iter().find(|p| !p.name.is_empty() && p.name.eq_ignore_ascii_case(&name)).map(|p| p.id));
+            .or_else(|| {
+                existing
+                    .iter()
+                    .find(|p| !p.name.is_empty() && p.name.eq_ignore_ascii_case(&name))
+                    .map(|p| p.id)
+            });
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {

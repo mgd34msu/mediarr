@@ -342,6 +342,18 @@ pub async fn fetch_response(
         indexer.authorize(&mut again);
         response = session.http.send(&again).await?;
     }
+    if tracing::enabled!(target: "mediarr_indexers::response", tracing::Level::DEBUG) {
+        let body: &[u8] = &response.body;
+        let shown = String::from_utf8_lossy(&body[..body.len().min(RESPONSE_LOG_BYTES)]);
+        tracing::debug!(
+            target: "mediarr_indexers::response",
+            indexer = %indexer.info().name,
+            status = response.status,
+            "{}: {}",
+            redacted_url(&response.url),
+            shown
+        );
+    }
     if response.is_cloudflare_challenge() {
         return Err(IndexerError::Cloudflare);
     }
@@ -355,6 +367,20 @@ pub async fn fetch_response(
         });
     }
     Ok(response)
+}
+
+/// The most of a response written to the log when indexer responses are logged.
+const RESPONSE_LOG_BYTES: usize = 64 * 1024;
+
+/// A request's address without the values of its query, which may hold keys.
+fn redacted_url(url: &url::Url) -> String {
+    let mut shown = url.clone();
+    let names: Vec<String> = shown.query_pairs().map(|(k, _)| k.into_owned()).collect();
+    if !names.is_empty() {
+        shown.set_query(Some(&names.iter().map(|k| format!("{k}=…")).collect::<Vec<_>>().join("&")));
+    }
+    let _ = shown.set_password(None);
+    shown.to_string()
 }
 
 /// Runs a search on one indexer, page by page and tier by tier.

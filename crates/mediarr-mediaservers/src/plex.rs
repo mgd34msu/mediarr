@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use crate::client::{Http, ServerApi, SyncedItem, UserWatch, each, from_epoch, guid_id, int, small, text};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::model::{FoundLibrary, MediaServerAccount, MediaServerIdentity, MediaServerLibraryKind};
 
 /// Items asked for in one page.
@@ -339,6 +339,55 @@ impl ServerApi for Plex {
             removed.push(text(collection, "title").unwrap_or(collection_key));
         }
         Ok(removed)
+    }
+
+    async fn mark_added(
+        &self,
+        key: &str,
+        external_id: &str,
+        episode: Option<(i32, i32)>,
+        at: DateTime<Utc>,
+    ) -> Result<()> {
+        // Plex's search types: 1 a film, 4 an episode.
+        let (rating_key, kind) = match episode {
+            None => (external_id.to_string(), "1"),
+            Some((season, number)) => {
+                let seasons = self.children(external_id).await?;
+                let season_key = seasons
+                    .iter()
+                    .find(|s| small(s, "index") == Some(season))
+                    .and_then(|s| text(s, "ratingKey"))
+                    .ok_or_else(|| {
+                        Error::NotFound(format!("season {season} of the series on {}", self.http.name()))
+                    })?;
+                let episodes = self.children(&season_key).await?;
+                let episode_key = episodes
+                    .iter()
+                    .find(|e| small(e, "index") == Some(number))
+                    .and_then(|e| text(e, "ratingKey"))
+                    .ok_or_else(|| {
+                        Error::NotFound(format!(
+                            "episode {season}x{number:02} of the series on {}",
+                            self.http.name()
+                        ))
+                    })?;
+                (episode_key, "4")
+            }
+        };
+        let request = self
+            .http
+            .request("PUT", &format!("/library/sections/{key}/all"))?
+            .header("Accept", "application/json")
+            .and_then(|r| r.header("X-Plex-Token", &self.token))
+            .map_err(crate::client::request_error)?
+            .query(&[
+                ("type", kind.to_string()),
+                ("id", rating_key),
+                ("addedAt.value", at.timestamp().to_string()),
+                ("addedAt.locked", "1".to_string()),
+            ]);
+        self.http.change("changing when an item was added", request).await?;
+        Ok(())
     }
 
     fn link(&self, external_url: Option<&str>, server_id: Option<&str>, external_id: &str) -> Option<String> {

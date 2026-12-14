@@ -1,8 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { QueryView } from "@/app/QueryView";
-import { apiPut } from "@/lib/api";
-import { settingsQuery, settingsSectionsQuery } from "@/lib/queries";
+import { apiGet, apiPut } from "@/lib/api";
+import { settingsQuery, settingsSectionsQuery, tagsQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { SelectField, Switch, TextField } from "@/ui/form";
@@ -23,6 +23,10 @@ interface FieldSpec {
   storedIn?: string;
   /** A password: shown as dots. */
   secret?: boolean;
+  /** The setting may be unset: the empty option stands for that, and is stored as null. */
+  nullable?: boolean;
+  /** The setting is the id of a tag, or null for none. */
+  tag?: boolean;
 }
 
 export interface SectionSpec {
@@ -42,17 +46,6 @@ const LOG_LEVELS: [string, string][] = [
 // What the sections that ship are called. A section not listed here, such as one a media
 // type brings, is shown all the same: its fields are named after their keys.
 export const SECTIONS: Record<string, SectionSpec> = {
-  ui: {
-    title: t("Interface"),
-    about: t("What everyone sees who has not chosen otherwise in their own profile, and what the sign-in page shows."),
-    fields: {
-      uiLanguage: {
-        label: t("Language"),
-        help: t("Each user can choose their own in their profile."),
-        options: [["", t("The language each browser asks for")], ...languageOptions()],
-      },
-    },
-  },
   backup: {
     title: t("Backups"),
     about: t("A backup holds the database and the configuration file."),
@@ -60,6 +53,24 @@ export const SECTIONS: Record<string, SectionSpec> = {
       folder: { label: t("Folder"), help: t("Where backups are kept. A plain name is a folder inside the data directory.") },
       intervalDays: { label: t("Days between scheduled backups"), whole: true },
       retentionDays: { label: t("Days scheduled backups are kept"), help: t("Backups made by hand are kept until you delete them."), whole: true },
+      hour: {
+        label: t("Hour of scheduled backups"),
+        help: t("On the clock of the machine Mediarr runs on."),
+        options: Array.from({ length: 24 }, (_, hour): [string, string] => [String(hour), `${String(hour).padStart(2, "0")}:00`]),
+      },
+      weekday: {
+        label: t("Day of scheduled backups"),
+        help: t("Used when the days between backups are whole weeks."),
+        options: [
+          ["0", t("Monday")],
+          ["1", t("Tuesday")],
+          ["2", t("Wednesday")],
+          ["3", t("Thursday")],
+          ["4", t("Friday")],
+          ["5", t("Saturday")],
+          ["6", t("Sunday")],
+        ],
+      },
     },
   },
   downloadHandling: {
@@ -89,9 +100,15 @@ export const SECTIONS: Record<string, SectionSpec> = {
           ["disabled", t("Disabled")],
           ["logOnly", t("Log only")],
           ["keepAndUnmonitor", t("Keep and unmonitor")],
+          ["keepAndTag", t("Keep and tag")],
           ["removeAndKeep", t("Remove and keep files")],
           ["removeAndDelete", t("Remove and delete files")],
         ],
+      },
+      listSyncTag: {
+        label: t("List sync tag"),
+        help: t("The tag titles on no list are given when the level is keep and tag."),
+        tag: true,
       },
     },
   },
@@ -126,9 +143,77 @@ export const SECTIONS: Record<string, SectionSpec> = {
       bypassLocalAddresses: { label: t("Reach this machine and private networks directly") },
     },
   },
+  ui: {
+    title: t("Interface"),
+    about: t("How dates, times and lists are shown, for everyone who uses this installation."),
+    fields: {
+      theme: { label: t("Theme"), help: t("For browsers where nobody picked one with the theme button."), options: [["auto", t("As the device is set")], ["dark", t("Dark")], ["light", t("Light")]] },
+      uiLanguage: {
+        label: t("Language"),
+        help: t("Each user can choose their own in their profile."),
+        options: [["", t("The language each browser asks for")], ...languageOptions()],
+      },
+      firstDayOfWeek: { label: t("First day of the week"), options: [["0", t("Sunday")], ["1", t("Monday")]] },
+      calendarWeekColumnHeader: { label: t("Day headings in the calendar's week view"), options: [["ddd M/D", t("Tue 3/25")], ["ddd MM/DD", t("Tue 03/25")], ["ddd D/M", t("Tue 25/3")], ["ddd DD/MM", t("Tue 25/03")]] },
+      shortDateFormat: {
+        label: t("Short dates"),
+        options: [
+          ["MMM D YYYY", t("Mar 25 2026")],
+          ["DD MMM YYYY", t("25 Mar 2026")],
+          ["MM/D/YYYY", "03/25/2026"],
+          ["MM/DD/YYYY", t("03/25/2026 (padded)")],
+          ["DD/MM/YYYY", "25/03/2026"],
+          ["YYYY-MM-DD", "2026-03-25"],
+        ],
+      },
+      longDateFormat: { label: t("Long dates"), options: [["dddd, MMMM D YYYY", t("Tuesday, March 25 2026")], ["dddd, D MMMM YYYY", t("Tuesday, 25 March 2026")]] },
+      timeFormat: { label: t("Times"), options: [["h(:mm)a", t("5pm / 5:30pm")], ["HH:mm", "17:00 / 17:30"]] },
+      showRelativeDates: { label: t("Relative dates"), help: t("Today, yesterday, in 3 days, instead of the date.") },
+      enableColorImpairedMode: { label: t("Colour-impaired mode"), help: t("Colours that people with colour vision deficiency tell apart.") },
+      movieRuntimeFormat: { label: t("Running times"), options: [["hoursMinutes", t("1h 47m")], ["minutes", t("107 mins")]] },
+      pageSize: { label: t("Rows on a page of a long table"), whole: true },
+      showLiveBadge: { label: t("Show a Live badge while changes arrive as they happen") },
+      expandAlbumByDefault: { label: t("Open an artist's albums") },
+      expandSingleByDefault: { label: t("Open an artist's singles") },
+      expandEPByDefault: { label: t("Open an artist's EPs") },
+      expandBroadcastByDefault: { label: t("Open an artist's broadcasts") },
+      expandOtherByDefault: { label: t("Open an artist's other releases") },
+    },
+  },
+  host: {
+    title: t("Host"),
+    about: t("How this installation presents itself and serves. HTTPS changes take effect when Mediarr is restarted (System, Status)."),
+    fields: {
+      instanceName: { label: t("Instance name"), help: t("Shown in the browser's tab and in notifications.") },
+      applicationUrl: { label: t("Application URL"), help: t("The address this installation is reached at from outside, such as https://media.example.org. Links in notifications and webhook addresses are made from it.") },
+      launchBrowser: { label: t("Open the browser when Mediarr starts"), help: t("Only when Mediarr runs in a desktop session.") },
+      certificateValidation: {
+        label: t("Certificate validation"),
+        help: t("How strictly the HTTPS certificates of download clients, indexers and other services are checked. Do not change this unless you understand the risks."),
+        options: [
+          ["enabled", t("Enabled")],
+          ["disabledForLocalAddresses", t("Disabled for local addresses")],
+          ["disabled", t("Disabled")],
+        ],
+      },
+      enableSsl: { label: t("Serve over HTTPS too"), help: t("On the HTTPS port below, besides the HTTP port. Needs a restart.") },
+      sslPort: { label: t("HTTPS port"), whole: true },
+      sslCertPath: { label: t("Certificate file"), help: t("PEM, with the full chain.") },
+      sslKeyPath: { label: t("Key file"), help: t("The certificate's private key, PEM. An encrypted key (ENCRYPTED PRIVATE KEY) is opened with the key password below.") },
+      corsEnabled: { label: t("Allow other sites to call the API"), help: t("Pages of other sites may call the API with an API key. The sign-in cookie is never accepted from them.") },
+      allowIframeEmbedding: { label: t("Allow other sites to show Mediarr in a frame") },
+    },
+  },
   logs: {
     title: t("Logging"),
     fields: {
+      consoleLevel: { label: t("Least serious level shown on the console"), help: t("Empty keeps the level Mediarr was started with."), options: [["", t("As started")], ...LOG_LEVELS], nullable: true },
+      logSql: { label: t("Log database statements"), help: t("At the debug level; for finding problems only.") },
+      logIndexerResponse: { label: t("Log indexer answers"), help: t("At the debug level, to find out why a search found nothing.") },
+      viewIncludeFilter: { label: t("Logs page: only records containing"), help: t("Empty shows every record.") },
+      viewExcludeFilter: { label: t("Logs page: leave out records containing") },
+      viewUseRegex: { label: t("Logs page filters are regular expressions") },
+      viewIgnoreCase: { label: t("Logs page filters ignore case") },
       fileLevel: { label: t("Least serious level written to the log files"), options: LOG_LEVELS },
       databaseLevel: { label: t("Least serious level kept in the database"), help: t("What the Logs page shows."), options: LOG_LEVELS },
       rotateSizeBytes: { label: t("Size at which a new log file is started, in megabytes"), scale: 1_048_576, whole: true, storedIn: "bytes" },
@@ -148,11 +233,32 @@ export function wordsOf(key: string): string {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
+/** A setting that names one tag, or none. */
+function TagField({ value, spec, onChange }: { value: unknown; spec: FieldSpec; onChange: (value: unknown) => void }) {
+  const tags = useQuery(tagsQuery());
+  return (
+    <SelectField label={spec.label} help={spec.help} value={typeof value === "number" ? String(value) : ""} onChange={(event) => onChange(event.target.value === "" ? null : Number(event.target.value))}>
+      <option value="">{t("None")}</option>
+      {(tags.data ?? []).map((tag) => (
+        <option key={tag.id} value={String(tag.id)}>
+          {tag.label}
+        </option>
+      ))}
+    </SelectField>
+  );
+}
+
 function Field({ value, numeric, spec, error, onChange }: { value: unknown; numeric: boolean; spec: FieldSpec; error: string | undefined; onChange: (value: unknown) => void }) {
+  if (spec.tag) return <TagField value={value} spec={spec} onChange={onChange} />;
   if (typeof value === "boolean") return <Switch label={spec.label} help={spec.help} checked={value} onChange={onChange} />;
   if (spec.options) {
     return (
-      <SelectField label={spec.label} help={spec.help} value={String(value)} onChange={(event) => onChange(event.target.value)}>
+      <SelectField
+        label={spec.label}
+        help={spec.help}
+        value={value === null || value === undefined ? "" : String(value)}
+        onChange={(event) => onChange(spec.nullable && event.target.value === "" ? null : event.target.value)}
+      >
         {spec.options.map(([option, label]) => (
           <option key={option} value={option}>
             {label}
@@ -263,19 +369,69 @@ function Section({ name, stored }: { name: string; stored: Document }) {
   );
 }
 
+interface KeyPasswordState {
+  set: boolean;
+}
+
+const keyPasswordQuery = () =>
+  queryOptions({ queryKey: ["settings/hostSecrets"], queryFn: ({ signal }) => apiGet<KeyPasswordState>("/system/tls/password", signal) });
+
+/** The password of an encrypted HTTPS key: kept apart from the host settings, never shown. */
+function KeyPassword() {
+  const state = useQuery(keyPasswordQuery());
+  const [password, setPassword] = useState("");
+  const save = useAction((value: string) => apiPut<KeyPasswordState>("/system/tls/password", { password: value }), {
+    refresh: ["settings/hostSecrets"],
+    done: (_, value) => (value === "" ? t("The key password was removed") : t("The key password was saved")),
+    failed: t("The key password was not saved."),
+    onDone: () => setPassword(""),
+  });
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    save.mutate(password);
+  };
+  return (
+    <form onSubmit={submit} className="mt-4 flex max-w-xl flex-col gap-4 rounded-xl border border-line bg-surface p-4" noValidate data-testid="settings-host-key-password">
+      <TextField
+        label={t("Key password")}
+        help={state.data?.set ? t("A password is kept. Type a new one to replace it. Takes effect when Mediarr is restarted.") : t("For an encrypted key file only. Takes effect when Mediarr is restarted.")}
+        type="password"
+        autoComplete="new-password"
+        value={password}
+        onChange={(event) => setPassword(event.target.value)}
+      />
+      <div className="flex justify-end gap-2">
+        {state.data?.set ? (
+          <Button busy={save.isPending && save.variables === ""} onClick={() => save.mutate("")}>
+            {t("Remove password")}
+          </Button>
+        ) : null}
+        <Button variant="primary" type="submit" busy={save.isPending && save.variables !== ""} disabled={password === ""}>
+          {t("Save password")}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 /** One section of settings, loaded by itself: for pages that show a section of their own. */
 export function LoadedSection({ name }: { name: string }) {
   const settings = useQuery(settingsQuery<Document>(name));
   const title = SECTIONS[name]?.title ?? wordsOf(name);
   return (
     <QueryView query={settings} loading={t("Loading {title} settings", { title: title.toLowerCase() })} failure={t("{title} settings could not be loaded.", { title })}>
-      {(stored) => <Section name={name} stored={stored} />}
+      {(stored) => (
+        <>
+          <Section name={name} stored={stored} />
+          {name === "host" ? <KeyPassword /> : null}
+        </>
+      )}
     </QueryView>
   );
 }
 
 /** Sections shown on a page of their own instead. */
-const ELSEWHERE = new Set(["downloadHandling", "releases", "auth", "requests", "mediaServerClient", "mediaManagement", "importLists"]);
+const ELSEWHERE = new Set(["ui", "downloadHandling", "releases", "auth", "requests", "mediaServerClient", "mediaManagement", "importLists"]);
 
 /** Every section of settings the server has, the ones media types bring included. */
 export function GeneralSettingsPage() {

@@ -6,7 +6,9 @@ use axum::Json;
 use axum::extract::State;
 use mediarr_core::Core;
 use mediarr_metafiles::MetadataFiles;
-use mediarr_metafiles::service::{ConsumerInput, ConsumerSchema, ConsumerView};
+use mediarr_metafiles::service::{
+    ConsumerAction, ConsumerInput, ConsumerPreview, ConsumerSchema, ConsumerView,
+};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -95,6 +97,96 @@ pub async fn update(
     Ok(Json(service(&core)?.update(id, input).await?))
 }
 
+/// How checking a writer's settings went.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsumerTest {
+    pub id: i64,
+    pub ok: bool,
+    /// What is wrong, when something is.
+    pub message: Option<String>,
+}
+
+/// Checks settings for a writer without saving them. Writers only write files, so nothing is
+/// contacted.
+#[utoipa::path(
+    post,
+    path = "/metadata/consumer/{id}/test",
+    operation_id = "testMetadataConsumer",
+    tag = "Metadata files",
+    params(("id", description = "Id of the writer")),
+    request_body = ConsumerInput,
+    responses(
+        (status = 200, description = "How the check went", body = ConsumerTest),
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn test(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+    Body(input): Body<ConsumerInput>,
+) -> ApiResult<ConsumerTest> {
+    let message = service(&core)?.test(id, &input).await?;
+    Ok(Json(ConsumerTest { id, ok: message.is_none(), message }))
+}
+
+/// Checks the saved settings of every writer that is on.
+#[utoipa::path(
+    post,
+    path = "/metadata/consumer/testall",
+    operation_id = "testAllMetadataConsumers",
+    tag = "Metadata files",
+    responses((status = 200, description = "How each check went", body = [ConsumerTest]), answers::OtherSite, answers::Internal)
+)]
+pub async fn test_all(State(core): State<Core>) -> ApiResult<Vec<ConsumerTest>> {
+    let results = service(&core)?.test_all().await?;
+    Ok(Json(
+        results
+            .into_iter()
+            .map(|(id, message)| ConsumerTest { id, ok: message.is_none(), message })
+            .collect(),
+    ))
+}
+
+/// Runs an action of a writer's form. `preview` names the files the writer would write with the
+/// settings given, for a title of the library; nothing is written.
+#[utoipa::path(
+    post,
+    path = "/metadata/consumer/action/{name}",
+    operation_id = "runMetadataConsumerAction",
+    tag = "Metadata files",
+    params(("name", description = "Name of the action: preview")),
+    request_body = ConsumerAction,
+    responses(
+        (status = 200, description = "What the action found", body = ConsumerPreview),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn action(
+    State(core): State<Core>,
+    Path(name): Path<String>,
+    Body(input): Body<ConsumerAction>,
+) -> ApiResult<ConsumerPreview> {
+    Ok(Json(service(&core)?.action(&name, &input).await?))
+}
+
 pub fn routes() -> OpenApiRouter<Core> {
-    OpenApiRouter::new().routes(routes!(list)).routes(routes!(schema)).routes(routes!(get, update))
+    OpenApiRouter::new()
+        .routes(routes!(action))
+        .routes(routes!(list))
+        .routes(routes!(schema))
+        .routes(routes!(get, update))
+        .routes(routes!(test))
+        .routes(routes!(test_all))
 }

@@ -40,10 +40,14 @@ pub enum HistoryEventType {
     FileRenamed,
     /// A download was removed from the queue without importing it.
     DownloadIgnored,
+    /// The tags of a file were written (music).
+    FileRetagged,
+    /// Only some of a finished download could be imported.
+    ImportIncomplete,
 }
 
 impl HistoryEventType {
-    pub const ALL: [HistoryEventType; 8] = [
+    pub const ALL: [HistoryEventType; 10] = [
         HistoryEventType::Unknown,
         HistoryEventType::Grabbed,
         HistoryEventType::DownloadFolderImported,
@@ -52,6 +56,8 @@ impl HistoryEventType {
         HistoryEventType::FolderImported,
         HistoryEventType::FileRenamed,
         HistoryEventType::DownloadIgnored,
+        HistoryEventType::FileRetagged,
+        HistoryEventType::ImportIncomplete,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -64,6 +70,8 @@ impl HistoryEventType {
             HistoryEventType::FolderImported => "folderImported",
             HistoryEventType::FileRenamed => "fileRenamed",
             HistoryEventType::DownloadIgnored => "downloadIgnored",
+            HistoryEventType::FileRetagged => "fileRetagged",
+            HistoryEventType::ImportIncomplete => "importIncomplete",
         }
     }
 

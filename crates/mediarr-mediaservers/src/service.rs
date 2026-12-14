@@ -57,6 +57,29 @@ pub struct TitleIds {
     pub musicbrainz: Option<String>,
 }
 
+/// A Plex server as other programs reach it.
+#[derive(Clone)]
+pub struct PlexTarget {
+    pub name: String,
+    pub url: String,
+    pub token: String,
+    /// The folders of its film libraries.
+    pub movie_paths: Vec<String>,
+    /// The folders of its series libraries.
+    pub series_paths: Vec<String>,
+}
+
+impl std::fmt::Debug for PlexTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlexTarget")
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field("movie_paths", &self.movie_paths)
+            .field("series_paths", &self.series_paths)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What one account of a media server watched of a title.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountWatch {
@@ -1034,6 +1057,109 @@ impl MediaServers {
             }
         }
         result
+    }
+
+    /// Makes a film, or an episode (`season`, `number`) of a series, count as just added on
+    /// every enabled Plex server that has the title, so that it shows among what was added
+    /// recently (Bazarr's `set_movie_added` and `set_episode_added`). Servers in safe mode,
+    /// and those that do not have the title or refuse, are named in the result with why.
+    pub async fn mark_added(
+        &self,
+        ids: &TitleIds,
+        kind: MediaServerLibraryKind,
+        episode: Option<(i32, i32)>,
+    ) -> MediaServerScanResult {
+        let mut result = MediaServerScanResult::default();
+        let found = match self.items_of(ids, kind).await {
+            Ok(found) => found,
+            Err(error) => {
+                result.skipped.push(format!("the media servers could not be read: {error}"));
+                return result;
+            }
+        };
+        let now = mediarr_db::now();
+        for (row, entry) in found {
+            if kind_of(&row).ok() != Some(MediaServerKind::Plex) {
+                continue;
+            }
+            if self.safe_mode() {
+                tracing::warn!(target: "mediarr::safe_mode", server = %row.name, "changing when an item was added refused");
+                result.skipped.push(format!("{}: safe mode is on", row.name));
+                continue;
+            }
+            let outcome = match self.api(&row) {
+                Ok(api) => api.mark_added(&entry.library_key, &entry.external_id, episode, now).await,
+                Err(error) => Err(error),
+            };
+            match outcome {
+                Ok(()) => result.scanned.push(row.name.clone()),
+                Err(error) => result.skipped.push(format!("{}: {error}", row.name)),
+            }
+        }
+        result
+    }
+
+    /// The Plex account of the first enabled Plex server: its name, and the webhooks the
+    /// account has (a Plex Pass feature).
+    pub async fn plex_webhooks(&self) -> Result<(String, Vec<String>)> {
+        let row = self
+            .first_of_kind(MediaServerKind::Plex)
+            .await?
+            .ok_or_else(|| Error::invalid("no Plex server is set up under Media servers"))?;
+        let hooks = self.plex_tv()?.webhooks(&row.token).await?;
+        Ok((row.name, hooks))
+    }
+
+    /// The first enabled Plex server as other programs reach it: its name, address and token,
+    /// and the folders of the libraries it syncs. For writing their settings, such as an
+    /// autopulse configuration.
+    pub async fn plex_target(&self) -> Result<PlexTarget> {
+        let row = self
+            .first_of_kind(MediaServerKind::Plex)
+            .await?
+            .ok_or_else(|| Error::invalid("no Plex server is set up under Media servers"))?;
+        let libraries = library::Entity::find()
+            .filter(library::Column::ServerId.eq(row.id))
+            .filter(library::Column::Enabled.eq(true))
+            .all(self.inner.db.conn())
+            .await?;
+        let mut movie_paths = Vec::new();
+        let mut series_paths = Vec::new();
+        for library in libraries {
+            let locations: Vec<String> =
+                serde_json::from_value(library.locations.clone()).unwrap_or_default();
+            match library.kind.as_str() {
+                "movie" => movie_paths.extend(locations),
+                "show" => series_paths.extend(locations),
+                _ => {}
+            }
+        }
+        Ok(PlexTarget {
+            url: crate::client::base_url(
+                row.use_ssl,
+                &row.host,
+                u16::try_from(row.port).unwrap_or(0),
+                &row.url_base,
+            ),
+            name: row.name,
+            token: row.token,
+            movie_paths,
+            series_paths,
+        })
+    }
+
+    /// Makes `urls` the webhooks of the Plex account of the first enabled Plex server.
+    pub async fn set_plex_webhooks(&self, urls: &[String]) -> Result<(String, Vec<String>)> {
+        let row = self
+            .first_of_kind(MediaServerKind::Plex)
+            .await?
+            .ok_or_else(|| Error::invalid("no Plex server is set up under Media servers"))?;
+        if self.safe_mode() {
+            tracing::warn!(target: "mediarr::safe_mode", server = %row.name, "changing the Plex webhooks refused");
+            return Err(Error::SafeMode("changing the webhooks of the Plex account".into()));
+        }
+        let hooks = self.plex_tv()?.set_webhooks(&row.token, urls).await?;
+        Ok((row.name, hooks))
     }
 
     /// Asks one server to scan one of its libraries in full.

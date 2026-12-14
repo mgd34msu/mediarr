@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { TagPicker } from "@/app/TagPicker";
-import { apiDelete, apiPost, apiPut } from "@/lib/api";
+import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { formatRelative } from "@/lib/format";
 import { mediaTypesQuery, rootFoldersQuery, settingsQuery } from "@/lib/queries";
 import { requestBlocklistQuery, requestRulesQuery, SLIDER_LABEL, slidersQuery } from "@/lib/requests";
@@ -55,8 +55,10 @@ function Section({ title, about, children }: { title: string; about?: string; ch
 function AuthForm({ stored }: { stored: AuthSettings }) {
   const [draft, setDraft] = useState<AuthSettings>(stored);
   const [proxies, setProxies] = useState(stored.trustedProxies.join(", "));
+  const [networks, setNetworks] = useState(stored.trustedNetworks.join(", "));
+  const [allowed, setAllowed] = useState(stored.oidcAllowed.join(", "));
   const set = (change: Partial<AuthSettings>) => setDraft({ ...draft, ...change });
-  const save = useAction(() => apiPut<AuthSettings>("/settings/auth", { ...draft, trustedProxies: list(proxies) }), {
+  const save = useAction(() => apiPut<AuthSettings>("/settings/auth", { ...draft, trustedProxies: list(proxies), trustedNetworks: list(networks), oidcAllowed: list(allowed) }), {
     refresh: ["settings/auth", "authStatus"],
     done: () => t("The sign-in settings were saved"),
     failed: t("The sign-in settings were not saved."),
@@ -75,13 +77,31 @@ function AuthForm({ stored }: { stored: AuthSettings }) {
           <option value="forms">{t("The sign-in page")}</option>
           <option value="basic">{t("The sign-in page, and the browser's own (Basic)")}</option>
           <option value="external">{t("A proxy in front signs them in (header)")}</option>
+          <option value="oidc">{t("Single sign-on with an OpenID Connect provider")}</option>
           <option value="none">{t("Nobody signs in: everyone is the owner")}</option>
         </SelectField>
         <SelectField label={t("Signing in is needed")} value={draft.required} onChange={(event) => set({ required: event.target.value as AuthSettings["required"] })}>
           <option value="enabled">{t("From everywhere")}</option>
           <option value="disabledForLocalAddresses">{t("Except from this network (as the owner)")}</option>
+          <option value="disabledForLocalhost">{t("Except from this machine (as the owner)")}</option>
         </SelectField>
       </div>
+      {draft.required === "disabledForLocalAddresses" ? (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <TextField
+            label={t("Further trusted networks")}
+            help={t("Addresses or networks, separated by commas, that count as this network too, such as a VPN's 10.8.0.0/24.")}
+            value={networks}
+            onChange={(event) => setNetworks(event.target.value)}
+          />
+          <Switch
+            label={t("Trust carrier-grade NAT addresses")}
+            help={t("100.64.0.0/10, the addresses Tailscale and some providers give out.")}
+            checked={draft.trustCgnatAddresses}
+            onChange={(trustCgnatAddresses) => set({ trustCgnatAddresses })}
+          />
+        </div>
+      ) : null}
       <TextField
         label={t("Trusted proxies")}
         help={t("Addresses or networks, separated by commas, whose X-Forwarded-For, X-Forwarded-Proto and sign-in header are believed. Empty: none.")}
@@ -100,7 +120,55 @@ function AuthForm({ stored }: { stored: AuthSettings }) {
         <Switch label={t("Plex")} checked={draft.plexLogin} onChange={(plexLogin) => set({ plexLogin })} />
         <Switch label={t("Jellyfin")} help={t("With the first Jellyfin media server.")} checked={draft.jellyfinLogin} onChange={(jellyfinLogin) => set({ jellyfinLogin })} />
         <Switch label={t("Emby")} help={t("With the first Emby media server.")} checked={draft.embyLogin} onChange={(embyLogin) => set({ embyLogin })} />
+        <Switch label={t("Single sign-on (OpenID Connect)")} help={t("With the provider set up below.")} checked={draft.oidcLogin} onChange={(oidcLogin) => set({ oidcLogin })} />
       </fieldset>
+      {draft.method === "oidc" || draft.oidcLogin ? (
+        <fieldset className="grid gap-4 sm:grid-cols-2">
+          <legend className="mb-2 text-sm font-medium">{t("Single sign-on")}</legend>
+          <TextField
+            label={t("Issuer")}
+            help={t("The provider's address, starting with https://, whose /.well-known/openid-configuration describes it.")}
+            value={draft.oidcIssuer}
+            onChange={(event) => set({ oidcIssuer: event.target.value })}
+            autoComplete="off"
+          />
+          <TextField label={t("Client ID")} value={draft.oidcClientId} onChange={(event) => set({ oidcClientId: event.target.value })} autoComplete="off" />
+          <TextField
+            label={t("Scopes")}
+            help={t("Separated by spaces; openid among them.")}
+            value={draft.oidcScopes}
+            onChange={(event) => set({ oidcScopes: event.target.value })}
+            autoComplete="off"
+          />
+          <TextField
+            label={t("Redirect address")}
+            help={t("Where the provider sends people back to; register it with the provider. Empty: the application URL followed by /api/v1/auth/oidc/callback.")}
+            value={draft.oidcRedirectUrl}
+            onChange={(event) => set({ oidcRedirectUrl: event.target.value })}
+            autoComplete="off"
+          />
+          <TextField
+            label={t("Client secret file")}
+            help={t("A file on the server to read the client secret from, instead of the one kept below.")}
+            value={draft.oidcClientSecretFile}
+            onChange={(event) => set({ oidcClientSecretFile: event.target.value })}
+            autoComplete="off"
+          />
+          <TextField
+            label={t("Who may sign in")}
+            help={t("Verified email addresses or subjects at the provider, separated by commas. Empty: anyone whose verified email is that of a user here.")}
+            value={allowed}
+            onChange={(event) => setAllowed(event.target.value)}
+            autoComplete="off"
+          />
+          <Switch
+            label={t("Make users of those allowed")}
+            help={t("Someone allowed who is not a user yet becomes one, with the permissions below. Off, only existing users get in.")}
+            checked={draft.oidcCreateUsers}
+            onChange={(oidcCreateUsers) => set({ oidcCreateUsers })}
+          />
+        </fieldset>
+      ) : null}
       <Switch
         label={t("Let in new media server users")}
         help={t("Someone with access to a media server signs in and becomes a user. Off, only imported users can.")}
@@ -121,6 +189,51 @@ function AuthForm({ stored }: { stored: AuthSettings }) {
         <Button onClick={() => setDraft(stored)}>{t("Discard")}</Button>
         <Button variant="primary" type="submit" busy={save.isPending}>
           {t("Save")}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+interface SecretState {
+  set: boolean;
+}
+
+/** The OpenID Connect client secret: kept apart from the sign-in settings, never shown. */
+function OidcSecret() {
+  const state = useQuery({ queryKey: ["settings/authSecrets"], queryFn: ({ signal }) => apiGet<SecretState>("/system/oidc/secret", signal) });
+  const [secret, setSecret] = useState("");
+  const save = useAction((value: string) => apiPut<SecretState>("/system/oidc/secret", { password: value }), {
+    refresh: ["settings/authSecrets", "authStatus"],
+    done: (_, value) => (value === "" ? t("The client secret was removed") : t("The client secret was saved")),
+    failed: t("The client secret was not saved."),
+    onDone: () => setSecret(""),
+  });
+  return (
+    <form
+      className={`${card} mt-4 flex flex-col gap-4`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        save.mutate(secret);
+      }}
+      noValidate
+    >
+      <TextField
+        label={t("OIDC client secret")}
+        help={state.data?.set ? t("A secret is kept. Type a new one to replace it.") : t("Empty for a provider that takes none (a public client).")}
+        type="password"
+        autoComplete="new-password"
+        value={secret}
+        onChange={(event) => setSecret(event.target.value)}
+      />
+      <div className="flex justify-end gap-2">
+        {state.data?.set ? (
+          <Button busy={save.isPending && save.variables === ""} onClick={() => save.mutate("")}>
+            {t("Remove secret")}
+          </Button>
+        ) : null}
+        <Button variant="primary" type="submit" busy={save.isPending && save.variables !== ""} disabled={secret === ""}>
+          {t("Save secret")}
         </Button>
       </div>
     </form>
@@ -548,7 +661,12 @@ export function UsersSettingsPage() {
     <div className="flex flex-col gap-10">
       <Section title={t("Signing in")}>
         <QueryView query={auth} loading={t("Loading the sign-in settings")} failure={t("The sign-in settings could not be loaded.")}>
-          {(stored) => <AuthForm key={JSON.stringify(stored)} stored={stored} />}
+          {(stored) => (
+            <>
+              <AuthForm key={JSON.stringify(stored)} stored={stored} />
+              {stored.method === "oidc" || stored.oidcLogin ? <OidcSecret /> : null}
+            </>
+          )}
         </QueryView>
       </Section>
       <Section title={t("Requests")}>

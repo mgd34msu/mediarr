@@ -160,11 +160,16 @@ pub struct BackupSettings {
     pub interval_days: u32,
     /// Days after which scheduled and update backups are removed.
     pub retention_days: u32,
+    /// The hour of the day, on this machine's clock, scheduled backups are made at.
+    pub hour: u8,
+    /// The day of the week scheduled backups are made on, 0 for Monday to 6 for Sunday, when
+    /// the days between them are whole weeks.
+    pub weekday: u8,
 }
 
 impl Default for BackupSettings {
     fn default() -> Self {
-        Self { folder: "backups".into(), interval_days: 7, retention_days: 28 }
+        Self { folder: "backups".into(), interval_days: 7, retention_days: 28, hour: 3, weekday: 6 }
     }
 }
 
@@ -196,6 +201,12 @@ impl Section for BackupSettings {
         if !(1..=3650).contains(&self.retention_days) {
             return Err("backups are kept for 1 to 3650 days".into());
         }
+        if self.hour > 23 {
+            return Err("the hour of scheduled backups is from 0 to 23".into());
+        }
+        if self.weekday > 6 {
+            return Err("the day of scheduled backups is from 0 (Monday) to 6 (Sunday)".into());
+        }
         Ok(())
     }
 }
@@ -210,6 +221,34 @@ impl BackupSettings {
     /// Days backups are kept, within the limits whatever is stored.
     fn retention(&self) -> u32 {
         self.retention_days.clamp(1, 3650)
+    }
+
+    /// The time of the settings' hour (and day, for whole weeks between backups) nearest to
+    /// the run the schedule has, not before now: a backup is made then instead
+    /// (Bazarr's backup day and hour).
+    fn aligned_run(&self, next: DateTime<Utc>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        use chrono::{Datelike, Local, TimeZone};
+        let interval = self.interval();
+        if interval == 0 {
+            return None;
+        }
+        let weekly = interval.is_multiple_of(7);
+        let period_days: i64 = if weekly { 7 } else { 1 };
+        let from = (next - chrono::TimeDelta::hours(12 * period_days)).max(now);
+        let first = from.with_timezone(&Local).date_naive();
+        for offset in 0..=(period_days as u64 + 1) {
+            let date = first.checked_add_days(chrono::Days::new(offset))?;
+            if weekly && date.weekday().num_days_from_monday() != u32::from(self.weekday.min(6)) {
+                continue;
+            }
+            let Some(local) = date.and_hms_opt(u32::from(self.hour.min(23)), 0, 0) else { continue };
+            let Some(at) = Local.from_local_datetime(&local).earliest() else { continue };
+            let at = at.with_timezone(&Utc);
+            if at >= from {
+                return Some(at);
+            }
+        }
+        None
     }
 }
 
@@ -1383,6 +1422,15 @@ impl Backups {
         let wanted = i64::from(settings.interval()).saturating_mul(86_400);
         if scheduler.get(BACKUP_COMMAND).await?.interval_secs != wanted {
             scheduler.set_interval(BACKUP_COMMAND, wanted).await?;
+        }
+        // The next backup at the hour (and on the day) the settings ask for.
+        let now = mediarr_db::now();
+        if let Some(next) = scheduler.get(BACKUP_COMMAND).await?.next_execution
+            && let Some(aligned) = settings.aligned_run(next, now)
+            && (aligned - next).num_seconds().abs() > 60
+            && aligned - chrono::TimeDelta::seconds(wanted) <= now
+        {
+            scheduler.set_next_run(BACKUP_COMMAND, aligned).await?;
         }
         Ok(())
     }

@@ -121,21 +121,24 @@ impl CommandHandler for AvailabilityCommand {
     }
 }
 
-/// Removes ended sessions and the requests the settings no longer keep.
+/// Removes ended sessions and the requests the settings no longer keep, and leaves one owner.
 #[derive(Debug)]
 pub struct Cleanup(pub Users);
 
 #[async_trait::async_trait]
 impl HousekeepingJob for Cleanup {
     fn name(&self) -> &'static str {
-        "Sessions and old requests"
+        "Sessions, old requests and additional owners"
     }
 
     async fn run(&self) -> Result<String, String> {
         let sessions = self.0.prune_sessions().await.map_err(|e| e.to_string())?;
         let requests = self.0.prune_requests().await.map_err(|e| e.to_string())?;
         let resets = self.0.prune_password_resets().await.map_err(|e| e.to_string())?;
-        Ok(format!("{sessions} ended sessions, {requests} old requests and {resets} expired password resets removed"))
+        let owners = self.0.demote_additional_owners().await.map_err(|e| e.to_string())?;
+        Ok(format!(
+            "{sessions} ended sessions, {requests} old requests and {resets} expired password resets removed, {owners} additional owners made administrators"
+        ))
     }
 }
 

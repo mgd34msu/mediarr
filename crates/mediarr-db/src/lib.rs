@@ -17,6 +17,7 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This crate is the gate the lints point everyone else to.
 
 mod backup;
+pub mod cleanup;
 mod instance;
 mod source;
 mod time;
@@ -39,8 +40,8 @@ pub use instance::{
     InstanceLock, SAFE_MODE_TABLE, SafeModeMark, lock_instance, safe_mode_marked, sqlite_lock_file,
 };
 pub use sea_orm;
-pub use source::SourceDb;
 pub use sea_orm_migration;
+pub use source::SourceDb;
 pub use time::{Timestamp, now};
 pub use write::{Txn, WRITE_ATTEMPTS, WriteError, engine_code, expect_rows, is_collision};
 

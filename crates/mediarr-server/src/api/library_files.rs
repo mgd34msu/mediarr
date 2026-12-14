@@ -76,6 +76,53 @@ pub async fn title_files(State(core): State<Core>, Path(id): Path<i64>) -> ApiRe
     Ok(Json(core.files().of_title(id).await?))
 }
 
+/// The files beside the media files of a title: subtitles, metadata files and other extras
+/// (upstream's `/extrafile`).
+#[utoipa::path(
+    get,
+    path = "/title/{id}/extras",
+    operation_id = "listTitleExtraFiles",
+    tag = "Library files",
+    params(("id", description = "Id of the title")),
+    responses(
+        (status = 200, description = "The files", body = Vec<mediarr_core::files::ExtraFile>),
+        answers::NotFound,
+        answers::Internal
+    )
+)]
+pub async fn title_extras(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+) -> ApiResult<Vec<mediarr_core::files::ExtraFile>> {
+    core.library().get_title(id).await?;
+    Ok(Json(core.files().extras_of_title(id).await?))
+}
+
+/// One item of a title (an episode, an album or a track), as the calendar and the wanted
+/// lists name it by id.
+#[utoipa::path(
+    get,
+    path = "/item/{id}",
+    operation_id = "getItem",
+    tag = "Library files",
+    params(("id", description = "Id of the item")),
+    responses(
+        (status = 200, description = "The item", body = mediarr_core::media::library::Item),
+        answers::NotFound,
+        answers::Internal
+    )
+)]
+pub async fn get_item(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+) -> ApiResult<mediarr_core::media::library::Item> {
+    let not_found = || ApiError::from(mediarr_core::Error::not_found(format!("item {id}")));
+    let (_, title_id, _) =
+        core.library().titles_of_items(&[id]).await?.into_iter().next().ok_or_else(not_found)?;
+    let detail = core.library().get_title(title_id).await?;
+    detail.items.into_iter().find(|item| item.id == id).map(Json).ok_or_else(not_found)
+}
+
 /// One media file.
 #[utoipa::path(
     get,
@@ -91,6 +138,201 @@ pub async fn title_files(State(core): State<Core>, Path(id): Path<i64>) -> ApiRe
 )]
 pub async fn get_file(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<MediaFile> {
     Ok(Json(core.files().get(id).await?))
+}
+
+/// What is changed of recorded media files; what is left out stays as it is. Nothing on
+/// disk is touched.
+#[derive(Debug, Clone, Default, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaFileChange {
+    /// The quality's id in the media type's catalog (`/release/catalog`).
+    #[serde(default)]
+    pub quality: Option<i32>,
+    /// The revision: 2 for a proper, more for later ones.
+    #[serde(default)]
+    pub revision: Option<i32>,
+    /// Language names from the catalog, such as `English`.
+    #[serde(default)]
+    pub languages: Option<Vec<String>>,
+    /// Empty clears it.
+    #[serde(default)]
+    pub release_group: Option<String>,
+    /// Empty clears it.
+    #[serde(default)]
+    pub edition: Option<String>,
+    /// Empty clears it.
+    #[serde(default)]
+    pub scene_name: Option<String>,
+    #[serde(default)]
+    pub indexer_flags: Option<Vec<String>>,
+}
+
+/// A change to several media files.
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaFileBulkChange {
+    pub ids: Vec<i64>,
+    #[serde(flatten)]
+    pub change: MediaFileChange,
+}
+
+/// Ids of media files.
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaFileIds {
+    pub ids: Vec<i64>,
+}
+
+/// The files with the change applied, checked against the catalogs of their media types.
+async fn changed_files(
+    core: &Core,
+    ids: &[i64],
+    change: &MediaFileChange,
+) -> Result<Vec<(i64, mediarr_core::files::NewMediaFile)>, ApiError> {
+    use mediarr_releases::language::Language;
+    use mediarr_releases::quality::{Revision, StoredQuality};
+    let releases = core.service::<mediarr_releases::service::Releases>().ok_or_else(|| {
+        ApiError::from(mediarr_core::Error::Internal("the release pipeline is not running".into()))
+    })?;
+    let text = |value: &Option<String>, current: &Option<String>| match value {
+        Some(v) if v.trim().is_empty() => None,
+        Some(v) => Some(v.trim().to_string()),
+        None => current.clone(),
+    };
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let file = core.files().get(*id).await?;
+        let media_type = core.library().get_title(file.title_id).await?.title.media_type;
+        let kind = releases.kind_of(&media_type)?;
+        let mut new = mediarr_core::files::MediaFiles::as_new(&file);
+        if change.quality.is_some() || change.revision.is_some() {
+            let stored: StoredQuality = serde_json::from_value(file.quality.clone())
+                .unwrap_or(StoredQuality { quality: 0, revision: Revision::default() });
+            let quality_id = change.quality.unwrap_or(stored.quality);
+            let quality = mediarr_releases::quality::find(kind, quality_id).ok_or_else(|| {
+                ApiError::from(mediarr_core::Error::invalid(format!(
+                    "there is no quality {quality_id} for {media_type}"
+                )))
+            })?;
+            let mut revision = stored.revision;
+            if let Some(version) = change.revision {
+                if !(1..=10).contains(&version) {
+                    return Err(mediarr_core::Error::invalid("the revision is 1 to 10").into());
+                }
+                revision.version = version;
+            }
+            let quality_value = StoredQuality { quality: quality_id, revision };
+            new.quality = serde_json::to_value(quality_value)
+                .map_err(|e| ApiError::from(mediarr_core::Error::Internal(e.to_string())))?;
+            new.quality_name = quality.name.to_string();
+        }
+        if let Some(languages) = &change.languages {
+            let mut names = Vec::new();
+            for name in languages {
+                let language = Language::by_name(name.trim()).ok_or_else(|| {
+                    ApiError::from(mediarr_core::Error::invalid(format!("there is no language named {name}")))
+                })?;
+                names.push(language.name().to_string());
+            }
+            new.languages = names;
+        }
+        new.release_group = text(&change.release_group, &new.release_group);
+        new.edition = text(&change.edition, &new.edition);
+        new.scene_name = text(&change.scene_name, &new.scene_name);
+        if let Some(flags) = &change.indexer_flags {
+            new.indexer_flags =
+                flags.iter().map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect();
+        }
+        out.push((*id, new));
+    }
+    Ok(out)
+}
+
+/// Changes what is recorded of a media file: its quality, languages, release group,
+/// edition, scene name or indexer flags.
+#[utoipa::path(
+    put,
+    path = "/file/{id}",
+    operation_id = "updateMediaFile",
+    tag = "Library files",
+    params(("id", description = "Id of the media file")),
+    request_body = MediaFileChange,
+    responses(
+        (status = 200, description = "The file", body = MediaFile),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn update_file(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+    Body(change): Body<MediaFileChange>,
+) -> ApiResult<MediaFile> {
+    let changes = changed_files(&core, &[id], &change).await?;
+    let mut files = core.files().update_many(changes).await?;
+    files.pop().map(Json).ok_or_else(|| mediarr_core::Error::not_found(format!("media file {id}")).into())
+}
+
+/// Changes several media files at once (upstream's file editor): all of them or none.
+#[utoipa::path(
+    put,
+    path = "/file/bulk",
+    operation_id = "updateMediaFiles",
+    tag = "Library files",
+    request_body = MediaFileBulkChange,
+    responses(
+        (status = 200, description = "The files", body = [MediaFile]),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn update_files(
+    State(core): State<Core>,
+    Body(change): Body<MediaFileBulkChange>,
+) -> ApiResult<Vec<MediaFile>> {
+    let changes = changed_files(&core, &change.ids, &change.change).await?;
+    Ok(Json(core.files().update_many(changes).await?))
+}
+
+/// Deletes several media files from disk (into the recycle bin when one is set) and from
+/// the library, each as `DELETE /file/{id}` would.
+#[utoipa::path(
+    delete,
+    path = "/file/bulk",
+    operation_id = "deleteMediaFiles",
+    tag = "Library files",
+    request_body = MediaFileIds,
+    responses(
+        (status = 204, description = "The files are gone"),
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn delete_files(
+    State(core): State<Core>,
+    Body(ids): Body<MediaFileIds>,
+) -> Result<StatusCode, ApiError> {
+    let pipeline = pipeline(&core)?;
+    for id in &ids.ids {
+        core.files().get(*id).await?;
+    }
+    for id in ids.ids {
+        pipeline.delete_file(id, DeleteReason::Manual).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Deletes a media file from disk (into the recycle bin when one is set) and from the

@@ -55,7 +55,11 @@ const SEERR: &[SourceApp] = &[SourceApp::Jellyseerr, SourceApp::Overseerr];
 
 /// Imports everything read. `prowlarr_hosts` are the `host:port` of the Prowlarr installs
 /// of the run, by which the indexers Prowlarr synced into the others are known.
-pub async fn apply(ctx: &mut Ctx, sources: &[SourceData], prowlarr_hosts: HashSet<String>) -> mediarr_core::Result<()> {
+pub async fn apply(
+    ctx: &mut Ctx,
+    sources: &[SourceData],
+    prowlarr_hosts: HashSet<String>,
+) -> mediarr_core::Result<()> {
     let all = ordered(sources);
 
     for src in &all {

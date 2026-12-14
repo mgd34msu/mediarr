@@ -237,6 +237,21 @@ pub trait ServerApi: Send + Sync + std::fmt::Debug {
     /// the collections it was taken out of.
     async fn remove_from_collections(&self, key: &str, external_id: &str) -> Result<Vec<String>>;
 
+    /// Makes a film, or an episode (`season`, `number`) of a series, count as added at `at`,
+    /// so that it shows among what was added recently.
+    async fn mark_added(
+        &self,
+        key: &str,
+        external_id: &str,
+        episode: Option<(i32, i32)>,
+        at: DateTime<Utc>,
+    ) -> Result<()> {
+        let _ = (key, external_id, episode, at);
+        Err(crate::error::Error::Invalid(
+            "this kind of media server cannot change when an item was added".into(),
+        ))
+    }
+
     /// Where an item is opened in the server's own pages.
     fn link(&self, external_url: Option<&str>, server_id: Option<&str>, external_id: &str) -> Option<String>;
 }

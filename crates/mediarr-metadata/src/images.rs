@@ -377,6 +377,35 @@ impl Gateway {
         Ok((i64::try_from(count).unwrap_or(i64::MAX), size.unwrap_or(0) + copies.unwrap_or(0)))
     }
 
+    /// Removes the pictures whose stored file is gone or is not the size it was stored at:
+    /// cut short or overwritten (upstream's `DeleteBadMediaCovers`). They are fetched again
+    /// when next asked for.
+    pub(crate) async fn remove_bad_images(&self) -> Result<u64> {
+        let mut removed = 0;
+        let mut after = 0i64;
+        loop {
+            let rows = image_row::Entity::find()
+                .filter(image_row::Column::Id.gt(after))
+                .order_by_asc(image_row::Column::Id)
+                .limit(500)
+                .all(self.shared.db.conn())
+                .await?;
+            let Some(last) = rows.last() else { return Ok(removed) };
+            after = last.id;
+            let mut bad = Vec::new();
+            for row in rows {
+                let good = match self.fs.metadata(&self.original_file(&row)).await {
+                    Ok(meta) => i64::try_from(meta.len()).is_ok_and(|len| len == row.size),
+                    Err(_) => false,
+                };
+                if !good {
+                    bad.push(row);
+                }
+            }
+            removed += self.remove_images(bad).await?;
+        }
+    }
+
     /// Removes every stored picture, or those of one provider.
     pub(crate) async fn purge_images(&self, provider: Option<&str>) -> Result<u64> {
         let mut removed = 0;

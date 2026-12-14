@@ -9,7 +9,9 @@
 use std::collections::{HashMap, HashSet};
 
 use mediarr_core::files::NewMediaFile;
-use mediarr_core::media::library::{Item, NewItem, NewTitle, NewVersion, TitleDetail, Version, VersionChange};
+use mediarr_core::media::library::{
+    Item, NewItem, NewTitle, NewVersion, TitleDetail, Version, VersionChange,
+};
 use mediarr_core::media_info::MediaInfo;
 use mediarr_core::{Error, Result};
 use mediarr_releases::ReleaseKind;
@@ -166,12 +168,17 @@ fn title_data(app: SourceApp, record: &Value) -> Value {
                 "status",
                 match v::get(record, "status") {
                     Some(Value::Number(n)) if n.as_i64() == Some(-1) => Some(json!("deleted")),
-                    other => int_choice(other, &["continuing", "ended", "upcoming", "deleted"]).map(|s| json!(s)),
+                    other => {
+                        int_choice(other, &["continuing", "ended", "upcoming", "deleted"]).map(|s| json!(s))
+                    }
                 },
             );
             put("firstAired", v::day(record, "firstAired").map(Value::String));
             put("runtime", v::i(record, "runtime").filter(|r| *r > 0).map(|r| json!(r)));
-            put("seriesType", int_choice(v::get(record, "seriesType"), &["standard", "daily", "anime"]).map(|s| json!(s)));
+            put(
+                "seriesType",
+                int_choice(v::get(record, "seriesType"), &["standard", "daily", "anime"]).map(|s| json!(s)),
+            );
             put("certification", v::s(record, "certification").map(Value::String));
         }
         _ => {
@@ -238,7 +245,9 @@ fn series_nodes(series: &Value, episodes: &[&Value]) -> Vec<Node> {
                         .map(|i| format!("tvdb:{i}"))
                         .filter(|f| seen_foreign.insert(f.clone()));
                     let mut data = Map::new();
-                    if let Some(day) = v::s(e, "airDate").filter(|d| d.len() >= 10).map(|d| d[..10].to_string()) {
+                    if let Some(day) =
+                        v::s(e, "airDate").filter(|d| d.len() >= 10).map(|d| d[..10].to_string())
+                    {
                         data.insert("airDate".into(), json!(day));
                     }
                     if let Some(runtime) = v::i(e, "runtime").filter(|r| *r > 0) {
@@ -251,7 +260,9 @@ fn series_nodes(series: &Value, episodes: &[&Value]) -> Vec<Node> {
                         item: NewItem {
                             kind: "episode".into(),
                             number: i32::try_from(episode).ok(),
-                            name: v::s(e, "title").filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "TBA".into()),
+                            name: v::s(e, "title")
+                                .filter(|t| !t.trim().is_empty())
+                                .unwrap_or_else(|| "TBA".into()),
                             foreign_id: foreign,
                             data: Value::Object(data),
                             children: Vec::new(),
@@ -287,7 +298,10 @@ fn track_node(track: &Value, seen: &mut HashSet<String>) -> Node {
         data.insert("mediumNumber".into(), json!(medium));
     }
     if let Some(n) = v::get(track, "trackNumber").filter(|n| !n.is_null()) {
-        data.insert("trackNumber".into(), json!(n.as_str().map(str::to_string).unwrap_or_else(|| n.to_string())));
+        data.insert(
+            "trackNumber".into(),
+            json!(n.as_str().map(str::to_string).unwrap_or_else(|| n.to_string())),
+        );
     }
     if let Some(d) = duration {
         data.insert("duration".into(), json!(d));
@@ -324,8 +338,11 @@ fn artist_nodes(albums: &[&Value], tracks: &[&Value]) -> Vec<Node> {
     let mut nodes = Vec::new();
     for album in albums {
         let Some(album_id) = v::i(album, "id") else { continue };
-        let Some(album_mbid) = v::s(album, "foreignAlbumId").filter(|f| seen.insert(f.to_lowercase())) else { continue };
-        let own_tracks: Vec<&&Value> = tracks.iter().filter(|t| v::i(t, "albumId") == Some(album_id)).collect();
+        let Some(album_mbid) = v::s(album, "foreignAlbumId").filter(|f| seen.insert(f.to_lowercase())) else {
+            continue;
+        };
+        let own_tracks: Vec<&&Value> =
+            tracks.iter().filter(|t| v::i(t, "albumId") == Some(album_id)).collect();
         let releases = v::arr(album, "releases");
         let chosen = releases
             .iter()
@@ -335,7 +352,10 @@ fn artist_nodes(albums: &[&Value], tracks: &[&Value]) -> Vec<Node> {
         let mut release_nodes = Vec::new();
         for release in releases {
             let release_id = v::i(release, "id");
-            let Some(mbid) = v::s(release, "foreignReleaseId").filter(|f| seen.insert(f.to_lowercase())) else { continue };
+            let Some(mbid) = v::s(release, "foreignReleaseId").filter(|f| seen.insert(f.to_lowercase()))
+            else {
+                continue;
+            };
             let mut of_release: Vec<&&Value> = own_tracks
                 .iter()
                 .filter(|t| match v::i(t, "albumReleaseId") {
@@ -346,7 +366,9 @@ fn artist_nodes(albums: &[&Value], tracks: &[&Value]) -> Vec<Node> {
                 .collect();
             of_release.sort_by_key(|t| v::i(t, "absoluteTrackNumber").unwrap_or(0));
             let countries = match v::get(release, "country") {
-                Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+                Some(Value::Array(list)) => {
+                    list.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
+                }
                 Some(Value::String(s)) => s.clone(),
                 _ => String::new(),
             };
@@ -376,7 +398,10 @@ fn artist_nodes(albums: &[&Value], tracks: &[&Value]) -> Vec<Node> {
                     children: Vec::new(),
                 },
                 source: release_id.map(|id| format!("release:{id}")),
-                monitored: Some(v::flag(release, "monitored") || (release_id == chosen && !releases.iter().any(|r| v::flag(r, "monitored")))),
+                monitored: Some(
+                    v::flag(release, "monitored")
+                        || (release_id == chosen && !releases.iter().any(|r| v::flag(r, "monitored"))),
+                ),
                 children: of_release.into_iter().map(|t| track_node(t, &mut seen)).collect(),
             });
         }
@@ -427,7 +452,13 @@ fn matching<'a>(items: &'a [Item], parent: Option<i64>, node: &NewItem) -> Optio
 }
 
 /// What of the source's items the title lacks: the subtrees to add and below what.
-fn missing(items: &[Item], parent: Option<i64>, nodes: &[Node], out: &mut Vec<(Option<i64>, Vec<NewItem>)>, matched: &mut usize) {
+fn missing(
+    items: &[Item],
+    parent: Option<i64>,
+    nodes: &[Node],
+    out: &mut Vec<(Option<i64>, Vec<NewItem>)>,
+    matched: &mut usize,
+) {
     let mut new_here = Vec::new();
     for node in nodes {
         match matching(items, parent, &node.item) {
@@ -479,7 +510,9 @@ fn place(items: &[Item], parent: Option<i64>, nodes: &[Node], out: &mut Placed) 
 fn split_list(value: Option<&Value>) -> Vec<String> {
     match value {
         Some(Value::Array(items)) => items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect(),
-        Some(Value::String(s)) => s.split(['/', ',']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect(),
+        Some(Value::String(s)) => {
+            s.split(['/', ',']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -505,7 +538,9 @@ fn media_info(raw: Option<&Value>) -> Option<MediaInfo> {
     let text = |keys: &[&str]| keys.iter().find_map(|k| v::s(m, k)).filter(|s| !s.is_empty());
     let int = |keys: &[&str]| keys.iter().find_map(|k| v::i(m, k));
     let (mut width, mut height) = (int(&["width"]), int(&["height"]));
-    if let Some((w, h)) = v::s(m, "resolution").and_then(|r| r.split_once('x').map(|(w, h)| (w.trim().parse().ok(), h.trim().parse().ok()))) {
+    if let Some((w, h)) = v::s(m, "resolution")
+        .and_then(|r| r.split_once('x').map(|(w, h)| (w.trim().parse().ok(), h.trim().parse().ok())))
+    {
         width = width.or(w);
         height = height.or(h);
     }
@@ -518,7 +553,9 @@ fn media_info(raw: Option<&Value>) -> Option<MediaInfo> {
         video_profile: text(&["videoProfile"]),
         video_bitrate: int(&["videoBitrate"]),
         video_bit_depth: int(&["videoBitDepth"]).and_then(|d| i32::try_from(d).ok()),
-        video_multi_view_count: int(&["videoMultiViewCount"]).and_then(|d| i32::try_from(d).ok()).unwrap_or(0),
+        video_multi_view_count: int(&["videoMultiViewCount"])
+            .and_then(|d| i32::try_from(d).ok())
+            .unwrap_or(0),
         video_color_primaries: text(&["videoColourPrimaries", "videoColorPrimaries"]),
         video_transfer_characteristics: text(&["videoTransferCharacteristics"]),
         video_dynamic_range: text(&["videoDynamicRange"]),
@@ -549,7 +586,9 @@ fn languages(record: &Value) -> Vec<String> {
         .iter()
         .filter_map(|l| match l {
             Value::Object(_) => v::s(l, "name").or_else(|| {
-                v::i(l, "id").and_then(|id| Language::find(i32::try_from(id).ok()?)).map(|l| l.name().to_string())
+                v::i(l, "id")
+                    .and_then(|id| Language::find(i32::try_from(id).ok()?))
+                    .map(|l| l.name().to_string())
             }),
             other => Language::find(i32::try_from(v::as_i64(other)?).ok()?).map(|l| l.name().to_string()),
         })
@@ -567,7 +606,9 @@ fn file_quality(kind: ReleaseKind, record: &Value) -> (Value, String) {
     };
     let name = quality::find(kind, id)
         .map(|q| q.name.to_string())
-        .or_else(|| v::at(record, &["quality", "quality", "name"]).and_then(|n| n.as_str().map(str::to_string)))
+        .or_else(|| {
+            v::at(record, &["quality", "quality", "name"]).and_then(|n| n.as_str().map(str::to_string))
+        })
         .unwrap_or_else(|| "Unknown".into());
     let stored = StoredQuality { quality: id, revision };
     (serde_json::to_value(stored).unwrap_or(Value::Null), name)
@@ -604,7 +645,12 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     }
     let Some(descriptor) = ctx.core.library().registry().get(media_type).cloned() else {
         for t in titles {
-            ctx.tally.skipped(&src.key, "title", v::name_of(t), format!("the {media_type} media type is not enabled"));
+            ctx.tally.skipped(
+                &src.key,
+                "title",
+                v::name_of(t),
+                format!("the {media_type} media type is not enabled"),
+            );
         }
         return Ok(());
     };
@@ -701,7 +747,9 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         if n % PROGRESS_EVERY == 0 {
             ctx.progress("importing", &src.key, "title", n as u64, total);
         }
-        let name = v::s(record, "title").or_else(|| v::s(record, "artistName")).unwrap_or_else(|| v::name_of(record));
+        let name = v::s(record, "title")
+            .or_else(|| v::s(record, "artistName"))
+            .unwrap_or_else(|| v::name_of(record));
         if let Err(e) = title(ctx, src, &mut lib, record, &name).await {
             ctx.tally.failed(&src.key, "title", &name, e.to_string());
         }
@@ -712,12 +760,19 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
 
 /// The root folder a path is in, and the folder to give the version.
 fn root_for(lib: &Library<'_>, path: &str) -> Option<(i64, String)> {
-    let (root, id) = lib.roots.iter().find(|(root, _)| inside(root, path) && trimmed(root) != trimmed(path))?;
+    let (root, id) =
+        lib.roots.iter().find(|(root, _)| inside(root, path) && trimmed(root) != trimmed(path))?;
     let rest = relative(root, path)?;
     Some((*id, rest))
 }
 
-async fn title(ctx: &mut Ctx, src: &SourceData, lib: &mut Library<'_>, record: &Value, name: &str) -> Result<()> {
+async fn title(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    lib: &mut Library<'_>,
+    record: &Value,
+    name: &str,
+) -> Result<()> {
     let Some(source_id) = v::source_id(record) else { return Ok(()) };
     let Some((foreign_id, link_value, links)) = identity(lib.app, record) else {
         let what = match lib.app {
@@ -743,7 +798,9 @@ async fn title(ctx: &mut Ctx, src: &SourceData, lib: &mut Library<'_>, record: &
     };
     let source_numeric = v::i(record, "id").unwrap_or(0);
     let nodes = match lib.app {
-        SourceApp::Sonarr => series_nodes(record, lib.children.get(&source_numeric).map(Vec::as_slice).unwrap_or(&[])),
+        SourceApp::Sonarr => {
+            series_nodes(record, lib.children.get(&source_numeric).map(Vec::as_slice).unwrap_or(&[]))
+        }
         SourceApp::Lidarr => artist_nodes(
             lib.children.get(&source_numeric).map(Vec::as_slice).unwrap_or(&[]),
             lib.tracks.get(&source_numeric).map(Vec::as_slice).unwrap_or(&[]),
@@ -885,14 +942,32 @@ async fn title(ctx: &mut Ctx, src: &SourceData, lib: &mut Library<'_>, record: &
                 version = ctx
                     .core
                     .library()
-                    .update_version(version.id, VersionChange { folder: Some(path.clone()), ..Default::default() })
+                    .update_version(
+                        version.id,
+                        VersionChange { folder: Some(path.clone()), ..Default::default() },
+                    )
                     .await?;
             }
             (detail, version)
         }
         Some(detail) => {
             ctx.tally.merged(&src.key, "title");
-            let version = existing_version(ctx, src, &detail, &source_id, &path, &version_name_wanted, root_id, profile, monitored, &data, &tags, &folder, single_folder).await?;
+            let version = existing_version(
+                ctx,
+                src,
+                &detail,
+                &source_id,
+                &path,
+                &version_name_wanted,
+                root_id,
+                profile,
+                monitored,
+                &data,
+                &tags,
+                &folder,
+                single_folder,
+            )
+            .await?;
             let mut out = Vec::new();
             let mut matched = 0;
             missing(&detail.items, None, &nodes, &mut out, &mut matched);
@@ -1014,7 +1089,10 @@ async fn existing_version(
             ctx.tally.imported(&src.key, "version");
             if !single_folder {
                 version = library
-                    .update_version(version.id, VersionChange { folder: Some(path.to_string()), ..Default::default() })
+                    .update_version(
+                        version.id,
+                        VersionChange { folder: Some(path.to_string()), ..Default::default() },
+                    )
                     .await?;
             }
             Ok(version)
@@ -1042,7 +1120,8 @@ async fn adopt_files(
         let Some(file_id) = v::source_id(file) else { continue };
         let numeric = v::i(file, "id").unwrap_or(0);
         let absolute = v::s(file, "path").or_else(|| {
-            v::s(file, "relativePath").map(|r| format!("{}/{}", trimmed(source_path), r.trim_start_matches(['/', '\\'])))
+            v::s(file, "relativePath")
+                .map(|r| format!("{}/{}", trimmed(source_path), r.trim_start_matches(['/', '\\'])))
         });
         let Some(absolute) = absolute else {
             ctx.tally.skipped(&src.key, "mediaFile", format!("#{file_id}"), "it has no path");

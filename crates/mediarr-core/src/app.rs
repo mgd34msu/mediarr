@@ -66,6 +66,7 @@ struct Inner {
     filters: crate::filters::CustomFilters,
     auto_tags: crate::auto_tags::AutoTagging,
     analyzer: crate::media_info::MediaAnalyzer,
+    lifecycle: crate::host::Lifecycle,
     /// What extensions offer to the rest of the process, by type.
     provided: std::sync::Mutex<Declarations>,
     /// Tasks that follow events for as long as the core runs; ended at shutdown.
@@ -269,7 +270,9 @@ impl Core {
         settings.register::<BackupSettings>();
         settings.register::<crate::proxy::ProxySettings>();
         settings.register::<crate::media_settings::MediaManagementSettings>();
-        settings.register::<crate::ui::UiSettings>();
+        settings.register::<crate::host::HostSettings>();
+        settings.register::<crate::host::UiSettings>();
+        crate::host::apply_host_settings(&settings.get());
         let backups = {
             let (registry, extensions) = (registry.clone(), extensions.clone());
             Backups::new(db.clone(), fs.clone(), settings.clone(), events.clone(), move || {
@@ -296,15 +299,32 @@ impl Core {
         let filters = crate::filters::CustomFilters::new(db.clone(), events.clone());
         let auto_tags = crate::auto_tags::AutoTagging::new(db.clone(), events.clone());
         let analyzer = crate::media_info::MediaAnalyzer::new(fs.clone());
+        let lifecycle = crate::host::Lifecycle::default();
 
         health.register(Arc::new(SafeModeCheck { fs: fs.clone() }));
         health.register(Arc::new(AppDataCheck { fs: fs.clone(), low_space: LOW_SPACE }));
         health.register(Arc::new(RootFolderCheck(root_folders.clone())));
+        health.register(Arc::new(crate::health::MountCheck {
+            fs: fs.clone(),
+            root_folders: root_folders.clone(),
+        }));
+        health.register(Arc::new(crate::health::SqliteVersionCheck { db: db.clone() }));
+        health.register(Arc::new(crate::health::PackageMessageCheck));
         housekeeping
             .register(Arc::new(CommandHistoryJob { commands: commands.clone(), settings: settings.clone() }));
+        housekeeping.register(Arc::new(crate::tags::UnusedTagsJob(tags.clone())));
+        housekeeping.register(Arc::new(crate::housekeeping::MetadataFilesJob(db.clone())));
+        housekeeping.register(Arc::new(crate::housekeeping::LibraryOrphansJob(db.clone())));
+        tags.held_in("auto_tag", "tags");
+        tags.held_in("auto_tag", "specifications");
         commands.register(Arc::new(CheckHealthCommand(health.clone())))?;
         commands.register(Arc::new(housekeeping.clone()))?;
         commands.register(Arc::new(TrimLogsCommand(logs.clone())))?;
+        commands.register(Arc::new(crate::logs::DeleteLogFilesCommand(logs.clone())))?;
+        for what in [crate::host::StopRequest::Restart, crate::host::StopRequest::Shutdown] {
+            commands
+                .register(Arc::new(crate::host::LifecycleCommand { lifecycle: lifecycle.clone(), what }))?;
+        }
         commands.register(backups.command())?;
         commands.register(Arc::new(crate::recycle::CleanUpRecycleBinCommand(recycle.clone())))?;
         commands.register(Arc::new(crate::recycle::EmptyRecycleBinCommand(recycle.clone())))?;
@@ -353,6 +373,7 @@ impl Core {
                 filters,
                 auto_tags,
                 analyzer,
+                lifecycle,
                 provided: std::sync::Mutex::new(Declarations::new()),
                 followers: std::sync::Mutex::new(Vec::new()),
                 instance: tokio::sync::Mutex::new(Some(instance)),
@@ -415,6 +436,8 @@ impl Core {
         self.inner.backups.sync_schedule(&self.inner.scheduler).await?;
         self.follow_backup_settings();
         self.follow_root_folders();
+        self.follow_host_settings();
+        crate::host::note_version(&self.inner.settings, &self.inner.events).await?;
         Ok(())
     }
 
@@ -441,6 +464,24 @@ impl Core {
         self.inner.followers.lock().unwrap_or_else(|e| e.into_inner()).push(follower.abort_handle());
     }
 
+    /// Puts changed host settings into effect.
+    fn follow_host_settings(&self) {
+        let settings = self.inner.settings.clone();
+        let mut events = self.inner.events.subscribe();
+        let watched = format!("settings/{}", <crate::host::HostSettings as crate::settings::Section>::KEY);
+        let follower = tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Received::Event(event) if event.resource != watched => continue,
+                    Received::Event(_) | Received::Skipped(_) => {}
+                    Received::Closed => return,
+                }
+                crate::host::apply_host_settings(&settings.get());
+            }
+        });
+        self.inner.followers.lock().unwrap_or_else(|e| e.into_inner()).push(follower.abort_handle());
+    }
+
     /// Keeps the backup task's interval in step with the backup settings.
     fn follow_backup_settings(&self) {
         let (backups, scheduler) = (self.inner.backups.clone(), self.inner.scheduler.clone());
@@ -449,6 +490,11 @@ impl Core {
         let follower = tokio::spawn(async move {
             loop {
                 match events.recv().await {
+                    // A backup that ran moves the next one; it is brought back to the hour.
+                    Received::Event(event)
+                        if event.resource == "task"
+                            && event.body.get("name").and_then(serde_json::Value::as_str)
+                                == Some(crate::backups::BACKUP_COMMAND) => {}
                     Received::Event(event) if event.resource != watched => continue,
                     // Events were missed: the settings may be among them.
                     Received::Event(_) | Received::Skipped(_) => {}
@@ -604,6 +650,11 @@ impl Core {
     /// subscriber and may hold several cores (tests do).
     pub fn log_layer(&self) -> LogLayer {
         self.inner.log_layer.clone()
+    }
+
+    /// Where a request to shut down or restart goes.
+    pub fn lifecycle(&self) -> &crate::host::Lifecycle {
+        &self.inner.lifecycle
     }
 
     pub fn started_at(&self) -> DateTime<Utc> {

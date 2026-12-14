@@ -98,6 +98,9 @@ fn level(text: &str) -> Result<Option<LogLevel>, String> {
 pub struct Console {
     filter: ConsoleFilter,
     write: Box<dyn Fn(&str) + Send + Sync>,
+    /// A level for everything chosen in the settings while the process runs, in place of the
+    /// filter's: the rank of the level plus one, or 0 for none.
+    chosen: std::sync::atomic::AtomicU8,
 }
 
 impl std::fmt::Debug for Console {
@@ -117,7 +120,32 @@ impl Console {
 
     /// A console that hands every line, ending with its line break, to `write`.
     pub fn to(filter: ConsoleFilter, write: impl Fn(&str) + Send + Sync + 'static) -> Self {
-        Self { filter, write: Box::new(write) }
+        Self { filter, write: Box::new(write), chosen: std::sync::atomic::AtomicU8::new(0) }
+    }
+
+    fn chosen(&self) -> Option<LogLevel> {
+        match self.chosen.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => Some(LogLevel::Trace),
+            2 => Some(LogLevel::Debug),
+            3 => Some(LogLevel::Info),
+            4 => Some(LogLevel::Warn),
+            5 => Some(LogLevel::Error),
+            _ => None,
+        }
+    }
+
+    fn may_show(&self, level: LogLevel) -> bool {
+        match self.chosen() {
+            Some(lowest) => level >= lowest,
+            None => self.filter.may_show(level),
+        }
+    }
+
+    fn shows(&self, logger: &str, level: LogLevel) -> bool {
+        match self.chosen() {
+            Some(lowest) => level >= lowest,
+            None => self.filter.shows(logger, level),
+        }
     }
 }
 
@@ -199,6 +227,22 @@ impl ProcessLog {
         }
     }
 
+    /// Sets the console's level for everything while the process runs; `None` goes back to
+    /// the level and filter it was started with.
+    pub fn set_console_level(&self, level: Option<LogLevel>) {
+        if let Some(console) = &self.inner.console {
+            let value = match level {
+                None => 0,
+                Some(LogLevel::Trace) => 1,
+                Some(LogLevel::Debug) => 2,
+                Some(LogLevel::Info) => 3,
+                Some(LogLevel::Warn) => 4,
+                Some(LogLevel::Error) => 5,
+            };
+            console.chosen.store(value, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     /// Whether a record of this level would be kept for the stored log.
     fn stored_wants(&self, level: LogLevel) -> bool {
         match &*self.inner.stored.read().unwrap_or_else(|e| e.into_inner()) {
@@ -234,7 +278,7 @@ impl ProcessLog {
 impl<S: tracing::Subscriber> Layer<S> for ProcessLog {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
         let level = level_of(event.metadata().level());
-        let console = self.inner.console.as_ref().filter(|console| console.filter.may_show(level));
+        let console = self.inner.console.as_ref().filter(|console| console.may_show(level));
         let stored = self.stored_wants(level);
         if console.is_none() && !stored {
             return;
@@ -242,7 +286,7 @@ impl<S: tracing::Subscriber> Layer<S> for ProcessLog {
         // The one place an event becomes something a target is given.
         let entry = Entry::of(event);
         if let Some(console) = console
-            && console.filter.shows(&entry.logger, level)
+            && console.shows(&entry.logger, level)
         {
             (console.write)(&entry.console_line());
         }

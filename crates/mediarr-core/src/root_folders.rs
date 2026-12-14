@@ -552,6 +552,23 @@ impl RootFolders {
         Ok(())
     }
 
+    /// Gives the root folder another name; its path stays.
+    pub async fn rename(&self, id: i64, name: &str) -> Result<RootFolder> {
+        self.events.allow_change()?;
+        let name = validate_name(name.trim())?;
+        let row = self.find(id).await?;
+        let mut active: root_folder::ActiveModel = row.into();
+        active.name = Set(name);
+        let row = active.update(self.db.conn()).await?;
+        let folder = self
+            .describe(vec![row], true)
+            .await?
+            .pop()
+            .ok_or_else(|| Error::Internal("the root folder could not be described".into()))?;
+        self.events.publish("rootFolder", Action::Updated, Some(id), &folder);
+        Ok(folder)
+    }
+
     /// Removes the root folder from the configuration. Nothing on disk is touched; versions
     /// that lived under it keep their paths and no longer belong to a root folder.
     pub async fn delete(&self, id: i64) -> Result<()> {

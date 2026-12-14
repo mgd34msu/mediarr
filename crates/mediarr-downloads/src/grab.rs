@@ -84,7 +84,19 @@ impl Downloads {
                 }
                 stored
             }
-            None => self.select(release.protocol, release.download_client_id, &target.tags).await?,
+            None => {
+                // The indexer can be set to send its releases to one download client.
+                let preferred = match (release.download_client_id, release.indexer_id, self.indexer_fetch()) {
+                    (Some(id), _, _) => Some(id),
+                    (None, Some(indexer_id), Some(through)) => through
+                        .setting(indexer_id, "downloadClientId")
+                        .await
+                        .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())))
+                        .filter(|id| *id > 0),
+                    _ => None,
+                };
+                self.select(release.protocol, preferred, &target.tags).await?
+            }
         };
         if self.inner.blocklist.is_blocked(target.title_id, &release).await? {
             return Err(Error::ReleaseRejected(format!("{} is on the blocklist", release.title)));
@@ -249,7 +261,17 @@ impl Downloads {
         {
             tracing::debug!(said, found = hash, "the indexer gave another info hash than the torrent has");
         }
-        if self.inner.blocklist.hash_blocked(title_id, hash).await? {
+        // The indexer can be told to let torrents through whose hash is blocklisted: the same
+        // torrent can be offered under another name by another tracker.
+        let reject = match (release.indexer_id, self.indexer_fetch()) {
+            (Some(indexer_id), Some(through)) => through
+                .setting(indexer_id, "rejectBlocklistedTorrentHashesWhileGrabbing")
+                .await
+                .and_then(|value| value.as_bool())
+                .unwrap_or(true),
+            _ => true,
+        };
+        if reject && self.inner.blocklist.hash_blocked(title_id, hash).await? {
             return Err(Error::ReleaseRejected(format!("{} is on the blocklist", release.title)));
         }
         Ok(())
@@ -348,4 +370,9 @@ pub enum Fetched {
 #[async_trait::async_trait]
 pub trait IndexerFetch: Send + Sync + 'static {
     async fn fetch(&self, indexer_id: i64, link: &str) -> std::result::Result<Fetched, String>;
+
+    /// The value of one of the indexer's settings, when the indexer and the setting exist.
+    async fn setting(&self, _indexer_id: i64, _name: &str) -> Option<serde_json::Value> {
+        None
+    }
 }

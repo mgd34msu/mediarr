@@ -3,7 +3,7 @@ import { type FormEvent, useEffect, useId, useMemo, useRef, useState } from "rea
 import { QueryView } from "@/app/QueryView";
 import { releaseMediaTypesQuery, ReleaseMediaTypeSelect } from "@/app/pages/releaseMediaTypes";
 import { apiGet, apiPost, apiPut } from "@/lib/api";
-import type { DecisionSettings, MediaReleaseKind, NamingColonReplacement, NamingConfig, NamingExamples, NamingMultiEpisodeStyle, NamingToken, ReleaseMediaType } from "@/lib/api-types";
+import type { DecisionSettings, MediaReleaseKind, NamingColonReplacement, NamingConfig, NamingExamples, NamingMultiEpisodeStyle, NamingSummary, NamingToken, ReleaseMediaType } from "@/lib/api-types";
 import { settingsQuery } from "@/lib/queries";
 import { FileManagement } from "./FileManagement";
 import { useAction } from "@/lib/useAction";
@@ -36,7 +36,7 @@ interface FormatSpec {
   label: string;
   help: string;
   /** The sample names the preview makes with this format, and what each sample is. */
-  examples: [keyof NamingExamples, string][];
+  examples: [Exclude<keyof NamingExamples, "summary">, string][];
 }
 
 const FORMATS: Record<MediaReleaseKind, FormatSpec[]> = {
@@ -237,6 +237,32 @@ function FormatField({
   );
 }
 
+/** What the standard file format holds, at a glance. */
+function FormatSummary({ summary, kind }: { summary: NamingSummary; kind: MediaReleaseKind }) {
+  const name = kind === "movie" ? t("Movie title") : kind === "episode" ? t("Series title") : t("Artist name");
+  const rows: [string, string][] = [
+    [name, summary.includeTitleName ? t("included") : t("not included")],
+    ...(kind === "movie" ? [] : ([[kind === "episode" ? t("Episode title") : t("Album title"), summary.includePartTitle ? t("included") : t("not included")]] as [string, string][])),
+    [t("Quality"), summary.includeQuality ? t("included") : t("not included")],
+    [t("Spaces in tokens"), summary.replaceSpaces ? t("replaced") : t("kept")],
+  ];
+  if (summary.separator !== null) rows.push([t("Separator"), `“${summary.separator}”`]);
+  if (summary.numberStyle !== null) rows.push([t("Numbers"), summary.numberStyle]);
+  return (
+    <section aria-label={t("The file format at a glance")} className="rounded-lg border border-line px-3 py-2 text-sm">
+      <h3 className="mb-1 font-medium">{t("The file format at a glance")}</h3>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+        {rows.map(([label, value]) => (
+          <div key={label} className="contents">
+            <dt className="text-ink-muted">{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 function NamingForm({ type, stored, tokens }: { type: ReleaseMediaType; stored: NamingConfig; tokens: NamingToken[] }) {
   // Nothing until something is changed here: until then the form shows what is stored.
   const [edited, setEdited] = useState<NamingConfig | null>(null);
@@ -320,6 +346,7 @@ function NamingForm({ type, stored, tokens }: { type: ReleaseMediaType; stored: 
           onChange={(value) => change({ [spec.key]: value })}
         />
       ))}
+      {preview.data?.summary ? <FormatSummary summary={preview.data.summary} kind={type.kind} /> : null}
       {preview.error ? (
         <p role="alert" className="text-sm text-danger">
           {t("The preview could not be made: {message}", { message: preview.error.message })}

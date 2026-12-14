@@ -44,6 +44,16 @@ pub enum ItemStatus {
     /// Something is wrong that the client may get over by itself; failed-download handling
     /// leaves it alone.
     Warning,
+    /// A release waiting to be grabbed, never a client's download: held back by a delay
+    /// profile or the minimum age.
+    Delay,
+    /// A release waiting to be grabbed because no download client could take it.
+    DownloadClientUnavailable,
+    /// A release kept in reserve in case the one grabbed for the same thing fails.
+    Fallback,
+    /// The client reports a state this version does not know. Nothing is done with the
+    /// download (no import, no failed-download handling) until the state is one it knows.
+    Unknown,
 }
 
 /// One download as its client reports it.

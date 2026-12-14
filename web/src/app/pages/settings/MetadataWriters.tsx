@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { QueryView } from "@/app/QueryView";
-import { apiPut } from "@/lib/api";
+import { apiPost, apiPut } from "@/lib/api";
 import type { MetadataConsumer, MetadataConsumerField, MetadataConsumerInput } from "@/lib/api-types";
 import { metadataConsumersQuery } from "@/lib/metadata";
 import { useAction } from "@/lib/useAction";
@@ -17,7 +17,7 @@ const REFRESH = ["metadataConsumer"];
 function summary(consumer: MetadataConsumer): string {
   const settings = consumer.settings as Record<string, unknown>;
   const on = consumer.fields.filter((field) => field.kind.type === "checkbox" && settings[field.key] === true).map((field) => field.label.toLowerCase());
-  return on.length > 0 ? `Writes: ${on.join(", ")}` : t("Nothing is set to be written");
+  return on.length > 0 ? t("Writes: {things}", { things: on.join(", ") }) : t("Nothing is set to be written");
 }
 
 function Control({ field, value, onChange }: { field: MetadataConsumerField; value: unknown; onChange: (value: boolean | string) => void }) {
@@ -34,6 +34,61 @@ function Control({ field, value, onChange }: { field: MetadataConsumerField; val
     );
   }
   return <Switch label={field.label} help={field.help} checked={value === true} onChange={onChange} />;
+}
+
+interface PreviewFile {
+  relativePath: string;
+  picture: boolean;
+}
+
+interface Preview {
+  titleId: number | null;
+  title: string | null;
+  folder: string | null;
+  files: PreviewFile[];
+}
+
+/** The files the writer would write with the settings in the form, for one title of the library. */
+function FilesPreview({ implementation, settings }: { implementation: string; settings: Record<string, unknown> }) {
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const run = useAction(() => apiPost<Preview>("/metadata/consumer/action/preview", { implementation, settings }), {
+    refresh: [],
+    failed: t("The files could not be worked out."),
+    onDone: setPreview,
+  });
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-line p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-medium">{t("Files it would write")}</p>
+        <Button icon="search" busy={run.isPending} onClick={() => run.mutate(undefined)}>
+          {t("Show for a title")}
+        </Button>
+      </div>
+      {preview === null ? (
+        <p className="text-xs text-ink-muted">{t("With the settings above, for a title of the library. Nothing is written.")}</p>
+      ) : preview.title === null ? (
+        <p className="text-sm text-ink-muted">{t("No title of the library has files this writer serves.")}</p>
+      ) : (
+        <>
+          <p className="text-sm">
+            {preview.title} <span className="break-all text-xs text-ink-muted">{preview.folder}</span>
+          </p>
+          {preview.files.length === 0 ? (
+            <p className="text-sm text-ink-muted">{t("Nothing would be written.")}</p>
+          ) : (
+            <ul className="flex flex-col gap-1 text-sm">
+              {preview.files.map((file) => (
+                <li key={file.relativePath} className="flex items-center gap-2">
+                  <Badge>{file.picture ? t("Picture") : t("Metadata")}</Badge>
+                  <span className="break-all font-mono text-xs">{file.relativePath}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
 }
 
 function WriterForm({ consumer, onClose }: { consumer: MetadataConsumer; onClose: () => void }) {
@@ -96,6 +151,7 @@ function WriterForm({ consumer, onClose }: { consumer: MetadataConsumer; onClose
           ) : null,
         )}
         {hasAdvanced ? <Switch label={t("Show advanced settings")} checked={advanced} onChange={setAdvanced} /> : null}
+        <FilesPreview implementation={consumer.implementation} settings={settings} />
       </form>
     </Dialog>
   );

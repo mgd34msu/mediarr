@@ -174,6 +174,16 @@ fn environment(ctx: &Ctx, announcement: &Announcement, usage: &NotificationUse) 
             env.put("Release_CustomFormatScore", &release.custom_format_score.to_string());
             env
         }
+        Body::ReleaseGrab { release } => {
+            let mut env = Env::new(usage, ctx, "Grab");
+            env.put("Release_Title", &release.title);
+            env.put("Release_Indexer", release.indexer.as_deref().unwrap_or(""));
+            env.put("Release_Size", &release.size.map(|s| s.to_string()).unwrap_or_default());
+            env.put("Release_Quality", release.quality.as_deref().unwrap_or(""));
+            env.put("IndexerFlags", &release.indexer_flags.join(", "));
+            env.client(Some(release));
+            env
+        }
         Body::ImportComplete { title, items, files, release, source_path, destination_path } => {
             let mut env = Env::new(usage, ctx, "Download");
             env.title(usage, title, true, false, false);
@@ -682,6 +692,13 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement) -> Value {
             put("downloadClientType", release.download_client_type.clone().into());
             put("downloadId", release.download_id.clone().into());
             put("customFormatInfo", format_info(&release.custom_formats, release.custom_format_score));
+        }
+        Body::ReleaseGrab { release } => {
+            put("eventType", event("Grab"));
+            put("release", grab_release(release));
+            put("downloadClient", release.download_client.clone().into());
+            put("downloadClientType", release.download_client_type.clone().into());
+            put("downloadId", release.download_id.clone().into());
         }
         Body::ImportComplete { title, items, files, release, source_path, destination_path } => {
             put("eventType", event("Download"));

@@ -272,6 +272,7 @@ impl SeriesPlanner {
                             kind: SearchType::Tv,
                             term: Some(format!("{name} {absolute:02}")),
                             interactive,
+                            anime: true,
                             ..Default::default()
                         });
                     }
@@ -293,6 +294,7 @@ impl SeriesPlanner {
         let mut q = base(detail, interactive);
         q.season = Some(search_season(e, scene));
         q.episode = Some(search_number(e, scene).to_string());
+        q.anime = series_type == SeriesType::Anime;
         out.push(q);
         out
     }
@@ -318,15 +320,18 @@ impl SeriesPlanner {
                 .flat_map(|e| self.episode_query(detail, e, interactive))
                 .collect();
         }
+        let anime = series_type == SeriesType::Anime;
         let mut out = Vec::new();
         let mut q = base(detail, interactive);
         q.season = Some(season);
+        q.anime = anime;
         out.push(q);
         for name in season_names(title, season) {
             out.push(SearchQuery {
                 kind: SearchType::Tv,
                 term: Some(name),
                 interactive,
+                anime,
                 ..Default::default()
             });
         }

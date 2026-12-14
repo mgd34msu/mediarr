@@ -142,3 +142,51 @@ impl HousekeepingJob for CommandHistoryJob {
         Ok(format!("removed {removed} older than {days} days"))
     }
 }
+
+/// Metadata files recorded with an absolute path (which a file within the title's folder
+/// cannot have), and the older of two records of one metadata file (upstream's
+/// `CleanupAbsolutePathMetadataFiles` and `CleanupDuplicateMetadataFiles`).
+#[derive(Debug)]
+pub struct MetadataFilesJob(pub mediarr_db::Db);
+
+#[async_trait::async_trait]
+impl HousekeepingJob for MetadataFilesJob {
+    fn name(&self) -> &'static str {
+        "metadata file records"
+    }
+
+    async fn run(&self) -> std::result::Result<String, String> {
+        let (absolute, duplicate) = self
+            .0
+            .write(|txn| async move {
+                mediarr_db::cleanup::misplaced_metadata_files(&txn).await.map_err(crate::Error::from)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(format!("removed {absolute} with absolute paths and {duplicate} duplicates"))
+    }
+}
+
+/// Rows of the library whose title is gone, where the database did not remove them with it
+/// (upstream's `CleanupOrphanedMovies`), and files recorded against another title than their
+/// version's (upstream's `FixWronglyMatchedMovieFiles`).
+#[derive(Debug)]
+pub struct LibraryOrphansJob(pub mediarr_db::Db);
+
+#[async_trait::async_trait]
+impl HousekeepingJob for LibraryOrphansJob {
+    fn name(&self) -> &'static str {
+        "orphaned library rows"
+    }
+
+    async fn run(&self) -> std::result::Result<String, String> {
+        let (rows, files) = self
+            .0
+            .write(|txn| async move {
+                mediarr_db::cleanup::library_orphans(&txn).await.map_err(crate::Error::from)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(format!("removed {rows} rows of titles that are gone and fixed the title of {files} files"))
+    }
+}

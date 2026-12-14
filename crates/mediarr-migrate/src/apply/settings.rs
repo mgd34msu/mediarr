@@ -18,7 +18,9 @@ use crate::source::SourceData;
 use crate::value as v;
 
 fn releases(ctx: &Ctx) -> Result<Arc<Releases>> {
-    ctx.core.service::<Releases>().ok_or_else(|| Error::Internal("the release pipeline is not running".into()))
+    ctx.core
+        .service::<Releases>()
+        .ok_or_else(|| Error::Internal("the release pipeline is not running".into()))
 }
 
 fn colon(value: &Value) -> Option<&'static str> {
@@ -70,7 +72,9 @@ fn multi_episode(value: &Value) -> Option<&'static str> {
 }
 
 pub async fn naming(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
-    let (Some(app), Some(media_type)) = (src.app, src.app.and_then(|a| a.media_type())) else { return Ok(()) };
+    let (Some(app), Some(media_type)) = (src.app, src.app.and_then(|a| a.media_type())) else {
+        return Ok(());
+    };
     let Some(source) = src.object("naming") else { return Ok(()) };
     ctx.tally.found(&src.key, "naming", 1);
     let releases = releases(ctx)?;
@@ -124,7 +128,12 @@ pub async fn naming(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let first = ctx.marks.insert(format!("naming:{media_type}"));
     if !first {
         if config != current {
-            ctx.tally.skipped(&src.key, "naming", "naming", "another install of the same media type was imported first");
+            ctx.tally.skipped(
+                &src.key,
+                "naming",
+                "naming",
+                "another install of the same media type was imported first",
+            );
             ctx.tally.unmapped(
                 &src.key,
                 "naming",
@@ -240,7 +249,12 @@ const DECISIONS: &str = "releases";
 
 const RULES: &[Rule] = &[
     Rule { from: &["recycleBin"], section: MEDIA, to: "recycleBin", convert: as_text },
-    Rule { from: &["recycleBinCleanupDays"], section: MEDIA, to: "recycleBinCleanupDays", convert: as_number },
+    Rule {
+        from: &["recycleBinCleanupDays"],
+        section: MEDIA,
+        to: "recycleBinCleanupDays",
+        convert: as_number,
+    },
     Rule {
         from: &["createEmptyMovieFolders", "createEmptySeriesFolders", "createEmptyArtistFolders"],
         section: MEDIA,
@@ -282,14 +296,24 @@ const RULES: &[Rule] = &[
         convert: as_number,
     },
     Rule { from: &["copyUsingHardlinks"], section: MEDIA, to: "copyUsingHardlinks", convert: as_bool },
-    Rule { from: &["downloadPropersAndRepacks"], section: DECISIONS, to: "downloadPropersAndRepacks", convert: propers },
+    Rule {
+        from: &["downloadPropersAndRepacks"],
+        section: DECISIONS,
+        to: "downloadPropersAndRepacks",
+        convert: propers,
+    },
     Rule {
         from: &["enableCompletedDownloadHandling"],
         section: DOWNLOADS,
         to: "enableCompletedDownloadHandling",
         convert: as_bool,
     },
-    Rule { from: &["autoRedownloadFailed"], section: DOWNLOADS, to: "autoRedownloadFailed", convert: as_bool },
+    Rule {
+        from: &["autoRedownloadFailed"],
+        section: DOWNLOADS,
+        to: "autoRedownloadFailed",
+        convert: as_bool,
+    },
     Rule {
         from: &["autoRedownloadFailedFromInteractiveSearch"],
         section: DOWNLOADS,
@@ -308,7 +332,12 @@ const RULES: &[Rule] = &[
     Rule { from: &["preferIndexerFlags"], section: DECISIONS, to: "preferIndexerFlags", convert: as_bool },
     Rule { from: &["availabilityDelay"], section: DECISIONS, to: "availabilityDelay", convert: same },
     Rule { from: &["allowHardcodedSubs"], section: DECISIONS, to: "allowHardcodedSubs", convert: as_bool },
-    Rule { from: &["whitelistedHardcodedSubs"], section: DECISIONS, to: "whitelistedHardcodedSubs", convert: as_text },
+    Rule {
+        from: &["whitelistedHardcodedSubs"],
+        section: DECISIONS,
+        to: "whitelistedHardcodedSubs",
+        convert: as_text,
+    },
     Rule { from: &["episodeTitleRequired"], section: "series", to: "episodeTitleRequired", convert: as_text },
     Rule { from: &["allowFingerprinting"], section: "music", to: "allowFingerprinting", convert: as_text },
     Rule { from: &["writeAudioTags"], section: "music", to: "writeAudioTags", convert: as_text },
@@ -320,7 +349,10 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ("rssSyncInterval", "the RSS sync interval is a scheduled task in Mediarr; set it under System, Tasks"),
     ("checkForFinishedDownloadInterval", "Mediarr checks the download queue on its own schedule"),
     ("watchLibraryForChanges", "Mediarr does not watch library folders; it rescans them on its schedule"),
-    ("skipRedownload", "a removed failed download is searched for again according to the download handling settings"),
+    (
+        "skipRedownload",
+        "a removed failed download is searched for again according to the download handling settings",
+    ),
     ("removeCompletedDownloads", "set on each download client in Mediarr"),
     ("removeFailedDownloads", "set on each download client in Mediarr"),
     ("pathsDefaultStatic", "Mediarr does not use this setting"),
@@ -362,7 +394,13 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     for section in sections {
         let Ok(stored) = ctx.core.settings().get_named(section) else {
             for (_, key, value) in wanted.iter().filter(|(s, _, _)| *s == section) {
-                ctx.tally.unmapped(&src.key, "settings", *key, v::shown(key, value), "this part of Mediarr is not running");
+                ctx.tally.unmapped(
+                    &src.key,
+                    "settings",
+                    *key,
+                    v::shown(key, value),
+                    "this part of Mediarr is not running",
+                );
             }
             continue;
         };
