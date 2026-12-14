@@ -355,3 +355,44 @@ pub async fn set_tls_password(
     core.settings().set(&secrets).await?;
     Ok(Json(KeyPasswordState { set: !secrets.ssl_key_password.is_empty() }))
 }
+
+/// Whether a client secret is kept for single sign-on. The secret itself is never given out.
+#[utoipa::path(
+    get,
+    path = "/system/oidc/secret",
+    operation_id = "getOidcClientSecret",
+    tag = "System",
+    responses((status = 200, description = "Whether one is set", body = KeyPasswordState), answers::Internal)
+)]
+pub async fn oidc_secret(State(core): State<Core>) -> ApiResult<KeyPasswordState> {
+    let secrets = core.settings().get::<mediarr_users::settings::AuthSecrets>();
+    Ok(Json(KeyPasswordState { set: !secrets.oidc_client_secret.is_empty() }))
+}
+
+/// Keeps the client secret Mediarr gives the OpenID Connect provider (upstream's
+/// `OidcClientSecret`); empty forgets it.
+#[utoipa::path(
+    put,
+    path = "/system/oidc/secret",
+    operation_id = "setOidcClientSecret",
+    tag = "System",
+    request_body = KeyPasswordChange,
+    responses(
+        (status = 200, description = "Whether one is set", body = KeyPasswordState),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::Conflict,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn set_oidc_secret(
+    State(core): State<Core>,
+    super::Body(change): super::Body<KeyPasswordChange>,
+) -> ApiResult<KeyPasswordState> {
+    let secrets = mediarr_users::settings::AuthSecrets { oidc_client_secret: change.password.trim().to_string() };
+    core.settings().set(&secrets).await?;
+    Ok(Json(KeyPasswordState { set: !secrets.oidc_client_secret.is_empty() }))
+}

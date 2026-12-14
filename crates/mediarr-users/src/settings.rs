@@ -22,6 +22,9 @@ pub enum AuthMethod {
     Forms,
     /// A proxy in front signs people in and names the user in a header.
     External,
+    /// The sign-in page sends people to an OpenID Connect provider (single sign-on); the
+    /// other ways stay as fallbacks for those the settings allow.
+    Oidc,
 }
 
 /// Whether addresses on the local network skip signing in.
@@ -71,6 +74,26 @@ pub struct AuthSettings {
     /// Whether someone signing in with a media server account not imported yet becomes a
     /// user. Off, only imported users can sign in that way.
     pub new_media_server_users: bool,
+    /// Sign in with an OpenID Connect provider (single sign-on) on the sign-in page.
+    pub oidc_login: bool,
+    /// The provider's issuer (upstream's authority), an `https://` address whose
+    /// `/.well-known/openid-configuration` describes it.
+    pub oidc_issuer: String,
+    pub oidc_client_id: String,
+    /// A file to read the client secret from, instead of the one kept here (Bazarr's
+    /// `oidc_client_secret_file`).
+    pub oidc_client_secret_file: String,
+    /// The scopes asked for, separated by spaces or commas; `openid` among them.
+    pub oidc_scopes: String,
+    /// The address the provider sends people back to. Empty: the application URL followed
+    /// by `/api/v1/auth/oidc/callback`.
+    pub oidc_redirect_url: String,
+    /// Who may sign in: verified email addresses or subjects (`sub`) at the provider. Empty:
+    /// anyone whose verified email is that of a user here, or who signed in this way before.
+    pub oidc_allowed: Vec<String>,
+    /// Whether an allowed person who is not a user yet becomes one, with the default
+    /// permissions.
+    pub oidc_create_users: bool,
     /// How long a session lasts without being used, in days.
     pub session_days: u32,
     /// The permissions a new user starts with.
@@ -92,9 +115,89 @@ impl Default for AuthSettings {
             jellyfin_login: true,
             emby_login: true,
             new_media_server_users: true,
+            oidc_login: false,
+            oidc_issuer: String::new(),
+            oidc_client_id: String::new(),
+            oidc_client_secret_file: String::new(),
+            oidc_scopes: "openid profile email".into(),
+            oidc_redirect_url: String::new(),
+            oidc_allowed: Vec::new(),
+            oidc_create_users: false,
             session_days: 30,
             default_permissions: permissions::REQUEST | permissions::CREATE_ISSUES | permissions::VIEW_ISSUES,
         }
+    }
+}
+
+impl AuthSettings {
+    /// Whether single sign-on is offered: as the method, or as a way on the sign-in page.
+    pub fn oidc_enabled(&self) -> bool {
+        self.method == AuthMethod::Oidc || (self.method == AuthMethod::Forms && self.oidc_login)
+    }
+
+    /// The scopes asked for.
+    pub fn oidc_scope_list(&self) -> Vec<String> {
+        let mut scopes: Vec<String> = Vec::new();
+        for scope in self.oidc_scopes.split([' ', ',']).map(str::trim).filter(|s| !s.is_empty()) {
+            if !scopes.iter().any(|s| s == scope) {
+                scopes.push(scope.to_string());
+            }
+        }
+        scopes
+    }
+
+    /// What single sign-on needs and does not have, without asking the provider (upstream's
+    /// HasOidcSettings and IsOidcAuthoritySecure).
+    pub fn check_oidc(&self) -> std::result::Result<(), String> {
+        let issuer = self.oidc_issuer.trim();
+        let parsed = url::Url::parse(issuer).map_err(|_| "the OIDC issuer is not an address".to_string())?;
+        if parsed.scheme() != "https" || parsed.host_str().is_none() {
+            return Err("the OIDC issuer must start with https://".into());
+        }
+        if parsed.query().is_some() || parsed.fragment().is_some() || !parsed.username().is_empty() {
+            return Err("the OIDC issuer has no query, fragment or user name in it".into());
+        }
+        if self.oidc_client_id.trim().is_empty() {
+            return Err("single sign-on needs the OIDC client ID".into());
+        }
+        if !self.oidc_scope_list().iter().any(|s| s == "openid") {
+            return Err("the OIDC scopes must include openid".into());
+        }
+        let redirect = self.oidc_redirect_url.trim();
+        if !redirect.is_empty() {
+            let parsed =
+                url::Url::parse(redirect).map_err(|_| "the OIDC redirect address is not an address".to_string())?;
+            if !matches!(parsed.scheme(), "http" | "https") || parsed.query().is_some() || parsed.fragment().is_some()
+            {
+                return Err("the OIDC redirect address is an http(s) address without a query".into());
+            }
+            if !parsed.path().ends_with("/api/v1/auth/oidc/callback") {
+                return Err("the OIDC redirect address ends with /api/v1/auth/oidc/callback".into());
+            }
+        }
+        if self.oidc_allowed.iter().any(|a| a.trim().is_empty() || a.chars().count() > 300) {
+            return Err("each person allowed to sign in is an email address or subject of at most 300 characters".into());
+        }
+        Ok(())
+    }
+}
+
+/// The client secret of the OpenID Connect provider. Kept apart from [`AuthSettings`] and
+/// never given out: the API only says whether one is set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AuthSecrets {
+    pub oidc_client_secret: String,
+}
+
+impl Section for AuthSecrets {
+    const KEY: &'static str = "authSecrets";
+
+    fn validate(&self) -> std::result::Result<(), String> {
+        if self.oidc_client_secret.chars().count() > 2000 {
+            return Err("the client secret must be at most 2000 characters".into());
+        }
+        Ok(())
     }
 }
 
@@ -191,9 +294,15 @@ impl Section for AuthSettings {
             );
         }
         if self.method == AuthMethod::Forms
-            && !(self.local_login || self.plex_login || self.jellyfin_login || self.emby_login)
+            && !(self.local_login || self.plex_login || self.jellyfin_login || self.emby_login || self.oidc_login)
         {
             return Err("the sign-in page needs at least one way to sign in".into());
+        }
+        if self.oidc_enabled() {
+            self.check_oidc()?;
+        }
+        if self.oidc_allowed.len() > 200 {
+            return Err("at most 200 people allowed to sign in with single sign-on".into());
         }
         if !(1..=3650).contains(&self.session_days) {
             return Err("a session lasts 1 to 3650 days".into());

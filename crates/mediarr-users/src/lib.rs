@@ -32,6 +32,7 @@ pub mod media;
 pub mod migrations;
 pub mod model;
 pub mod notify;
+pub mod oidc;
 pub mod permissions;
 pub mod placement;
 pub mod requests;
@@ -62,6 +63,7 @@ impl Extension for UsersExtension {
 
     async fn attach(&self, core: &mediarr_core::Core) -> mediarr_core::Result<()> {
         core.settings().register::<settings::AuthSettings>();
+        core.settings().register::<settings::AuthSecrets>();
         core.settings().register::<settings::MediaRequestSettings>();
         let users = Users::new(core.clone());
         users.ensure_sliders().await.map_err(|e| mediarr_core::Error::Internal(e.to_string()))?;
@@ -79,6 +81,7 @@ impl Extension for UsersExtension {
         )?;
         core.housekeeping().register(Arc::new(tasks::Cleanup(users.clone())));
         core.health().register(Arc::new(AllowedHostsCheck(core.clone())));
+        core.health().register(Arc::new(oidc::OidcConfigurationCheck(users.clone())));
         tasks::follow(users.clone(), core.events());
         core.provide(Arc::new(users));
         Ok(())

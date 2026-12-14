@@ -62,6 +62,8 @@ pub(crate) struct Inner {
     pub pins: Mutex<HashMap<i64, Instant>>,
     /// Failed sign-ins by address, to slow down guessing.
     pub failures: Mutex<HashMap<String, (u32, Instant)>>,
+    /// Single sign-on sign-ins under way, and the provider's configuration.
+    pub oidc: crate::oidc::OidcState,
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +79,7 @@ impl Users {
                 basic: Mutex::new(HashMap::new()),
                 pins: Mutex::new(HashMap::new()),
                 failures: Mutex::new(HashMap::new()),
+                oidc: crate::oidc::OidcState::default(),
             }),
         }
     }

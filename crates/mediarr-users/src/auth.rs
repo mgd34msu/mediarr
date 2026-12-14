@@ -65,7 +65,7 @@ pub struct ClientInfo {
     pub user_agent: Option<String>,
 }
 
-fn username_key(name: &str) -> String {
+pub(crate) fn username_key(name: &str) -> String {
     mediarr_core::text::id_key(name)
 }
 
@@ -119,7 +119,7 @@ impl Users {
                 }
             }
             AuthMethod::None => return self.as_owner("none").await,
-            AuthMethod::Forms => {}
+            AuthMethod::Forms | AuthMethod::Oidc => {}
         }
         let address = self.client_address(credentials.peer, credentials.forwarded_for.as_deref());
         let waived = match (settings.required, address) {
@@ -147,7 +147,7 @@ impl Users {
         Ok(self.owner().await?.map(|user| Identity { user, via, session: None }))
     }
 
-    fn usable(row: user::Model) -> Result<user::Model> {
+    pub(crate) fn usable(row: user::Model) -> Result<user::Model> {
         if row.disabled {
             return Err(Error::Unauthorized(format!("the account {} is disabled", row.username)));
         }
@@ -238,7 +238,7 @@ impl Users {
         Ok(Identity { user, via: "basic", session: None })
     }
 
-    fn throttled(&self, address: Option<IpAddr>) -> Result<()> {
+    pub(crate) fn throttled(&self, address: Option<IpAddr>) -> Result<()> {
         let Some(address) = address else { return Ok(()) };
         let failures = self.inner.failures.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((count, since)) = failures.get(&address.to_string())
@@ -253,7 +253,7 @@ impl Users {
         Ok(())
     }
 
-    fn failed(&self, address: Option<IpAddr>) {
+    pub(crate) fn failed(&self, address: Option<IpAddr>) {
         let Some(address) = address else { return };
         let mut failures = self.inner.failures.lock().unwrap_or_else(|e| e.into_inner());
         failures.retain(|_, (_, since)| since.elapsed() < FAILURE_WINDOW);
@@ -261,7 +261,7 @@ impl Users {
         entry.0 += 1;
     }
 
-    fn succeeded(&self, address: Option<IpAddr>) {
+    pub(crate) fn succeeded(&self, address: Option<IpAddr>) {
         if let Some(address) = address {
             self.inner.failures.lock().unwrap_or_else(|e| e.into_inner()).remove(&address.to_string());
         }
@@ -297,7 +297,7 @@ impl Users {
     }
 
     /// Makes a session for a user who just proved who they are.
-    async fn start_session(
+    pub(crate) async fn start_session(
         &self,
         user: user::Model,
         method: &str,
@@ -358,6 +358,7 @@ impl Users {
             method: settings.method,
             local_login: settings.local_login || setup_required,
             plex_login: plex || setup_required,
+            oidc_login: !setup_required && settings.oidc_enabled() && settings.check_oidc().is_ok(),
             jellyfin_server: jellyfin,
             emby_server: emby,
             signed_in,

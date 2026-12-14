@@ -49,7 +49,7 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
     match first {
         "ping" | "openapi.json" => Rule::Open,
         "auth" => match second {
-            "status" | "login" | "setup" | "plex" => Rule::Open,
+            "status" | "login" | "setup" | "plex" | "oidc" => Rule::Open,
             _ => Rule::SignedIn,
         },
         "me" | "discover" | "request" | "issue" | "events" => Rule::SignedIn,
