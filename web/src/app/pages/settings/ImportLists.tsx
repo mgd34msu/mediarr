@@ -43,6 +43,8 @@ const GROUPS: [string, string][] = [
   ["trakt", "Trakt"],
   ["plex", "Plex"],
   ["simkl", "Simkl"],
+  ["lastFm", "Last.fm"],
+  ["spotify", "Spotify"],
   ["other", "Other"],
   ["advanced", "Advanced"],
 ];

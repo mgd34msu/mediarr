@@ -1,4 +1,4 @@
-//! Another Radarr or Sonarr: the movies or series it tracks, optionally only those of some
+//! Another Radarr, Sonarr or Lidarr: the movies, series or artists it tracks, optionally only those of some
 //! quality profiles, tags or root folders. Only reading requests are sent to it
 //! (`GET /api/v3/...`), and in safe mode only those its read allowlist names.
 
@@ -21,16 +21,33 @@ struct Program {
     id_key: &'static str,
     scheme: &'static str,
     port: u16,
+    /// The version of its API: `v3`, `v1`.
+    api: &'static str,
+    /// The key of a title's name.
+    name_key: &'static str,
 }
 
 const RADARR_PROGRAM: Program =
-    Program { name: "Radarr", resource: "movie", id_key: "tmdbId", scheme: "tmdb", port: 7878 };
+    Program { name: "Radarr", resource: "movie", id_key: "tmdbId", scheme: "tmdb", port: 7878, api: "v3", name_key: "title" };
 const SONARR_PROGRAM: Program =
-    Program { name: "Sonarr", resource: "series", id_key: "tvdbId", scheme: "tvdb", port: 8989 };
+    Program { name: "Sonarr", resource: "series", id_key: "tvdbId", scheme: "tvdb", port: 8989, api: "v3", name_key: "title" };
+const LIDARR_PROGRAM: Program = Program {
+    name: "Lidarr",
+    resource: "artist",
+    id_key: "foreignArtistId",
+    scheme: "musicbrainz",
+    port: 8686,
+    api: "v1",
+    name_key: "artistName",
+};
 
 fn fields(program: &Program) -> Vec<Field> {
     let (name, port) = (program.name, program.port);
-    let titles = if program.resource == "movie" { "movies" } else { "series" };
+    let titles = match program.resource {
+        "movie" => "movies",
+        "artist" => "artists",
+        _ => "series",
+    };
     let mut out = vec![
         Field::text(
             "baseUrl",
@@ -101,6 +118,18 @@ pub const RADARR: Implementation = Implementation {
     source: || Box::new(Radarr(&RADARR_PROGRAM)),
 };
 
+pub const LIDARR: Implementation = Implementation {
+    id: "LidarrImport",
+    name: "Lidarr",
+    description: "The artists of another Lidarr.",
+    info_url: "https://lidarr.audio",
+    list_type: ListType::Program,
+    min_refresh: std::time::Duration::from_secs(15 * 60),
+    serves: &[ListKind::Music],
+    fields: || fields(&LIDARR_PROGRAM),
+    source: || Box::new(Radarr(&LIDARR_PROGRAM)),
+};
+
 pub const SONARR: Implementation = Implementation {
     id: "SonarrImport",
     name: "Sonarr",
@@ -143,7 +172,7 @@ impl Source for Radarr {
         let answer = cx
             .json_with(
                 &http,
-                &format!("{base}/api/v3/{}?excludeLocalCovers=true", program.resource),
+                &format!("{base}/api/{}/{}?excludeLocalCovers=true", program.api, program.resource),
                 &[("x-api-key", key), ("accept", "application/json")],
             )
             .await?;
@@ -170,6 +199,11 @@ impl Source for Radarr {
                 roots.is_empty() || roots.iter().any(|r| path.contains(&r.to_lowercase()))
             })
             .filter_map(|m| {
+                if program.scheme == "musicbrainz" {
+                    let id = m[program.id_key].as_str()?;
+                    let item = ListItem::artist(&string(&m[program.name_key]), Some(id));
+                    return item.others.contains_key("musicbrainz").then_some(item);
+                }
                 let id = int(&m[program.id_key]).filter(|id| *id > 0)?;
                 let item = ListItem {
                     imdb_id: Some(string(&m["imdbId"])).filter(|i| !i.is_empty()),
@@ -195,12 +229,12 @@ impl Source for Radarr {
         let (http, base) = client(cx, s, self.0)?;
         let headers = [("x-api-key", text(s, "apiKey")), ("accept", "application/json")];
         let (path, value, label) = match name {
-            "getProfiles" => ("api/v3/qualityprofile", "id", "name"),
-            "getTags" => ("api/v3/tag", "id", "label"),
-            "getRootFolders" => ("api/v3/rootfolder", "path", "path"),
+            "getProfiles" => ("qualityprofile", "id", "name"),
+            "getTags" => ("tag", "id", "label"),
+            "getRootFolders" => ("rootfolder", "path", "path"),
             other => return Err(Error::invalid(format!("this kind of list has no action named {other}"))),
         };
-        let answer = cx.json_with(&http, &format!("{base}/{path}"), &headers).await?;
+        let answer = cx.json_with(&http, &format!("{base}/api/{}/{path}", self.0.api), &headers).await?;
         let mut options: Vec<(String, String)> = answer
             .as_array()
             .into_iter()

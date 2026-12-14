@@ -163,6 +163,8 @@ pub(crate) struct Inner {
     pub(crate) started_at: DateTime<Utc>,
     /// Held while the lists are being read.
     pub(crate) syncing: tokio::sync::Mutex<()>,
+    /// Sign-ins that come back to Mediarr's address.
+    pub(crate) callbacks: crate::kinds::Callbacks,
 }
 
 /// What the service is built from.
@@ -256,6 +258,7 @@ impl ImportLists {
                 media: parts.media,
                 started_at: mediarr_db::now(),
                 syncing: tokio::sync::Mutex::default(),
+                callbacks: crate::kinds::Callbacks::default(),
             }),
         }
     }
@@ -495,7 +498,14 @@ impl ImportLists {
             kind: self.inner.media.iter().find(|m| m.id == media_type).map(|m| m.kind).unwrap_or(ListKind::Movie),
             last_sync,
             safe_mode: self.safe_mode(),
+            callbacks: self.inner.callbacks.clone(),
         }
+    }
+
+    /// What a service sent back to Mediarr's address at the end of a sign-in (an OAuth
+    /// authorization code flow); false when no sign-in waits for the state.
+    pub fn sign_in_returned(&self, state: &str, code: Option<String>, error: Option<String>) -> bool {
+        self.inner.callbacks.arrive(state, crate::kinds::Callback { code, error })
     }
 
     /// Tests settings by reading the list, without storing them. With `id`, the list being

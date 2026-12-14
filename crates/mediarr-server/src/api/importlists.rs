@@ -63,6 +63,7 @@ pub fn routes() -> OpenApiRouter<Core> {
         .routes(routes!(test))
         .routes(routes!(test_all))
         .routes(routes!(action))
+        .routes(routes!(callback))
         .routes(routes!(sync))
         .routes(routes!(titles))
         .routes(routes!(get, update, delete))
@@ -243,6 +244,50 @@ pub async fn action(
             )
             .await?,
     ))
+}
+
+/// What a service sends back to Mediarr's address at the end of a sign-in.
+#[derive(Debug, Default, serde::Deserialize, utoipa::IntoParams)]
+#[serde(default)]
+#[into_params(parameter_in = Query)]
+pub struct CallbackQuery {
+    /// The code the sign-in gave.
+    #[param(required = false)]
+    pub code: Option<String>,
+    /// The random state the sign-in was started with.
+    pub state: String,
+    /// Why the sign-in did not happen.
+    #[param(required = false)]
+    pub error: Option<String>,
+}
+
+/// The page a sign-in ends on.
+#[derive(Debug, utoipa::ToSchema)]
+#[schema(as = ImportListSignInPage)]
+pub struct SignInPage(pub String);
+
+/// Where a service sends the browser at the end of a sign-in that comes back to Mediarr (the
+/// redirect URI of an OAuth authorization code flow, such as Spotify's). The list's form,
+/// still open, finishes the sign-in with what arrived; this page only says so.
+#[utoipa::path(get, path = "/importlist/callback", operation_id = "importListSignInCallback", tag = "Import lists",
+    params(CallbackQuery),
+    responses((status = 200, description = "A page saying how the sign-in went", body = SignInPage, content_type = "text/html"),
+        answers::Internal))]
+pub async fn callback(
+    State(core): State<Core>,
+    Query(query): Query<CallbackQuery>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse as _;
+    let taken = service(&core)?.sign_in_returned(&query.state, query.code.clone(), query.error.clone());
+    let message = match (taken, query.error.is_some()) {
+        (false, _) => "This sign-in is not one Mediarr is waiting for, or it ran out. Start it again from the import list.",
+        (true, true) => "The sign-in was not approved. You can close this window.",
+        (true, false) => "Signed in. You can close this window and return to Mediarr.",
+    };
+    let page = format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Mediarr</title></head><body><p>{message}</p></body></html>"
+    );
+    Ok(([(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response())
 }
 
 /// Which list to read.

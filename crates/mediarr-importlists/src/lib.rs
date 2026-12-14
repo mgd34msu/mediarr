@@ -56,6 +56,9 @@ pub fn hosts() -> std::result::Result<Policy, GuardError> {
         ("IMDb pages", "www.imdb.com"),
         ("IMDb feeds", "rss.imdb.com"),
         ("StevenLu's lists", "popular-movies-data.stevenlu.com"),
+        ("Last.fm", "ws.audioscrobbler.com"),
+        ("Spotify", "api.spotify.com"),
+        ("Spotify sign-in", "accounts.spotify.com"),
     ] {
         policy.allow_web_content(label, WebContent::host(host))?;
     }

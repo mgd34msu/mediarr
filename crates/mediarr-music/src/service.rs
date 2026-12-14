@@ -61,7 +61,12 @@ impl MonitorType {
     }
 
     pub fn of(options: &Value) -> Self {
-        options.get("monitor").and_then(Value::as_str).and_then(Self::parse).unwrap_or_default()
+        match options.get("monitor").and_then(Value::as_str) {
+            // An import list's "only the albums the list names" (upstream's
+            // `ImportListMonitorType.SpecificAlbum`): those come as `albumsToMonitor`.
+            Some("specificAlbum") => Self::None,
+            other => other.and_then(Self::parse).unwrap_or_default(),
+        }
     }
 }
 
@@ -691,7 +696,23 @@ impl ArtistService {
     async fn finish_add(&self, title_id: i64, options: &Value) -> Result<()> {
         let detail = self.detail(title_id).await?;
         let monitor = MonitorType::of(options);
-        let albums_to_monitor = data::strings(options, "albumsToMonitor");
+        // Albums are named by MusicBrainz id, plain or as stored, or by an import list that
+        // only knows them by title.
+        let albums = data::albums(&detail);
+        let mut albums_to_monitor: Vec<String> = Vec::new();
+        for named in options.get("albumsToMonitor").and_then(Value::as_array).into_iter().flatten() {
+            let id = named.as_str().or_else(|| named.get("id").and_then(Value::as_str));
+            let found = match (id, named.get("title").and_then(Value::as_str)) {
+                (Some(id), _) if id.starts_with("musicbrainz:") => Some(id.to_string()),
+                (Some(id), _) => Some(format!("musicbrainz:{id}")),
+                (None, Some(title)) => {
+                    let wanted = crate::identify::clean(title);
+                    albums.iter().find(|a| crate::identify::clean(&a.name) == wanted).and_then(|a| a.foreign_id.clone())
+                }
+                _ => None,
+            };
+            albums_to_monitor.extend(found);
+        }
         for version in &detail.title.versions {
             self.apply_monitoring(title_id, version.id, monitor, &albums_to_monitor).await?;
         }

@@ -59,7 +59,7 @@ impl SyncReport {
 }
 
 /// The providers whose ids tell titles apart, the likeliest to be known first.
-const SCHEMES: [&str; 6] = ["tvdb", "tmdb", "imdb", "tvmaze", "mal", "anilist"];
+const SCHEMES: [&str; 7] = ["tvdb", "tmdb", "imdb", "tvmaze", "mal", "anilist", "musicbrainz"];
 
 /// How a title is told apart from the others in one round.
 fn key_of(links: &BTreeMap<String, String>, title: &str, year: Option<i32>) -> String {
@@ -250,16 +250,18 @@ impl ImportLists {
         if item.title.trim().is_empty() {
             return None;
         }
+        // The year of a music list's entry is its album's, not the artist's.
+        let year = if self.kind_of(media_type) == crate::model::ListKind::Music { None } else { item.year };
         let query = mediarr_metadata::provider::Query {
             term: item.title.clone(),
-            year: item.year,
+            year,
             limit: 5,
             ..Default::default()
         };
         let hits = gateway.search(media_type, &query).await.ok()?.0;
         // A search by title is only trusted when the year agrees, or none was given.
         hits.into_iter()
-            .filter(|h| item.year.is_none() || h.year.is_none() || h.year == item.year)
+            .filter(|h| year.is_none() || h.year.is_none() || h.year == year)
             .filter(|h| h.title.eq_ignore_ascii_case(item.title.trim()))
             .find_map(|h| h.ids.get(primary).cloned())
     }
@@ -348,7 +350,23 @@ impl ImportLists {
                 continue;
             };
             let monitored = list.row.monitor != "none";
-            for row in self.store().items_of(list.row.id).await? {
+            let rows = self.store().items_of(list.row.id).await?;
+            // The albums the list names, by artist: the artist is added with them monitored.
+            let mut albums: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
+            for row in &rows {
+                let links: BTreeMap<String, String> = links_of(&row.links).into_iter().collect();
+                let Some(artist) = links.get(primary) else { continue };
+                let album = match (links.get(crate::model::ALBUM_LINK), links.get(crate::model::ALBUM_TITLE)) {
+                    (Some(id), _) => json!({ "id": id }),
+                    (None, Some(title)) => json!({ "title": title }),
+                    _ => continue,
+                };
+                let named = albums.entry(artist.clone()).or_default();
+                if !named.contains(&album) {
+                    named.push(album);
+                }
+            }
+            for row in rows {
                 let links: BTreeMap<String, String> = links_of(&row.links).into_iter().collect();
                 let Some((source, id)) = [primary, "tmdb", "tvdb", "imdb", "tvmaze"]
                     .into_iter()
@@ -374,7 +392,15 @@ impl ImportLists {
                     folder: None,
                     tags: list.tags.clone(),
                     search: monitored && list.row.search_on_add,
-                    options: add_options(&list.row.monitor, row.parts.as_ref()),
+                    options: {
+                        let mut options = add_options(&list.row.monitor, row.parts.as_ref());
+                        if let Some(named) = links.get(primary).and_then(|a| albums.get(a))
+                            && let Some(map) = options.as_object_mut()
+                        {
+                            map.insert("albumsToMonitor".into(), json!(named));
+                        }
+                        options
+                    },
                 };
                 match self.inner.library.add_from_source(request).await {
                     Ok(_) => {
