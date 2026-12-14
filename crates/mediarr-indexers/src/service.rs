@@ -1605,6 +1605,16 @@ impl Indexers {
         Ok((go, skipped))
     }
 
+    /// The fewest seeders a torrent release of an automatic or RSS search may have: the
+    /// indexer's own setting, or its app profile's.
+    async fn minimum_seeders(&self, row: &indexer_row::Model) -> Result<Option<i64>> {
+        let fields = fields_from_json(&row.settings);
+        if let Some(own) = field_text(&fields, "minimumSeeders").and_then(|v| v.trim().parse::<i64>().ok()) {
+            return Ok(Some(own));
+        }
+        Ok(app_profile::Entity::find_by_id(row.app_profile_id).one(self.db.conn()).await?.map(|p| i64::from(p.minimum_seeders)))
+    }
+
     /// Searches indexers in parallel.
     pub async fn search(&self, request: SearchRequest, source: &str) -> Result<SearchResults> {
         let source = text::fitted(source, 100);
@@ -1646,7 +1656,15 @@ impl Indexers {
                 skipped: None,
             });
             let info = built.info();
+            let minimum_seeders = if request.mode == SearchMode::Interactive || info.protocol != Protocol::Torrent {
+                None
+            } else {
+                self.minimum_seeders(&row).await?
+            };
             for r in fetched.releases {
+                if minimum_seeders.is_some_and(|min| r.seeders.is_some_and(|s| i64::from(s) < min)) {
+                    continue;
+                }
                 releases.push(self.release_resource(&row, info, r));
             }
         }
