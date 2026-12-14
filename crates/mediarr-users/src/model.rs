@@ -94,7 +94,7 @@ pub struct UserMediaDefaults {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UserPreferences {
-    /// The language of the interface, as a code (`en`, `de`); empty for the browser's.
+    /// The language of the interface, as a code (`en`, `de`, `pt-BR`); empty for the installation's.
     pub locale: String,
     /// The region Discover lists for this user (ISO 3166); empty for the installation's.
     pub discover_region: String,
@@ -295,6 +295,8 @@ pub struct AuthStatus {
     pub emby_server: Option<String>,
     /// Whether this visitor is signed in.
     pub signed_in: bool,
+    /// The installation's language of the interface; empty for the browser's.
+    pub ui_language: String,
 }
 
 /// The signed-in user with what they may do.

@@ -269,6 +269,7 @@ impl Core {
         settings.register::<BackupSettings>();
         settings.register::<crate::proxy::ProxySettings>();
         settings.register::<crate::media_settings::MediaManagementSettings>();
+        settings.register::<crate::ui::UiSettings>();
         let backups = {
             let (registry, extensions) = (registry.clone(), extensions.clone());
             Backups::new(db.clone(), fs.clone(), settings.clone(), events.clone(), move || {
