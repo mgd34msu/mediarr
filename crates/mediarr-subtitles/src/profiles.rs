@@ -104,6 +104,7 @@ pub struct SubtitleProfile {
     pub groups: Vec<SubtitleProfileGroup>,
     /// Once the item (or group) with this id is there, nothing more is searched for. 65535:
     /// any of them. None: never.
+    #[schema(required = true)]
     pub cutoff: Option<i32>,
     /// Keep downloaded subtitles in their own format instead of turning them into SubRip.
     pub original_format: bool,
@@ -112,6 +113,7 @@ pub struct SubtitleProfile {
     /// Expressions a subtitle's release must not match.
     pub must_not_contain: Vec<String>,
     /// Titles with this tag get this profile.
+    #[schema(required = true)]
     pub tag: Option<String>,
     /// How many titles have the profile.
     #[serde(default)]

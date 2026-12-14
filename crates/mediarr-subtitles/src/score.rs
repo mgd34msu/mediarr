@@ -44,6 +44,7 @@ pub const MOVIE_KEYS: &[&str] = &[
 /// less than all the rest together, so that a hash match alone almost wins.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
+#[schema(as = SubtitleScoreTables)]
 pub struct ScoreTables {
     pub episode: BTreeMap<String, i32>,
     pub movie: BTreeMap<String, i32>,

@@ -52,6 +52,10 @@ import { CalendarPage } from "./pages/Calendar";
 import { CollectionsPage } from "./pages/movies/Collections";
 import { ImportExistingPage } from "./pages/movies/ImportExisting";
 import { ManualImportPage } from "./pages/wanted/ManualImport";
+import { SubtitleProviderStatusPage } from "./pages/subtitles/ProviderStatus";
+import { SubtitleHistoryPage } from "./pages/subtitles/SubtitleHistory";
+import { SubtitleSettingsPage, subtitleTabFrom } from "./pages/subtitles/SubtitleSettings";
+import { WantedSubtitlesPage } from "./pages/subtitles/WantedSubtitles";
 import { WantedCutoffPage, WantedMissingPage } from "./pages/wanted/Wanted";
 import { ActivitySection, IndexersSection, SettingsSection, SystemSection, WantedSection } from "./sections";
 
@@ -169,6 +173,7 @@ const logs = createRoute({
 });
 const backups = createRoute({ getParentRoute: () => system, path: "backups", component: BackupsPage });
 const parse = createRoute({ getParentRoute: () => system, path: "parse", component: ParsePage });
+const subtitleProviders = createRoute({ getParentRoute: () => system, path: "subtitle-providers", component: SubtitleProviderStatusPage });
 
 const indexers = createRoute({ getParentRoute: () => root, path: "indexers", component: IndexersSection });
 const indexersIndex = createRoute({
@@ -208,6 +213,13 @@ const quality = createRoute({ getParentRoute: () => settings, path: "quality", c
 const customFormats = createRoute({ getParentRoute: () => settings, path: "custom-formats", component: CustomFormatsPage });
 const mediaServers = createRoute({ getParentRoute: () => settings, path: "media-servers", component: MediaServersPage });
 const usersSettings = createRoute({ getParentRoute: () => settings, path: "users", component: UsersSettingsPage });
+const subtitleSettings = createRoute({
+  getParentRoute: () => settings,
+  path: "subtitles",
+  component: SubtitleSettingsPage,
+  validateSearch: (search: { tab?: string } & SearchSchemaInput) => ({ tab: subtitleTabFrom(search.tab) }),
+  search: { middlewares: [stripSearchParams({ tab: "general" as const })] },
+});
 
 const activity = createRoute({ getParentRoute: () => root, path: "activity", component: ActivitySection });
 const activityIndex = createRoute({
@@ -243,6 +255,19 @@ const activityHistory = createRoute({
   search: { middlewares: [stripSearchParams({ page: 1, eventType: "" })] },
 });
 
+const activitySubtitles = createRoute({
+  getParentRoute: () => activity,
+  path: "subtitles",
+  component: SubtitleHistoryPage,
+  validateSearch: (search: { page?: number; kind?: string; action?: string; provider?: string } & SearchSchemaInput) => ({
+    page: pageFrom(search.page),
+    kind: textFrom(search.kind),
+    action: textFrom(search.action),
+    provider: textFrom(search.provider),
+  }),
+  search: { middlewares: [stripSearchParams({ page: 1, kind: "", action: "", provider: "" })] },
+});
+
 const calendar = createRoute({
   getParentRoute: () => root,
   path: "calendar",
@@ -273,6 +298,13 @@ const wantedCutoff = createRoute({
   component: WantedCutoffPage,
   validateSearch: wantedSearch,
   search: { middlewares: [stripSearchParams({ mediaType: "", page: 1 })] },
+});
+const wantedSubtitles = createRoute({
+  getParentRoute: () => wanted,
+  path: "subtitles",
+  component: WantedSubtitlesPage,
+  validateSearch: (search: { kind?: string; page?: number } & SearchSchemaInput) => ({ kind: textFrom(search.kind), page: pageFrom(search.page) }),
+  search: { middlewares: [stripSearchParams({ kind: "", page: 1 })] },
 });
 const manualImport = createRoute({
   getParentRoute: () => wanted,
@@ -322,7 +354,7 @@ const routeTree = root.addChildren([
   users,
   user,
   profile,
-  system.addChildren([systemIndex, status, health, tasks, queue, logs, parse, backups]),
+  system.addChildren([systemIndex, status, health, tasks, queue, subtitleProviders, logs, parse, backups]),
   indexers.addChildren([indexersIndex, indexerList, indexerSearch, indexerStats, indexerHistory, indexerProxies, indexerProfiles, indexerSettings]),
   settings.addChildren([
     settingsIndex,
@@ -340,10 +372,11 @@ const routeTree = root.addChildren([
     metadata,
     mediaServers,
     usersSettings,
+    subtitleSettings,
   ]),
-  activity.addChildren([activityIndex, activityQueue, activityHistory, activityBlocklist]),
+  activity.addChildren([activityIndex, activityQueue, activityHistory, activityBlocklist, activitySubtitles]),
   calendar,
-  wanted.addChildren([wantedIndex, wantedMissing, wantedCutoff, manualImport]),
+  wanted.addChildren([wantedIndex, wantedMissing, wantedCutoff, wantedSubtitles, manualImport]),
   area,
   title,
   find,

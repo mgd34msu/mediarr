@@ -144,6 +144,29 @@ impl Subtitles {
         Ok(crate::settings::SubtitleSecretsView::from(&secrets))
     }
 
+    /// The modifications that can be made to subtitles.
+    pub fn mod_infos(&self) -> Vec<crate::mods::SubtitleModInfo> {
+        crate::mods::ModId::ALL.iter().map(|m| m.info()).collect()
+    }
+
+    /// Calls the external webhook's address with the settings given.
+    pub async fn test_webhook(&self, settings: Option<SubtitleSettings>) -> SubtitleTestResult {
+        let settings = settings.unwrap_or_else(|| self.settings());
+        match crate::output::test_webhook(self.inner.core.http(), &settings, &self.secrets()).await {
+            Ok(message) => SubtitleTestResult { ok: true, message },
+            Err(message) => SubtitleTestResult { ok: false, message },
+        }
+    }
+
+    /// Translates a line with the translator the settings given name.
+    pub async fn test_translation(&self, settings: Option<SubtitleSettings>) -> SubtitleTestResult {
+        let settings = settings.unwrap_or_else(|| self.settings());
+        match crate::translate::test(self.inner.core.http(), &settings.translation, &self.secrets()).await {
+            Ok(message) => SubtitleTestResult { ok: true, message },
+            Err(message) => SubtitleTestResult { ok: false, message },
+        }
+    }
+
     // ----- languages and profiles -------------------------------------------------------------
 
     pub fn languages(&self) -> Vec<SubtitleLanguageOption> {

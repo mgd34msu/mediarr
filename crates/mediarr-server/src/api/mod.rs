@@ -28,6 +28,7 @@ pub mod movies;
 pub mod notifications;
 pub mod releases;
 pub mod resources;
+pub mod subtitles;
 pub mod system;
 pub mod users;
 
@@ -105,6 +106,7 @@ application's own pages and from programs; a page of another site gets `403`, co
         (name = "Issues", description = "Problems reported with what is available"),
         (name = "Discover", description = "Lists to browse and request from, with what is requested and available"),
         (name = "Media servers", description = "Plex, Jellyfin and Emby: their libraries, syncing and scanning"),
+        (name = "Subtitles", description = "Subtitles, as Bazarr does them: language profiles, providers, searching, syncing, translating, what is wanted, history and the blacklist"),
     ),
     components(schemas(
         ErrorBody,
@@ -356,6 +358,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .merge(metafiles::routes())
         .merge(core_extras::routes())
         .merge(notifications::routes())
+        .merge(subtitles::routes())
         .merge(importlists::routes())
 }
 

@@ -4005,6 +4005,542 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/subtitle/blacklist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The subtitles that are not downloaded again. */
+        get: operations["listSubtitleBlacklist"];
+        put?: never;
+        post?: never;
+        /** Empties the blacklist. */
+        delete: operations["clearSubtitleBlacklist"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/blacklist/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Takes one subtitle off the blacklist. */
+        delete: operations["removeSubtitleBlacklistItem"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/file/{id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Downloads a result of a manual search beside the media file. */
+        post: operations["downloadFileSubtitle"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/file/{id}/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks the providers for subtitles of a media file, without downloading any. The results
+         *     can be downloaded for an hour.
+         */
+        post: operations["searchFileSubtitles"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/file/{id}/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Writes a subtitle file sent as base64 (or an archive holding one) beside the media file. */
+        post: operations["uploadFileSubtitle"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What was done with subtitles, newest first. */
+        get: operations["listSubtitleHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/history/blacklist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Puts the subtitle a history record is of on the blacklist; optionally deletes it and
+         *     searches for another.
+         */
+        post: operations["blacklistSubtitle"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/history/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Downloads by day, provider and language. */
+        get: operations["getSubtitleHistoryStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/language": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The languages subtitles can be in. */
+        get: operations["listSubtitleLanguages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/mod": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The modifications that can be made to subtitles, with their settings. */
+        get: operations["listSubtitleMods"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listSubtitleProfiles"];
+        put?: never;
+        post: operations["createSubtitleProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/profile/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getSubtitleProfile"];
+        put: operations["updateSubtitleProfile"];
+        post?: never;
+        /** Removes a profile; the titles that had it are left without one. */
+        delete: operations["deleteSubtitleProfile"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every provider, with its form and its saved settings (secrets only said to be set). */
+        get: operations["listSubtitleProviders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/provider/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops leaving a provider (or every provider) alone after errors. */
+        post: operations["resetSubtitleProviders"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/provider/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How the enabled providers are doing: which are left alone after errors, until when and why. */
+        get: operations["listSubtitleProviderStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/provider/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Saves a provider's settings. A password left out or empty keeps its saved value. */
+        put: operations["updateSubtitleProvider"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/provider/{key}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Signs in to a provider, or reaches it, with the settings given over the saved ones. */
+        post: operations["testSubtitleProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Which secrets (translator keys, captcha services, the webhook password) are set; never
+         *     what they are.
+         */
+        get: operations["getSubtitleSecrets"];
+        /** Changes secrets: a field left out keeps what is saved, an empty one clears it. */
+        put: operations["putSubtitleSecrets"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getSubtitleSettings"];
+        put: operations["putSubtitleSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/settings/test-translation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Translates a test line with the translator of the settings given (or the saved ones). */
+        post: operations["testSubtitleTranslation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/settings/test-webhook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Calls the external webhook with the settings given (or the saved ones). */
+        post: operations["testSubtitleWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/title/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The subtitles of a title's media files, what each misses, and the title's profile. */
+        get: operations["getTitleSubtitles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/title/{id}/profile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Sets a title's language profile, or has it use its media type's default. */
+        put: operations["setTitleSubtitleProfile"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/track/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Deletes a subtitle file. */
+        delete: operations["deleteSubtitle"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/track/{id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The text of a subtitle file. */
+        get: operations["getSubtitleContent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/track/{id}/extract": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Takes a text subtitle track out of the media file into a file beside it. */
+        post: operations["extractSubtitle"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/track/{id}/mods": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Applies modifications (Sub-Zero's mods) to a subtitle file. */
+        post: operations["modifySubtitle"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/track/{id}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Aligns a subtitle file to the media file's audio, or to another subtitle. */
+        post: operations["syncSubtitle"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/track/{id}/translate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Translates a subtitle file into another language, written beside it. */
+        post: operations["translateSubtitle"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/wanted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The subtitles media files miss, as their profiles say. */
+        get: operations["listWantedSubtitles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/wanted/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How many films and episodes miss subtitles. */
+        get: operations["countWantedSubtitles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/status": {
         parameters: {
             query?: never;
@@ -4671,7 +5207,7 @@ export interface components {
          * @description The kinds of announcement, each of which a notification can be set to send.
          * @enum {string}
          */
-        AnnouncementKind: "grab" | "download" | "upgrade" | "rename" | "titleAdded" | "titleDelete" | "fileDelete" | "fileDeleteForUpgrade" | "healthIssue" | "healthRestored" | "applicationUpdate" | "manualInteractionRequired";
+        AnnouncementKind: "grab" | "download" | "upgrade" | "rename" | "titleAdded" | "titleDelete" | "fileDelete" | "fileDeleteForUpgrade" | "healthIssue" | "healthRestored" | "applicationUpdate" | "manualInteractionRequired" | "subtitleDownload";
         /** @description Which kinds of search an indexer takes part in. */
         AppProfile: {
             /** Format: int64 */
@@ -8773,6 +9309,11 @@ export interface components {
             onApplicationUpdate: boolean;
             /** @default false */
             onManualInteractionRequired: boolean;
+            /**
+             * @description When a subtitle is downloaded, upgraded, uploaded or translated.
+             * @default false
+             */
+            onSubtitleDownload: boolean;
         } & {
             name: string;
             /** @description The kind of target: one of the `id`s of the kinds. */
@@ -8852,6 +9393,11 @@ export interface components {
             onApplicationUpdate: boolean;
             /** @default false */
             onManualInteractionRequired: boolean;
+            /**
+             * @description When a subtitle is downloaded, upgraded, uploaded or translated.
+             * @default false
+             */
+            onSubtitleDownload: boolean;
         } & {
             /** Format: int64 */
             id: number;
@@ -8927,6 +9473,36 @@ export interface components {
             /** Format: int64 */
             total: number;
             records: components["schemas"]["QueueItem"][];
+        };
+        /** @description One page of a longer list. */
+        Page_SubtitleBlacklistItem: {
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            pageSize: number;
+            /** Format: int64 */
+            total: number;
+            records: components["schemas"]["SubtitleBlacklistItem"][];
+        };
+        /** @description One page of a longer list. */
+        Page_SubtitleHistoryItem: {
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            pageSize: number;
+            /** Format: int64 */
+            total: number;
+            records: components["schemas"]["SubtitleHistoryItem"][];
+        };
+        /** @description One page of a longer list. */
+        Page_SubtitleWantedItem: {
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            pageSize: number;
+            /** Format: int64 */
+            total: number;
+            records: components["schemas"]["SubtitleWantedItem"][];
         };
         /** @description One page of a longer list. */
         Page_Title: {
@@ -10079,6 +10655,1123 @@ export interface components {
             /** Format: int32 */
             quality: number;
             revision?: components["schemas"]["Revision"];
+        };
+        /** @description The outcome of a change to a subtitle file. */
+        SubtitleActionResult: {
+            message: string;
+            subtitle: components["schemas"]["SubtitleTrack"] | null;
+        };
+        /** @description The AniDB client the anime providers find episodes with. */
+        SubtitleAnidbIntegration: {
+            /** @default false */
+            enabled: boolean;
+            /** @default  */
+            client: string;
+            /** @default  */
+            clientVersion: string;
+        };
+        /** @description A subtitle to put on the blacklist. */
+        SubtitleBlacklistInput: {
+            /**
+             * Format: int64
+             * @description The history record of its download.
+             */
+            historyId: number;
+            /** @description Also delete the file and search for another. */
+            deleteAndSearch?: boolean;
+        };
+        /** @description A subtitle that is not downloaded again. */
+        SubtitleBlacklistItem: {
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            titleId: number;
+            /** Format: int64 */
+            mediaFileId: number | null;
+            mediaType: string;
+            provider: string;
+            subtitleId: string;
+            language: string;
+            languageName: string;
+            label: string;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        /**
+         * @description The service that solves captchas for the providers that show them (addic7ed, zimuku).
+         * @enum {string}
+         */
+        SubtitleCaptchaService: "none" | "antiCaptcha" | "deathByCaptcha" | "captchaAi";
+        /** @description A subtitle file's text. */
+        SubtitleContent: {
+            path: string;
+            format: string;
+            encoding: string;
+            text: string;
+        };
+        /** @description A count of something named. */
+        SubtitleCount: {
+            name: string;
+            /** Format: int64 */
+            count: number;
+        };
+        /** @description The default profile of one media type. */
+        SubtitleDefaultProfile: {
+            /**
+             * @description New titles of the media type get the profile.
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @default null
+             */
+            profileId: number | null;
+            /**
+             * @description Titles carrying the tag a profile names get that profile.
+             * @default false
+             */
+            byTag: boolean;
+        };
+        /** @description A subtitle from a manual search to download. */
+        SubtitleDownloadInput: {
+            token: string;
+            /**
+             * @description Keep the original format instead of turning it into SubRip; the profile's setting when
+             *     left out.
+             */
+            originalFormat?: boolean | null;
+        };
+        /**
+         * @description What finds the subtitle tracks inside media files.
+         * @enum {string}
+         */
+        SubtitleEmbeddedParser: "ffprobe" | "mediainfo";
+        /** @description The external webhook called when subtitles are added or removed (Bazarr's autopulse hook). */
+        SubtitleExternalWebhook: {
+            /** @default false */
+            enabled: boolean;
+            /** @default  */
+            url: string;
+            /** @default  */
+            username: string;
+        };
+        /** @description The subtitles of one media file: what it has and what it is missing. */
+        SubtitleFileOverview: {
+            /** Format: int64 */
+            mediaFileId: number;
+            /** Format: int64 */
+            versionId: number;
+            kind: components["schemas"]["SubtitleVideoKind"];
+            label: string;
+            path: string;
+            /** Format: int32 */
+            season: number | null;
+            /** Format: int32 */
+            episode: number | null;
+            episodeTitle: string | null;
+            subtitles: components["schemas"]["SubtitleTrack"][];
+            /** @description The subtitles the profile wants that are not there: `en`, `fr:forced`. */
+            missing: string[];
+            /** @description The languages of the audio tracks. */
+            audioLanguages: string[];
+        };
+        /**
+         * @description Where subtitle files are written.
+         * @enum {string}
+         */
+        SubtitleFolder: "current" | "relative" | "absolute";
+        /** @enum {string} */
+        SubtitleGroupOperator: "and" | "or";
+        /**
+         * @description The mark written into the file names of subtitles for the hearing impaired.
+         * @enum {string}
+         */
+        SubtitleHiExtension: "hi" | "cc" | "sdh";
+        /**
+         * @description Whether a profile item wants subtitles for the hearing impaired.
+         * @enum {string}
+         */
+        SubtitleHiMode: "normal" | "required" | "excluded";
+        /** @description History counts per day. */
+        SubtitleHistoryDay: {
+            /** @description `2026-12-14`. */
+            date: string;
+            /** Format: int64 */
+            movies: number;
+            /** Format: int64 */
+            episodes: number;
+        };
+        /** @description Something that was done with subtitles. */
+        SubtitleHistoryItem: {
+            /** Format: int64 */
+            id: number;
+            /**
+             * @description `downloaded`, `manual`, `upgraded`, `uploaded`, `deleted`, `synced`, `translated`,
+             *     `extracted`, `modified`, `blacklisted`.
+             */
+            action: string;
+            /** Format: int64 */
+            mediaFileId: number | null;
+            /** Format: int64 */
+            titleId: number;
+            mediaType: string;
+            kind: components["schemas"]["SubtitleVideoKind"];
+            label: string;
+            language: string | null;
+            languageName: string | null;
+            provider: string | null;
+            subtitleId: string | null;
+            /** Format: int32 */
+            score: number | null;
+            /** Format: double */
+            scorePercent: number | null;
+            description: string;
+            subtitlesPath: string | null;
+            videoPath: string | null;
+            matched: string[];
+            notMatched: string[];
+            /** @description Whether this subtitle is on the blacklist. */
+            blacklisted: boolean;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        /** @description Statistics of the history. */
+        SubtitleHistoryStats: {
+            days: components["schemas"]["SubtitleHistoryDay"][];
+            /** @description Downloads per provider over the period. */
+            providers: components["schemas"]["SubtitleCount"][];
+            /** @description Downloads per language over the period. */
+            languages: components["schemas"]["SubtitleCount"][];
+        };
+        /** @description The language list for the profile editor. */
+        SubtitleLanguageOption: {
+            code: string;
+            name: string;
+        };
+        /** @enum {string} */
+        SubtitleModId: "remove_HI" | "remove_tags" | "OCR_fixes" | "common" | "fix_uppercase" | "reverse_rtl" | "emoji" | "color" | "change_FPS" | "shift_offset" | "two_point_fit";
+        /** @description What the API tells about a modification. */
+        SubtitleModInfo: {
+            id: components["schemas"]["SubtitleModId"];
+            name: string;
+            description: string;
+            /** @description Takes arguments, and so is applied by hand rather than to every download. */
+            advanced: boolean;
+            /** @description The arguments it takes. */
+            args: string[];
+            /** @description The languages it applies to; empty for all. */
+            languages: string[];
+        };
+        /** @description Modifications to apply to a subtitle file. */
+        SubtitleModsInput: {
+            /** @description `remove_HI`, `shift_offset(s=2)`... */
+            mods: string[];
+        };
+        /** @description What is done after a subtitle is written. */
+        SubtitlePostProcessing: {
+            /** @default false */
+            enabled: boolean;
+            /**
+             * @description The command, with `{{directory}}`, `{{episode}}`, `{{subtitles}}` and the other
+             *     variables Bazarr offers.
+             * @default
+             */
+            command: string;
+            /**
+             * @description Run only for subtitles that scored below a threshold, per kind of video.
+             * @default false
+             */
+            useThresholdEpisode: boolean;
+            /**
+             * Format: int32
+             * @default 90
+             */
+            thresholdEpisode: number;
+            /** @default false */
+            useThresholdMovie: boolean;
+            /**
+             * Format: int32
+             * @default 70
+             */
+            thresholdMovie: number;
+            /**
+             * Format: int64
+             * @description Seconds the command may run.
+             * @default 600
+             */
+            timeout: number;
+        };
+        /** @description A language profile. */
+        SubtitleProfile: {
+            /** Format: int64 */
+            id: number;
+            name: string;
+            profileType: components["schemas"]["SubtitleProfileType"];
+            /** @description The items of a basic profile; every item of an enhanced one. */
+            items: components["schemas"]["SubtitleProfileItem"][];
+            /** @description The groups of an enhanced profile. */
+            groups: components["schemas"]["SubtitleProfileGroup"][];
+            /**
+             * Format: int32
+             * @description Once the item (or group) with this id is there, nothing more is searched for. 65535:
+             *     any of them. None: never.
+             */
+            cutoff: number | null;
+            /** @description Keep downloaded subtitles in their own format instead of turning them into SubRip. */
+            originalFormat: boolean;
+            /** @description Expressions a subtitle's release must match, each of them. */
+            mustContain: string[];
+            /** @description Expressions a subtitle's release must not match. */
+            mustNotContain: string[];
+            /** @description Titles with this tag get this profile. */
+            tag: string | null;
+            /**
+             * Format: int64
+             * @description How many titles have the profile.
+             */
+            titles?: number;
+        };
+        /** @description A group of items of an enhanced profile. */
+        SubtitleProfileGroup: {
+            /** Format: int32 */
+            id: number;
+            name?: string;
+            operator?: components["schemas"]["SubtitleGroupOperator"];
+            items: components["schemas"]["SubtitleProfileItem"][];
+        };
+        /** @description A profile as it is created or changed. */
+        SubtitleProfileInput: {
+            name: string;
+            profileType?: components["schemas"]["SubtitleProfileType"];
+            items?: components["schemas"]["SubtitleProfileItem"][];
+            groups?: components["schemas"]["SubtitleProfileGroup"][];
+            /** Format: int32 */
+            cutoff?: number | null;
+            originalFormat?: boolean;
+            mustContain?: string[];
+            mustNotContain?: string[];
+            tag?: string | null;
+        };
+        /** @description One language a profile asks for. */
+        SubtitleProfileItem: {
+            /** Format: int32 */
+            id: number;
+            /** @description The two-letter code. */
+            language: string;
+            forced?: boolean;
+            hi?: components["schemas"]["SubtitleHiMode"];
+            /** @description Not wanted when an audio track is in this language. */
+            audioExclude?: boolean;
+            /** @description Wanted only when an audio track is in this language. */
+            audioOnlyInclude?: boolean;
+        };
+        /** @enum {string} */
+        SubtitleProfileType: "basic" | "enhanced";
+        /** @description One setting of a provider. */
+        SubtitleProviderField: {
+            key: string;
+            label: string;
+            kind: components["schemas"]["SubtitleProviderFieldKind"];
+            default: Record<string, never>;
+            /** @description The choices of a select field: value and label. */
+            options: [
+                string,
+                string
+            ][];
+            help?: string;
+        };
+        /**
+         * @description The kinds of setting field a provider has, as the settings screen shows them.
+         * @enum {string}
+         */
+        SubtitleProviderFieldKind: "text" | "password" | "switch" | "number" | "select" | "chips";
+        /**
+         * @description A provider's settings as they are changed. A password left out (or empty) keeps the one
+         *     that is saved.
+         */
+        SubtitleProviderInput: {
+            enabled: boolean;
+            /** Format: int32 */
+            priority?: number;
+            values?: Record<string, never>;
+        };
+        /** @description How a provider is doing, for the status screen. */
+        SubtitleProviderStatus: {
+            provider: string;
+            name: string;
+            enabled: boolean;
+            /**
+             * Format: date-time
+             * @description Left alone until then.
+             */
+            throttledUntil: string | null;
+            throttleReason: string | null;
+            /** @description How long it was left alone for: `1 hour`. */
+            throttleDescription: string | null;
+            lastError: string | null;
+            /** Format: date-time */
+            lastErrorAt: string | null;
+            /** Format: date-time */
+            lastSuccessAt: string | null;
+            /** Format: int64 */
+            searches: number;
+            /** Format: int64 */
+            downloads: number;
+            /** Format: int64 */
+            failures: number;
+        };
+        /** @description A provider, its settings and what they are set to. */
+        SubtitleProviderView: {
+            key: string;
+            name: string;
+            description: string;
+            message: string;
+            url: string;
+            enabled: boolean;
+            /** Format: int32 */
+            priority: number;
+            fields: components["schemas"]["SubtitleProviderField"][];
+            /** @description The values of the settings; passwords are given as whether they are set. */
+            values: Record<string, never>;
+            /** @description Languages it has (two-letter codes); empty for any. */
+            languages: string[];
+            movies: boolean;
+            episodes: boolean;
+            hashes: string[];
+            /** @description Bazarr no longer lets it be used: its site closed or blocks automated use. */
+            retired: boolean;
+            integration: string | null;
+        };
+        /**
+         * @description The points each match is worth, for episodes and for films. The hash is worth one point
+         *     less than all the rest together, so that a hash match alone almost wins.
+         */
+        SubtitleScoreTables: {
+            /**
+             * @default {
+             *       "audio_codec": 1,
+             *       "episode": 30,
+             *       "hash": 359,
+             *       "hearing_impaired": 1,
+             *       "release_group": 20,
+             *       "resolution": 1,
+             *       "season": 30,
+             *       "series": 160,
+             *       "source": 25,
+             *       "streaming_service": 1,
+             *       "video_codec": 1,
+             *       "year": 90
+             *     }
+             */
+            episode: {
+                [key: string]: number;
+            };
+            /**
+             * @default {
+             *       "audio_codec": 1,
+             *       "edition": 30,
+             *       "hash": 179,
+             *       "hearing_impaired": 1,
+             *       "release_group": 15,
+             *       "resolution": 1,
+             *       "source": 30,
+             *       "streaming_service": 1,
+             *       "title": 60,
+             *       "video_codec": 1,
+             *       "year": 40
+             *     }
+             */
+            movie: {
+                [key: string]: number;
+            };
+        };
+        /** @description A manual search's answer. */
+        SubtitleSearchAnswer: {
+            results: components["schemas"]["SubtitleSearchResult"][];
+            /** @description Providers that failed, and why. */
+            failures: string[];
+            /** @description Providers left out because they are throttled. */
+            throttled: string[];
+        };
+        /** @description What a manual search looks for. */
+        SubtitleSearchInput: {
+            /**
+             * @description Languages to look for (`en`, `en:hi`); empty for those of the profile.
+             * @default []
+             */
+            languages: string[];
+        };
+        /** @description A subtitle a manual search found. */
+        SubtitleSearchResult: {
+            /** @description What to send back to download it. */
+            token: string;
+            provider: string;
+            providerName: string;
+            subtitleId: string;
+            language: string;
+            languageName: string;
+            forced: boolean;
+            hearingImpaired: boolean;
+            releases: string[];
+            uploader: string | null;
+            pageLink: string | null;
+            /** Format: int32 */
+            score: number;
+            /**
+             * Format: double
+             * @description The score as a percentage of the most a subtitle can get without a hash match.
+             */
+            scorePercent: number;
+            matches: string[];
+            dontMatch: string[];
+            /** @description Made by a machine. */
+            machine: boolean;
+            /** @description Its release name fails the profile's must-contain or must-not-contain rules. */
+            filtered: boolean;
+        };
+        /** @description A change to the secrets: a field left out keeps what is saved, an empty one clears it. */
+        SubtitleSecretsChange: {
+            /** @default null */
+            geminiKeys: string[] | null;
+            /** @default null */
+            openaiApiKey: string | null;
+            /** @default null */
+            lingarrToken: string | null;
+            /** @default null */
+            antiCaptchaKey: string | null;
+            /** @default null */
+            deathByCaptchaUsername: string | null;
+            /** @default null */
+            deathByCaptchaPassword: string | null;
+            /** @default null */
+            captchaaiKey: string | null;
+            /** @default null */
+            externalWebhookPassword: string | null;
+        };
+        /** @description The secrets as the API shows them: which are set, never what they are. */
+        SubtitleSecretsView: {
+            geminiKeys: number;
+            openaiApiKey: boolean;
+            lingarrToken: boolean;
+            antiCaptchaKey: boolean;
+            deathByCaptchaUsername: string;
+            deathByCaptchaPassword: boolean;
+            captchaaiKey: boolean;
+            externalWebhookPassword: boolean;
+        };
+        /** @description Everything about subtitles that is not secret. */
+        SubtitleSettings: {
+            /**
+             * Format: int32
+             * @description Lowest score, in percent, a subtitle needs to be downloaded automatically.
+             * @default 90
+             */
+            minimumScoreEpisode: number;
+            /**
+             * Format: int32
+             * @default 70
+             */
+            minimumScoreMovie: number;
+            /**
+             * @description Match subtitles against the release the file was downloaded as, not only its name.
+             * @default true
+             */
+            useSceneName: boolean;
+            /**
+             * @description Write `Movie.srt` instead of `Movie.en.srt`: one language only.
+             * @default false
+             */
+            singleLanguage: boolean;
+            /** @default hi */
+            hiExtension: components["schemas"]["SubtitleHiExtension"];
+            /**
+             * @description Write regional variants with UN M.49 codes (`es-419`).
+             * @default false
+             */
+            useM49LanguageTag: boolean;
+            /** @default current */
+            folder: components["schemas"]["SubtitleFolder"];
+            /** @default  */
+            folderCustom: string;
+            /** @default false */
+            chmodEnabled: boolean;
+            /**
+             * @description Octal, as `0640`.
+             * @default 0640
+             */
+            chmod: string;
+            /**
+             * @description Convert downloaded subtitles to UTF-8.
+             * @default true
+             */
+            utf8Encode: boolean;
+            /**
+             * @description The modifications applied to every downloaded subtitle.
+             * @default []
+             */
+            mods: string[];
+            /**
+             * @description Count subtitle tracks inside the media file as present.
+             * @default true
+             */
+            useEmbeddedSubs: boolean;
+            /**
+             * @description Show only the embedded tracks the profile wants.
+             * @default true
+             */
+            embeddedSubsShowDesired: boolean;
+            /** @default false */
+            ignorePgsSubs: boolean;
+            /** @default false */
+            ignoreVobsubSubs: boolean;
+            /** @default false */
+            ignoreAssSubs: boolean;
+            /** @default ffprobe */
+            embeddedParser: components["schemas"]["SubtitleEmbeddedParser"];
+            /**
+             * @description The language assumed for audio tracks without one (a two-letter code).
+             * @default
+             */
+            defaultUndAudioLang: string;
+            /**
+             * @description The language assumed for embedded subtitle tracks without one.
+             * @default
+             */
+            defaultUndEmbeddedSubtitlesLang: string;
+            /**
+             * @description Read the audio languages from the file instead of from the library.
+             * @default false
+             */
+            parseEmbeddedAudioTrack: boolean;
+            /**
+             * @description Do not compute file hashes (for media on slow or remote storage).
+             * @default false
+             */
+            skipHashing: boolean;
+            /**
+             * @description Accept `.strm` files as media.
+             * @default false
+             */
+            enableStrmSupport: boolean;
+            /**
+             * @description Search less often for subtitles that were not found for a long time.
+             * @default true
+             */
+            adaptiveSearching: boolean;
+            /**
+             * @description After how long without a find searches become rare: `3w`, `2d`.
+             * @default 3w
+             */
+            adaptiveSearchingDelay: string;
+            /**
+             * @description How often a rare search runs then.
+             * @default 1w
+             */
+            adaptiveSearchingDelta: string;
+            /**
+             * @description Look for better subtitles for those downloaded lately.
+             * @default true
+             */
+            upgradeSubs: boolean;
+            /**
+             * Format: int32
+             * @default 7
+             */
+            daysToUpgradeSubs: number;
+            /**
+             * @description Also upgrade subtitles picked or uploaded by hand.
+             * @default true
+             */
+            upgradeManual: boolean;
+            /**
+             * @description Ask the providers at the same time.
+             * @default true
+             */
+            multithreading: boolean;
+            /**
+             * Format: int32
+             * @description How many videos are searched at once by the automatic searches.
+             * @default 4
+             */
+            concurrentJobs: number;
+            /**
+             * @description Languages counted as one another: `pt:pb`, `en@hi:en`.
+             * @default []
+             */
+            languageEquals: string[];
+            /**
+             * @description The default profile of each media type, by its identifier.
+             * @default {}
+             */
+            defaultProfiles: {
+                [key: string]: components["schemas"]["SubtitleDefaultProfile"];
+            };
+            /**
+             * @description Tags removed from titles after their profile was set from them.
+             * @default []
+             */
+            removeProfileTags: string[];
+            /**
+             * @description Do not announce what a person did by hand.
+             * @default false
+             */
+            dontNotifyManualActions: boolean;
+            /**
+             * @description Search for the missing subtitles of a media file as soon as it is imported (what
+             *     Bazarr does when Sonarr or Radarr call its webhook).
+             * @default true
+             */
+            searchOnImport: boolean;
+            /**
+             * @description Ask the media servers to look at the folder after a subtitle is written.
+             * @default true
+             */
+            refreshMediaServers: boolean;
+            /**
+             * @default {
+             *       "command": "",
+             *       "enabled": false,
+             *       "thresholdEpisode": 90,
+             *       "thresholdMovie": 70,
+             *       "timeout": 600,
+             *       "useThresholdEpisode": false,
+             *       "useThresholdMovie": false
+             *     }
+             */
+            postProcessing: components["schemas"]["SubtitlePostProcessing"];
+            /**
+             * @default {
+             *       "enabled": false,
+             *       "url": "",
+             *       "username": ""
+             *     }
+             */
+            externalWebhook: components["schemas"]["SubtitleExternalWebhook"];
+            /**
+             * @default {
+             *       "episodes": false,
+             *       "movies": false,
+             *       "onImport": false
+             *     }
+             */
+            whisperFallback: components["schemas"]["SubtitleWhisperFallback"];
+            /** @default none */
+            captcha: components["schemas"]["SubtitleCaptchaService"];
+            /**
+             * @default {
+             *       "client": "",
+             *       "clientVersion": "",
+             *       "enabled": false
+             *     }
+             */
+            anidb: components["schemas"]["SubtitleAnidbIntegration"];
+            /**
+             * @default {
+             *       "alassPath": "",
+             *       "autoUseOriginalLanguage": false,
+             *       "blacklistedLanguages": [],
+             *       "blacklistedProviders": [],
+             *       "concurrentSyncs": 1,
+             *       "debug": false,
+             *       "enabled": false,
+             *       "engine": "builtin",
+             *       "ffsubsyncPath": "",
+             *       "forceAudio": false,
+             *       "gss": true,
+             *       "lapsePath": "",
+             *       "lapseUrl": "",
+             *       "maxOffsetSeconds": 60,
+             *       "noFixFramerate": true,
+             *       "qualityMaxFramerateDeviation": 0.1,
+             *       "qualityMaxOffsetSeconds": 30,
+             *       "qualityMinScore": 0,
+             *       "thresholdEpisode": 90,
+             *       "thresholdMovie": 70,
+             *       "useOriginalLanguage": false,
+             *       "useThresholdEpisode": false,
+             *       "useThresholdMovie": false
+             *     }
+             */
+            sync: components["schemas"]["SubtitleSyncSettings"];
+            /**
+             * @default {
+             *       "defaultScore": 50,
+             *       "fallbackEnabled": false,
+             *       "fallbackSourceLanguage": "en",
+             *       "geminiBatchSize": 300,
+             *       "geminiModel": "gemini-2.0-flash",
+             *       "lingarrTimeout": 1920,
+             *       "lingarrUrl": "http://lingarr:9876",
+             *       "openaiBaseUrl": "",
+             *       "openaiBatchSize": 12,
+             *       "openaiModel": "",
+             *       "openaiTimeout": 180,
+             *       "translator": "googleTranslate",
+             *       "translatorInfo": true
+             *     }
+             */
+            translation: components["schemas"]["SubtitleTranslationSettings"];
+            /**
+             * @description The points each match is worth, per kind of video.
+             * @default {
+             *       "episode": {
+             *         "audio_codec": 1,
+             *         "episode": 30,
+             *         "hash": 359,
+             *         "hearing_impaired": 1,
+             *         "release_group": 20,
+             *         "resolution": 1,
+             *         "season": 30,
+             *         "series": 160,
+             *         "source": 25,
+             *         "streaming_service": 1,
+             *         "video_codec": 1,
+             *         "year": 90
+             *       },
+             *       "movie": {
+             *         "audio_codec": 1,
+             *         "edition": 30,
+             *         "hash": 179,
+             *         "hearing_impaired": 1,
+             *         "release_group": 15,
+             *         "resolution": 1,
+             *         "source": 30,
+             *         "streaming_service": 1,
+             *         "title": 60,
+             *         "video_codec": 1,
+             *         "year": 40
+             *       }
+             *     }
+             */
+            scores: components["schemas"]["SubtitleScoreTables"];
+            /**
+             * @default {
+             *       "ffmpeg": "",
+             *       "ffprobe": "",
+             *       "mediainfo": ""
+             *     }
+             */
+            tools: components["schemas"]["SubtitleToolPaths"];
+        };
+        /** @description Settings to try before they are saved; the saved ones when left out. */
+        SubtitleSettingsTestInput: {
+            /** @default null */
+            settings: components["schemas"]["SubtitleSettings"] | null;
+        };
+        /**
+         * @description How subtitles are brought in time with their video.
+         * @enum {string}
+         */
+        SubtitleSyncEngine: "builtin" | "ffsubsync" | "alass" | "lapse";
+        /** @description A sync of a subtitle file. */
+        SubtitleSyncInput: {
+            /**
+             * @description `a:0` (the first audio track), `s:3` (stream 3, a subtitle track), or the path of
+             *     another subtitle file; the audio when left out.
+             * @default null
+             */
+            reference: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            maxOffsetSeconds: number | null;
+            /** @default null */
+            noFixFramerate: boolean | null;
+            /** @default null */
+            gss: boolean | null;
+        };
+        SubtitleSyncSettings: {
+            /**
+             * @description Sync every subtitle downloaded automatically.
+             * @default false
+             */
+            enabled: boolean;
+            /** @default builtin */
+            engine: components["schemas"]["SubtitleSyncEngine"];
+            /**
+             * @description Where the external program is: a file, a folder holding it, or empty for the `PATH`.
+             * @default
+             */
+            ffsubsyncPath: string;
+            /** @default  */
+            alassPath: string;
+            /** @default  */
+            lapsePath: string;
+            /**
+             * @description A lapse service to send the work to instead of a program.
+             * @default
+             */
+            lapseUrl: string;
+            /**
+             * @description Sync only subtitles that scored below a threshold, per kind of video.
+             * @default false
+             */
+            useThresholdEpisode: boolean;
+            /**
+             * Format: int32
+             * @default 90
+             */
+            thresholdEpisode: number;
+            /** @default false */
+            useThresholdMovie: boolean;
+            /**
+             * Format: int32
+             * @default 70
+             */
+            thresholdMovie: number;
+            /**
+             * @description Keep the engine's own output in the log.
+             * @default false
+             */
+            debug: boolean;
+            /**
+             * @description Sync against the audio even when an embedded subtitle could be the reference.
+             * @default false
+             */
+            forceAudio: boolean;
+            /**
+             * @description Prefer an embedded subtitle in the title's original language as the reference.
+             * @default false
+             */
+            useOriginalLanguage: boolean;
+            /** @default false */
+            autoUseOriginalLanguage: boolean;
+            /**
+             * @description Subtitles from these providers are not synced.
+             * @default []
+             */
+            blacklistedProviders: string[];
+            /**
+             * @description Subtitles in these languages are not synced.
+             * @default []
+             */
+            blacklistedLanguages: string[];
+            /**
+             * @description Do not try to correct the frame rate.
+             * @default true
+             */
+            noFixFramerate: boolean;
+            /**
+             * @description Golden-section search for the frame rate ratio (ffsubsync `--gss`).
+             * @default true
+             */
+            gss: boolean;
+            /**
+             * Format: int32
+             * @description The largest shift looked for, in seconds.
+             * @default 60
+             */
+            maxOffsetSeconds: number;
+            /**
+             * Format: double
+             * @description A sync whose result is worse than these is not kept.
+             * @default 0
+             */
+            qualityMinScore: number;
+            /**
+             * Format: int32
+             * @default 30
+             */
+            qualityMaxOffsetSeconds: number;
+            /**
+             * Format: double
+             * @default 0.1
+             */
+            qualityMaxFramerateDeviation: number;
+            /**
+             * Format: int32
+             * @description How many syncs run at once.
+             * @default 1
+             */
+            concurrentSyncs: number;
+        };
+        /** @description What a test found. */
+        SubtitleTestResult: {
+            ok: boolean;
+            message: string;
+        };
+        /** @description Which provider to stop leaving alone; all of them when none is named. */
+        SubtitleThrottleResetInput: {
+            /** @default null */
+            provider: string | null;
+        };
+        /** @description The subtitles of a title. */
+        SubtitleTitleOverview: {
+            /** Format: int64 */
+            titleId: number;
+            /**
+             * Format: int64
+             * @description The profile in use; none when the title wants no subtitles.
+             */
+            profileId: number | null;
+            profileName: string | null;
+            /** @description The profile comes from the media type's default, not from the title. */
+            usesDefault: boolean;
+            files: components["schemas"]["SubtitleFileOverview"][];
+        };
+        /** @description The profile a title is given. */
+        SubtitleTitleProfileInput: {
+            /**
+             * Format: int64
+             * @description None: the title wants no subtitles.
+             */
+            profileId: number | null;
+            /** @description Go back to the media type's default instead. */
+            useDefault?: boolean;
+        };
+        /** @description Where the media programs are: a file, a folder holding it, or empty for the `PATH`. */
+        SubtitleToolPaths: {
+            /** @default  */
+            ffprobe: string;
+            /** @default  */
+            ffmpeg: string;
+            /** @default  */
+            mediainfo: string;
+        };
+        /** @description One subtitle a media file has. */
+        SubtitleTrack: {
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            mediaFileId: number;
+            /** @description `en`, `en:forced`, `en:hi`. */
+            language: string;
+            languageName: string;
+            forced: boolean;
+            hi: boolean;
+            /** @description The file beside the media file; none for a track inside it. */
+            path: string | null;
+            /** Format: int64 */
+            size: number;
+            /**
+             * Format: int32
+             * @description The stream index of a track inside the media file.
+             */
+            embeddedTrack: number | null;
+            codec: string | null;
+            provider: string | null;
+            /** Format: int32 */
+            score: number | null;
+            /** @description `srt`, `ass`... */
+            format: string | null;
+            /** Format: date-time */
+            addedAt: string;
+        };
+        /** @description A translation of a subtitle file. */
+        SubtitleTranslateInput: {
+            /** @description The language to translate to (`fr`, `fr:hi`). */
+            language: string;
+        };
+        SubtitleTranslationSettings: {
+            /** @default googleTranslate */
+            translator: components["schemas"]["SubtitleTranslatorKind"];
+            /**
+             * Format: int32
+             * @description The score a translated subtitle is recorded with, in percent.
+             * @default 50
+             */
+            defaultScore: number;
+            /**
+             * @description Add a line saying the subtitle was translated, and by what.
+             * @default true
+             */
+            translatorInfo: boolean;
+            /** @default gemini-2.0-flash */
+            geminiModel: string;
+            /**
+             * Format: int32
+             * @default 300
+             */
+            geminiBatchSize: number;
+            /** @default http://lingarr:9876 */
+            lingarrUrl: string;
+            /**
+             * Format: int64
+             * @default 1920
+             */
+            lingarrTimeout: number;
+            /** @default  */
+            openaiBaseUrl: string;
+            /** @default  */
+            openaiModel: string;
+            /**
+             * Format: int32
+             * @default 12
+             */
+            openaiBatchSize: number;
+            /**
+             * Format: int64
+             * @default 180
+             */
+            openaiTimeout: number;
+            /**
+             * @description When no subtitle is found in a language, translate one found in another.
+             * @default false
+             */
+            fallbackEnabled: boolean;
+            /** @default en */
+            fallbackSourceLanguage: string;
+        };
+        /**
+         * @description The translation service.
+         * @enum {string}
+         */
+        SubtitleTranslatorKind: "googleTranslate" | "gemini" | "openaiCompatible" | "lingarr";
+        /** @description A subtitle file sent by a person. */
+        SubtitleUploadInput: {
+            /** @description `en`, `en:forced`, `en:hi`. */
+            language: string;
+            /** @description The file's name, for its format. */
+            fileName: string;
+            /** @description The file, in base64. */
+            content: string;
+        };
+        /**
+         * @description Whether a media file is a film or an episode: what decides the score table, the minimum
+         *     score and how providers are asked. Media types say which through their release kind.
+         * @enum {string}
+         */
+        SubtitleVideoKind: "movie" | "episode";
+        /** @description How many subtitles are missing, for the menu. */
+        SubtitleWantedCounts: {
+            /** Format: int64 */
+            movies: number;
+            /** Format: int64 */
+            episodes: number;
+        };
+        /** @description A subtitle a media file is missing. */
+        SubtitleWantedItem: {
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            mediaFileId: number;
+            /** Format: int64 */
+            titleId: number;
+            mediaType: string;
+            kind: components["schemas"]["SubtitleVideoKind"];
+            label: string;
+            language: string;
+            languageName: string;
+            /** Format: date-time */
+            addedAt: string;
+            /** Format: date-time */
+            lastSearchAt: string | null;
+            /** Format: int32 */
+            searches: number;
+        };
+        /** @description Whisper as the last resort when no provider has a subtitle. */
+        SubtitleWhisperFallback: {
+            /** @default false */
+            movies: boolean;
+            /** @default false */
+            episodes: boolean;
+            /**
+             * @description Also when searching right after an import.
+             * @default false
+             */
+            onImport: boolean;
         };
         SystemStatus: {
             appName: string;
@@ -29432,6 +31125,2585 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listSubtitleBlacklist: {
+        parameters: {
+            query?: {
+                page?: number;
+                pageSize?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of it */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_SubtitleBlacklistItem"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    clearSubtitleBlacklist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The blacklist is empty */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    removeSubtitleBlacklistItem: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the blacklist item */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description It is off the blacklist */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    downloadFileSubtitle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the media file */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleDownloadInput"];
+            };
+        };
+        responses: {
+            /** @description What was done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleActionResult"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `safe_mode`: safe mode is on, so no file was written or removed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a provider, a translator or a program could not do what was asked. The
+             *     message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    searchFileSubtitles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the media file */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleSearchInput"];
+            };
+        };
+        responses: {
+            /** @description What the providers have */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleSearchAnswer"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    uploadFileSubtitle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the media file */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleUploadInput"];
+            };
+        };
+        responses: {
+            /** @description What was done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleActionResult"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `safe_mode`: safe mode is on, so no file was written or removed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listSubtitleHistory: {
+        parameters: {
+            query?: {
+                page?: number;
+                pageSize?: number;
+                kind?: string;
+                titleId?: number;
+                mediaFileId?: number;
+                /** @description One action only. */
+                action?: string;
+                provider?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of it */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_SubtitleHistoryItem"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    blacklistSubtitle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleBlacklistInput"];
+            };
+        };
+        responses: {
+            /** @description What was done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleActionResult"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `safe_mode`: safe mode is on, so no file was written or removed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getSubtitleHistoryStats: {
+        parameters: {
+            query?: {
+                /** @description Days back from today; 30 when left out. */
+                days?: number;
+                action?: string;
+                provider?: string;
+                language?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The statistics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleHistoryStats"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listSubtitleLanguages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The languages */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleLanguageOption"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listSubtitleMods: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The modifications */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleModInfo"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listSubtitleProfiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The language profiles */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleProfile"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createSubtitleProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleProfileInput"];
+            };
+        };
+        responses: {
+            /** @description The profile */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleProfile"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getSubtitleProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the profile */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The profile */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleProfile"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateSubtitleProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the profile */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleProfileInput"];
+            };
+        };
+        responses: {
+            /** @description The profile */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleProfile"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteSubtitleProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the profile */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The profile is gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listSubtitleProviders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The providers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleProviderView"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    resetSubtitleProviders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleThrottleResetInput"];
+            };
+        };
+        responses: {
+            /** @description Done */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listSubtitleProviderStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The providers' status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleProviderStatus"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateSubtitleProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The provider's key, such as `opensubtitlescom` */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleProviderInput"];
+            };
+        };
+        responses: {
+            /** @description The provider */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleProviderView"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    testSubtitleProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The provider's key */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleProviderInput"];
+            };
+        };
+        responses: {
+            /** @description How it went */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleTestResult"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getSubtitleSecrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Which are set */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleSecretsView"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    putSubtitleSecrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleSecretsChange"];
+            };
+        };
+        responses: {
+            /** @description Which are set */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleSecretsView"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getSubtitleSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleSettings"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    putSubtitleSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleSettings"];
+            };
+        };
+        responses: {
+            /** @description The saved settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleSettings"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    testSubtitleTranslation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleSettingsTestInput"];
+            };
+        };
+        responses: {
+            /** @description How it went */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleTestResult"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    testSubtitleWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleSettingsTestInput"];
+            };
+        };
+        responses: {
+            /** @description How it went */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleTestResult"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getTitleSubtitles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the title */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The subtitles */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleTitleOverview"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    setTitleSubtitleProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the title */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleTitleProfileInput"];
+            };
+        };
+        responses: {
+            /** @description The subtitles */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleTitleOverview"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteSubtitle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the subtitle */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleActionResult"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `safe_mode`: safe mode is on, so no file was written or removed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getSubtitleContent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the subtitle */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The text */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleContent"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    extractSubtitle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the subtitle track */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleActionResult"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `safe_mode`: safe mode is on, so no file was written or removed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a provider, a translator or a program could not do what was asked. The
+             *     message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    modifySubtitle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the subtitle */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleModsInput"];
+            };
+        };
+        responses: {
+            /** @description What was done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleActionResult"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `safe_mode`: safe mode is on, so no file was written or removed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    syncSubtitle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the subtitle */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleSyncInput"];
+            };
+        };
+        responses: {
+            /** @description What was done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleActionResult"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `safe_mode`: safe mode is on, so no file was written or removed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a provider, a translator or a program could not do what was asked. The
+             *     message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    translateSubtitle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the subtitle */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleTranslateInput"];
+            };
+        };
+        responses: {
+            /** @description What was done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleActionResult"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `safe_mode`: safe mode is on, so no file was written or removed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a provider, a translator or a program could not do what was asked. The
+             *     message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listWantedSubtitles: {
+        parameters: {
+            query?: {
+                page?: number;
+                pageSize?: number;
+                /** @description `movie` or `episode`. */
+                kind?: string;
+                /** @description Only those of one title. */
+                titleId?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of them */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_SubtitleWantedItem"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    countWantedSubtitles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The counts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleWantedCounts"];
                 };
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */

@@ -65,8 +65,9 @@ impl Extension for SubtitlesExtension {
     }
 
     async fn attach(&self, core: &mediarr_core::Core) -> mediarr_core::Result<()> {
+        // The provider settings hold passwords and keys: they are only read and written
+        // through the subtitle provider endpoints, which never show them.
         core.settings().register::<settings::SubtitleSettings>();
-        core.settings().register::<settings::ProviderSettings>();
         let subtitles = Subtitles::new(core);
         tasks::register(core, &subtitles)?;
         tasks::follow(core, &subtitles);

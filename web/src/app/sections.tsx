@@ -8,6 +8,7 @@ const SYSTEM: SectionTab[] = [
   { to: "/system/health", label: "Health", icon: "health" },
   { to: "/system/tasks", label: "Tasks", icon: "tasks" },
   { to: "/system/queue", label: "Queue", icon: "queue" },
+  { to: "/system/subtitle-providers", label: "Subtitle providers", icon: "server" },
   { to: "/system/logs", label: "Logs", icon: "logs" },
   { to: "/system/parse", label: "Parse", icon: "search" },
   { to: "/system/backups", label: "Backups", icon: "backup" },
@@ -37,6 +38,7 @@ const SETTINGS: SectionTab[] = [
   { to: "/settings/tags", label: "Tags", icon: "tag" },
   { to: "/settings/metadata", label: "Metadata", icon: "library" },
   { to: "/settings/media-servers", label: "Media servers", icon: "server" },
+  { to: "/settings/subtitles", label: "Subtitles", icon: "logs" },
   { to: "/settings/users", label: "Users", icon: "users" },
 ];
 
@@ -44,11 +46,13 @@ const ACTIVITY: SectionTab[] = [
   { to: "/activity/queue", label: "Queue", icon: "download" },
   { to: "/activity/history", label: "History", icon: "history" },
   { to: "/activity/blocklist", label: "Blocklist", icon: "shield" },
+  { to: "/activity/subtitles", label: "Subtitle history", icon: "history" },
 ];
 
 const WANTED: SectionTab[] = [
   { to: "/wanted/missing", label: "Missing", icon: "search" },
   { to: "/wanted/cutoff", label: "Cutoff unmet", icon: "stats" },
+  { to: "/wanted/subtitles", label: "Subtitles", icon: "logs" },
   { to: "/wanted/manual-import", label: "Manual import", icon: "folder" },
 ];
 

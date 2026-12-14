@@ -146,10 +146,38 @@ pub fn command_args(command: &str, vars: &PostVars) -> Vec<String> {
         .into_iter()
         .filter_map(|arg| {
             let arg = arg.trim_matches('"').to_string();
-            match arg.strip_prefix("{{").and_then(|a| a.strip_suffix("}}")) {
-                Some(name) => value(name).filter(|v| !v.is_empty()),
-                None => Some(arg),
+            if let Some(name) = arg.strip_prefix("{{").and_then(|a| a.strip_suffix("}}"))
+                && !name.contains("{{")
+            {
+                return value(name).filter(|v| !v.is_empty());
             }
+            // Placeholders inside an argument (`--file={{subtitles}}`) are replaced in place.
+            let mut out = String::with_capacity(arg.len());
+            let mut rest = arg.as_str();
+            while let Some(start) = rest.find("{{") {
+                out.push_str(&rest[..start]);
+                let after = &rest[start + 2..];
+                match after.find("}}") {
+                    Some(end) => {
+                        let name = &after[..end];
+                        match value(name) {
+                            Some(v) => out.push_str(&v),
+                            None => {
+                                out.push_str("{{");
+                                out.push_str(name);
+                                out.push_str("}}");
+                            }
+                        }
+                        rest = &after[end + 2..];
+                    }
+                    None => {
+                        out.push_str(&rest[start..]);
+                        rest = "";
+                    }
+                }
+            }
+            out.push_str(rest);
+            Some(out)
         })
         .collect()
 }

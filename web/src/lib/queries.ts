@@ -223,6 +223,13 @@ const ALSO: Record<string, string[]> = {
   // A changed user may be the one signed in.
   user: ["authMe"],
   issue: ["discover"],
+  // What a media file has decides what it misses; what is done is recorded.
+  subtitle: ["subtitleWanted", "subtitleHistory"],
+  mediaFile: ["subtitle", "subtitleWanted"],
+  subtitleProfile: ["subtitle", "subtitleWanted"],
+  subtitleHistory: ["subtitle"],
+  subtitleBlacklist: ["subtitleHistory"],
+  subtitleProvider: ["health"],
   userWatchlist: ["discover"],
 };
 

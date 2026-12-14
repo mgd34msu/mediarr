@@ -29,6 +29,7 @@ pub enum SubtitleFolder {
 /// The mark written into the file names of subtitles for the hearing impaired.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = SubtitleHiExtension)]
 pub enum HiExtension {
     #[default]
     Hi,
@@ -49,6 +50,7 @@ impl HiExtension {
 /// What finds the subtitle tracks inside media files.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = SubtitleEmbeddedParser)]
 pub enum EmbeddedParser {
     #[default]
     Ffprobe,
@@ -58,6 +60,7 @@ pub enum EmbeddedParser {
 /// The service that solves captchas for the providers that show them (addic7ed, zimuku).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = SubtitleCaptchaService)]
 pub enum CaptchaService {
     #[default]
     None,
@@ -69,6 +72,7 @@ pub enum CaptchaService {
 /// The default profile of one media type.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
+#[schema(as = SubtitleDefaultProfile)]
 pub struct DefaultProfile {
     /// New titles of the media type get the profile.
     pub enabled: bool,
@@ -80,6 +84,7 @@ pub struct DefaultProfile {
 /// What is done after a subtitle is written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
+#[schema(as = SubtitlePostProcessing)]
 pub struct PostProcessing {
     pub enabled: bool,
     /// The command, with `{{directory}}`, `{{episode}}`, `{{subtitles}}` and the other
@@ -111,6 +116,7 @@ impl Default for PostProcessing {
 /// The external webhook called when subtitles are added or removed (Bazarr's autopulse hook).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
+#[schema(as = SubtitleExternalWebhook)]
 pub struct ExternalWebhook {
     pub enabled: bool,
     pub url: String,
@@ -120,6 +126,7 @@ pub struct ExternalWebhook {
 /// How subtitles are brought in time with their video.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = SubtitleSyncEngine)]
 pub enum SyncEngine {
     /// The aligner built into Mediarr.
     #[default]
@@ -134,6 +141,7 @@ pub enum SyncEngine {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
+#[schema(as = SubtitleSyncSettings)]
 pub struct SyncSettings {
     /// Sync every subtitle downloaded automatically.
     pub enabled: bool,
@@ -207,6 +215,7 @@ impl Default for SyncSettings {
 /// The translation service.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = SubtitleTranslatorKind)]
 pub enum TranslatorKind {
     #[default]
     GoogleTranslate,
@@ -217,6 +226,7 @@ pub enum TranslatorKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
+#[schema(as = SubtitleTranslationSettings)]
 pub struct TranslationSettings {
     pub translator: TranslatorKind,
     /// The score a translated subtitle is recorded with, in percent.
@@ -259,6 +269,7 @@ impl Default for TranslationSettings {
 /// Whisper as the last resort when no provider has a subtitle.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
+#[schema(as = SubtitleWhisperFallback)]
 pub struct WhisperFallback {
     pub movies: bool,
     pub episodes: bool,
@@ -269,6 +280,7 @@ pub struct WhisperFallback {
 /// The AniDB client the anime providers find episodes with.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
+#[schema(as = SubtitleAnidbIntegration)]
 pub struct AnidbIntegration {
     pub enabled: bool,
     pub client: String,

@@ -133,12 +133,18 @@ pub struct SubtitleProviderStatus {
     pub name: String,
     pub enabled: bool,
     /// Left alone until then.
+    #[schema(required = true)]
     pub throttled_until: Option<DateTime<Utc>>,
+    #[schema(required = true)]
     pub throttle_reason: Option<String>,
     /// How long it was left alone for: `1 hour`.
+    #[schema(required = true)]
     pub throttle_description: Option<String>,
+    #[schema(required = true)]
     pub last_error: Option<String>,
+    #[schema(required = true)]
     pub last_error_at: Option<DateTime<Utc>>,
+    #[schema(required = true)]
     pub last_success_at: Option<DateTime<Utc>>,
     pub searches: i64,
     pub downloads: i64,

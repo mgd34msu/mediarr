@@ -430,3 +430,28 @@ pub struct SubtitleWantedCounts {
     pub movies: u64,
     pub episodes: u64,
 }
+
+/// A page of the blacklist.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase", default)]
+#[into_params(parameter_in = Query)]
+pub struct SubtitleBlacklistQuery {
+    pub page: u64,
+    pub page_size: u64,
+}
+
+/// Which provider to stop leaving alone; all of them when none is named.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SubtitleThrottleResetInput {
+    #[schema(required = false)]
+    pub provider: Option<String>,
+}
+
+/// Settings to try before they are saved; the saved ones when left out.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SubtitleSettingsTestInput {
+    #[schema(required = false)]
+    pub settings: Option<crate::settings::SubtitleSettings>,
+}
