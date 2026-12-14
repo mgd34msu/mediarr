@@ -21,6 +21,7 @@ mod bulgarian;
 mod embedded;
 mod greek;
 mod hdbits;
+mod hebrew;
 mod jimaku;
 mod karagarga;
 mod names;
@@ -680,6 +681,9 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(karagarga::Karagarga),
         Arc::new(opensubtitlescom::OpenSubtitlesCom),
         Arc::new(prijevodionline::PrijevodiOnline),
+        Arc::new(hebrew::Ktuvit),
+        Arc::new(hebrew::SubsCenter),
+        Arc::new(hebrew::Wizdom),
         Arc::new(romanian::RegieLive),
         Arc::new(romanian::SubtitrariNoi),
         Arc::new(romanian::Titrari),
