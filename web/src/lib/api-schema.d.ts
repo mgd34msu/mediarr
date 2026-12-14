@@ -6483,6 +6483,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/dns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The host names whose lookups are cached now, with their addresses (Seerr's DNS cache list). */
+        get: operations["listDnsCache"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/dns/{host}/flush": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Forgets the cached lookup of a host name: the next request to it looks it up again. */
+        post: operations["flushDnsEntry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/oidc/secret": {
         parameters: {
             query?: never;
@@ -9398,6 +9432,13 @@ export interface components {
             freeSpace: number;
             /** Format: int64 */
             totalSpace: number;
+        };
+        /** @description A name lookup as the guard made it, for the list of cached names. */
+        DnsCacheEntry: {
+            host: string;
+            addresses: string[];
+            /** Format: date-time */
+            resolvedAt: string;
         };
         /** @description One choice a client offers for a field of its form. */
         DownloadClientActionOption: {
@@ -47294,6 +47335,56 @@ export interface operations {
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listDnsCache: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The cached lookups, by host name */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DnsCacheEntry"][];
+                };
+            };
+        };
+    };
+    flushDnsEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The host name */
+                host: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Forgotten */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

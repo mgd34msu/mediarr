@@ -148,6 +148,7 @@ export type DiscoverSliderOrder = components["schemas"]["DiscoverSliderOrder"];
 export type DiscoverSliderPlace = components["schemas"]["DiscoverSliderPlace"];
 export type DiscoverTitle = components["schemas"]["DiscoverTitle"];
 export type DiskSpace = components["schemas"]["DiskSpace"];
+export type DnsCacheEntry = components["schemas"]["DnsCacheEntry"];
 export type DownloadClientActionOption = components["schemas"]["DownloadClientActionOption"];
 export type DownloadClientHealth = components["schemas"]["DownloadClientHealth"];
 export type DownloadClientInput = components["schemas"]["DownloadClientInput"];

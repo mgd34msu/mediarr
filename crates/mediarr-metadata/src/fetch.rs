@@ -774,7 +774,9 @@ impl Session {
 
     /// Puts the common headers and the signature on a request.
     fn request(&self, request: mediarr_http::Result<Request>, signed: &Ask) -> Result<Request> {
-        let mut request = request.map_err(|error| self.unexpected(error.to_string()))?.timeout(TIMEOUT);
+        let mut request = request
+            .map_err(|error| self.unexpected(error.to_string()))?
+            .timeout(mediarr_http::api_request_timeout(TIMEOUT));
         if !signed.secret_query.is_empty() {
             request = request.query(&signed.secret_query);
         }

@@ -3001,6 +3001,7 @@ fn proxy_choice(implementation: &str, fields: &[FieldValue]) -> Option<ProxyChoi
         password: field_text(fields, "password").filter(|p| !p.is_empty()),
         bypass: Vec::new(),
         bypass_local: false,
+        use_ssl: false,
     }))
 }
 

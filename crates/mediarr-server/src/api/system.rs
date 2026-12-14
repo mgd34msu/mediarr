@@ -434,3 +434,34 @@ pub async fn set_oidc_secret(
     core.settings().set(&secrets).await?;
     Ok(Json(KeyPasswordState { set: !secrets.oidc_client_secret.is_empty() }))
 }
+
+/// The host names whose lookups are cached now, with their addresses (Seerr's DNS cache list).
+#[utoipa::path(
+    get,
+    path = "/system/dns",
+    operation_id = "listDnsCache",
+    tag = "System",
+    responses((status = 200, description = "The cached lookups, by host name", body = [mediarr_http::DnsEntry]))
+)]
+pub async fn dns_cache() -> Json<Vec<mediarr_http::DnsEntry>> {
+    Json(mediarr_http::dns_entries())
+}
+
+/// Forgets the cached lookup of a host name: the next request to it looks it up again.
+#[utoipa::path(
+    post,
+    path = "/system/dns/{host}/flush",
+    operation_id = "flushDnsEntry",
+    tag = "System",
+    params(("host" = String, Path, description = "The host name")),
+    responses((status = 204, description = "Forgotten"), answers::NotFound)
+)]
+pub async fn flush_dns_entry(
+    axum::extract::Path(host): axum::extract::Path<String>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    if mediarr_http::flush_dns(&host) {
+        Ok(axum::http::StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found(format!("no lookup of {host} is cached")))
+    }
+}

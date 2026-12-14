@@ -22,6 +22,8 @@ pub struct ProxySettings {
     pub bypass_filter: String,
     /// Whether this machine and private networks are reached directly.
     pub bypass_local_addresses: bool,
+    /// An HTTP proxy is reached over TLS (Seerr's `useSsl`).
+    pub use_ssl: bool,
 }
 
 impl std::fmt::Debug for ProxySettings {
@@ -33,6 +35,7 @@ impl std::fmt::Debug for ProxySettings {
             .field("port", &self.port)
             .field("bypass_filter", &self.bypass_filter)
             .field("bypass_local_addresses", &self.bypass_local_addresses)
+            .field("use_ssl", &self.use_ssl)
             .finish_non_exhaustive()
     }
 }
@@ -48,6 +51,7 @@ impl Default for ProxySettings {
             password: String::new(),
             bypass_filter: String::new(),
             bypass_local_addresses: true,
+            use_ssl: false,
         }
     }
 }
@@ -96,6 +100,74 @@ impl ProxySettings {
                 .filter(|s| !s.is_empty())
                 .collect(),
             bypass_local: self.bypass_local_addresses,
+            use_ssl: self.use_ssl,
         })
+    }
+}
+
+/// How requests go out (Seerr's network settings): the address family tried first, the DNS
+/// cache, and the timeout of calls to outside APIs.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct NetworkSettings {
+    /// Try IPv4 addresses before IPv6 ones.
+    pub force_ipv4_first: bool,
+    /// Seconds a call to a metadata provider or for artwork may take.
+    pub api_request_timeout_secs: u32,
+    /// Keep name lookups for longer or shorter than the minute the guard keeps them.
+    pub dns_cache_enabled: bool,
+    /// Seconds a lookup is kept at least, with the DNS cache on.
+    pub dns_cache_min_ttl_secs: u32,
+    /// Seconds a lookup is kept at most, with the DNS cache on; -1 for no limit.
+    pub dns_cache_max_ttl_secs: i64,
+}
+
+impl Default for NetworkSettings {
+    fn default() -> Self {
+        Self {
+            force_ipv4_first: false,
+            api_request_timeout_secs: 30,
+            dns_cache_enabled: false,
+            dns_cache_min_ttl_secs: 0,
+            dns_cache_max_ttl_secs: -1,
+        }
+    }
+}
+
+impl Section for NetworkSettings {
+    const KEY: &'static str = "network";
+
+    fn validate(&self) -> Result<(), String> {
+        if !(1..=600).contains(&self.api_request_timeout_secs) {
+            return Err("the API request timeout is 1 to 600 seconds".into());
+        }
+        if self.dns_cache_min_ttl_secs > 86_400 {
+            return Err("the shortest time a lookup is kept is at most a day (86400 seconds)".into());
+        }
+        if self.dns_cache_max_ttl_secs < -1 || self.dns_cache_max_ttl_secs > 86_400 {
+            return Err("the longest time a lookup is kept is -1 (no limit) or 0 to 86400 seconds".into());
+        }
+        if self.dns_cache_max_ttl_secs >= 0
+            && i64::from(self.dns_cache_min_ttl_secs) > self.dns_cache_max_ttl_secs
+        {
+            return Err("the shortest time a lookup is kept is above the longest".into());
+        }
+        Ok(())
+    }
+}
+
+impl NetworkSettings {
+    /// The options as the HTTP clients take them.
+    pub fn options(&self) -> mediarr_http::NetworkOptions {
+        mediarr_http::NetworkOptions {
+            force_ipv4_first: self.force_ipv4_first,
+            dns_cache: self.dns_cache_enabled.then(|| mediarr_http::DnsCacheBounds {
+                min_ttl: std::time::Duration::from_secs(u64::from(self.dns_cache_min_ttl_secs)),
+                max_ttl: u64::try_from(self.dns_cache_max_ttl_secs).ok().map(std::time::Duration::from_secs),
+            }),
+            api_request_timeout: Some(std::time::Duration::from_secs(u64::from(
+                self.api_request_timeout_secs,
+            ))),
+        }
     }
 }

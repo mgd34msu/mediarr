@@ -5,9 +5,8 @@
 #   web/src/lib/api-schema.d.ts  every path, operation and schema as TypeScript
 #   web/src/lib/api-types.ts     one alias per schema, for importing by name
 #
-# All three are checked in. Tests on both sides fail when they are not what this script would
-# write: tests/openapi.rs in mediarr-server for the description, src/lib/api-schema.test.ts
-# in web for the TypeScript. Run this from anywhere and commit what it changes.
+# All three are checked in. Run this from anywhere after the API changes and commit what it
+# changes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

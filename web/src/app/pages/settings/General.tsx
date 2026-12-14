@@ -50,13 +50,25 @@ export const SECTIONS: Record<string, SectionSpec> = {
     title: t("Backups"),
     about: t("A backup holds the database and the configuration file."),
     fields: {
-      folder: { label: t("Folder"), help: t("Where backups are kept. A plain name is a folder inside the data directory.") },
+      folder: {
+        label: t("Folder"),
+        help: t(
+          "Where backups are kept. A plain name is a folder inside the data directory.",
+        ),
+      },
       intervalDays: { label: t("Days between scheduled backups"), whole: true },
-      retentionDays: { label: t("Days scheduled backups are kept"), help: t("Backups made by hand are kept until you delete them."), whole: true },
+      retentionDays: {
+        label: t("Days scheduled backups are kept"),
+        help: t("Backups made by hand are kept until you delete them."),
+        whole: true,
+      },
       hour: {
         label: t("Hour of scheduled backups"),
         help: t("On the clock of the machine Mediarr runs on."),
-        options: Array.from({ length: 24 }, (_, hour): [string, string] => [String(hour), `${String(hour).padStart(2, "0")}:00`]),
+        options: Array.from({ length: 24 }, (_, hour): [string, string] => [
+          String(hour),
+          `${String(hour).padStart(2, "0")}:00`,
+        ]),
       },
       weekday: {
         label: t("Day of scheduled backups"),
@@ -75,27 +87,62 @@ export const SECTIONS: Record<string, SectionSpec> = {
   },
   downloadHandling: {
     title: t("Download handling"),
-    about: t("What happens to downloads once a client has finished or given up on them."),
+    about: t(
+      "What happens to downloads once a client has finished or given up on them.",
+    ),
     fields: {
-      enableCompletedDownloadHandling: { label: t("Import finished downloads"), help: t("Off, finished downloads wait in the queue until they are imported by hand.") },
-      autoRedownloadFailed: { label: t("Search again when a download fails"), help: t("The failed release is blocklisted either way.") },
-      autoRedownloadFailedFromInteractiveSearch: { label: t("Also for releases picked by hand"), help: t("When a release chosen from search results fails.") },
-      useHardlinks: { label: t("Hard link torrents instead of copying"), help: t("Where the download and the library are on one file system, so that torrents keep seeding without taking space twice.") },
-      downloadClientWorkingFolders: { label: t("Working folders"), help: t("Names of folders, separated by |, that clients use while they still unpack or check a download.") },
-      downloadClientHistoryLimit: { label: t("History entries read from each client"), whole: true },
+      enableCompletedDownloadHandling: {
+        label: t("Import finished downloads"),
+        help: t(
+          "Off, finished downloads wait in the queue until they are imported by hand.",
+        ),
+      },
+      autoRedownloadFailed: {
+        label: t("Search again when a download fails"),
+        help: t("The failed release is blocklisted either way."),
+      },
+      autoRedownloadFailedFromInteractiveSearch: {
+        label: t("Also for releases picked by hand"),
+        help: t("When a release chosen from search results fails."),
+      },
+      useHardlinks: {
+        label: t("Hard link torrents instead of copying"),
+        help: t(
+          "Where the download and the library are on one file system, so that torrents keep seeding without taking space twice.",
+        ),
+      },
+      downloadClientWorkingFolders: {
+        label: t("Working folders"),
+        help: t(
+          "Names of folders, separated by |, that clients use while they still unpack or check a download.",
+        ),
+      },
+      downloadClientHistoryLimit: {
+        label: t("History entries read from each client"),
+        whole: true,
+      },
     },
   },
   history: {
     title: t("History"),
-    fields: { commandHistoryDays: { label: t("Days finished commands are kept"), whole: true } },
+    fields: {
+      commandHistoryDays: {
+        label: t("Days finished commands are kept"),
+        whole: true,
+      },
+    },
   },
   importLists: {
     title: t("Import list options"),
-    about: t("What happens to titles that are in the library but on none of the lists. Only done when every list could be read."),
+    about: t(
+      "What happens to titles that are in the library but on none of the lists. Only done when every list could be read.",
+    ),
     fields: {
       listSyncLevel: {
         label: t("Clean library level"),
-        help: t("Remove and delete removes the files of the title too: with lists that are empty by mistake that can wipe the library."),
+        help: t(
+          "Remove and delete removes the files of the title too: with lists that are empty by mistake that can wipe the library.",
+        ),
         options: [
           ["disabled", t("Disabled")],
           ["logOnly", t("Log only")],
@@ -107,7 +154,9 @@ export const SECTIONS: Record<string, SectionSpec> = {
       },
       listSyncTag: {
         label: t("List sync tag"),
-        help: t("The tag titles on no list are given when the level is keep and tag."),
+        help: t(
+          "The tag titles on no list are given when the level is keep and tag.",
+        ),
         tag: true,
       },
     },
@@ -115,13 +164,25 @@ export const SECTIONS: Record<string, SectionSpec> = {
   indexers: {
     title: t("Indexers"),
     fields: {
-      searchTimeoutSecs: { label: t("Seconds a search waits for an indexer"), help: t("An indexer that has not answered by then is left out of that search's results."), whole: true },
-      historyRetentionDays: { label: t("Days the history of searches and grabs is kept"), help: t("0 keeps it for ever."), whole: true },
+      searchTimeoutSecs: {
+        label: t("Seconds a search waits for an indexer"),
+        help: t(
+          "An indexer that has not answered by then is left out of that search's results.",
+        ),
+        whole: true,
+      },
+      historyRetentionDays: {
+        label: t("Days the history of searches and grabs is kept"),
+        help: t("0 keeps it for ever."),
+        whole: true,
+      },
     },
   },
   proxy: {
     title: t("Proxy"),
-    about: t("The proxy indexers are reached through. An indexer that shares a tag with one of the proxies under Indexers, Proxies goes through that one instead."),
+    about: t(
+      "The proxy every outside request goes through. An indexer that shares a tag with one of the proxies under Indexers, Proxies goes through that one instead.",
+    ),
     fields: {
       enabled: { label: t("Use a proxy") },
       kind: {
@@ -134,27 +195,97 @@ export const SECTIONS: Record<string, SectionSpec> = {
       },
       hostname: { label: t("Host name") },
       port: { label: t("Port"), whole: true },
-      username: { label: t("User name"), help: t("Left empty when the proxy asks for none.") },
+      useSsl: {
+        label: t("Reach the proxy over SSL"),
+        help: t(
+          "For an HTTP proxy that takes connections over TLS (https://).",
+        ),
+      },
+      username: {
+        label: t("User name"),
+        help: t("Left empty when the proxy asks for none."),
+      },
       password: { label: t("Password"), secret: true },
       bypassFilter: {
         label: t("Hosts reached directly"),
-        help: t("Separated by commas: names (*.example.org for every subdomain), addresses or networks."),
+        help: t(
+          "Separated by commas: names (*.example.org for every subdomain), addresses or networks.",
+        ),
       },
-      bypassLocalAddresses: { label: t("Reach this machine and private networks directly") },
+      bypassLocalAddresses: {
+        label: t("Reach this machine and private networks directly"),
+      },
+    },
+  },
+  network: {
+    title: t("Network"),
+    about: t("How requests go out to the internet."),
+    fields: {
+      forceIpv4First: {
+        label: t("Try IPv4 addresses first"),
+        help: t("For networks where IPv6 is offered but does not work."),
+      },
+      apiRequestTimeoutSecs: {
+        label: t("Seconds a call to a metadata provider may take"),
+        help: t("Also for downloading artwork."),
+        whole: true,
+      },
+      dnsCacheEnabled: {
+        label: t("DNS cache"),
+        help: t(
+          "Keep looked-up addresses longer or shorter than the usual minute. The cached names are listed under System, Status.",
+        ),
+      },
+      dnsCacheMinTtlSecs: {
+        label: t("Seconds a lookup is kept at least"),
+        whole: true,
+      },
+      dnsCacheMaxTtlSecs: {
+        label: t("Seconds a lookup is kept at most"),
+        help: t("-1 for no limit."),
+        whole: true,
+      },
     },
   },
   ui: {
     title: t("Interface"),
-    about: t("How dates, times and lists are shown, for everyone who uses this installation."),
+    about: t(
+      "How dates, times and lists are shown, for everyone who uses this installation.",
+    ),
     fields: {
-      theme: { label: t("Theme"), help: t("For browsers where nobody picked one with the theme button."), options: [["auto", t("As the device is set")], ["dark", t("Dark")], ["light", t("Light")]] },
+      theme: {
+        label: t("Theme"),
+        help: t("For browsers where nobody picked one with the theme button."),
+        options: [
+          ["auto", t("As the device is set")],
+          ["dark", t("Dark")],
+          ["light", t("Light")],
+        ],
+      },
       uiLanguage: {
         label: t("Language"),
         help: t("Each user can choose their own in their profile."),
-        options: [["", t("The language each browser asks for")], ...languageOptions()],
+        options: [
+          ["", t("The language each browser asks for")],
+          ...languageOptions(),
+        ],
       },
-      firstDayOfWeek: { label: t("First day of the week"), options: [["0", t("Sunday")], ["1", t("Monday")]] },
-      calendarWeekColumnHeader: { label: t("Day headings in the calendar's week view"), options: [["ddd M/D", t("Tue 3/25")], ["ddd MM/DD", t("Tue 03/25")], ["ddd D/M", t("Tue 25/3")], ["ddd DD/MM", t("Tue 25/03")]] },
+      firstDayOfWeek: {
+        label: t("First day of the week"),
+        options: [
+          ["0", t("Sunday")],
+          ["1", t("Monday")],
+        ],
+      },
+      calendarWeekColumnHeader: {
+        label: t("Day headings in the calendar's week view"),
+        options: [
+          ["ddd M/D", t("Tue 3/25")],
+          ["ddd MM/DD", t("Tue 03/25")],
+          ["ddd D/M", t("Tue 25/3")],
+          ["ddd DD/MM", t("Tue 25/03")],
+        ],
+      },
       shortDateFormat: {
         label: t("Short dates"),
         options: [
@@ -166,61 +297,165 @@ export const SECTIONS: Record<string, SectionSpec> = {
           ["YYYY-MM-DD", "2026-03-25"],
         ],
       },
-      longDateFormat: { label: t("Long dates"), options: [["dddd, MMMM D YYYY", t("Tuesday, March 25 2026")], ["dddd, D MMMM YYYY", t("Tuesday, 25 March 2026")]] },
-      timeFormat: { label: t("Times"), options: [["h(:mm)a", t("5pm / 5:30pm")], ["HH:mm", "17:00 / 17:30"]] },
-      showRelativeDates: { label: t("Relative dates"), help: t("Today, yesterday, in 3 days, instead of the date.") },
-      enableColorImpairedMode: { label: t("Colour-impaired mode"), help: t("Colours that people with colour vision deficiency tell apart.") },
-      movieRuntimeFormat: { label: t("Running times"), options: [["hoursMinutes", t("1h 47m")], ["minutes", t("107 mins")]] },
+      longDateFormat: {
+        label: t("Long dates"),
+        options: [
+          ["dddd, MMMM D YYYY", t("Tuesday, March 25 2026")],
+          ["dddd, D MMMM YYYY", t("Tuesday, 25 March 2026")],
+        ],
+      },
+      timeFormat: {
+        label: t("Times"),
+        options: [
+          ["h(:mm)a", t("5pm / 5:30pm")],
+          ["HH:mm", "17:00 / 17:30"],
+        ],
+      },
+      showRelativeDates: {
+        label: t("Relative dates"),
+        help: t("Today, yesterday, in 3 days, instead of the date."),
+      },
+      enableColorImpairedMode: {
+        label: t("Colour-impaired mode"),
+        help: t(
+          "Colours that people with colour vision deficiency tell apart.",
+        ),
+      },
+      movieRuntimeFormat: {
+        label: t("Running times"),
+        options: [
+          ["hoursMinutes", t("1h 47m")],
+          ["minutes", t("107 mins")],
+        ],
+      },
       pageSize: { label: t("Rows on a page of a long table"), whole: true },
-      showLiveBadge: { label: t("Show a Live badge while changes arrive as they happen") },
+      showLiveBadge: {
+        label: t("Show a Live badge while changes arrive as they happen"),
+      },
       expandAlbumByDefault: { label: t("Open an artist's albums") },
       expandSingleByDefault: { label: t("Open an artist's singles") },
       expandEPByDefault: { label: t("Open an artist's EPs") },
       expandBroadcastByDefault: { label: t("Open an artist's broadcasts") },
       expandOtherByDefault: { label: t("Open an artist's other releases") },
-      applicationTitle: { label: t("Application title"), help: t("The name on the sign-in page, in the title bar and in notifications. Empty: Mediarr.") },
-      applicationUrl: { label: t("Application URL"), help: t("The address people reach Mediarr at, such as https://media.example.org, for links in notifications and email.") },
+      applicationTitle: {
+        label: t("Application title"),
+        help: t(
+          "The name on the sign-in page, in the title bar and in notifications. Empty: Mediarr.",
+        ),
+      },
+      applicationUrl: {
+        label: t("Application URL"),
+        help: t(
+          "The address people reach Mediarr at, such as https://media.example.org, for links in notifications and email.",
+        ),
+      },
     },
   },
   host: {
     title: t("Host"),
-    about: t("How this installation presents itself and serves. HTTPS changes take effect when Mediarr is restarted (System, Status)."),
+    about: t(
+      "How this installation presents itself and serves. HTTPS changes take effect when Mediarr is restarted (System, Status).",
+    ),
     fields: {
-      instanceName: { label: t("Instance name"), help: t("Shown in the browser's tab and in notifications.") },
-      applicationUrl: { label: t("Application URL"), help: t("The address this installation is reached at from outside, such as https://media.example.org. Links in notifications and webhook addresses are made from it.") },
-      launchBrowser: { label: t("Open the browser when Mediarr starts"), help: t("Only when Mediarr runs in a desktop session.") },
+      instanceName: {
+        label: t("Instance name"),
+        help: t("Shown in the browser's tab and in notifications."),
+      },
+      applicationUrl: {
+        label: t("Application URL"),
+        help: t(
+          "The address this installation is reached at from outside, such as https://media.example.org. Links in notifications and webhook addresses are made from it.",
+        ),
+      },
+      launchBrowser: {
+        label: t("Open the browser when Mediarr starts"),
+        help: t("Only when Mediarr runs in a desktop session."),
+      },
       certificateValidation: {
         label: t("Certificate validation"),
-        help: t("How strictly the HTTPS certificates of download clients, indexers and other services are checked. Do not change this unless you understand the risks."),
+        help: t(
+          "How strictly the HTTPS certificates of download clients, indexers and other services are checked. Do not change this unless you understand the risks.",
+        ),
         options: [
           ["enabled", t("Enabled")],
           ["disabledForLocalAddresses", t("Disabled for local addresses")],
           ["disabled", t("Disabled")],
         ],
       },
-      enableSsl: { label: t("Serve over HTTPS too"), help: t("On the HTTPS port below, besides the HTTP port. Needs a restart.") },
+      enableSsl: {
+        label: t("Serve over HTTPS too"),
+        help: t(
+          "On the HTTPS port below, besides the HTTP port. Needs a restart.",
+        ),
+      },
       sslPort: { label: t("HTTPS port"), whole: true },
-      sslCertPath: { label: t("Certificate file"), help: t("PEM, with the full chain.") },
-      sslKeyPath: { label: t("Key file"), help: t("The certificate's private key, PEM. An encrypted key (ENCRYPTED PRIVATE KEY) is opened with the key password below.") },
-      corsEnabled: { label: t("Allow other sites to call the API"), help: t("Pages of other sites may call the API with an API key. The sign-in cookie is never accepted from them.") },
-      allowIframeEmbedding: { label: t("Allow other sites to show Mediarr in a frame") },
+      sslCertPath: {
+        label: t("Certificate file"),
+        help: t("PEM, with the full chain."),
+      },
+      sslKeyPath: {
+        label: t("Key file"),
+        help: t(
+          "The certificate's private key, PEM. An encrypted key (ENCRYPTED PRIVATE KEY) is opened with the key password below.",
+        ),
+      },
+      corsEnabled: {
+        label: t("Allow other sites to call the API"),
+        help: t(
+          "Pages of other sites may call the API with an API key. The sign-in cookie is never accepted from them.",
+        ),
+      },
+      allowIframeEmbedding: {
+        label: t("Allow other sites to show Mediarr in a frame"),
+      },
     },
   },
   logs: {
     title: t("Logging"),
     fields: {
-      consoleLevel: { label: t("Least serious level shown on the console"), help: t("Empty keeps the level Mediarr was started with."), options: [["", t("As started")], ...LOG_LEVELS], nullable: true },
-      logSql: { label: t("Log database statements"), help: t("At the debug level; for finding problems only.") },
-      logIndexerResponse: { label: t("Log indexer answers"), help: t("At the debug level, to find out why a search found nothing.") },
-      viewIncludeFilter: { label: t("Logs page: only records containing"), help: t("Empty shows every record.") },
-      viewExcludeFilter: { label: t("Logs page: leave out records containing") },
+      consoleLevel: {
+        label: t("Least serious level shown on the console"),
+        help: t("Empty keeps the level Mediarr was started with."),
+        options: [["", t("As started")], ...LOG_LEVELS],
+        nullable: true,
+      },
+      logSql: {
+        label: t("Log database statements"),
+        help: t("At the debug level; for finding problems only."),
+      },
+      logIndexerResponse: {
+        label: t("Log indexer answers"),
+        help: t("At the debug level, to find out why a search found nothing."),
+      },
+      viewIncludeFilter: {
+        label: t("Logs page: only records containing"),
+        help: t("Empty shows every record."),
+      },
+      viewExcludeFilter: {
+        label: t("Logs page: leave out records containing"),
+      },
       viewUseRegex: { label: t("Logs page filters are regular expressions") },
       viewIgnoreCase: { label: t("Logs page filters ignore case") },
-      fileLevel: { label: t("Least serious level written to the log files"), options: LOG_LEVELS },
-      databaseLevel: { label: t("Least serious level kept in the database"), help: t("What the Logs page shows."), options: LOG_LEVELS },
-      rotateSizeBytes: { label: t("Size at which a new log file is started, in megabytes"), scale: 1_048_576, whole: true, storedIn: "bytes" },
+      fileLevel: {
+        label: t("Least serious level written to the log files"),
+        options: LOG_LEVELS,
+      },
+      databaseLevel: {
+        label: t("Least serious level kept in the database"),
+        help: t("What the Logs page shows."),
+        options: LOG_LEVELS,
+      },
+      rotateSizeBytes: {
+        label: t("Size at which a new log file is started, in megabytes"),
+        scale: 1_048_576,
+        whole: true,
+        storedIn: "bytes",
+      },
       filesKept: { label: t("Log files kept"), whole: true },
-      databaseRetentionDays: { label: t("Days records are kept in the database"), whole: true },
+      databaseRetentionDays: {
+        label: t("Days records are kept in the database"),
+        whole: true,
+      },
     },
   },
 };
@@ -236,10 +471,25 @@ export function wordsOf(key: string): string {
 }
 
 /** A setting that names one tag, or none. */
-function TagField({ value, spec, onChange }: { value: unknown; spec: FieldSpec; onChange: (value: unknown) => void }) {
+function TagField({
+  value,
+  spec,
+  onChange,
+}: {
+  value: unknown;
+  spec: FieldSpec;
+  onChange: (value: unknown) => void;
+}) {
   const tags = useQuery(tagsQuery());
   return (
-    <SelectField label={spec.label} help={spec.help} value={typeof value === "number" ? String(value) : ""} onChange={(event) => onChange(event.target.value === "" ? null : Number(event.target.value))}>
+    <SelectField
+      label={spec.label}
+      help={spec.help}
+      value={typeof value === "number" ? String(value) : ""}
+      onChange={(event) =>
+        onChange(event.target.value === "" ? null : Number(event.target.value))
+      }
+    >
       <option value="">{t("None")}</option>
       {(tags.data ?? []).map((tag) => (
         <option key={tag.id} value={String(tag.id)}>
@@ -250,16 +500,43 @@ function TagField({ value, spec, onChange }: { value: unknown; spec: FieldSpec; 
   );
 }
 
-function Field({ value, numeric, spec, error, onChange }: { value: unknown; numeric: boolean; spec: FieldSpec; error: string | undefined; onChange: (value: unknown) => void }) {
-  if (spec.tag) return <TagField value={value} spec={spec} onChange={onChange} />;
-  if (typeof value === "boolean") return <Switch label={spec.label} help={spec.help} checked={value} onChange={onChange} />;
+function Field({
+  value,
+  numeric,
+  spec,
+  error,
+  onChange,
+}: {
+  value: unknown;
+  numeric: boolean;
+  spec: FieldSpec;
+  error: string | undefined;
+  onChange: (value: unknown) => void;
+}) {
+  if (spec.tag)
+    return <TagField value={value} spec={spec} onChange={onChange} />;
+  if (typeof value === "boolean")
+    return (
+      <Switch
+        label={spec.label}
+        help={spec.help}
+        checked={value}
+        onChange={onChange}
+      />
+    );
   if (spec.options) {
     return (
       <SelectField
         label={spec.label}
         help={spec.help}
         value={value === null || value === undefined ? "" : String(value)}
-        onChange={(event) => onChange(spec.nullable && event.target.value === "" ? null : event.target.value)}
+        onChange={(event) =>
+          onChange(
+            spec.nullable && event.target.value === ""
+              ? null
+              : event.target.value,
+          )
+        }
       >
         {spec.options.map(([option, label]) => (
           <option key={option} value={option}>
@@ -270,7 +547,16 @@ function Field({ value, numeric, spec, error, onChange }: { value: unknown; nume
     );
   }
   if (numeric) {
-    return <TextField label={spec.label} help={spec.help} error={error} inputMode="decimal" value={String(value)} onChange={(event) => onChange(event.target.value)} />;
+    return (
+      <TextField
+        label={spec.label}
+        help={spec.help}
+        error={error}
+        inputMode="decimal"
+        value={String(value)}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    );
   }
   return (
     <TextField
@@ -278,7 +564,13 @@ function Field({ value, numeric, spec, error, onChange }: { value: unknown; nume
       help={spec.help}
       error={error}
       type={spec.secret ? "password" : "text"}
-      value={typeof value === "string" ? value : value === null || value === undefined ? "" : JSON.stringify(value)}
+      value={
+        typeof value === "string"
+          ? value
+          : value === null || value === undefined
+            ? ""
+            : JSON.stringify(value)
+      }
       onChange={(event) => onChange(event.target.value)}
       autoComplete={spec.secret ? "new-password" : "off"}
     />
@@ -293,15 +585,25 @@ function Field({ value, numeric, spec, error, onChange }: { value: unknown; nume
  * Where it is not known here whether a setting takes fractions (a section a media type
  * brings), the number is sent and the server says so if it does not.
  */
-export function toDraft(document: Document, spec: SectionSpec | undefined): Document {
+export function toDraft(
+  document: Document,
+  spec: SectionSpec | undefined,
+): Document {
   const draft: Document = {};
   for (const [key, value] of Object.entries(document)) {
-    draft[key] = typeof value === "number" ? String(value / (spec?.fields[key]?.scale ?? 1)) : value;
+    draft[key] =
+      typeof value === "number"
+        ? String(value / (spec?.fields[key]?.scale ?? 1))
+        : value;
   }
   return draft;
 }
 
-export function fromDraft(draft: Document, stored: Document, spec: SectionSpec | undefined): { document: Document; errors: Record<string, string> } {
+export function fromDraft(
+  draft: Document,
+  stored: Document,
+  spec: SectionSpec | undefined,
+): { document: Document; errors: Record<string, string> } {
   const document: Document = {};
   const errors: Record<string, string> = {};
   for (const [key, value] of Object.entries(draft)) {
@@ -310,7 +612,12 @@ export function fromDraft(draft: Document, stored: Document, spec: SectionSpec |
       const text = String(value).trim();
       const number = Number(text) * (field?.scale ?? 1);
       if (text === "" || !Number.isFinite(number)) errors[key] = t("A number.");
-      else if (field?.whole && !Number.isInteger(number)) errors[key] = field.storedIn ? t("A number that is a whole number of {storedIn}.", { storedIn: field.storedIn }) : t("A whole number.");
+      else if (field?.whole && !Number.isInteger(number))
+        errors[key] = field.storedIn
+          ? t("A number that is a whole number of {storedIn}.", {
+              storedIn: field.storedIn,
+            })
+          : t("A whole number.");
       else document[key] = number;
     } else {
       document[key] = value;
@@ -330,24 +637,36 @@ function Section({ name, stored }: { name: string; stored: Document }) {
 
   const { document, errors } = fromDraft(draft, stored, spec);
   const valid = Object.keys(errors).length === 0;
-  const save = useAction(() => apiPut<Document>(`/settings/${encodeURIComponent(name)}`, document), {
-    refresh: [`settings/${name}`, "task"],
-    done: () => t("{title} settings were saved", { title }),
-    failed: t("{title} settings were not saved.", { title }),
-    onDone: () => setEdited(null),
-  });
+  const save = useAction(
+    () => apiPut<Document>(`/settings/${encodeURIComponent(name)}`, document),
+    {
+      refresh: [`settings/${name}`, "task"],
+      done: () => t("{title} settings were saved", { title }),
+      failed: t("{title} settings were not saved.", { title }),
+      onDone: () => setEdited(null),
+    },
+  );
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (valid) save.mutate(undefined);
   };
 
   return (
-    <section aria-labelledby={`settings-${name}`} data-testid={`settings-${name}`}>
+    <section
+      aria-labelledby={`settings-${name}`}
+      data-testid={`settings-${name}`}
+    >
       <h2 id={`settings-${name}`} className="text-lg font-semibold">
         {title}
       </h2>
-      {spec?.about ? <p className="mt-1 text-sm text-ink-muted">{spec.about}</p> : null}
-      <form onSubmit={submit} className="mt-3 flex max-w-xl flex-col gap-4 rounded-xl border border-line bg-surface p-4" noValidate>
+      {spec?.about ? (
+        <p className="mt-1 text-sm text-ink-muted">{spec.about}</p>
+      ) : null}
+      <form
+        onSubmit={submit}
+        className="mt-3 flex max-w-xl flex-col gap-4 rounded-xl border border-line bg-surface p-4"
+        noValidate
+      >
         {Object.keys(draft).map((key) => (
           <Field
             key={key}
@@ -362,7 +681,12 @@ function Section({ name, stored }: { name: string; stored: Document }) {
           {touched ? (
             <Button onClick={() => setEdited(null)}>{t("Discard")}</Button>
           ) : null}
-          <Button variant="primary" type="submit" busy={save.isPending} disabled={!touched || !valid}>
+          <Button
+            variant="primary"
+            type="submit"
+            busy={save.isPending}
+            disabled={!touched || !valid}
+          >
             {t("Save")}
           </Button>
         </div>
@@ -376,27 +700,51 @@ interface KeyPasswordState {
 }
 
 const keyPasswordQuery = () =>
-  queryOptions({ queryKey: ["settings/hostSecrets"], queryFn: ({ signal }) => apiGet<KeyPasswordState>("/system/tls/password", signal) });
+  queryOptions({
+    queryKey: ["settings/hostSecrets"],
+    queryFn: ({ signal }) =>
+      apiGet<KeyPasswordState>("/system/tls/password", signal),
+  });
 
 /** The password of an encrypted HTTPS key: kept apart from the host settings, never shown. */
 function KeyPassword() {
   const state = useQuery(keyPasswordQuery());
   const [password, setPassword] = useState("");
-  const save = useAction((value: string) => apiPut<KeyPasswordState>("/system/tls/password", { password: value }), {
-    refresh: ["settings/hostSecrets"],
-    done: (_, value) => (value === "" ? t("The key password was removed") : t("The key password was saved")),
-    failed: t("The key password was not saved."),
-    onDone: () => setPassword(""),
-  });
+  const save = useAction(
+    (value: string) =>
+      apiPut<KeyPasswordState>("/system/tls/password", { password: value }),
+    {
+      refresh: ["settings/hostSecrets"],
+      done: (_, value) =>
+        value === ""
+          ? t("The key password was removed")
+          : t("The key password was saved"),
+      failed: t("The key password was not saved."),
+      onDone: () => setPassword(""),
+    },
+  );
   const submit = (event: FormEvent) => {
     event.preventDefault();
     save.mutate(password);
   };
   return (
-    <form onSubmit={submit} className="mt-4 flex max-w-xl flex-col gap-4 rounded-xl border border-line bg-surface p-4" noValidate data-testid="settings-host-key-password">
+    <form
+      onSubmit={submit}
+      className="mt-4 flex max-w-xl flex-col gap-4 rounded-xl border border-line bg-surface p-4"
+      noValidate
+      data-testid="settings-host-key-password"
+    >
       <TextField
         label={t("Key password")}
-        help={state.data?.set ? t("A password is kept. Type a new one to replace it. Takes effect when Mediarr is restarted.") : t("For an encrypted key file only. Takes effect when Mediarr is restarted.")}
+        help={
+          state.data?.set
+            ? t(
+                "A password is kept. Type a new one to replace it. Takes effect when Mediarr is restarted.",
+              )
+            : t(
+                "For an encrypted key file only. Takes effect when Mediarr is restarted.",
+              )
+        }
         type="password"
         autoComplete="new-password"
         value={password}
@@ -404,11 +752,19 @@ function KeyPassword() {
       />
       <div className="flex justify-end gap-2">
         {state.data?.set ? (
-          <Button busy={save.isPending && save.variables === ""} onClick={() => save.mutate("")}>
+          <Button
+            busy={save.isPending && save.variables === ""}
+            onClick={() => save.mutate("")}
+          >
             {t("Remove password")}
           </Button>
         ) : null}
-        <Button variant="primary" type="submit" busy={save.isPending && save.variables !== ""} disabled={password === ""}>
+        <Button
+          variant="primary"
+          type="submit"
+          busy={save.isPending && save.variables !== ""}
+          disabled={password === ""}
+        >
           {t("Save password")}
         </Button>
       </div>
@@ -421,7 +777,11 @@ export function LoadedSection({ name }: { name: string }) {
   const settings = useQuery(settingsQuery<Document>(name));
   const title = SECTIONS[name]?.title ?? wordsOf(name);
   return (
-    <QueryView query={settings} loading={t("Loading {title} settings", { title: title.toLowerCase() })} failure={t("{title} settings could not be loaded.", { title })}>
+    <QueryView
+      query={settings}
+      loading={t("Loading {title} settings", { title: title.toLowerCase() })}
+      failure={t("{title} settings could not be loaded.", { title })}
+    >
       {(stored) => (
         <>
           <Section name={name} stored={stored} />
@@ -433,18 +793,35 @@ export function LoadedSection({ name }: { name: string }) {
 }
 
 /** Sections shown on a page of their own instead. */
-const ELSEWHERE = new Set(["ui", "downloadHandling", "releases", "auth", "requests", "mediaServerClient", "mediaManagement", "importLists"]);
+const ELSEWHERE = new Set([
+  "ui",
+  "downloadHandling",
+  "releases",
+  "auth",
+  "requests",
+  "mediaServerClient",
+  "mediaManagement",
+  "importLists",
+]);
 
 /** Every section of settings the server has, the ones media types bring included. */
 export function GeneralSettingsPage() {
   const sections = useQuery(settingsSectionsQuery());
   return (
-    <QueryView query={sections} loading={t("Loading settings")} failure={t("The settings could not be loaded.")}>
+    <QueryView
+      query={sections}
+      loading={t("Loading settings")}
+      failure={t("The settings could not be loaded.")}
+    >
       {(names) => (
         <div className="flex flex-col gap-10">
           {names
             .filter((name) => !ELSEWHERE.has(name))
-            .sort((a, b) => (SECTIONS[a]?.title ?? wordsOf(a)).localeCompare(SECTIONS[b]?.title ?? wordsOf(b)))
+            .sort((a, b) =>
+              (SECTIONS[a]?.title ?? wordsOf(a)).localeCompare(
+                SECTIONS[b]?.title ?? wordsOf(b),
+              ),
+            )
             .map((name) => (
               <LoadedSection key={name} name={name} />
             ))}

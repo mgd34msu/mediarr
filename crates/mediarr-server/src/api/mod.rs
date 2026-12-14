@@ -154,6 +154,8 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(system::oidc_secret, system::set_oidc_secret))
         .routes(routes!(system::media_types))
         .routes(routes!(system::health))
+        .routes(routes!(system::dns_cache))
+        .routes(routes!(system::flush_dns_entry))
         .routes(routes!(system::openapi_document))
         .routes(routes!(resources::disk_space))
         .routes(routes!(filesystem::list))

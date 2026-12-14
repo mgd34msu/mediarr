@@ -452,7 +452,7 @@ fn service_command_shape(path: &str, query: &[(String, String)]) -> Option<&'sta
     None
 }
 
-const DNS_TTL: Duration = Duration::from_secs(60);
+pub(crate) const DNS_TTL: Duration = Duration::from_secs(60);
 const LOCAL_TTL: Duration = Duration::from_secs(30);
 
 /// What kind of destination a set of addresses is: the registered services on those machines
@@ -952,10 +952,9 @@ impl Policy {
 
     /// The addresses of a name, as the resolver gives them.
     async fn lookup(&self, name: &str) -> Vec<IpAddr> {
-        let mut ips: Vec<IpAddr> = self.resolver.resolve(name).await.into_iter().map(mapped).collect();
-        ips.sort();
-        ips.dedup();
-        ips
+        // Duplicates dropped; IPv4 first when the network settings say so, otherwise the
+        // resolver's own order.
+        crate::network::ordered(self.resolver.resolve(name).await.into_iter().map(mapped).collect())
     }
 
     fn cached(&self, name: &str) -> Option<Resolved> {
@@ -1030,7 +1029,9 @@ impl Policy {
     async fn resolve_request_name(&self, name: &str, registered: &Registered) -> Resolved {
         let previous = self.cached(name);
         if let Some(r) = &previous
-            && (r.changed || r.at.elapsed() < self.dns_ttl)
+            && (r.changed
+                || (r.at.elapsed() < crate::network::dns_ttl(self.dns_ttl)
+                    && !crate::network::flushed_since(name, r.at)))
         {
             return r.clone();
         }
@@ -1045,6 +1046,7 @@ impl Policy {
             tracing::warn!(target: "mediarr::guard", host = name, "host name now points at a different kind of destination; it is refused until restart");
         }
         let resolved = Resolved { at: Instant::now(), ips, class, changed };
+        crate::network::note(name, &resolved.ips, resolved.at);
         self.dns.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), resolved.clone());
         resolved
     }

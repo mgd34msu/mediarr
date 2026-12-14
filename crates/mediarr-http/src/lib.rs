@@ -72,6 +72,7 @@ pub mod cert;
 pub mod disposable;
 pub mod live_env;
 pub mod mail;
+pub mod network;
 pub mod policy;
 
 use std::sync::Arc;
@@ -89,6 +90,10 @@ pub use allowlist::{Access, ReadAllowlist};
 pub use audit::{AuditRecord, AuditSink, FileAudit, MemoryAudit};
 pub use cert::{CertificateValidation, certificate_validation, set_certificate_validation};
 pub use live_env::LiveEnv;
+pub use network::{
+    DnsCacheBounds, DnsEntry, NetworkOptions, api_request_timeout, dns_entries, flush_dns, network_options,
+    set_network_options,
+};
 pub use policy::{
     Decision, DefaultAccess, GuardError, NameResolver, Policy, SERVARR_DOMAINS, SERVARR_GUARD,
     WEB_LOGIN_BODY_LIMIT, WebContent, servarr_domain,
@@ -275,6 +280,8 @@ pub struct OutboundProxy {
     pub bypass: Vec<String>,
     /// Whether addresses on this machine and private networks are reached directly.
     pub bypass_local: bool,
+    /// An HTTP proxy is reached over TLS (`https://`).
+    pub use_ssl: bool,
 }
 
 impl std::fmt::Debug for OutboundProxy {
@@ -286,6 +293,7 @@ impl std::fmt::Debug for OutboundProxy {
             .field("username", &self.username.as_ref().map(|_| "<set>"))
             .field("bypass", &self.bypass)
             .field("bypass_local", &self.bypass_local)
+            .field("use_ssl", &self.use_ssl)
             .finish_non_exhaustive()
     }
 }
@@ -294,6 +302,7 @@ impl OutboundProxy {
     /// The proxy's address as the transport takes it.
     fn url(&self) -> String {
         let scheme = match self.kind {
+            ProxyKind::Http if self.use_ssl => "https",
             ProxyKind::Http => "http",
             ProxyKind::Socks4 => "socks4a",
             ProxyKind::Socks5 => "socks5h",

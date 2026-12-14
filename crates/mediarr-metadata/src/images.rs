@@ -211,8 +211,9 @@ impl Gateway {
             headers.extend(row.etag.clone().map(|etag| ("if-none-match", etag)));
             headers.extend(row.last_modified.clone().map(|modified| ("if-modified-since", modified)));
         }
-        let mut request =
-            Request::get(url.as_str()).map_err(|error| unexpected(error.to_string()))?.timeout(TIMEOUT);
+        let mut request = Request::get(url.as_str())
+            .map_err(|error| unexpected(error.to_string()))?
+            .timeout(mediarr_http::api_request_timeout(TIMEOUT));
         for (header, value) in &headers {
             request = request.header(header, value).map_err(|error| unexpected(error.to_string()))?;
         }

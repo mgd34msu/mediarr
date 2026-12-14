@@ -270,12 +270,14 @@ impl Core {
         let (log_layer, logs) = Logs::start(db.clone(), fs.clone(), events.clone(), settings.clone());
         settings.register::<BackupSettings>();
         settings.register::<crate::proxy::ProxySettings>();
+        settings.register::<crate::proxy::NetworkSettings>();
         settings.register::<crate::media_settings::MediaManagementSettings>();
         settings.register::<crate::host::HostSettings>();
         settings.register::<crate::host::UiSettings>();
         settings.register::<crate::tokens::TokenEncryptionSettings>();
         crate::host::apply_host_settings(&settings.get());
         mediarr_http::set_general_proxy(settings.get::<crate::proxy::ProxySettings>().outbound());
+        mediarr_http::set_network_options(settings.get::<crate::proxy::NetworkSettings>().options());
         let backups = {
             let (registry, extensions) = (registry.clone(), extensions.clone());
             Backups::new(db.clone(), fs.clone(), settings.clone(), events.clone(), move || {
@@ -475,10 +477,16 @@ impl Core {
         let mut events = self.inner.events.subscribe();
         let watched = format!("settings/{}", <crate::host::HostSettings as crate::settings::Section>::KEY);
         let proxy = format!("settings/{}", <crate::proxy::ProxySettings as crate::settings::Section>::KEY);
+        let network =
+            format!("settings/{}", <crate::proxy::NetworkSettings as crate::settings::Section>::KEY);
         let follower = tokio::spawn(async move {
             loop {
                 match events.recv().await {
-                    Received::Event(event) if event.resource != watched && event.resource != proxy => {
+                    Received::Event(event)
+                        if event.resource != watched
+                            && event.resource != proxy
+                            && event.resource != network =>
+                    {
                         continue;
                     }
                     Received::Event(_) | Received::Skipped(_) => {}
@@ -486,6 +494,7 @@ impl Core {
                 }
                 crate::host::apply_host_settings(&settings.get());
                 mediarr_http::set_general_proxy(settings.get::<crate::proxy::ProxySettings>().outbound());
+                mediarr_http::set_network_options(settings.get::<crate::proxy::NetworkSettings>().options());
             }
         });
         self.inner.followers.lock().unwrap_or_else(|e| e.into_inner()).push(follower.abort_handle());

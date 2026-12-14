@@ -34395,6 +34395,65 @@
         }
       }
     },
+    "/system/dns": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "The host names whose lookups are cached now, with their addresses (Seerr's DNS cache list).",
+        "operationId": "listDnsCache",
+        "responses": {
+          "200": {
+            "description": "The cached lookups, by host name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DnsCacheEntry"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/dns/{host}/flush": {
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Forgets the cached lookup of a host name: the next request to it looks it up again.",
+        "operationId": "flushDnsEntry",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "description": "The host name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Forgotten"
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/system/oidc/secret": {
       "get": {
         "tags": [
@@ -44743,6 +44802,30 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "DnsCacheEntry": {
+        "type": "object",
+        "description": "A name lookup as the guard made it, for the list of cached names.",
+        "required": [
+          "host",
+          "addresses",
+          "resolvedAt"
+        ],
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "resolvedAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
