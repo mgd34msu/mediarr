@@ -312,6 +312,12 @@ impl Target for Slack {
                 )
                 .await
             }
+            Body::ItemDelete { title, .. } | Body::Retag { title, .. } => {
+                self.push(ctx, &note.title, vec![attachment(&title.name, &note.body, None)]).await
+            }
+            Body::DownloadFailure { .. } | Body::ImportFailure { .. } => {
+                self.push(ctx, &note.title, vec![attachment(&ctx.app.name, &note.body, Some("danger"))]).await
+            }
             Body::TitleAdded { .. } => Ok(()),
         }
     }

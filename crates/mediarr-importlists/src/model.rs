@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub enum ListKind {
     Movie,
     Series,
+    Music,
 }
 
 impl ListKind {
@@ -34,6 +35,15 @@ impl ListKind {
                 ("pilot", "Pilot episode"),
                 ("none", "None"),
             ],
+            ListKind::Music => &[
+                ("all", "All albums"),
+                ("future", "Future albums"),
+                ("missing", "Missing albums"),
+                ("existing", "Existing albums"),
+                ("first", "Only the first album"),
+                ("latest", "Only the latest album"),
+                ("none", "None"),
+            ],
         }
     }
 
@@ -42,11 +52,12 @@ impl ListKind {
     }
 
     /// The provider whose ids the titles of this kind are added by: TMDb for movies,
-    /// TheTVDB for series.
+    /// TheTVDB for series, MusicBrainz for artists.
     pub fn primary(self) -> &'static str {
         match self {
             ListKind::Movie => "tmdb",
             ListKind::Series => "tvdb",
+            ListKind::Music => "musicbrainz",
         }
     }
 
@@ -55,6 +66,7 @@ impl ListKind {
         match self {
             ListKind::Movie => "movies",
             ListKind::Series => "shows",
+            ListKind::Music => "artists",
         }
     }
 }

@@ -1,0 +1,192 @@
+//! Writing the library's metadata into the tags of audio files (upstream Lidarr's
+//! `AudioTagService`: `GetRetagPreviewsByArtist`, `GetRetagPreviewsByAlbum`, `RetagFiles`,
+//! `RetagArtist`, and the tags written on import).
+
+use std::path::Path;
+
+use mediarr_core::announce::Body;
+use mediarr_core::files::MediaFile;
+use mediarr_core::media::library::{Item, TitleDetail};
+use mediarr_core::{Core, Error, Result};
+use serde::Serialize;
+use serde_json::Value;
+use utoipa::ToSchema;
+
+use crate::data;
+use crate::settings::MusicSettings;
+use crate::tags::{self, TagDifference, TagValues};
+
+/// What writing the tags would change in one file.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RetagPreview {
+    pub file_id: i64,
+    pub artist_id: i64,
+    pub album_id: Option<i64>,
+    pub track_ids: Vec<i64>,
+    /// Absolute track numbers on the release.
+    pub track_numbers: Vec<i32>,
+    pub path: String,
+    pub changes: Vec<TagDifference>,
+}
+
+fn medium_entry(release: &Item, medium: i32) -> Option<Value> {
+    release
+        .data
+        .get("media")
+        .and_then(Value::as_array)
+        .and_then(|media| media.iter().find(|m| data::int(m, "number") == Some(i64::from(medium))).cloned())
+}
+
+/// The tags the library would write into a file: those of its first track.
+pub fn values_for(detail: &TitleDetail, file: &MediaFile) -> Option<TagValues> {
+    let track = detail.items.iter().filter(|i| i.kind == "track" && file.item_ids.contains(&i.id)).min_by_key(|t| t.number)?;
+    let (album, release) = data::album_of_track(detail, track)?;
+    let medium = data::medium_of(track);
+    let entry = medium_entry(release, medium);
+    let media_count = release.data.get("media").and_then(Value::as_array).map(Vec::len).unwrap_or(1);
+    let title = &detail.title;
+    let artist_mbid = data::artist_mbid(title).unwrap_or_default();
+    let date = data::text(&release.data, "releaseDate").map(|d| d.chars().take(10).collect::<String>()).unwrap_or_default();
+    let original = data::text(&album.data, "releaseDate").map(|d| d.chars().take(10).collect::<String>()).unwrap_or_default();
+    let year = date.get(..4).or(original.get(..4)).and_then(|y| y.parse().ok()).unwrap_or(0);
+    let mut genres = data::strings(&album.data, "genres");
+    if genres.is_empty() {
+        genres = data::strings(&title.data, "genres");
+    }
+    Some(TagValues {
+        title: track.name.clone(),
+        artist: data::text(&track.data, "artistCredit").unwrap_or_else(|| title.name.clone()),
+        album_artist: data::text(&release.data, "artistCredit")
+            .or_else(|| data::text(&album.data, "artistCredit"))
+            .unwrap_or_else(|| title.name.clone()),
+        album: album.name.clone(),
+        track_number: u32::try_from(data::medium_position(track)).unwrap_or(0),
+        track_total: entry
+            .as_ref()
+            .and_then(|m| data::int(m, "trackCount"))
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0),
+        disc_number: u32::try_from(medium).unwrap_or(1),
+        disc_total: u32::try_from(media_count).unwrap_or(1),
+        date,
+        original_date: original,
+        year,
+        country: data::text(&release.data, "country").unwrap_or_default(),
+        label: data::strings(&release.data, "labels").into_iter().next().unwrap_or_default(),
+        catalog_number: data::strings(&release.data, "catalogNumbers").into_iter().next().unwrap_or_default(),
+        media_format: entry.as_ref().and_then(|m| data::text(m, "format")).unwrap_or_default(),
+        genres,
+        recording_mbid: data::text(&track.data, "recordingId").unwrap_or_default(),
+        track_mbid: track.foreign_id.clone().unwrap_or_default(),
+        release_mbid: release.foreign_id.clone().unwrap_or_default(),
+        release_group_mbid: album.foreign_id.clone().unwrap_or_default(),
+        artist_mbid: data::strings(&track.data, "artistMbIds").into_iter().next().unwrap_or_else(|| artist_mbid.clone()),
+        album_artist_mbid: data::strings(&album.data, "artistMbIds").into_iter().next().unwrap_or(artist_mbid),
+        release_type: data::text(&album.data, "albumType").map(|t| t.to_lowercase()).unwrap_or_default(),
+    })
+}
+
+fn album_of_file(detail: &TitleDetail, file: &MediaFile) -> Option<i64> {
+    detail
+        .items
+        .iter()
+        .find(|i| i.kind == "track" && file.item_ids.contains(&i.id))
+        .and_then(|t| data::album_of_track(detail, t))
+        .map(|(album, _)| album.id)
+}
+
+/// What writing the tags would change in the files of an artist, or of one of its albums.
+pub async fn preview(core: &Core, title_id: i64, album_id: Option<i64>) -> Result<Vec<RetagPreview>> {
+    let detail = core.library().get_title(title_id).await?;
+    if detail.title.media_type != crate::MEDIA_TYPE {
+        return Err(Error::invalid(format!("title {title_id} is not an artist")));
+    }
+    let mut out = Vec::new();
+    for file in core.files().of_title(title_id).await? {
+        let album = album_of_file(&detail, &file);
+        if album_id.is_some() && album != album_id {
+            continue;
+        }
+        let Some(wanted) = values_for(&detail, &file) else { continue };
+        let current = match tags::read(core, Path::new(&file.path)).await {
+            Ok(current) => current,
+            Err(error) => {
+                tracing::debug!(file = %file.path, %error, "the tags of a file could not be read");
+                continue;
+            }
+        };
+        let changes = tags::differences(&current, &wanted);
+        if changes.is_empty() {
+            continue;
+        }
+        let mut track_numbers: Vec<i32> = detail
+            .items
+            .iter()
+            .filter(|i| file.item_ids.contains(&i.id))
+            .filter_map(|i| i.number)
+            .collect();
+        track_numbers.sort_unstable();
+        out.push(RetagPreview {
+            file_id: file.id,
+            artist_id: title_id,
+            album_id: album,
+            track_ids: file.item_ids.clone(),
+            track_numbers,
+            path: file.path.clone(),
+            changes,
+        });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+/// Writes the tags of one file when they differ from the library's, and says so.
+pub async fn write_file(core: &Core, detail: &TitleDetail, file: &MediaFile) -> Result<bool> {
+    let Some(wanted) = values_for(detail, file) else { return Ok(false) };
+    let path = Path::new(&file.path);
+    let current = tags::read(core, path).await?;
+    let changes = tags::differences(&current, &wanted);
+    if changes.is_empty() {
+        return Ok(false);
+    }
+    let settings = core.settings().get::<MusicSettings>();
+    tags::write(core, path, &wanted, settings.scrub_audio_tags).await?;
+    // The file changed on disk: its size with it.
+    if let Ok(meta) = core.fs().metadata(path).await {
+        let mut new = mediarr_core::files::MediaFiles::as_new(file);
+        new.size = i64::try_from(meta.len()).unwrap_or(file.size);
+        if new.size != file.size {
+            core.files().update(file.id, new).await?;
+        }
+    }
+    let version = detail.title.versions.iter().find(|v| v.id == file.version_id);
+    let title = mediarr_import::announce::title_info(core, &detail.title, version).await;
+    let items = mediarr_import::announce::item_infos(&detail.items, &file.item_ids);
+    let info = mediarr_import::announce::file_info(file, &[], None);
+    core.events().announce(Body::Retag { title, items, file: info, changes });
+    tracing::info!(file = %file.path, "wrote the tags of a file");
+    Ok(true)
+}
+
+/// Writes the tags of the files of an artist (all, or those given); how many changed.
+pub async fn retag(core: &Core, title_id: i64, file_ids: Option<&[i64]>) -> Result<usize> {
+    core.events().allow_change()?;
+    let detail = core.library().get_title(title_id).await?;
+    if detail.title.media_type != crate::MEDIA_TYPE {
+        return Err(Error::invalid(format!("title {title_id} is not an artist")));
+    }
+    let mut written = 0;
+    for file in core.files().of_title(title_id).await? {
+        if file_ids.is_some_and(|ids| !ids.contains(&file.id)) {
+            continue;
+        }
+        match write_file(core, &detail, &file).await {
+            Ok(true) => written += 1,
+            Ok(false) => {}
+            Err(error) if file_ids.is_some() => return Err(error),
+            Err(error) => tracing::warn!(file = %file.path, %error, "the tags of a file could not be written"),
+        }
+    }
+    Ok(written)
+}

@@ -279,13 +279,7 @@ pub struct TagValues {
 }
 
 /// One difference between what a file's tags say and what the library would write.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct TagDifference {
-    pub field: String,
-    pub old: String,
-    pub new: String,
-}
+pub type TagDifference = mediarr_core::announce::TagChange;
 
 fn number_text(n: u32) -> String {
     if n == 0 { String::new() } else { n.to_string() }

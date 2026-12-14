@@ -47,6 +47,10 @@ impl Stored {
             on_application_update: r.on_application_update,
             on_manual_interaction_required: r.on_manual_interaction_required,
             on_import_complete: r.on_import_complete,
+            on_item_delete: r.on_item_delete,
+            on_retag: r.on_retag,
+            on_download_failure: r.on_download_failure,
+            on_import_failure: r.on_import_failure,
         }
     }
 
@@ -115,6 +119,10 @@ fn fill(active: &mut notification::ActiveModel, checked: &Checked) {
     active.on_application_update = Set(t.on_application_update);
     active.on_manual_interaction_required = Set(t.on_manual_interaction_required);
     active.on_import_complete = Set(t.on_import_complete);
+    active.on_item_delete = Set(t.on_item_delete);
+    active.on_retag = Set(t.on_retag);
+    active.on_download_failure = Set(t.on_download_failure);
+    active.on_import_failure = Set(t.on_import_failure);
     active.tags = Set(Value::from(checked.tags.clone()));
 }
 

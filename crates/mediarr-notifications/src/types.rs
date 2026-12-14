@@ -29,6 +29,14 @@ pub struct Triggers {
     pub on_manual_interaction_required: bool,
     /// Every file of a download was imported (upstream's `OnImportComplete`).
     pub on_import_complete: bool,
+    /// An album (an item below a title) was deleted (upstream Lidarr's `OnAlbumDelete`).
+    pub on_item_delete: bool,
+    /// The tags of a file were written (upstream Lidarr's `OnTrackRetag`).
+    pub on_retag: bool,
+    /// A download failed in its client (upstream Lidarr's `OnDownloadFailure`).
+    pub on_download_failure: bool,
+    /// Files of a download could not be imported (upstream Lidarr's `OnImportFailure`).
+    pub on_import_failure: bool,
 }
 
 impl Triggers {
@@ -47,6 +55,10 @@ impl Triggers {
             || self.on_application_update
             || self.on_manual_interaction_required
             || self.on_import_complete
+            || self.on_item_delete
+            || self.on_retag
+            || self.on_download_failure
+            || self.on_import_failure
     }
 }
 

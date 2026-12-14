@@ -377,6 +377,56 @@ fn environment(ctx: &Ctx, announcement: &Announcement, usage: &NotificationUse) 
             env.put("Download_Title", &release.title);
             env
         }
+        Body::ItemDelete { title, items, deleted_files, .. } => {
+            let kind = capitalised(items.first().map(|i| i.kind.as_str()).unwrap_or("item"));
+            let mut env = Env::new(usage, ctx, &format!("{kind}Deleted"));
+            env.title(usage, title, true, false, false);
+            if let Some(item) = items.first() {
+                env.put(&format!("{kind}_Id"), &item.id.to_string());
+                env.put(&format!("{kind}_Title"), &item.name);
+                env.put(&format!("{kind}_ReleaseDate"), item.date.as_deref().unwrap_or(""));
+            }
+            env.title_var("DeletedFiles", if *deleted_files { "True" } else { "False" });
+            env
+        }
+        Body::Retag { title, items, file, .. } => {
+            let mut env = Env::new(usage, ctx, &format!("{}Retag", usage.file_label()));
+            env.title(usage, title, true, false, false);
+            env.items(usage, &format!("{}File", usage.file_label()), items, true);
+            env.file_var("Id", &file.id.to_string());
+            env.file_var("Path", &file.path);
+            env.file_var("Quality", file.quality.as_deref().unwrap_or(""));
+            env.file_var("QualityVersion", &file.quality_version.to_string());
+            env.file_var("ReleaseGroup", file.release_group.as_deref().unwrap_or(""));
+            env.file_var("SceneName", file.scene_name.as_deref().unwrap_or(""));
+            env
+        }
+        Body::DownloadFailure { title, release, message, .. } => {
+            let mut env = Env::new(usage, ctx, "DownloadFailure");
+            if let Some(title) = title {
+                env.title(usage, title, true, false, false);
+            }
+            env.client(Some(release));
+            env.put("Download_Quality", release.quality.as_deref().unwrap_or(""));
+            env.put("Download_QualityVersion", &release.quality_version.to_string());
+            env.put("Download_Message", message);
+            env.release(release);
+            env
+        }
+        Body::ImportFailure { title, items, release, messages, source_path } => {
+            let mut env = Env::new(usage, ctx, "ImportFailure");
+            if let Some(title) = title {
+                env.title(usage, title, true, false, false);
+            }
+            env.items(usage, "Release", items, true);
+            env.client(release.as_ref());
+            if let Some(release) = release {
+                env.release(release);
+            }
+            env.put("SourcePath", source_path);
+            env.put("Import_Messages", &messages.join("|"));
+            env
+        }
     }
 }
 
@@ -688,6 +738,39 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement) -> Value {
             put("downloadStatusMessages", json!([{ "title": release.title, "messages": messages }]));
             put("customFormatInfo", format_info(&release.custom_formats, release.custom_format_score));
             put("release", grabbed_release(Some(release)));
+        }
+        Body::ItemDelete { title, items, deleted_files, .. } => {
+            let kind = items.first().map(|i| i.kind.clone()).unwrap_or_else(|| "item".into());
+            put("eventType", event(&format!("{}Delete", capitalised(&kind))));
+            put(&camel, title_object(title));
+            if let Some(item) = items.first() {
+                put(&kind, json!({ "id": item.id, "title": item.name, "releaseDate": item.date }));
+            }
+            put("deletedFiles", (*deleted_files).into());
+        }
+        Body::Retag { title, file, .. } => {
+            put("eventType", event("Retag"));
+            put(&camel, title_object(title));
+            put(&format!("{}File", usage.file_camel()), file_object(file));
+        }
+        Body::DownloadFailure { release, .. } => {
+            put("eventType", event("DownloadFailure"));
+            put("downloadClient", release.download_client.clone().into());
+            put("downloadId", release.download_id.clone().into());
+            put("quality", release.quality.clone().into());
+            put("qualityVersion", release.quality_version.into());
+            put("releaseTitle", release.title.clone().into());
+        }
+        Body::ImportFailure { title, items, release, .. } => {
+            put("eventType", event("ImportFailure"));
+            put(&camel, title.as_ref().map(title_object).unwrap_or(Value::Null));
+            if let (Some(names), Some(title)) = (usage.items, title) {
+                put(names.list, item_list(title, items));
+            }
+            put("isUpgrade", false.into());
+            put("downloadClient", release.as_ref().and_then(|r| r.download_client.clone()).into());
+            put("downloadClientType", release.as_ref().and_then(|r| r.download_client_type.clone()).into());
+            put("downloadId", release.as_ref().and_then(|r| r.download_id.clone()).into());
         }
     }
     let mut full = Map::new();

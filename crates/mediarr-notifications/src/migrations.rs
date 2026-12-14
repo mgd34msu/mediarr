@@ -6,7 +6,30 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Notifications), Box::new(ImportComplete)]
+    vec![Box::new(Notifications), Box::new(ImportComplete), Box::new(MusicEvents)]
+}
+
+/// The settings to be told of what music adds: an album deleted, tags written, a download
+/// failed, files that could not be imported.
+#[derive(Debug)]
+pub struct MusicEvents;
+
+impl MigrationName for MusicEvents {
+    fn name(&self) -> &str {
+        "notifications_0003_music_events"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for MusicEvents {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        // One column a statement: SQLite adds only one at a time.
+        for column in ["on_item_delete", "on_retag", "on_download_failure", "on_import_failure"] {
+            m.alter_table(Table::alter().table("notification").add_column(boolean(column).default(false)).to_owned())
+                .await?;
+        }
+        Ok(())
+    }
 }
 
 /// The setting to be told when every file of a download was imported.

@@ -93,6 +93,8 @@ fn is_of(title_type: &str, kind: ListKind) -> bool {
     match kind {
         ListKind::Movie => matches!(title_type.as_str(), "movie" | "tv movie" | "video" | "short"),
         ListKind::Series => matches!(title_type.as_str(), "tv series" | "tv mini series" | "tv mini-series"),
+        // IMDb lists no music.
+        ListKind::Music => false,
     }
 }
 

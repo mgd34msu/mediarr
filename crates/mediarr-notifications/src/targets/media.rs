@@ -418,6 +418,24 @@ impl Target for Discord {
                 embed["description"] = note.body.clone().into();
                 embed["color"] = COLOR_SUCCESS.into();
             }
+            Body::ItemDelete { title, .. } => {
+                embed["description"] = note.body.clone().into();
+                embed["color"] = COLOR_DANGER.into();
+                if let Some(url) = poster(title) {
+                    embed["thumbnail"] = json!({ "url": url });
+                }
+            }
+            Body::Retag { title, .. } => {
+                embed["description"] = note.body.clone().into();
+                embed["color"] = COLOR_STANDARD.into();
+                if let Some(url) = page(title, &usage) {
+                    embed["url"] = url.into();
+                }
+            }
+            Body::DownloadFailure { .. } | Body::ImportFailure { .. } => {
+                embed["description"] = note.body.clone().into();
+                embed["color"] = COLOR_DANGER.into();
+            }
         }
         self.post(ctx, embed).await
     }

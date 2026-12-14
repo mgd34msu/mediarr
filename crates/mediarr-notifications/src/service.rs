@@ -66,6 +66,10 @@ pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
         AnnouncementKind::ApplicationUpdate => t.on_application_update,
         AnnouncementKind::ManualInteractionRequired => t.on_manual_interaction_required,
         AnnouncementKind::ImportComplete => t.on_import_complete,
+        AnnouncementKind::ItemDelete => t.on_item_delete,
+        AnnouncementKind::Retag => t.on_retag,
+        AnnouncementKind::DownloadFailure => t.on_download_failure,
+        AnnouncementKind::ImportFailure => t.on_import_failure,
     };
     if !on {
         return false;

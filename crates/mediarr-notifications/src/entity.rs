@@ -31,6 +31,10 @@ pub mod notification {
         pub on_application_update: bool,
         pub on_manual_interaction_required: bool,
         pub on_import_complete: bool,
+        pub on_item_delete: bool,
+        pub on_retag: bool,
+        pub on_download_failure: bool,
+        pub on_import_failure: bool,
         /// Ids of the tags that limit the titles it is told about.
         pub tags: Json,
         pub created_at: DateTimeUtc,
