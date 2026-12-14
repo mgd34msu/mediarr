@@ -3,7 +3,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { releaseMediaTypesQuery } from "@/app/pages/releaseMediaTypes";
-import { apiDelete, apiPost, apiPut } from "@/lib/api";
+import { apiDelete, apiPost, apiPut, urlBase } from "@/lib/api";
 import type {
   SubtitleProfile,
   SubtitleProfileGroup,
@@ -253,6 +253,10 @@ function General({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
       <Group title="Searching">
         <Switch label="Use the release name" help="Match subtitles against the name the file was downloaded as, not only its name now." checked={draft.useSceneName} onChange={(v) => edit((d) => void (d.useSceneName = v))} />
         <Switch label="Search on import" help="Search for a media file's missing subtitles as soon as it is imported." checked={draft.searchOnImport} onChange={(v) => edit((d) => void (d.searchOnImport = v))} />
+        <p className="text-sm text-ink-muted">
+          To search when playback starts in Plex, add this webhook under Plex › Settings › Webhooks, with an API key of yours:{" "}
+          <code className="break-all">{`${window.location.origin}${urlBase()}/api/v1/subtitle/webhook/plex?apikey=…`}</code>
+        </p>
         <Switch label="Adaptive searching" help="Media files not found for long are searched less often." checked={draft.adaptiveSearching} onChange={(v) => edit((d) => void (d.adaptiveSearching = v))} />
         {draft.adaptiveSearching ? (
           <div className="grid gap-3 sm:grid-cols-2">
@@ -262,6 +266,7 @@ function General({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
         ) : null}
         <Switch label="Ask providers at the same time" checked={draft.multithreading} onChange={(v) => edit((d) => void (d.multithreading = v))} />
         <NumberField label="Media files searched at once" value={draft.concurrentJobs} onChange={(v) => edit((d) => void (d.concurrentJobs = v))} />
+        <Switch label="Don't verify provider certificates" help="For providers whose certificates are broken; the connection is still encrypted but its other end is not checked." checked={draft.disableSslVerify} onChange={(v) => edit((d) => void (d.disableSslVerify = v))} />
         <Switch label="Skip hashing" help="Hashes make matches surer but read the file; skip them for files on slow storage." checked={draft.skipHashing} onChange={(v) => edit((d) => void (d.skipHashing = v))} />
         <Switch label="Upgrade subtitles" help="Look for better subtitles than those downloaded lately." checked={draft.upgradeSubs} onChange={(v) => edit((d) => void (d.upgradeSubs = v))} />
         {draft.upgradeSubs ? (
@@ -815,6 +820,12 @@ function Scoring({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
 
 function Sync({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
   const providers = useQuery(subtitleProvidersQuery());
+  const [result, setResult] = useState<SubtitleTestResult | null>(null);
+  const test = useAction(() => apiPost<SubtitleTestResult>("/subtitle/settings/test-lapse", { settings: draft }), {
+    refresh: [],
+    failed: "lapse was not asked.",
+    onDone: setResult,
+  });
   const sync = draft.sync;
   return (
     <>
@@ -832,6 +843,12 @@ function Sync({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
           <>
             <TextField label="lapse program" value={sync.lapsePath} onChange={(event) => edit((d) => void (d.sync.lapsePath = event.target.value))} />
             <TextField label="or lapse service address" value={sync.lapseUrl} onChange={(event) => edit((d) => void (d.sync.lapseUrl = event.target.value))} />
+            <div>
+              <Button busy={test.isPending} onClick={() => test.mutate(undefined)}>
+                Check lapse
+              </Button>
+            </div>
+            <TestOutcome result={result} />
           </>
         ) : null}
         <Switch label="Only episodes scoring below" checked={sync.useThresholdEpisode} onChange={(v) => edit((d) => void (d.sync.useThresholdEpisode = v))} />

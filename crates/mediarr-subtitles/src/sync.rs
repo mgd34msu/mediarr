@@ -429,6 +429,32 @@ fn lapse_message(result: &Value) -> Option<String> {
     Some(message)
 }
 
+/// The version of the lapse the settings name: the service's, or the program's.
+pub async fn lapse_version(fs: &Fs, http: &HttpClient, settings: &SyncSettings) -> Result<String, String> {
+    let url = settings.lapse_url.trim().trim_end_matches('/');
+    if !url.is_empty() {
+        let request = Request::get(&format!("{url}/api/version")).map_err(|e| e.to_string())?.timeout(Duration::from_secs(10));
+        let response = http.execute(request).await.map_err(|e| format!("Could not get the version from {url}: {e}"))?;
+        if !response.status().is_success() {
+            return Err(format!("Could not get the version from {url}: it answered {}", response.status()));
+        }
+        let body: Value = response.json().await.map_err(|e| format!("Could not get the version from {url}: {e}"))?;
+        return body["version"].as_str().map(str::to_string).ok_or_else(|| format!("Could not get the version from {url}: no version in the answer"));
+    }
+    let configured = settings.lapse_path.trim();
+    let exe = embedded::find_program(fs, configured, "lapse")
+        .await
+        .ok_or_else(|| format!("lapse executable not found ({})", if configured.is_empty() { "lapse is not in PATH" } else { configured }))?;
+    let output = fs
+        .run_program(&exe, Program::new().args(vec!["--version".to_string()]).timeout(Duration::from_secs(10)))
+        .await
+        .map_err(|e| format!("Could not run {} --version: {e}", exe.display()))?;
+    if output.status != Some(0) {
+        return Err(format!("Could not run {} --version: {}", exe.display(), output.stderr_text().trim()));
+    }
+    Ok(output.stdout_text().trim().to_string())
+}
+
 async fn lapse(job: &Job<'_>) -> Result<Outcome, String> {
     let url = job.settings.lapse_url.trim().trim_end_matches('/').to_string();
     let (no_embedded, audio, sub) = match &job.reference {

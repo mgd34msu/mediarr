@@ -336,6 +336,8 @@ pub struct SubtitleSettings {
     pub parse_embedded_audio_track: bool,
     /// Do not compute file hashes (for media on slow or remote storage).
     pub skip_hashing: bool,
+    /// Accept provider certificates that cannot be verified, for every provider.
+    pub disable_ssl_verify: bool,
     /// Accept `.strm` files as media.
     pub enable_strm_support: bool,
     /// Search less often for subtitles that were not found for a long time.
@@ -403,6 +405,7 @@ impl Default for SubtitleSettings {
             default_und_embedded_subtitles_lang: String::new(),
             parse_embedded_audio_track: false,
             skip_hashing: false,
+            disable_ssl_verify: false,
             enable_strm_support: false,
             adaptive_searching: true,
             adaptive_searching_delay: "3w".into(),

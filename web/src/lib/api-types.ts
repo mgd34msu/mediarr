@@ -426,6 +426,7 @@ export type SubtitleLanguageOption = components["schemas"]["SubtitleLanguageOpti
 export type SubtitleModId = components["schemas"]["SubtitleModId"];
 export type SubtitleModInfo = components["schemas"]["SubtitleModInfo"];
 export type SubtitleModsInput = components["schemas"]["SubtitleModsInput"];
+export type SubtitlePlexWebhookResult = components["schemas"]["SubtitlePlexWebhookResult"];
 export type SubtitlePostProcessing = components["schemas"]["SubtitlePostProcessing"];
 export type SubtitleProfile = components["schemas"]["SubtitleProfile"];
 export type SubtitleProfileGroup = components["schemas"]["SubtitleProfileGroup"];

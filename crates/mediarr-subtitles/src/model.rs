@@ -407,6 +407,17 @@ pub struct SubtitleProviderInput {
     pub values: serde_json::Map<String, serde_json::Value>,
 }
 
+/// What a Plex webhook led to.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitlePlexWebhookResult {
+    /// Whether the event was one that starts a search.
+    pub handled: bool,
+    pub message: String,
+    /// The media files a search was queued for.
+    pub queued: Vec<i64>,
+}
+
 /// What a test found.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]

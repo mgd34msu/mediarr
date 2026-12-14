@@ -24934,6 +24934,87 @@
         }
       }
     },
+    "/subtitle/settings/test-lapse": {
+      "post": {
+        "tags": [
+          "Subtitles"
+        ],
+        "summary": "Asks the lapse aligner of the settings given (or the saved ones) for its version.",
+        "operationId": "testSubtitleLapse",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubtitleSettingsTestInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How it went",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubtitleTestResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/subtitle/settings/test-translation": {
       "post": {
         "tags": [
@@ -25996,6 +26077,78 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SubtitleWantedCounts"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/subtitle/webhook/plex": {
+      "post": {
+        "tags": [
+          "Subtitles"
+        ],
+        "summary": "Plex calls this when something happens on its server; when playback of an episode or a\nfilm starts, its missing subtitles are searched for. Give Plex this address with `apikey`\nin its query.",
+        "operationId": "subtitlePlexWebhook",
+        "requestBody": {
+          "description": "Plex's webhook form, the event as JSON in its `payload` field",
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What the event led to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubtitlePlexWebhookResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -46663,6 +46816,32 @@
           }
         }
       },
+      "SubtitlePlexWebhookResult": {
+        "type": "object",
+        "description": "What a Plex webhook led to.",
+        "required": [
+          "handled",
+          "message",
+          "queued"
+        ],
+        "properties": {
+          "handled": {
+            "type": "boolean",
+            "description": "Whether the event was one that starts a search."
+          },
+          "message": {
+            "type": "string"
+          },
+          "queued": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The media files a search was queued for."
+          }
+        }
+      },
       "SubtitlePostProcessing": {
         "type": "object",
         "description": "What is done after a subtitle is written.",
@@ -47555,6 +47734,11 @@
           "skipHashing": {
             "type": "boolean",
             "description": "Do not compute file hashes (for media on slow or remote storage).",
+            "default": false
+          },
+          "disableSslVerify": {
+            "type": "boolean",
+            "description": "Accept provider certificates that cannot be verified, for every provider.",
             "default": false
           },
           "enableStrmSupport": {

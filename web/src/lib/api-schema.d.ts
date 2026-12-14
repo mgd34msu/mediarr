@@ -4597,6 +4597,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/subtitle/settings/test-lapse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Asks the lapse aligner of the settings given (or the saved ones) for its version. */
+        post: operations["testSubtitleLapse"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/subtitle/settings/test-translation": {
         parameters: {
             query?: never;
@@ -4795,6 +4812,27 @@ export interface paths {
         get: operations["countWantedSubtitles"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/webhook/plex": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plex calls this when something happens on its server; when playback of an episode or a
+         *     film starts, its missing subtitles are searched for. Give Plex this address with `apikey`
+         *     in its query.
+         */
+        post: operations["subtitlePlexWebhook"];
         delete?: never;
         options?: never;
         head?: never;
@@ -11365,6 +11403,14 @@ export interface components {
             /** @description `remove_HI`, `shift_offset(s=2)`... */
             mods: string[];
         };
+        /** @description What a Plex webhook led to. */
+        SubtitlePlexWebhookResult: {
+            /** @description Whether the event was one that starts a search. */
+            handled: boolean;
+            message: string;
+            /** @description The media files a search was queued for. */
+            queued: number[];
+        };
         /** @description What is done after a subtitle is written. */
         SubtitlePostProcessing: {
             /** @default false */
@@ -11746,6 +11792,11 @@ export interface components {
              * @default false
              */
             skipHashing: boolean;
+            /**
+             * @description Accept provider certificates that cannot be verified, for every provider.
+             * @default false
+             */
+            disableSslVerify: boolean;
             /**
              * @description Accept `.strm` files as media.
              * @default false
@@ -34379,6 +34430,79 @@ export interface operations {
             };
         };
     };
+    testSubtitleLapse: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleSettingsTestInput"];
+            };
+        };
+        responses: {
+            /** @description How it went */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleTestResult"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     testSubtitleTranslation: {
         parameters: {
             query?: never;
@@ -35303,6 +35427,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SubtitleWantedCounts"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    subtitlePlexWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Plex's webhook form, the event as JSON in its `payload` field */
+        requestBody: {
+            content: {
+                "multipart/form-data": string;
+            };
+        };
+        responses: {
+            /** @description What the event led to */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitlePlexWebhookResult"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */

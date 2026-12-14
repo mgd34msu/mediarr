@@ -167,6 +167,78 @@ impl Subtitles {
         }
     }
 
+    /// Asks the lapse of the settings given (or the saved ones) for its version.
+    pub async fn test_lapse(&self, settings: Option<SubtitleSettings>) -> SubtitleTestResult {
+        let settings = settings.unwrap_or_else(|| self.settings());
+        match crate::sync::lapse_version(self.inner.core.fs(), self.inner.core.http(), &settings.sync).await {
+            Ok(version) => SubtitleTestResult { ok: true, message: format!("lapse {version}") },
+            Err(message) => SubtitleTestResult { ok: false, message },
+        }
+    }
+
+    // ----- Plex playback ---------------------------------------------------------------------------
+
+    /// A Plex webhook: when playback of an episode or a film starts, its missing subtitles are
+    /// searched for (Bazarr's "search on playback"). The item is found by the IMDb, TMDb and
+    /// TVDB ids Plex gives in its `Guid` list.
+    pub async fn plex_webhook(&self, payload: &Value) -> Result<SubtitlePlexWebhookResult> {
+        let skip = |message: &str| Ok(SubtitlePlexWebhookResult { handled: false, message: message.to_string(), queued: Vec::new() });
+        let event = payload.get("event").and_then(Value::as_str).unwrap_or_default();
+        if !matches!(event, "media.play" | "playback.started") {
+            return skip("Unhandled event");
+        }
+        let Some(metadata) = payload.get("Metadata") else { return Err(Error::invalid("No Metadata found in the webhook")) };
+        let media_type = metadata.get("type").and_then(Value::as_str).unwrap_or_default();
+        if !matches!(media_type, "episode" | "movie") {
+            return skip("Only episodes and films are searched");
+        }
+        let mut ids: Vec<(String, String)> = Vec::new();
+        for guid in metadata.get("Guid").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
+            if let Some((scheme, id)) = guid.get("id").and_then(Value::as_str).and_then(|g| g.split_once("://")) {
+                ids.push((scheme.to_string(), id.to_string()));
+            }
+        }
+        if ids.is_empty() {
+            return skip("No GUID found");
+        }
+        let id_of = |scheme: &str| ids.iter().find(|(s, _)| s == scheme).map(|(_, id)| id.clone());
+        let (imdb, tmdb, tvdb) = (id_of("imdb"), id_of("tmdb").and_then(|t| t.parse::<i64>().ok()), id_of("tvdb").and_then(|t| t.parse::<i64>().ok()));
+        let season = metadata.get("parentIndex").and_then(Value::as_i64).map(|n| n as i32);
+        let episode = metadata.get("index").and_then(Value::as_i64).map(|n| n as i32);
+        let files = self.inner.files.all().await?;
+        let matched: Vec<i64> = files
+            .iter()
+            .filter(|m| {
+                if media_type == "movie" {
+                    m.kind == MediaKind::Movie && (imdb.is_some() && m.imdb_id == imdb || tmdb.is_some() && m.tmdb_id == tmdb)
+                } else {
+                    m.kind == MediaKind::Episode
+                        && (tvdb.is_some() && m.tvdb_id == tvdb
+                            || imdb.is_some() && m.imdb_id == imdb
+                            || tmdb.is_some() && m.tmdb_id == tmdb
+                            || imdb.is_some()
+                                && m.series_imdb_id == imdb
+                                && m.season == season
+                                && episode.is_some_and(|e| m.episode == Some(e) || m.episodes.contains(&e)))
+                }
+            })
+            .map(|m| m.file_id)
+            .collect();
+        if matched.is_empty() {
+            return Err(Error::not_found("The played item is not in the library"));
+        }
+        for id in &matched {
+            let body = serde_json::json!({ "mediaFileId": id, "onImport": false });
+            self.inner
+                .core
+                .commands()
+                .push(crate::tasks::SEARCH_FILE, body, mediarr_core::commands::Priority::High, mediarr_core::commands::Trigger::System)
+                .await
+                .map_err(|e| Error::Internal(e.to_string()))?;
+        }
+        Ok(SubtitlePlexWebhookResult { handled: true, message: format!("Searching subtitles for {} file(s)", matched.len()), queued: matched })
+    }
+
     // ----- languages and profiles -------------------------------------------------------------
 
     pub fn languages(&self) -> Vec<SubtitleLanguageOption> {

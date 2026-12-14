@@ -184,6 +184,80 @@ pub async fn test_translation(
     Ok(Json(service(&core)?.test_translation(input.settings).await))
 }
 
+/// Asks the lapse aligner of the settings given (or the saved ones) for its version.
+#[utoipa::path(
+    post,
+    path = "/subtitle/settings/test-lapse",
+    operation_id = "testSubtitleLapse",
+    tag = "Subtitles",
+    request_body = SubtitleSettingsTestInput,
+    responses(
+        (status = 200, description = "How it went", body = SubtitleTestResult),
+        answers::OtherSite,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn test_lapse(
+    State(core): State<Core>,
+    Body(input): Body<SubtitleSettingsTestInput>,
+) -> ApiResult<SubtitleTestResult> {
+    Ok(Json(service(&core)?.test_lapse(input.settings).await))
+}
+
+/// The `payload` field of a `multipart/form-data` body.
+fn multipart_field(content_type: &str, body: &[u8], name: &str) -> Option<String> {
+    let boundary = content_type.split(';').map(str::trim).find_map(|p| p.strip_prefix("boundary="))?.trim_matches('"');
+    let delimiter = format!("--{boundary}");
+    let text = String::from_utf8_lossy(body);
+    for part in text.split(delimiter.as_str()) {
+        let Some((head, value)) = part.split_once("\r\n\r\n") else { continue };
+        let named = head.lines().any(|l| l.to_ascii_lowercase().starts_with("content-disposition") && l.contains(&format!("name=\"{name}\"")));
+        if named {
+            return Some(value.strip_suffix("\r\n").unwrap_or(value).to_string());
+        }
+    }
+    None
+}
+
+/// Plex calls this when something happens on its server; when playback of an episode or a
+/// film starts, its missing subtitles are searched for. Give Plex this address with `apikey`
+/// in its query.
+#[utoipa::path(
+    post,
+    path = "/subtitle/webhook/plex",
+    operation_id = "subtitlePlexWebhook",
+    tag = "Subtitles",
+    request_body(content = String, content_type = "multipart/form-data", description = "Plex's webhook form, the event as JSON in its `payload` field"),
+    responses(
+        (status = 200, description = "What the event led to", body = SubtitlePlexWebhookResult),
+        answers::Invalid,
+        answers::NotFound,
+        answers::BodyTooLarge,
+        answers::Internal
+    )
+)]
+pub async fn plex_webhook(
+    State(core): State<Core>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> ApiResult<SubtitlePlexWebhookResult> {
+    let bytes = axum::body::to_bytes(body, 32 * 1024 * 1024).await.map_err(|_| ApiError::invalid("The webhook body could not be read"))?;
+    let content_type = headers.get(axum::http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    let payload = if content_type.starts_with("multipart/") {
+        multipart_field(&content_type, &bytes, "payload")
+    } else if content_type.starts_with("application/x-www-form-urlencoded") {
+        url::form_urlencoded::parse(&bytes).find(|(k, _)| k == "payload").map(|(_, v)| v.into_owned())
+    } else {
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let Some(payload) = payload.filter(|p| !p.trim().is_empty()) else { return Err(ApiError::invalid("No payload found in request")) };
+    let payload: serde_json::Value = serde_json::from_str(&payload).map_err(|_| ApiError::invalid("Invalid JSON payload"))?;
+    Ok(Json(service(&core)?.plex_webhook(&payload).await?))
+}
+
 /// The languages subtitles can be in.
 #[utoipa::path(
     get,
@@ -821,6 +895,8 @@ pub fn routes() -> OpenApiRouter<Core> {
         .routes(routes!(get_secrets, put_secrets))
         .routes(routes!(test_webhook))
         .routes(routes!(test_translation))
+        .routes(routes!(test_lapse))
+        .routes(routes!(plex_webhook))
         .routes(routes!(languages))
         .routes(routes!(mods))
         .routes(routes!(list_profiles, create_profile))

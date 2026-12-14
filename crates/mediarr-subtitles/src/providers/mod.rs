@@ -525,8 +525,8 @@ impl Cx {
             .http
             .for_service(&format!("subtitles:{}", self.key), &origin, allow.build())
             .map_err(|e| self.config_error(e))?;
-        // The providers with a "verify SSL" switch the user turned off.
-        let client = if self.values.get("verify_ssl").and_then(Value::as_bool) == Some(false) {
+        // Certificates go unchecked when the user said so for all providers or for this one.
+        let client = if self.settings.disable_ssl_verify || self.values.get("verify_ssl").and_then(Value::as_bool) == Some(false) {
             client.accepting_invalid_certs().map_err(|e| self.config_error(e))?
         } else {
             client
