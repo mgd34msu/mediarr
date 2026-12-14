@@ -46,6 +46,8 @@ pub struct Migrator {
     core: Core,
     plans: Mutex<Vec<StoredPlan>>,
     running: Mutex<Option<i64>>,
+    /// How far the run going on has come, for pages opened while it runs.
+    progress: Mutex<Option<Progress>>,
     counter: AtomicU64,
 }
 
@@ -77,17 +79,24 @@ fn host_port(url: &str) -> Option<String> {
 
 impl Migrator {
     pub fn new(core: Core) -> Self {
-        Self { core, plans: Mutex::new(Vec::new()), running: Mutex::new(None), counter: AtomicU64::new(1) }
+        Self { core, plans: Mutex::new(Vec::new()), running: Mutex::new(None), progress: Mutex::new(None), counter: AtomicU64::new(1) }
     }
 
     pub fn core(&self) -> &Core {
         &self.core
     }
 
+    /// Announces how far a run has come on the realtime channel, and keeps it for `status`.
+    pub(crate) fn tell(&self, progress: Progress) {
+        self.core.events().publish(PROGRESS_RESOURCE, mediarr_core::events::Action::Updated, Some(progress.run_id), &progress);
+        *self.progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(progress);
+    }
+
     pub fn status(&self) -> Status {
         Status {
             safe_mode: self.core.fs().safe_mode(),
             running_command: *self.running.lock().unwrap_or_else(|e| e.into_inner()),
+            progress: self.progress.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             apps: SourceApp::ALL.to_vec(),
         }
     }
@@ -298,6 +307,7 @@ impl Migrator {
         }
         let outcome = self.execute_inner(&stored, dry_run).await;
         *self.running.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.progress.lock().unwrap_or_else(|e| e.into_inner()) = None;
         outcome
     }
 
@@ -352,8 +362,7 @@ impl Migrator {
         }
 
         // Reading.
-        let core = self.core.clone();
-        let tell = move |source: &str, kind: &str, done: u64, total: u64| {
+        let tell = |source: &str, kind: &str, done: u64, total: u64| {
             let progress = Progress {
                 run_id,
                 dry_run,
@@ -364,7 +373,7 @@ impl Migrator {
                 total,
                 message: format!("Reading {source}: {}", crate::report::label_of(kind)),
             };
-            core.events().publish(PROGRESS_RESOURCE, mediarr_core::events::Action::Updated, Some(run_id), &progress);
+            self.tell(progress);
         };
         let mut tally = Tally::default();
         let client = match self.client(&stored.sources) {
@@ -478,6 +487,9 @@ impl Migrator {
         active.report = Set(serde_json::to_value(&report).map_err(|e| Error::Internal(e.to_string()))?);
         let saved = active.update(self.core.db().conn()).await?;
         let detail = RunDetail { summary: summary_of(&saved), report };
+        // The run is over before pages hear of it, so what they read again says so.
+        *self.running.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.progress.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.core.events().publish("migrationRun", mediarr_core::events::Action::Updated, Some(run_id), &detail.summary);
         Ok(detail)
     }

@@ -13,6 +13,7 @@ import { MediaServersPage } from "./pages/settings/MediaServers";
 import { UsersSettingsPage } from "./pages/settings/UsersSettings";
 import { TrashGuidesPage } from "./pages/settings/TrashGuides";
 import { MaintenanceRulesPage } from "./pages/settings/MaintenanceRules";
+import { MigrationPage } from "./pages/settings/Migration";
 import { ProfilePage } from "./pages/users/Profile";
 import { UserEditPage } from "./pages/users/UserEdit";
 import { UsersPage } from "./pages/users/Users";
@@ -218,6 +219,7 @@ const mediaServers = createRoute({ getParentRoute: () => settings, path: "media-
 const usersSettings = createRoute({ getParentRoute: () => settings, path: "users", component: UsersSettingsPage });
 const trashGuides = createRoute({ getParentRoute: () => settings, path: "trash-guides", component: TrashGuidesPage });
 const maintenanceRules = createRoute({ getParentRoute: () => settings, path: "maintenance", component: MaintenanceRulesPage });
+const migration = createRoute({ getParentRoute: () => settings, path: "migration", component: MigrationPage });
 const subtitleSettings = createRoute({
   getParentRoute: () => settings,
   path: "subtitles",
@@ -381,6 +383,7 @@ const routeTree = root.addChildren([
     subtitleSettings,
     trashGuides,
     maintenanceRules,
+    migration,
   ]),
   activity.addChildren([activityIndex, activityQueue, activityHistory, activityBlocklist, activitySubtitles]),
   calendar,

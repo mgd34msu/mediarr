@@ -20,7 +20,11 @@ use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 /// What this file adds to the description: its tag.
 #[derive(Debug, utoipa::OpenApi)]
-#[openapi(tags((name = "Migration", description = "Importing the library, settings and history of existing Radarr, Sonarr, Lidarr, Prowlarr, Bazarr and Jellyseerr or Overseerr installs, read-only")))]
+#[openapi(
+    tags((name = "Migration", description = "Importing the library, settings and history of existing Radarr, Sonarr, Lidarr, Prowlarr, Bazarr and Jellyseerr or Overseerr installs, read-only")),
+    // What a running import announces on the realtime channel, as resource `migration`.
+    components(schemas(mediarr_migrate::model::Progress))
+)]
 struct Description;
 
 /// The routes of this file.

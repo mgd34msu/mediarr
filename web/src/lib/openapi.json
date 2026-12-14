@@ -18109,6 +18109,624 @@
         }
       }
     },
+    "/migration/live-source": {
+      "get": {
+        "tags": [
+          "Migration"
+        ],
+        "summary": "The installs the live environment file lists, by name only: their addresses and keys are\nnever given out.",
+        "operationId": "listMigrationLiveSources",
+        "responses": {
+          "200": {
+            "description": "The entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MigrationLiveSource"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/migration/plan": {
+      "post": {
+        "tags": [
+          "Migration"
+        ],
+        "summary": "Checks the installs given and holds them as a plan, in memory only.",
+        "operationId": "createMigrationPlan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MigrationPlanInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationPlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/migration/plan/{id}": {
+      "get": {
+        "tags": [
+          "Migration"
+        ],
+        "summary": "One plan, without keys.",
+        "operationId": "getMigrationPlan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the plan",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationPlan"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/migration/plan/{id}/test": {
+      "post": {
+        "tags": [
+          "Migration"
+        ],
+        "summary": "Asks each install of the plan what it is, with one GET request, or opens its database\ncopy read-only.",
+        "operationId": "testMigrationPlan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the plan",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What each install answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MigrationConnectionTest"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/migration/run": {
+      "get": {
+        "tags": [
+          "Migration"
+        ],
+        "summary": "Past runs, newest first.",
+        "operationId": "listMigrationRuns",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many runs, newest first; 1 to 500.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MigrationRunSummary"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Migration"
+        ],
+        "summary": "Queues a run of a plan: a dry run reports what would be done; a real run first puts this\ninstance into safe mode, and is refused when that does not hold.",
+        "operationId": "startMigrationRun",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MigrationRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The command the run is queued as",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/migration/run/{id}": {
+      "get": {
+        "tags": [
+          "Migration"
+        ],
+        "summary": "One run with its reconciliation report.",
+        "operationId": "getMigrationRun",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the run",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationRunDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/migration/run/{id}/report.json": {
+      "get": {
+        "tags": [
+          "Migration"
+        ],
+        "summary": "The report of a run as a JSON file to save.",
+        "operationId": "exportMigrationReportJson",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the run",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationRunDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/migration/run/{id}/report.md": {
+      "get": {
+        "tags": [
+          "Migration"
+        ],
+        "summary": "The report of a run as a Markdown file to save.",
+        "operationId": "exportMigrationReportMarkdown",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the run",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The report",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/migration/status": {
+      "get": {
+        "tags": [
+          "Migration"
+        ],
+        "summary": "Whether imports can run now, and whether this instance is in safe mode.",
+        "operationId": "getMigrationStatus",
+        "responses": {
+          "200": {
+            "description": "What the importer can do now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationStatus"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/movie/editor": {
       "put": {
         "tags": [
@@ -45005,6 +45623,733 @@
         },
         "additionalProperties": false
       },
+      "MigrationAccess": {
+        "type": "string",
+        "description": "How an install is read.",
+        "enum": [
+          "api",
+          "sqlite"
+        ]
+      },
+      "MigrationConnectionTest": {
+        "type": "object",
+        "description": "The answer of one install to a read-only request.",
+        "required": [
+          "source",
+          "ok",
+          "appName",
+          "version",
+          "message"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "appName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the install says it is."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "MigrationKindCount": {
+        "type": "object",
+        "description": "The counts of one kind of record of one install.",
+        "required": [
+          "source",
+          "kind",
+          "label",
+          "found",
+          "imported",
+          "merged",
+          "skipped",
+          "failed",
+          "skippedReasons",
+          "failedReasons"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "The install, such as `radarr-4k`."
+          },
+          "kind": {
+            "type": "string",
+            "description": "The kind of record, such as `qualityProfile`."
+          },
+          "label": {
+            "type": "string",
+            "description": "What the kind is called."
+          },
+          "found": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many the install has.",
+            "minimum": 0
+          },
+          "imported": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Made new here.",
+            "minimum": 0
+          },
+          "merged": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Matched with what was here already (from an earlier run, another install, or\nMediarr's own defaults) and brought up to date in place.",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "skippedReasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MigrationReason"
+            },
+            "description": "Why records were skipped, the first ones of each kind."
+          },
+          "failedReasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MigrationReason"
+            },
+            "description": "Why records failed, the first ones of each kind."
+          }
+        }
+      },
+      "MigrationLiveSource": {
+        "type": "object",
+        "description": "An install the live environment file lists, by name only.",
+        "required": [
+          "name",
+          "app",
+          "instance",
+          "hasApiKey"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The entry's name, such as `RADARR_2`."
+          },
+          "app": {
+            "$ref": "#/components/schemas/MigrationSourceApp"
+          },
+          "instance": {
+            "type": "string",
+            "description": "The instance name the entry suggests."
+          },
+          "hasApiKey": {
+            "type": "boolean"
+          }
+        }
+      },
+      "MigrationMaskedCredential": {
+        "type": "object",
+        "description": "A credential the install's API does not give out, so it was not imported: it has to be\nentered again here.",
+        "required": [
+          "source",
+          "area",
+          "field"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "area": {
+            "type": "string",
+            "description": "What it belongs to: `indexer: NZBgeek`, `downloadClient: qBittorrent`."
+          },
+          "field": {
+            "type": "string"
+          }
+        }
+      },
+      "MigrationPlan": {
+        "type": "object",
+        "description": "A set of installs held in memory to test, dry-run and import from. Plans are forgotten\nwhen Mediarr stops, and the keys in them with them.",
+        "required": [
+          "id",
+          "sources",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MigrationSource"
+            }
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "MigrationPlanInput": {
+        "type": "object",
+        "description": "The installs to import from together.",
+        "required": [
+          "sources"
+        ],
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MigrationSourceInput"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "MigrationProgress": {
+        "type": "object",
+        "description": "What the importer is doing, as the event bus carries it while a run goes on.",
+        "required": [
+          "runId",
+          "dryRun",
+          "stage",
+          "source",
+          "kind",
+          "done",
+          "total",
+          "message"
+        ],
+        "properties": {
+          "runId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "stage": {
+            "type": "string",
+            "description": "`reading`, `importing` or `done`."
+          },
+          "source": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "done": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "MigrationReason": {
+        "type": "object",
+        "description": "One record that was skipped or failed, and why.",
+        "required": [
+          "item",
+          "reason"
+        ],
+        "properties": {
+          "item": {
+            "type": "string",
+            "description": "What the record is called at its source."
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "MigrationReport": {
+        "type": "object",
+        "description": "The reconciliation report of a run.",
+        "required": [
+          "dryRun",
+          "startedAt",
+          "finishedAt",
+          "status",
+          "message",
+          "sources",
+          "counts",
+          "unmapped",
+          "masked"
+        ],
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "description": "`running`, `completed`, `failed` or `refused`."
+          },
+          "message": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MigrationSourceOutcome"
+            }
+          },
+          "counts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MigrationKindCount"
+            }
+          },
+          "unmapped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MigrationUnmappedSetting"
+            }
+          },
+          "masked": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MigrationMaskedCredential"
+            }
+          }
+        }
+      },
+      "MigrationRunDetail": {
+        "allOf": [
+          {
+            "type": "object",
+            "description": "A run as it is listed.",
+            "required": [
+              "id",
+              "dryRun",
+              "status",
+              "sources",
+              "startedAt",
+              "finishedAt",
+              "imported",
+              "merged",
+              "skipped",
+              "failed",
+              "message"
+            ],
+            "properties": {
+              "id": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "dryRun": {
+                "type": "boolean"
+              },
+              "status": {
+                "type": "string"
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "startedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "finishedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "imported": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "merged": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "skipped": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "failed": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "report"
+            ],
+            "properties": {
+              "report": {
+                "$ref": "#/components/schemas/MigrationReport"
+              }
+            }
+          }
+        ],
+        "description": "A run with its whole report."
+      },
+      "MigrationRunRequest": {
+        "type": "object",
+        "description": "What to run.",
+        "required": [
+          "planId"
+        ],
+        "properties": {
+          "planId": {
+            "type": "string"
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "Read everything and report what would be done, without importing anything."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MigrationRunSummary": {
+        "type": "object",
+        "description": "A run as it is listed.",
+        "required": [
+          "id",
+          "dryRun",
+          "status",
+          "sources",
+          "startedAt",
+          "finishedAt",
+          "imported",
+          "merged",
+          "skipped",
+          "failed",
+          "message"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "dryRun": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "imported": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "merged": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "MigrationSource": {
+        "type": "object",
+        "description": "An install of a plan, as it is shown: never its key.",
+        "required": [
+          "key",
+          "app",
+          "instance",
+          "access",
+          "address",
+          "sqlitePath",
+          "liveEnv",
+          "hasApiKey"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "`app-instance`, such as `radarr-4k`: how the report names the install."
+          },
+          "app": {
+            "$ref": "#/components/schemas/MigrationSourceApp"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "access": {
+            "$ref": "#/components/schemas/MigrationAccess"
+          },
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address without credentials, for an install read over its API."
+          },
+          "sqlitePath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "liveEnv": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The entry of the live environment file it was taken from."
+          },
+          "hasApiKey": {
+            "type": "boolean"
+          }
+        }
+      },
+      "MigrationSourceApp": {
+        "type": "string",
+        "description": "The application an install is of.",
+        "enum": [
+          "radarr",
+          "sonarr",
+          "lidarr",
+          "prowlarr",
+          "bazarr",
+          "jellyseerr",
+          "overseerr"
+        ]
+      },
+      "MigrationSourceInput": {
+        "type": "object",
+        "description": "An install to import from, as the user gives it: its address and API key, a copy of its\ndatabase, or the name of an entry of the live environment file.",
+        "required": [
+          "app"
+        ],
+        "properties": {
+          "app": {
+            "$ref": "#/components/schemas/MigrationSourceApp"
+          },
+          "instance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Tells two installs of one application apart, such as `4k` or `anime`: letters, digits\nand `-`. `default` when left out."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address of the install, with its URL base."
+          },
+          "apiKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The install's API key. Kept in memory for the plan only, never stored."
+          },
+          "sqlitePath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A copy of the install's database file, read instead of its API."
+          },
+          "liveEnv": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of an install in the live environment file, such as `RADARR_2`: its address\nand key are read from there and never shown."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MigrationSourceOutcome": {
+        "type": "object",
+        "description": "How a source fared as a whole.",
+        "required": [
+          "key",
+          "app",
+          "access",
+          "read",
+          "version",
+          "message"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "app": {
+            "$ref": "#/components/schemas/MigrationSourceApp"
+          },
+          "access": {
+            "$ref": "#/components/schemas/MigrationAccess"
+          },
+          "read": {
+            "type": "boolean",
+            "description": "Whether everything that was asked of it could be read."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "MigrationStarted": {
+        "type": "object",
+        "description": "A run that was queued as a command.",
+        "required": [
+          "commandId"
+        ],
+        "properties": {
+          "commandId": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "MigrationStatus": {
+        "type": "object",
+        "description": "Whether imports can be run now.",
+        "required": [
+          "safeMode",
+          "runningCommand",
+          "progress",
+          "apps"
+        ],
+        "properties": {
+          "safeMode": {
+            "type": "boolean",
+            "description": "Whether this instance is in safe mode. A real import sets the mark that keeps it so."
+          },
+          "runningCommand": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The command of a run that is going on."
+          },
+          "progress": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MigrationProgress",
+                "description": "How far the run going on has come."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "apps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MigrationSourceApp"
+            },
+            "description": "The applications that can be imported from."
+          }
+        }
+      },
+      "MigrationUnmappedSetting": {
+        "type": "object",
+        "description": "A setting of an install that has no place here, or not in the same form.",
+        "required": [
+          "source",
+          "area",
+          "setting",
+          "value",
+          "reason"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "area": {
+            "type": "string",
+            "description": "Where it was: `naming`, `downloadClient: SABnzbd`, `settings: general`."
+          },
+          "setting": {
+            "type": "string"
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The value, unless it is a secret."
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "Modifier": {
         "type": "string",
         "description": "What was done to a video release besides its source (Radarr's `Modifier`).",
@@ -56832,6 +58177,10 @@
     {
       "name": "Maintenance rules",
       "description": "Rules that deal with stalled downloads and clean up the library, with dry runs and history"
+    },
+    {
+      "name": "Migration",
+      "description": "Importing the library, settings and history of existing Radarr, Sonarr, Lidarr, Prowlarr, Bazarr and Jellyseerr or Overseerr installs, read-only"
     }
   ]
 }

@@ -3396,6 +3396,169 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/migration/live-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The installs the live environment file lists, by name only: their addresses and keys are
+         *     never given out.
+         */
+        get: operations["listMigrationLiveSources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/migration/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Checks the installs given and holds them as a plan, in memory only. */
+        post: operations["createMigrationPlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/migration/plan/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One plan, without keys. */
+        get: operations["getMigrationPlan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/migration/plan/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks each install of the plan what it is, with one GET request, or opens its database
+         *     copy read-only.
+         */
+        post: operations["testMigrationPlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/migration/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Past runs, newest first. */
+        get: operations["listMigrationRuns"];
+        put?: never;
+        /**
+         * Queues a run of a plan: a dry run reports what would be done; a real run first puts this
+         *     instance into safe mode, and is refused when that does not hold.
+         */
+        post: operations["startMigrationRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/migration/run/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One run with its reconciliation report. */
+        get: operations["getMigrationRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/migration/run/{id}/report.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The report of a run as a JSON file to save. */
+        get: operations["exportMigrationReportJson"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/migration/run/{id}/report.md": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The report of a run as a Markdown file to save. */
+        get: operations["exportMigrationReportMarkdown"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/migration/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether imports can run now, and whether this instance is in safe mode. */
+        get: operations["getMigrationStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/movie/editor": {
         parameters: {
             query?: never;
@@ -10453,6 +10616,252 @@ export interface components {
             primaryAlbumTypes?: components["schemas"]["ProfileEntry"][];
             secondaryAlbumTypes?: components["schemas"]["ProfileEntry"][];
             releaseStatuses?: components["schemas"]["ProfileEntry"][];
+        };
+        /**
+         * @description How an install is read.
+         * @enum {string}
+         */
+        MigrationAccess: "api" | "sqlite";
+        /** @description The answer of one install to a read-only request. */
+        MigrationConnectionTest: {
+            source: string;
+            ok: boolean;
+            /** @description What the install says it is. */
+            appName: string | null;
+            version: string | null;
+            message: string;
+        };
+        /** @description The counts of one kind of record of one install. */
+        MigrationKindCount: {
+            /** @description The install, such as `radarr-4k`. */
+            source: string;
+            /** @description The kind of record, such as `qualityProfile`. */
+            kind: string;
+            /** @description What the kind is called. */
+            label: string;
+            /**
+             * Format: int64
+             * @description How many the install has.
+             */
+            found: number;
+            /**
+             * Format: int64
+             * @description Made new here.
+             */
+            imported: number;
+            /**
+             * Format: int64
+             * @description Matched with what was here already (from an earlier run, another install, or
+             *     Mediarr's own defaults) and brought up to date in place.
+             */
+            merged: number;
+            /** Format: int64 */
+            skipped: number;
+            /** Format: int64 */
+            failed: number;
+            /** @description Why records were skipped, the first ones of each kind. */
+            skippedReasons: components["schemas"]["MigrationReason"][];
+            /** @description Why records failed, the first ones of each kind. */
+            failedReasons: components["schemas"]["MigrationReason"][];
+        };
+        /** @description An install the live environment file lists, by name only. */
+        MigrationLiveSource: {
+            /** @description The entry's name, such as `RADARR_2`. */
+            name: string;
+            app: components["schemas"]["MigrationSourceApp"];
+            /** @description The instance name the entry suggests. */
+            instance: string;
+            hasApiKey: boolean;
+        };
+        /**
+         * @description A credential the install's API does not give out, so it was not imported: it has to be
+         *     entered again here.
+         */
+        MigrationMaskedCredential: {
+            source: string;
+            /** @description What it belongs to: `indexer: NZBgeek`, `downloadClient: qBittorrent`. */
+            area: string;
+            field: string;
+        };
+        /**
+         * @description A set of installs held in memory to test, dry-run and import from. Plans are forgotten
+         *     when Mediarr stops, and the keys in them with them.
+         */
+        MigrationPlan: {
+            id: string;
+            sources: components["schemas"]["MigrationSource"][];
+            /** Format: date-time */
+            createdAt: string;
+        };
+        /** @description The installs to import from together. */
+        MigrationPlanInput: {
+            sources: components["schemas"]["MigrationSourceInput"][];
+        };
+        /** @description What the importer is doing, as the event bus carries it while a run goes on. */
+        MigrationProgress: {
+            /** Format: int64 */
+            runId: number;
+            dryRun: boolean;
+            /** @description `reading`, `importing` or `done`. */
+            stage: string;
+            source: string;
+            kind: string;
+            /** Format: int64 */
+            done: number;
+            /** Format: int64 */
+            total: number;
+            message: string;
+        };
+        /** @description One record that was skipped or failed, and why. */
+        MigrationReason: {
+            /** @description What the record is called at its source. */
+            item: string;
+            reason: string;
+        };
+        /** @description The reconciliation report of a run. */
+        MigrationReport: {
+            dryRun: boolean;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            finishedAt: string | null;
+            /** @description `running`, `completed`, `failed` or `refused`. */
+            status: string;
+            message: string;
+            sources: components["schemas"]["MigrationSourceOutcome"][];
+            counts: components["schemas"]["MigrationKindCount"][];
+            unmapped: components["schemas"]["MigrationUnmappedSetting"][];
+            masked: components["schemas"]["MigrationMaskedCredential"][];
+        };
+        /** @description A run with its whole report. */
+        MigrationRunDetail: {
+            /** Format: int64 */
+            id: number;
+            dryRun: boolean;
+            status: string;
+            sources: string[];
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            finishedAt: string | null;
+            /** Format: int64 */
+            imported: number;
+            /** Format: int64 */
+            merged: number;
+            /** Format: int64 */
+            skipped: number;
+            /** Format: int64 */
+            failed: number;
+            message: string;
+        } & {
+            report: components["schemas"]["MigrationReport"];
+        };
+        /** @description What to run. */
+        MigrationRunRequest: {
+            planId: string;
+            /** @description Read everything and report what would be done, without importing anything. */
+            dryRun?: boolean;
+        };
+        /** @description A run as it is listed. */
+        MigrationRunSummary: {
+            /** Format: int64 */
+            id: number;
+            dryRun: boolean;
+            status: string;
+            sources: string[];
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            finishedAt: string | null;
+            /** Format: int64 */
+            imported: number;
+            /** Format: int64 */
+            merged: number;
+            /** Format: int64 */
+            skipped: number;
+            /** Format: int64 */
+            failed: number;
+            message: string;
+        };
+        /** @description An install of a plan, as it is shown: never its key. */
+        MigrationSource: {
+            /** @description `app-instance`, such as `radarr-4k`: how the report names the install. */
+            key: string;
+            app: components["schemas"]["MigrationSourceApp"];
+            instance: string;
+            access: components["schemas"]["MigrationAccess"];
+            /** @description The address without credentials, for an install read over its API. */
+            address: string | null;
+            sqlitePath: string | null;
+            /** @description The entry of the live environment file it was taken from. */
+            liveEnv: string | null;
+            hasApiKey: boolean;
+        };
+        /**
+         * @description The application an install is of.
+         * @enum {string}
+         */
+        MigrationSourceApp: "radarr" | "sonarr" | "lidarr" | "prowlarr" | "bazarr" | "jellyseerr" | "overseerr";
+        /**
+         * @description An install to import from, as the user gives it: its address and API key, a copy of its
+         *     database, or the name of an entry of the live environment file.
+         */
+        MigrationSourceInput: {
+            app: components["schemas"]["MigrationSourceApp"];
+            /**
+             * @description Tells two installs of one application apart, such as `4k` or `anime`: letters, digits
+             *     and `-`. `default` when left out.
+             */
+            instance?: string | null;
+            /** @description The address of the install, with its URL base. */
+            url?: string | null;
+            /** @description The install's API key. Kept in memory for the plan only, never stored. */
+            apiKey?: string | null;
+            /** @description A copy of the install's database file, read instead of its API. */
+            sqlitePath?: string | null;
+            /**
+             * @description The name of an install in the live environment file, such as `RADARR_2`: its address
+             *     and key are read from there and never shown.
+             */
+            liveEnv?: string | null;
+        };
+        /** @description How a source fared as a whole. */
+        MigrationSourceOutcome: {
+            key: string;
+            app: components["schemas"]["MigrationSourceApp"];
+            access: components["schemas"]["MigrationAccess"];
+            /** @description Whether everything that was asked of it could be read. */
+            read: boolean;
+            version: string | null;
+            message: string;
+        };
+        /** @description A run that was queued as a command. */
+        MigrationStarted: {
+            /** Format: int64 */
+            commandId: number;
+        };
+        /** @description Whether imports can be run now. */
+        MigrationStatus: {
+            /** @description Whether this instance is in safe mode. A real import sets the mark that keeps it so. */
+            safeMode: boolean;
+            /**
+             * Format: int64
+             * @description The command of a run that is going on.
+             */
+            runningCommand: number | null;
+            progress: components["schemas"]["MigrationProgress"] | null;
+            /** @description The applications that can be imported from. */
+            apps: components["schemas"]["MigrationSourceApp"][];
+        };
+        /** @description A setting of an install that has no place here, or not in the same form. */
+        MigrationUnmappedSetting: {
+            source: string;
+            /** @description Where it was: `naming`, `downloadClient: SABnzbd`, `settings: general`. */
+            area: string;
+            setting: string;
+            /** @description The value, unless it is a secret. */
+            value: string | null;
+            reason: string;
         };
         /**
          * @description What was done to a video release besides its source (Radarr's `Modifier`).
@@ -30234,6 +30643,537 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listMigrationLiveSources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The entries */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrationLiveSource"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createMigrationPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MigrationPlanInput"];
+            };
+        };
+        responses: {
+            /** @description The plan */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrationPlan"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMigrationPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the plan */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plan */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrationPlan"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    testMigrationPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the plan */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What each install answered */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrationConnectionTest"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listMigrationRuns: {
+        parameters: {
+            query?: {
+                /** @description At most this many runs, newest first; 1 to 500. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The runs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrationRunSummary"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    startMigrationRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MigrationRunRequest"];
+            };
+        };
+        responses: {
+            /** @description The command the run is queued as */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrationStarted"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMigrationRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the run */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrationRunDetail"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    exportMigrationReportJson: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the run */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The report */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrationRunDetail"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    exportMigrationReportMarkdown: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the run */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The report */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/markdown": string;
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMigrationStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What the importer can do now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrationStatus"];
                 };
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */

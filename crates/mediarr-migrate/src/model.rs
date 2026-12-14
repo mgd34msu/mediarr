@@ -367,6 +367,9 @@ pub struct Status {
     /// The command of a run that is going on.
     #[schema(required = true)]
     pub running_command: Option<i64>,
+    /// How far the run going on has come.
+    #[schema(required = true)]
+    pub progress: Option<Progress>,
     /// The applications that can be imported from.
     pub apps: Vec<SourceApp>,
 }

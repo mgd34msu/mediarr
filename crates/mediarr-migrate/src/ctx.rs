@@ -159,7 +159,12 @@ impl Ctx {
             total,
             message,
         };
-        self.core.events().publish(PROGRESS_RESOURCE, Action::Updated, Some(self.run_id), &progress);
+        match self.core.service::<crate::Migrator>() {
+            Some(migrator) => migrator.tell(progress),
+            None => {
+                self.core.events().publish(PROGRESS_RESOURCE, Action::Updated, Some(self.run_id), &progress);
+            }
+        }
     }
 }
 

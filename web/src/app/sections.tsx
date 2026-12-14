@@ -42,6 +42,7 @@ const SETTINGS: SectionTab[] = [
   { to: "/settings/users", label: "Users", icon: "users" },
   { to: "/settings/trash-guides", label: "TRaSH Guides", icon: "star" },
   { to: "/settings/maintenance", label: "Maintenance rules", icon: "tasks" },
+  { to: "/settings/migration", label: "Migration", icon: "restore" },
 ];
 
 const ACTIVITY: SectionTab[] = [

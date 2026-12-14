@@ -253,6 +253,8 @@ const ALSO: Record<string, string[]> = {
   // A run changes when its rule last ran and how.
   maintenanceRun: ["maintenanceRule"],
   maintenanceRule: ["maintenanceRun"],
+  // A run that ends changes whether one is going on; an import changes nearly everything.
+  migrationRun: ["migration", "title", "rootFolder", "tag", "health"],
 };
 
 /** The first parts of the keys to refresh when the server announces a change to `resource`. */
