@@ -1,0 +1,1141 @@
+//! The gateway: one place every question about metadata goes through.
+//!
+//! A question names a media type. The gateway looks up what that type declared it needs
+//! ([`crate::needs::Needs`]) and the order of providers the user set for it, and asks the
+//! providers in that order. A provider is passed over, and the next one asked, when
+//!
+//! - it needs a key and has none, or has refused the key it was given;
+//! - its rate limit is further away than the user is willing to wait;
+//! - it cannot be reached or answers with an error, and nothing of it is in the cache;
+//! - it does not know the item, or cannot be asked with the identifiers at hand.
+//!
+//! A provider that cannot be reached but whose earlier answer is in the cache still
+//! answers, from the cache, and the result says that it is stale and since when. Every
+//! answer comes with a list of the providers that were considered and what became of each.
+//!
+//! How the answers of several providers are put together is described in [`crate::merge`].
+//! A search or a lookup by identifier is not put together: the first provider that has
+//! results gives them all.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use mediarr_core::events::{Action, EventBus};
+use mediarr_core::settings::SettingsStore;
+use mediarr_db::Db;
+use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use mediarr_fs::Fs;
+use mediarr_http::HttpClient;
+
+use crate::cache::{Class, ClassStatistics, Selection, Store};
+use crate::entity::provider as provider_row;
+use crate::error::{Error, Result};
+use crate::fetch::{Age, Ask, Mode, ProviderStatus, Runtime, Session, Shared};
+use crate::model::{
+    Album, AnimeEntry, Artist, Credit, Freshness, Hit, Ids, Image, Movie, Outcome, SceneName, SceneNumber,
+    Series, SourceReport,
+};
+use crate::needs::{Kind, Needs};
+use crate::provider::{Provider, Query, Scope, has_details};
+use crate::settings::{CacheLimits, MetadataSettings, SourceOrder};
+
+/// The event resource that tells of a change in the settings of the gateway.
+pub const SETTINGS_EVENT: &str = "metadataSettings";
+/// The event resource that tells that the cache was emptied, refreshed or pruned.
+pub const CACHE_EVENT: &str = "metadataCache";
+/// The event resource that tells that a media type gained or lost its last usable provider.
+pub const SOURCE_EVENT: &str = "metadataSource";
+
+/// A media type that declared what metadata it needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaType {
+    pub id: String,
+    /// What its titles are called, for messages: `Movies`.
+    pub plural: String,
+    pub needs: Needs,
+}
+
+/// What the gateway is built from.
+#[derive(Debug)]
+pub struct Parts {
+    pub db: Db,
+    pub fs: Fs,
+    pub http: HttpClient,
+    pub events: EventBus,
+    pub settings: SettingsStore,
+    pub media: Vec<MediaType>,
+    pub providers: Vec<Arc<dyn Provider>>,
+}
+
+/// One title in full, in the shape of its kind.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Title {
+    Movie(Box<Movie>),
+    Series(Box<Series>),
+    Artist(Box<Artist>),
+}
+
+impl Title {
+    fn ids(&self) -> &Ids {
+        match self {
+            Title::Movie(movie) => &movie.ids,
+            Title::Series(series) => &series.ids,
+            Title::Artist(artist) => &artist.ids,
+        }
+    }
+
+    fn merge(&mut self, other: Title) {
+        match (self, other) {
+            (Title::Movie(into), Title::Movie(from)) => crate::merge::movie(into, *from),
+            (Title::Series(into), Title::Series(from)) => crate::merge::series(into, *from),
+            (Title::Artist(into), Title::Artist(from)) => crate::merge::artist(into, *from),
+            // A provider answers in the shape of the kind it was asked for.
+            _ => {}
+        }
+    }
+}
+
+/// How the release scene and AniDB number a series.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Mappings {
+    pub scene_numbers: Vec<SceneNumber>,
+    pub scene_names: Vec<SceneName>,
+    pub anime: Vec<AnimeEntry>,
+}
+
+/// The settings of the gateway as the user sees them: every media type that has metadata
+/// with the order in force for it, whether the user set it or the type declared it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettingsView {
+    /// How the operator of this installation can be reached, sent to providers that ask for
+    /// it: an e-mail address or the address of a page. Empty to send none.
+    pub contact: String,
+    /// The longest a request waits for a provider's rate limit, in seconds, before the next
+    /// provider or the cache is used instead. At most 120.
+    pub longest_wait_seconds: u64,
+    /// The order of providers for each media type, by the identifier of the type. A type
+    /// that is left out goes back to the order it declared.
+    pub sources: BTreeMap<String, SourceOrder>,
+    pub cache: CacheLimits,
+}
+
+/// What became of testing a provider.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TestResult {
+    /// The provider answered and accepted the credentials.
+    pub ok: bool,
+    /// What the provider said, or why it could not be asked.
+    pub message: String,
+    pub provider: ProviderStatus,
+}
+
+/// What the cache holds.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheStatistics {
+    /// Answers kept, by provider and class.
+    pub classes: Vec<ClassStatistics>,
+    pub entries: i64,
+    pub bytes: i64,
+    /// Pictures kept in the data directory.
+    pub images: i64,
+    /// Bytes of those pictures, with their resized copies.
+    pub image_bytes: i64,
+    pub limits: CacheLimits,
+}
+
+/// What a purge removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Purged {
+    pub answers: u64,
+    pub images: u64,
+}
+
+/// What a refresh did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Refreshed {
+    /// Answers the provider confirmed or replaced.
+    pub current: u64,
+    /// Answers the provider no longer has.
+    pub gone: u64,
+    /// Answers that could not be asked for.
+    pub failed: u64,
+}
+
+pub struct Gateway {
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) fs: Fs,
+    pub(crate) runtimes: Vec<Arc<Runtime>>,
+    media: Vec<MediaType>,
+    /// Media types a question was asked about while none of their providers could be used.
+    starved: Mutex<BTreeSet<String>>,
+}
+
+impl std::fmt::Debug for Gateway {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let providers: Vec<&str> = self.runtimes.iter().map(|r| r.id()).collect();
+        f.debug_struct("Gateway").field("providers", &providers).field("media", &self.media).finish()
+    }
+}
+
+fn outcome_of(error: &Error) -> Outcome {
+    match error {
+        Error::NotFound(_) => Outcome::Missing,
+        Error::NoKey { .. } => Outcome::NoKey,
+        Error::KeyRejected { .. } => Outcome::KeyRejected,
+        Error::RateLimited { .. } => Outcome::RateLimited,
+        Error::Invalid(_) => Outcome::NoIdentifier,
+        Error::Unreachable { .. }
+        | Error::Unexpected { .. }
+        | Error::Unavailable { .. }
+        | Error::Internal(_) => Outcome::Unreachable,
+    }
+}
+
+fn skipped(runtime: &Runtime, outcome: Outcome, detail: impl Into<String>) -> SourceReport {
+    SourceReport {
+        provider: runtime.id().to_string(),
+        outcome,
+        detail: Some(detail.into()),
+        ..SourceReport::default()
+    }
+}
+
+fn failed(runtime: &Runtime, error: &Error) -> SourceReport {
+    skipped(runtime, outcome_of(error), runtime.redact(&error.to_string()))
+}
+
+fn used(session: &Session) -> SourceReport {
+    let Age { fetched_at, stale_since } = session.age();
+    SourceReport {
+        provider: session.provider().to_string(),
+        outcome: Outcome::Used,
+        detail: None,
+        stale: stale_since.is_some(),
+        stale_since,
+        fetched_at,
+    }
+}
+
+fn freshness(sources: Vec<SourceReport>) -> Freshness {
+    let used = || sources.iter().filter(|report| report.outcome == Outcome::Used);
+    Freshness {
+        stale: used().any(|report| report.stale),
+        stale_since: used().filter_map(|report| report.stale_since).min(),
+        fetched_at: used().filter_map(|report| report.fetched_at).min(),
+        sources,
+    }
+}
+
+impl Gateway {
+    /// Builds the gateway and reads what was saved about each provider.
+    pub async fn open(parts: Parts) -> Result<Arc<Self>> {
+        let mut rows: BTreeMap<String, provider_row::Model> = provider_row::Entity::find()
+            .all(parts.db.conn())
+            .await?
+            .into_iter()
+            .map(|row| (row.id.clone(), row))
+            .collect();
+        let mut runtimes: Vec<Arc<Runtime>> = Vec::new();
+        for provider in parts.providers {
+            let id = provider.info().id;
+            if runtimes.iter().any(|known| known.id() == id) {
+                return Err(Error::Internal(format!("two metadata providers are called {id}")));
+            }
+            runtimes.push(Arc::new(Runtime::new(provider, rows.remove(id))));
+        }
+        let gateway = Self {
+            shared: Arc::new(Shared {
+                http: parts.http,
+                store: Store::new(parts.db.clone()),
+                db: parts.db,
+                events: parts.events,
+                settings: parts.settings,
+            }),
+            fs: parts.fs,
+            runtimes,
+            media: parts.media,
+            starved: Mutex::new(BTreeSet::new()),
+        };
+        for media in &gateway.media {
+            gateway.check_order(media, &SourceOrder::from(&media.needs)).map_err(|problem| {
+                Error::Internal(format!(
+                    "the media type {} declared metadata it cannot have: {problem}",
+                    media.id
+                ))
+            })?;
+        }
+        Ok(Arc::new(gateway))
+    }
+
+    // ----- what there is ---------------------------------------------------------------------
+
+    /// The media types that have metadata.
+    pub fn media_types(&self) -> &[MediaType] {
+        &self.media
+    }
+
+    fn media(&self, id: &str) -> Result<&MediaType> {
+        self.media.iter().find(|media| media.id == id).ok_or_else(|| {
+            let known: Vec<&str> = self.media.iter().map(|media| media.id.as_str()).collect();
+            Error::invalid(format!(
+                "the media type {id:?} has no metadata; the types that have are: {}",
+                known.join(", ")
+            ))
+        })
+    }
+
+    pub(crate) fn runtime(&self, id: &str) -> Result<&Arc<Runtime>> {
+        self.runtimes
+            .iter()
+            .find(|runtime| runtime.id() == id)
+            .ok_or_else(|| Error::not_found(format!("the metadata provider {id:?}")))
+    }
+
+    pub fn providers(&self) -> Vec<ProviderStatus> {
+        self.runtimes.iter().map(|runtime| runtime.status()).collect()
+    }
+
+    pub fn provider(&self, id: &str) -> Result<ProviderStatus> {
+        Ok(self.runtime(id)?.status())
+    }
+
+    pub(crate) fn session(&self, runtime: &Arc<Runtime>, mode: Mode) -> Session {
+        Session::new(self.shared.clone(), runtime.clone(), mode)
+    }
+
+    // ----- credentials and settings ------------------------------------------------------------
+
+    /// Sets or clears credentials of a provider. A name that is left out stays as it is; a
+    /// name given without a value, or with an empty one, is cleared. The values are kept and
+    /// never given out again.
+    pub async fn set_credentials(
+        &self,
+        id: &str,
+        values: BTreeMap<String, Option<String>>,
+    ) -> Result<ProviderStatus> {
+        let runtime = self.runtime(id)?;
+        let info = runtime.provider.info();
+        let mut credentials = runtime.credentials();
+        for (name, value) in values {
+            if info.credentials.iter().all(|known| known.name != name) {
+                let known: Vec<&str> = info.credentials.iter().map(|c| c.name).collect();
+                return Err(Error::invalid(if known.is_empty() {
+                    format!("{} takes no credentials", info.name)
+                } else {
+                    format!("{} has no credential called {name:?}; it takes: {}", info.name, known.join(", "))
+                }));
+            }
+            match value.map(|value| value.trim().to_string()).filter(|value| !value.is_empty()) {
+                Some(value) => {
+                    if value.len() > 2000 || value.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                        return Err(Error::invalid(format!(
+                            "the value of {name} is one word of at most 2000 characters"
+                        )));
+                    }
+                    credentials.insert(name, value);
+                }
+                None => {
+                    credentials.remove(&name);
+                }
+            }
+        }
+        runtime.replace_credentials(credentials);
+        runtime.forgive();
+        self.shared.save(runtime, true).await;
+        Ok(runtime.status())
+    }
+
+    /// Asks the provider for something small, past the cache, and says how it went.
+    pub async fn test(&self, id: &str) -> Result<TestResult> {
+        let runtime = self.runtime(id)?;
+        let (ok, message) = if !runtime.configured() {
+            (false, Error::NoKey { provider: runtime.provider.info().name.to_string() }.to_string())
+        } else {
+            let session = self.session(runtime, Mode::Probe);
+            match runtime.provider.test(&session).await {
+                Ok(message) => (true, runtime.redact(&message)),
+                Err(error) => (false, runtime.redact(&error.to_string())),
+            }
+        };
+        self.shared.events.publish(crate::fetch::PROVIDER_EVENT, Action::Updated, None, &runtime.status());
+        Ok(TestResult { ok, message, provider: runtime.status() })
+    }
+
+    /// The order in force for a media type: the user's, or the one the type declared.
+    fn order(&self, media: &MediaType) -> SourceOrder {
+        let settings = self.shared.settings.get::<MetadataSettings>();
+        settings.sources.get(&media.id).cloned().unwrap_or_else(|| SourceOrder::from(&media.needs))
+    }
+
+    /// The providers named in a list that exist, in the order of the list.
+    fn ordered(&self, names: &[String]) -> Vec<Arc<Runtime>> {
+        names.iter().filter_map(|name| self.runtime(name).ok().cloned()).collect()
+    }
+
+    /// Why an order cannot be used for a media type, when it cannot.
+    fn check_order(&self, media: &MediaType, order: &SourceOrder) -> std::result::Result<(), String> {
+        let kind = media.needs.kind;
+        let lists: [(&str, &[String], fn(&dyn Provider, Kind) -> bool); 3] = [
+            ("lookup", &order.lookup, has_details),
+            ("artwork", &order.artwork, |provider, _| provider.artwork().is_some()),
+            ("mappings", &order.mappings, |provider, _| {
+                provider.scene_mappings().is_some() || provider.anime_mappings().is_some()
+            }),
+        ];
+        for (list, names, can) in lists {
+            for (index, name) in names.iter().enumerate() {
+                let Ok(runtime) = self.runtime(name) else {
+                    let known: Vec<&str> = self.runtimes.iter().map(|r| r.id()).collect();
+                    return Err(format!(
+                        "{name:?} in the {list} order of {} is not a metadata provider; the providers are: {}",
+                        media.id,
+                        known.join(", ")
+                    ));
+                };
+                let provider = runtime.provider.as_ref();
+                if !provider.info().kinds.contains(&kind) {
+                    return Err(format!(
+                        "{} does not serve {}",
+                        provider.info().name,
+                        media.plural.to_lowercase()
+                    ));
+                }
+                if !can(provider, kind) {
+                    return Err(format!(
+                        "{} cannot be in the {list} order of {}: it does not provide that",
+                        provider.info().name,
+                        media.id
+                    ));
+                }
+                if names[..index].contains(name) {
+                    return Err(format!("{name} is in the {list} order of {} twice", media.id));
+                }
+            }
+        }
+        if order.lookup.is_empty() {
+            return Err(format!("the lookup order of {} needs at least one provider", media.id));
+        }
+        Ok(())
+    }
+
+    pub fn settings(&self) -> SettingsView {
+        let stored = self.shared.settings.get::<MetadataSettings>();
+        SettingsView {
+            contact: stored.contact,
+            longest_wait_seconds: stored.longest_wait_seconds,
+            sources: self.media.iter().map(|media| (media.id.clone(), self.order(media))).collect(),
+            cache: stored.cache,
+        }
+    }
+
+    /// Checks and saves the settings. Nothing is saved when any part is refused.
+    pub async fn set_settings(&self, view: SettingsView) -> Result<SettingsView> {
+        for (id, order) in &view.sources {
+            let media = self.media(id)?;
+            self.check_order(media, order).map_err(Error::Invalid)?;
+        }
+        let stored = MetadataSettings {
+            contact: view.contact.trim().to_string(),
+            longest_wait_seconds: view.longest_wait_seconds,
+            sources: view.sources,
+            cache: view.cache,
+        };
+        self.shared.settings.set(&stored).await?;
+        let view = self.settings();
+        self.shared.events.publish(SETTINGS_EVENT, Action::Updated, None, &view);
+        Ok(view)
+    }
+
+    // ----- asking ----------------------------------------------------------------------------
+
+    /// Why a provider is not asked at all, when it is not.
+    fn unusable(&self, runtime: &Runtime) -> Option<SourceReport> {
+        let name = runtime.provider.info().name;
+        if !runtime.configured() {
+            return Some(skipped(runtime, Outcome::NoKey, format!("{name} needs a key, and none is set")));
+        }
+        if runtime.state().key_rejected {
+            return Some(skipped(
+                runtime,
+                Outcome::KeyRejected,
+                format!("{name} refused the key that is set"),
+            ));
+        }
+        None
+    }
+
+    /// Notes whether a media type could be served at all, for the health page.
+    fn note_served(&self, media: &MediaType, reports: &[SourceReport]) {
+        let asked = |report: &SourceReport| !matches!(report.outcome, Outcome::NoKey | Outcome::KeyRejected);
+        let starved = !reports.is_empty() && !reports.iter().any(asked);
+        let changed = {
+            let mut known = self.starved.lock().unwrap_or_else(|e| e.into_inner());
+            if starved { known.insert(media.id.clone()) } else { known.remove(&media.id) }
+        };
+        if changed {
+            let body = serde_json::json!({ "mediaType": media.id, "usable": !starved });
+            self.shared.events.publish(SOURCE_EVENT, Action::Updated, None, &body);
+        }
+    }
+
+    /// The error for a question no provider answered.
+    fn unanswered(&self, media: &MediaType, what: &str, reports: Vec<SourceReport>) -> Error {
+        self.note_served(media, &reports);
+        let any = |outcome: Outcome| reports.iter().any(|report| report.outcome == outcome);
+        if reports.iter().all(|report| report.outcome == Outcome::NoIdentifier) {
+            return Error::invalid(format!("no provider of {} can find {what}", media.plural.to_lowercase()));
+        }
+        if any(Outcome::Missing) && !any(Outcome::Unreachable) && !any(Outcome::RateLimited) {
+            return Error::not_found(what);
+        }
+        let reason: Vec<String> = reports
+            .iter()
+            .filter(|report| report.outcome != Outcome::Missing && report.outcome != Outcome::NoIdentifier)
+            .filter_map(|report| report.detail.clone())
+            .collect();
+        Error::Unavailable { reason: reason.join("; "), sources: reports }
+    }
+
+    /// The identifier a provider knows the title by, looked up through the provider's own
+    /// cross-references when only identifiers of other providers are known.
+    async fn own_id(
+        &self,
+        runtime: &Runtime,
+        session: &Session,
+        kind: Kind,
+        ids: &mut Ids,
+    ) -> Result<String> {
+        let own = runtime.id();
+        if let Some(id) = ids.get(own) {
+            return Ok(id.clone());
+        }
+        let Some(references) = runtime.provider.cross_references() else {
+            return Err(Error::invalid(format!("{own} cannot be asked with the identifiers that are known")));
+        };
+        for scheme in references.known_schemes(kind) {
+            let Some(id) = ids.get(*scheme).cloned() else { continue };
+            match references.cross_references(session, kind, scheme, &id).await {
+                Ok(found) => {
+                    for (scheme, id) in found {
+                        ids.entry(scheme).or_insert(id);
+                    }
+                    if let Some(id) = ids.get(own) {
+                        return Ok(id.clone());
+                    }
+                }
+                Err(Error::NotFound(_) | Error::Invalid(_)) => {}
+                Err(other) => return Err(other),
+            }
+        }
+        if references.known_schemes(kind).iter().any(|scheme| ids.contains_key(*scheme)) {
+            Err(Error::not_found(format!("the title at {own}")))
+        } else {
+            Err(Error::invalid(format!("{own} cannot be asked with the identifiers that are known")))
+        }
+    }
+
+    /// Every identifier the providers of a media type know for a title, starting from one.
+    async fn known_ids(&self, media: &MediaType, order: &SourceOrder, source: &str, id: &str) -> Ids {
+        let mut ids = crate::model::id(source, id);
+        for runtime in self.ordered(&order.lookup) {
+            let Some(references) = runtime.provider.cross_references() else { continue };
+            if self.unusable(&runtime).is_some() {
+                continue;
+            }
+            let session = self.session(&runtime, Mode::Normal);
+            for scheme in references.known_schemes(media.needs.kind) {
+                let Some(known) = ids.get(*scheme).cloned() else { continue };
+                if let Ok(found) =
+                    references.cross_references(&session, media.needs.kind, scheme, &known).await
+                {
+                    for (scheme, id) in found {
+                        ids.entry(scheme).or_insert(id);
+                    }
+                    break;
+                }
+            }
+        }
+        ids
+    }
+
+    /// Titles, or items below them, by words: the results of the first provider that has any.
+    pub async fn search(&self, media_type: &str, query: &Query) -> Result<(Vec<Hit>, Freshness)> {
+        let media = self.media(media_type)?;
+        if query.term.trim().is_empty() {
+            return Err(Error::invalid("a search needs at least one word"));
+        }
+        if query.scope == Scope::Item && media.needs.kind != Kind::Music {
+            return Err(Error::invalid(format!(
+                "{} have nothing below a title that can be searched on its own",
+                media.plural
+            )));
+        }
+        let mut reports = Vec::new();
+        for runtime in self.ordered(&self.order(media).lookup) {
+            let Some(search) = runtime.provider.search() else { continue };
+            if let Some(report) = self.unusable(&runtime) {
+                reports.push(report);
+                continue;
+            }
+            let session = self.session(&runtime, Mode::Normal);
+            match search.search(&session, media.needs.kind, query).await {
+                Ok(hits) if !hits.is_empty() => {
+                    reports.push(used(&session));
+                    self.note_served(media, &reports);
+                    return Ok((hits, freshness(reports)));
+                }
+                Ok(_) => reports.push(skipped(&runtime, Outcome::Missing, "nothing matches")),
+                Err(error) => reports.push(failed(&runtime, &error)),
+            }
+        }
+        if reports.iter().any(|report| report.outcome == Outcome::Missing) {
+            self.note_served(media, &reports);
+            return Ok((Vec::new(), freshness(reports)));
+        }
+        Err(self.unanswered(media, "anything", reports))
+    }
+
+    /// The titles that carry an identifier of some provider: the results of the first
+    /// provider in the order that can look that kind of identifier up and knows it.
+    pub async fn lookup(&self, media_type: &str, scheme: &str, id: &str) -> Result<(Vec<Hit>, Freshness)> {
+        let media = self.media(media_type)?;
+        let kind = media.needs.kind;
+        let mut reports = Vec::new();
+        for runtime in self.ordered(&self.order(media).lookup) {
+            let Some(lookup) = runtime.provider.lookup() else { continue };
+            if !lookup.schemes(kind).contains(&scheme) {
+                reports.push(skipped(
+                    &runtime,
+                    Outcome::NoIdentifier,
+                    format!("it has no {scheme} identifiers"),
+                ));
+                continue;
+            }
+            if let Some(report) = self.unusable(&runtime) {
+                reports.push(report);
+                continue;
+            }
+            let session = self.session(&runtime, Mode::Normal);
+            match lookup.lookup(&session, kind, scheme, id).await {
+                Ok(hits) if !hits.is_empty() => {
+                    reports.push(used(&session));
+                    self.note_served(media, &reports);
+                    return Ok((hits, freshness(reports)));
+                }
+                Ok(_) => reports.push(skipped(&runtime, Outcome::Missing, "it knows no such identifier")),
+                Err(error) => reports.push(failed(&runtime, &error)),
+            }
+        }
+        if reports.iter().any(|report| report.outcome == Outcome::Missing) {
+            self.note_served(media, &reports);
+            return Ok((Vec::new(), freshness(reports)));
+        }
+        Err(self.unanswered(media, &format!("a title by the {scheme} identifier {id}"), reports))
+    }
+
+    /// One title in full, put together from the providers of its media type (see
+    /// [`crate::merge`]). `source` says which provider's identifier `id` is.
+    pub async fn title(
+        &self,
+        media_type: &str,
+        source: &str,
+        id: &str,
+        mode: Mode,
+    ) -> Result<(Title, Freshness)> {
+        let media = self.media(media_type)?;
+        let kind = media.needs.kind;
+        let mut ids = crate::model::id(source, id);
+        let mut title: Option<Title> = None;
+        let mut reports = Vec::new();
+        for runtime in self.ordered(&self.order(media).lookup) {
+            let provider = runtime.provider.as_ref();
+            if !has_details(provider, kind) {
+                continue;
+            }
+            if let Some(report) = self.unusable(&runtime) {
+                reports.push(report);
+                continue;
+            }
+            let session = self.session(&runtime, mode);
+            let found = match self.own_id(&runtime, &session, kind, &mut ids).await {
+                Ok(own) => match kind {
+                    Kind::Movie => match provider.movies() {
+                        Some(movies) => movies.movie(&session, &own).await.map(|m| Title::Movie(Box::new(m))),
+                        None => continue,
+                    },
+                    Kind::Series => match provider.series() {
+                        Some(series) => {
+                            series.series(&session, &own).await.map(|s| Title::Series(Box::new(s)))
+                        }
+                        None => continue,
+                    },
+                    Kind::Music => match provider.music() {
+                        Some(music) => music.artist(&session, &own).await.map(|a| Title::Artist(Box::new(a))),
+                        None => continue,
+                    },
+                },
+                Err(error) => Err(error),
+            };
+            match found {
+                Ok(found) => {
+                    reports.push(used(&session));
+                    for (scheme, id) in found.ids() {
+                        ids.entry(scheme.clone()).or_insert_with(|| id.clone());
+                    }
+                    match &mut title {
+                        Some(primary) => primary.merge(found),
+                        None => title = Some(found),
+                    }
+                }
+                Err(error) => reports.push(failed(&runtime, &error)),
+            }
+        }
+        match title {
+            Some(title) => {
+                self.note_served(media, &reports);
+                Ok((title, freshness(reports)))
+            }
+            None => {
+                Err(self.unanswered(media, &format!("the title with the {source} identifier {id}"), reports))
+            }
+        }
+    }
+
+    /// One item below a title that is looked up on its own: an album, with its releases.
+    pub async fn album(
+        &self,
+        media_type: &str,
+        source: &str,
+        id: &str,
+        mode: Mode,
+    ) -> Result<(Album, Freshness)> {
+        let media = self.media(media_type)?;
+        if media.needs.kind != Kind::Music {
+            return Err(Error::invalid(format!(
+                "{} have nothing below a title that is looked up on its own",
+                media.plural
+            )));
+        }
+        let mut album: Option<Album> = None;
+        let mut reports = Vec::new();
+        for runtime in self.ordered(&self.order(media).lookup) {
+            let Some(music) = runtime.provider.music() else { continue };
+            if runtime.id() != source {
+                reports.push(skipped(
+                    &runtime,
+                    Outcome::NoIdentifier,
+                    format!("it has no {source} identifiers"),
+                ));
+                continue;
+            }
+            if let Some(report) = self.unusable(&runtime) {
+                reports.push(report);
+                continue;
+            }
+            let session = self.session(&runtime, mode);
+            match music.album(&session, id).await {
+                Ok(found) => {
+                    reports.push(used(&session));
+                    match &mut album {
+                        Some(primary) => crate::merge::album(primary, found),
+                        None => album = Some(found),
+                    }
+                }
+                Err(error) => reports.push(failed(&runtime, &error)),
+            }
+        }
+        match album {
+            Some(album) => {
+                self.note_served(media, &reports);
+                Ok((album, freshness(reports)))
+            }
+            None => {
+                Err(self.unanswered(media, &format!("the album with the {source} identifier {id}"), reports))
+            }
+        }
+    }
+
+    /// The people of a title, from the first provider in the order that lists any.
+    pub async fn credits(
+        &self,
+        media_type: &str,
+        source: &str,
+        id: &str,
+    ) -> Result<(Vec<Credit>, Freshness)> {
+        let media = self.media(media_type)?;
+        let kind = media.needs.kind;
+        let mut ids = crate::model::id(source, id);
+        let mut reports = Vec::new();
+        for runtime in self.ordered(&self.order(media).lookup) {
+            let Some(credits) = runtime.provider.credits() else { continue };
+            if let Some(report) = self.unusable(&runtime) {
+                reports.push(report);
+                continue;
+            }
+            let session = self.session(&runtime, Mode::Normal);
+            let found = match self.own_id(&runtime, &session, kind, &mut ids).await {
+                Ok(own) => credits.credits(&session, kind, &own).await,
+                Err(error) => Err(error),
+            };
+            match found {
+                Ok(people) if !people.is_empty() => {
+                    reports.push(used(&session));
+                    self.note_served(media, &reports);
+                    return Ok((people, freshness(reports)));
+                }
+                Ok(_) => reports.push(skipped(&runtime, Outcome::Missing, "it lists nobody")),
+                Err(error) => reports.push(failed(&runtime, &error)),
+            }
+        }
+        // A media type none of whose providers lists people has none to show.
+        if reports.is_empty() || reports.iter().any(|report| report.outcome == Outcome::Missing) {
+            return Ok((Vec::new(), freshness(reports)));
+        }
+        Err(self.unanswered(
+            media,
+            &format!("the people of the title with the {source} identifier {id}"),
+            reports,
+        ))
+    }
+
+    /// Pictures of a title, or of an item below it, from every artwork provider of the media
+    /// type that can be asked, in the order of the settings. Artwork is an extra: a provider
+    /// that has no key or no pictures leaves the list shorter, and only providers that could
+    /// not be reached make the question fail.
+    pub async fn artwork(
+        &self,
+        media_type: &str,
+        scope: Scope,
+        source: &str,
+        id: &str,
+    ) -> Result<(Vec<Image>, Freshness)> {
+        let media = self.media(media_type)?;
+        let kind = media.needs.kind;
+        let order = self.order(media);
+        let mut ids: Option<Ids> = None;
+        let mut images: Vec<Image> = Vec::new();
+        let mut reports = Vec::new();
+        for runtime in self.ordered(&order.artwork) {
+            let Some(artwork) = runtime.provider.artwork() else { continue };
+            let Some(scheme) = artwork.artwork_scheme(kind) else { continue };
+            if let Some(report) = self.unusable(&runtime) {
+                reports.push(report);
+                continue;
+            }
+            // An item is known by its own identifier only; a title can be translated.
+            let own = if scheme == source {
+                Some(id.to_string())
+            } else if scope == Scope::Title {
+                if ids.is_none() {
+                    ids = Some(self.known_ids(media, &order, source, id).await);
+                }
+                ids.as_ref().and_then(|ids| ids.get(scheme).cloned())
+            } else {
+                None
+            };
+            let Some(own) = own else {
+                reports.push(skipped(
+                    &runtime,
+                    Outcome::NoIdentifier,
+                    format!("no {scheme} identifier is known"),
+                ));
+                continue;
+            };
+            let session = self.session(&runtime, Mode::Normal);
+            match artwork.artwork(&session, kind, scope, &own).await {
+                Ok(found) if !found.is_empty() => {
+                    reports.push(used(&session));
+                    for image in found {
+                        if images.iter().all(|known| known.url != image.url) {
+                            images.push(image);
+                        }
+                    }
+                }
+                Ok(_) => reports.push(skipped(&runtime, Outcome::Missing, "it has no pictures of this")),
+                Err(error) => reports.push(failed(&runtime, &error)),
+            }
+        }
+        let unanswered =
+            |report: &SourceReport| matches!(report.outcome, Outcome::Unreachable | Outcome::RateLimited);
+        if images.is_empty() && reports.iter().any(unanswered) {
+            let reason: Vec<String> = reports.iter().filter_map(|report| report.detail.clone()).collect();
+            return Err(Error::Unavailable { reason: reason.join("; "), sources: reports });
+        }
+        Ok((images, freshness(reports)))
+    }
+
+    /// How the release scene and AniDB number a series: each list from the first provider of
+    /// mappings that has entries for it. A series nobody maps has empty lists.
+    pub async fn mappings(&self, media_type: &str, source: &str, id: &str) -> Result<(Mappings, Freshness)> {
+        let media = self.media(media_type)?;
+        let order = self.order(media);
+        let mut ids: Option<Ids> = None;
+        let mut mappings = Mappings::default();
+        let mut reports = Vec::new();
+        for runtime in self.ordered(&order.mappings) {
+            let provider = runtime.provider.as_ref();
+            if let Some(report) = self.unusable(&runtime) {
+                reports.push(report);
+                continue;
+            }
+            let wanted: Vec<&str> = provider
+                .scene_mappings()
+                .map(|scene| scene.scene_scheme())
+                .into_iter()
+                .chain(
+                    provider
+                        .anime_mappings()
+                        .into_iter()
+                        .flat_map(|anime| anime.anime_schemes().iter().copied()),
+                )
+                .collect();
+            if !wanted.contains(&source) && ids.is_none() {
+                ids = Some(self.known_ids(media, &order, source, id).await);
+            }
+            let known = |scheme: &str| -> Option<String> {
+                if scheme == source {
+                    return Some(id.to_string());
+                }
+                ids.as_ref().and_then(|ids| ids.get(scheme).cloned())
+            };
+            let session = self.session(&runtime, Mode::Normal);
+            let mut outcome: Result<bool> = Err(Error::invalid("no identifier it maps by is known"));
+            if let Some(scene) = provider.scene_mappings()
+                && let Some(own) = known(scene.scene_scheme())
+            {
+                outcome = async {
+                    let numbers = scene.scene_numbers(&session, &own).await?;
+                    let names = scene.scene_names(&session, &own).await?;
+                    let any = !numbers.is_empty() || !names.is_empty();
+                    if mappings.scene_numbers.is_empty() {
+                        mappings.scene_numbers = numbers;
+                    }
+                    if mappings.scene_names.is_empty() {
+                        mappings.scene_names = names;
+                    }
+                    Ok(any)
+                }
+                .await;
+            }
+            if let Some(anime) = provider.anime_mappings()
+                && let Some((scheme, own)) =
+                    anime.anime_schemes().iter().find_map(|scheme| known(scheme).map(|own| (*scheme, own)))
+            {
+                outcome = match anime.anime(&session, scheme, &own).await {
+                    Ok(entries) => {
+                        let any = !entries.is_empty();
+                        if mappings.anime.is_empty() {
+                            mappings.anime = entries;
+                        }
+                        Ok(any || outcome.unwrap_or(false))
+                    }
+                    Err(error) => Err(error),
+                };
+            }
+            match outcome {
+                Ok(true) => reports.push(used(&session)),
+                Ok(false) => {
+                    reports.push(skipped(&runtime, Outcome::Missing, "it maps nothing for this series"))
+                }
+                Err(error) => reports.push(failed(&runtime, &error)),
+            }
+        }
+        let nothing =
+            mappings.scene_numbers.is_empty() && mappings.scene_names.is_empty() && mappings.anime.is_empty();
+        let unanswered =
+            |report: &SourceReport| matches!(report.outcome, Outcome::Unreachable | Outcome::RateLimited);
+        if nothing && reports.iter().any(unanswered) {
+            let reason: Vec<String> = reports.iter().filter_map(|report| report.detail.clone()).collect();
+            return Err(Error::Unavailable { reason: reason.join("; "), sources: reports });
+        }
+        Ok((mappings, freshness(reports)))
+    }
+
+    // ----- the cache -------------------------------------------------------------------------
+
+    pub async fn statistics(&self) -> Result<CacheStatistics> {
+        let classes = self.shared.store.statistics().await?;
+        let (images, image_bytes) = self.image_totals().await?;
+        Ok(CacheStatistics {
+            entries: classes.iter().map(|class| class.entries).sum(),
+            bytes: classes.iter().map(|class| class.bytes).sum(),
+            classes,
+            images,
+            image_bytes,
+            limits: self.shared.settings.get::<MetadataSettings>().cache,
+        })
+    }
+
+    /// Removes cached answers, and the pictures too when asked.
+    pub async fn purge(&self, selection: &Selection, images: bool) -> Result<Purged> {
+        if let Some(provider) = &selection.provider {
+            self.runtime(provider)?;
+        }
+        let purged = Purged {
+            answers: self.shared.store.purge(selection).await?,
+            images: if images { self.purge_images(selection.provider.as_deref()).await? } else { 0 },
+        };
+        self.shared.events.publish(
+            CACHE_EVENT,
+            Action::Sync,
+            None,
+            &serde_json::json!({ "removed": purged.answers, "removedImages": purged.images }),
+        );
+        Ok(purged)
+    }
+
+    /// Asks the providers again for the answers that are past their time, or for all of
+    /// them, each with its validators. Stops early when `stop` says so.
+    pub async fn refresh(
+        &self,
+        provider: Option<&str>,
+        all: bool,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Refreshed> {
+        if let Some(provider) = provider {
+            self.runtime(provider)?;
+        }
+        let mut done = Refreshed::default();
+        // A provider that asked us to stay away is left alone for the rest of this run.
+        let mut resting: BTreeSet<String> = BTreeSet::new();
+        let mut after = 0;
+        loop {
+            let due = self.shared.store.due(provider, all, after, 100).await?;
+            let Some(last) = due.last() else { break };
+            after = last.id;
+            for row in due {
+                if stop() {
+                    return Ok(done);
+                }
+                let (Ok(runtime), Some(class)) = (self.runtime(&row.provider), Class::named(&row.class))
+                else {
+                    continue;
+                };
+                if resting.contains(&row.provider) || self.unusable(runtime).is_some() {
+                    done.failed += 1;
+                    continue;
+                }
+                let session = self.session(runtime, Mode::Refresh);
+                let accept = if class == Class::AnimeList { "*/*" } else { "application/json" };
+                let outcome = match Ask::at(&row.key) {
+                    Ok(ask) => session.text(class, ask.accept(accept)).await,
+                    Err(error) => Err(error),
+                };
+                match outcome {
+                    Ok(fetched) if fetched.stale_since.is_none() && fetched.fetched_at >= row.fetched_at => {
+                        done.current += 1;
+                    }
+                    Ok(_) => done.failed += 1,
+                    Err(Error::NotFound(_)) => done.gone += 1,
+                    Err(error) => {
+                        if matches!(error, Error::RateLimited { .. }) {
+                            resting.insert(row.provider.clone());
+                        }
+                        done.failed += 1;
+                    }
+                }
+            }
+        }
+        self.shared.events.publish(
+            CACHE_EVENT,
+            Action::Sync,
+            None,
+            &serde_json::json!({ "refreshed": done.current, "gone": done.gone, "failed": done.failed }),
+        );
+        Ok(done)
+    }
+
+    /// Housekeeping: removes what the limits of the settings no longer allow.
+    pub async fn prune(&self) -> Result<String> {
+        let limits = self.shared.settings.get::<MetadataSettings>().cache;
+        let day = std::time::Duration::from_secs(24 * 3600);
+        let megabyte = 1024 * 1024;
+        let (answers, bytes) = self
+            .shared
+            .store
+            .prune(day * limits.keep_stale_days, u64::from(limits.max_megabytes) * megabyte)
+            .await?;
+        let pictures = self
+            .prune_images(day * limits.image_keep_days, u64::from(limits.image_max_megabytes) * megabyte)
+            .await?;
+        if answers > 0 || pictures > 0 {
+            self.shared.events.publish(
+                CACHE_EVENT,
+                Action::Sync,
+                None,
+                &serde_json::json!({ "removed": answers, "removedImages": pictures }),
+            );
+        }
+        Ok(format!("removed {answers} cached answers ({bytes} bytes) and {pictures} pictures"))
+    }
+
+    // ----- for the health page ---------------------------------------------------------------
+
+    /// Media types in use none of whose providers of details can be asked, each with why.
+    /// A type is in use when the library holds titles of it, or when a question about it
+    /// went unanswered for that reason since the application started.
+    pub async fn starving(&self) -> Vec<(MediaType, Vec<String>)> {
+        let mut out = Vec::new();
+        for media in &self.media {
+            let providers = self.ordered(&self.order(media).lookup);
+            let reasons: Vec<String> = providers
+                .iter()
+                .filter_map(|r| self.unusable(r))
+                .filter_map(|report| report.detail)
+                .collect();
+            if reasons.len() < providers.len() {
+                continue;
+            }
+            let asked = self.starved.lock().unwrap_or_else(|e| e.into_inner()).contains(&media.id);
+            if asked || self.has_titles(&media.id).await {
+                out.push((media.clone(), reasons));
+            }
+        }
+        out
+    }
+
+    async fn has_titles(&self, media_type: &str) -> bool {
+        use mediarr_core::entity::title;
+        let found = title::Entity::find()
+            .filter(title::Column::MediaType.eq(media_type))
+            .one(self.shared.db.conn())
+            .await;
+        matches!(found, Ok(Some(_)))
+    }
+
+    /// Providers that ask for a contact and were asked without one, while none is set.
+    pub fn asked_without_contact(&self) -> Vec<&'static str> {
+        if !self.shared.settings.get::<MetadataSettings>().contact.trim().is_empty() {
+            return Vec::new();
+        }
+        self.runtimes
+            .iter()
+            .filter(|runtime| {
+                runtime.provider.info().asks_for_contact && runtime.state().contact_missed_at.is_some()
+            })
+            .map(|runtime| runtime.provider.info().name)
+            .collect()
+    }
+
+    /// Providers that refused the key they were given.
+    pub fn refused_keys(&self) -> Vec<&'static str> {
+        self.runtimes
+            .iter()
+            .filter(|runtime| runtime.state().key_rejected)
+            .map(|runtime| runtime.provider.info().name)
+            .collect()
+    }
+}
+
+impl From<&Needs> for SourceOrder {
+    fn from(needs: &Needs) -> Self {
+        Self {
+            lookup: needs.lookup.clone(),
+            artwork: needs.artwork.clone(),
+            mappings: needs.mappings.clone(),
+        }
+    }
+}

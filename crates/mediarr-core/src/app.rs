@@ -15,6 +15,7 @@ use crate::config::Config;
 use crate::error::Result;
 use crate::events::EventBus;
 use crate::events::Received;
+use crate::extension::{Declarations, Extension};
 use crate::health::{AppDataCheck, CHECK_HEALTH, CheckHealthCommand, Health, RootFolderCheck, SafeModeCheck};
 use crate::housekeeping::{CommandHistoryJob, HOUSEKEEPING, HistorySettings, Housekeeping};
 use crate::logs::{LogLayer, LogSettings, Logs, TRIM_LOGS, TrimLogsCommand};
@@ -59,17 +60,22 @@ struct Inner {
     logs: Logs,
     log_layer: LogLayer,
     backups: Backups,
+    /// What extensions offer to the rest of the process, by type.
+    provided: std::sync::Mutex<Declarations>,
     /// Tasks that follow events for as long as the core runs; ended at shutdown.
     followers: std::sync::Mutex<Vec<tokio::task::AbortHandle>>,
     started_at: DateTime<Utc>,
 }
 
-/// The migrations of this build, the core's and then each module's, in the order they are
-/// applied.
-fn migration_set(registry: &MediaRegistry) -> Result<MigrationSet> {
+/// The migrations of this build, the core's, then each module's, then each extension's, in
+/// the order they are applied.
+fn migration_set(registry: &MediaRegistry, extensions: &[Arc<dyn Extension>]) -> Result<MigrationSet> {
     let mut migrations = MigrationSet::new().extend(crate::migrations::all())?;
     for module in registry.modules() {
         migrations = migrations.extend(module.migrations())?;
+    }
+    for extension in extensions {
+        migrations = migrations.extend(extension.migrations())?;
     }
     Ok(migrations)
 }
@@ -100,6 +106,18 @@ impl Core {
         http: HttpClient,
         modules: Vec<Arc<dyn MediaModule>>,
     ) -> Result<Self> {
+        Self::open_with(config, fs, http, modules, Vec::new()).await
+    }
+
+    /// As [`Core::open`], with the parts of the application that are not media types. Each is
+    /// attached, in the order given, after the media types have registered what they run.
+    pub async fn open_with(
+        config: Config,
+        fs: Fs,
+        http: HttpClient,
+        modules: Vec<Arc<dyn MediaModule>>,
+        extensions: Vec<Arc<dyn Extension>>,
+    ) -> Result<Self> {
         let registry = MediaRegistry::new(modules)?;
         let database = config.database.to_db_config();
         // A restore asked for before the last stop takes effect now, before anything reads
@@ -119,7 +137,7 @@ impl Core {
             }
         }
         let db = Db::connect(&database, &fs).await?;
-        db.migrate(migration_set(&registry)?).await?;
+        db.migrate(migration_set(&registry, &extensions)?).await?;
 
         let events = EventBus::default();
         let settings = SettingsStore::load(db.clone(), events.clone()).await?;
@@ -128,12 +146,12 @@ impl Core {
         let (log_layer, logs) = Logs::start(db.clone(), fs.clone(), events.clone(), settings.clone());
         settings.register::<BackupSettings>();
         let backups = {
-            let registry = registry.clone();
+            let (registry, extensions) = (registry.clone(), extensions.clone());
             Backups::new(db.clone(), fs.clone(), settings.clone(), events.clone(), move || {
                 // The same set was built, and found sound, when the database was opened. Should
                 // it not build now, an empty set makes every backup unfit to restore, which
                 // is the safe answer.
-                migration_set(&registry).unwrap_or_else(|error| {
+                migration_set(&registry, &extensions).unwrap_or_else(|error| {
                     tracing::error!(%error, "the list of migrations could not be built");
                     MigrationSet::new()
                 })
@@ -190,6 +208,7 @@ impl Core {
                 logs,
                 log_layer,
                 backups,
+                provided: std::sync::Mutex::new(Declarations::new()),
                 followers: std::sync::Mutex::new(Vec::new()),
                 started_at: mediarr_db::now(),
             }),
@@ -209,7 +228,21 @@ impl Core {
                 core.inner.housekeeping.register(job);
             }
         }
+        for extension in &extensions {
+            extension.attach(&core).await?;
+        }
         Ok(core)
+    }
+
+    /// Offers `service` to the rest of the process under its type, in place of an earlier one
+    /// of the same type. The service must not hold the core.
+    pub fn provide<T: std::any::Any + Send + Sync>(&self, service: Arc<T>) {
+        self.inner.provided.lock().unwrap_or_else(|e| e.into_inner()).insert(service);
+    }
+
+    /// The service of type `T` that an extension provided, when one did.
+    pub fn service<T: std::any::Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.inner.provided.lock().unwrap_or_else(|e| e.into_inner()).get::<T>()
     }
 
     /// Starts the command queue, the scheduler and the health checks.

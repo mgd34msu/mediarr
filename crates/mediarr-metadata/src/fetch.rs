@@ -1,0 +1,909 @@
+//! How a provider reads from its site: through the cache, within its rate limit, and without
+//! its credentials ever being written anywhere.
+//!
+//! A provider describes one GET as an [`Ask`] and gives it to its [`Session`]. The session
+//!
+//! 1. answers from the cache while the cached answer is within its lifetime;
+//! 2. otherwise waits for the provider's rate limit, lets the provider sign the request, and
+//!    sends it through the application's one HTTP client, with the validators of the cached
+//!    answer when there is one, so that an unchanged answer costs the provider almost
+//!    nothing;
+//! 3. keeps what came back: the body, a confirmation that the old body still holds, or the
+//!    fact that the thing does not exist;
+//! 4. when the provider cannot be asked (it is unreachable, it answers with an error, or its
+//!    rate limit is further away than the user is willing to wait) serves the cached answer
+//!    past its time and says since when it has been out of date.
+//!
+//! The address of an `Ask` is the cache key. A key or token is added only to the request
+//! that is sent ([`Ask::secret_query`], [`Ask::secret_header`]), and every message this
+//! module produces is passed through [`Runtime::redact`], which blanks out the user's
+//! credentials wherever they appear.
+//!
+//! Every request says who is asking: `Mediarr/<version>`. A provider that asks its clients
+//! for a way to reach their operator gets ` ( <contact> )` after it, where the contact is
+//! what the user entered in the settings. It is never taken from anywhere else: without the
+//! setting, the name and version are all that is sent, and that fact is recorded so that the
+//! health page can say the provider asks for more.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use mediarr_core::events::{Action, EventBus};
+use mediarr_core::settings::SettingsStore;
+use mediarr_db::Db;
+use mediarr_db::sea_orm::sea_query::OnConflict;
+use mediarr_db::sea_orm::{ActiveValue::Set, EntityTrait};
+use mediarr_http::{HttpClient, Request, StatusCode, Url};
+
+use crate::cache::{Class, Entry, Store};
+use crate::entity::{cache, provider as provider_row};
+use crate::error::{Error, Result};
+use crate::limiter::Limiter;
+use crate::provider::{Capability, Provider, capabilities};
+use crate::settings::MetadataSettings;
+
+/// The longest cache key that is kept. No provider needs an address anywhere near this.
+const LONGEST_KEY: usize = 1500;
+/// The largest body that is read from a provider.
+const LARGEST_BODY: usize = 32 * 1024 * 1024;
+/// How long one request may take.
+const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long to stay away after a 429 that does not say.
+const UNSAID_RETRY: Duration = Duration::from_secs(5);
+/// The event resource that tells of a change in a provider's state.
+pub const PROVIDER_EVENT: &str = "metadataProvider";
+
+/// One GET a provider wants answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    url: Url,
+    accept: String,
+    headers: Vec<(String, String)>,
+    secret_query: Vec<(String, String)>,
+    secret_headers: Vec<(String, String)>,
+}
+
+impl Ask {
+    /// A request for the address made of `base` and the path segments after it. Each segment
+    /// is one segment whatever it contains.
+    pub fn get(base: &str, segments: &[&str]) -> Result<Self> {
+        let mut url =
+            Url::parse(base).map_err(|_| Error::Internal(format!("{base} is not a provider address")))?;
+        url.path_segments_mut()
+            .map_err(|()| Error::Internal(format!("{base} is not a provider address")))?
+            .pop_if_empty()
+            .extend(segments);
+        Ok(Self::of(url))
+    }
+
+    /// A request for exactly this address.
+    pub fn at(address: &str) -> Result<Self> {
+        let url = Url::parse(address).map_err(|_| Error::invalid(format!("{address} is not an address")))?;
+        Ok(Self::of(url))
+    }
+
+    fn of(url: Url) -> Self {
+        Self {
+            url,
+            accept: "application/json".to_string(),
+            headers: Vec::new(),
+            secret_query: Vec::new(),
+            secret_headers: Vec::new(),
+        }
+    }
+
+    pub fn query(mut self, name: &str, value: &str) -> Self {
+        self.url.query_pairs_mut().append_pair(name, value);
+        self
+    }
+
+    /// The kind of content asked for; JSON unless said otherwise.
+    pub fn accept(mut self, kind: &str) -> Self {
+        self.accept = kind.to_string();
+        self
+    }
+
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    /// A query parameter that identifies the user. It is sent and never kept.
+    pub fn secret_query(mut self, name: &str, value: &str) -> Self {
+        self.secret_query.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    /// A header that identifies the user. It is sent and never kept.
+    pub fn secret_header(mut self, name: &str, value: &str) -> Self {
+        self.secret_headers.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    /// The address without anything that identifies the user: what the answer is kept under.
+    pub fn key(&self) -> String {
+        self.url.to_string()
+    }
+
+    fn host(&self) -> &str {
+        self.url.host_str().unwrap_or_default()
+    }
+}
+
+/// What a session did with the cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Answers within their lifetime are served from the cache.
+    Normal,
+    /// Every answer is asked for again, with its validators.
+    Refresh,
+    /// The provider is asked outright and the cache is neither read nor fallen back on: the
+    /// answer says how the provider is doing right now.
+    Probe,
+}
+
+/// A body and how current it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fetched {
+    pub body: Arc<str>,
+    pub fetched_at: DateTime<Utc>,
+    /// Set when the body is past its lifetime and the provider could not be asked.
+    pub stale_since: Option<DateTime<Utc>>,
+}
+
+/// How a provider has been doing. Kept in the database so that it outlives a restart.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct State {
+    pub key_rejected: bool,
+    pub contact_missed_at: Option<DateTime<Utc>>,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_error_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    /// When the state was last written; successes are written at most once a minute.
+    saved_at: Option<DateTime<Utc>>,
+}
+
+/// One credential of a provider, as far as anyone outside the gateway may know it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialStatus {
+    pub name: String,
+    pub label: String,
+    pub required: bool,
+    /// Whether the user has entered a value. The value itself is never given out.
+    pub is_set: bool,
+}
+
+/// The rate limit kept for a provider.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitStatus {
+    pub requests: u32,
+    pub per_seconds: u64,
+    /// Whether the provider publishes the limit or it was chosen here.
+    pub source: String,
+}
+
+/// A provider with what it can do and how it is doing.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderStatus {
+    pub id: String,
+    pub name: String,
+    pub website: String,
+    /// The kinds of media the provider serves.
+    pub kinds: Vec<crate::needs::Kind>,
+    pub capabilities: Vec<Capability>,
+    /// The hosts the provider is read from.
+    pub hosts: Vec<String>,
+    pub credentials: Vec<CredentialStatus>,
+    /// Every credential the provider requires is set.
+    pub configured: bool,
+    /// Configured, its key not refused, and its last answer not an error.
+    pub healthy: bool,
+    pub key_rejected: bool,
+    /// The provider has asked us to stay away for now.
+    pub rate_limited: bool,
+    #[schema(required = true)]
+    pub rate_limited_until: Option<DateTime<Utc>>,
+    pub limit: LimitStatus,
+    /// The provider asks its clients for a way to reach their operator.
+    pub asks_for_contact: bool,
+    #[schema(required = true)]
+    pub last_success: Option<DateTime<Utc>>,
+    #[schema(required = true)]
+    pub last_error: Option<String>,
+    #[schema(required = true)]
+    pub last_error_at: Option<DateTime<Utc>>,
+}
+
+/// A provider as it runs in this process: its rate limit, its credentials and its state.
+pub struct Runtime {
+    pub(crate) provider: Arc<dyn Provider>,
+    pub(crate) limiter: Limiter,
+    state: Mutex<State>,
+    credentials: RwLock<BTreeMap<String, String>>,
+    /// Tokens the provider was given in exchange for the credentials.
+    concealed: RwLock<Vec<String>>,
+}
+
+impl std::fmt::Debug for Runtime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Runtime").field("provider", &self.provider.info().id).finish_non_exhaustive()
+    }
+}
+
+impl Runtime {
+    pub(crate) fn new(provider: Arc<dyn Provider>, row: Option<provider_row::Model>) -> Self {
+        let limiter = Limiter::new(provider.info().limit);
+        let mut state = State::default();
+        let mut credentials = BTreeMap::new();
+        if let Some(row) = row {
+            if let Some(saved) = row.credentials.as_object() {
+                for (name, value) in saved {
+                    if let Some(value) = value.as_str().filter(|v| !v.is_empty()) {
+                        credentials.insert(name.clone(), value.to_string());
+                    }
+                }
+            }
+            state = State {
+                key_rejected: row.key_rejected,
+                contact_missed_at: row.contact_missed_at,
+                last_success_at: row.last_success_at,
+                last_error_at: row.last_error_at,
+                last_error: row.last_error,
+                saved_at: Some(row.updated_at),
+            };
+        }
+        Self {
+            provider,
+            limiter,
+            state: Mutex::new(state),
+            credentials: RwLock::new(credentials),
+            concealed: RwLock::new(Vec::new()),
+        }
+    }
+
+    pub fn id(&self) -> &'static str {
+        self.provider.info().id
+    }
+
+    pub(crate) fn state(&self) -> State {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn change<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+        change(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub(crate) fn credential(&self, name: &str) -> Option<String> {
+        self.credentials.read().unwrap_or_else(|e| e.into_inner()).get(name).cloned()
+    }
+
+    pub(crate) fn credentials(&self) -> BTreeMap<String, String> {
+        self.credentials.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn replace_credentials(&self, credentials: BTreeMap<String, String>) {
+        *self.credentials.write().unwrap_or_else(|e| e.into_inner()) = credentials;
+        self.concealed.write().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// Forgets that the provider refused the credentials: they have just been changed.
+    pub(crate) fn forgive(&self) {
+        self.change(|state| state.key_rejected = false);
+    }
+
+    /// Every credential the provider requires is set.
+    pub fn configured(&self) -> bool {
+        let credentials = self.credentials.read().unwrap_or_else(|e| e.into_inner());
+        self.provider.info().credentials.iter().all(|c| !c.required || credentials.contains_key(c.name))
+    }
+
+    /// The provider can be asked right now, as far as is known: it has its credentials and
+    /// has not refused them.
+    pub fn usable(&self) -> bool {
+        self.configured() && !self.state().key_rejected
+    }
+
+    /// `text` with every credential and token of this provider blanked out, and with the
+    /// secret parts of every address in it removed.
+    pub fn redact(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        let mut secrets: Vec<String> =
+            self.credentials.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        secrets.extend(self.concealed.read().unwrap_or_else(|e| e.into_inner()).iter().cloned());
+        // Longest first, so that a secret that contains another is blanked out whole.
+        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+        for secret in secrets.iter().filter(|secret| secret.len() >= 4) {
+            out = out.replace(secret.as_str(), "REDACTED");
+            let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+            if encoded != *secret {
+                out = out.replace(&encoded, "REDACTED");
+            }
+        }
+        scrub_addresses(&out)
+    }
+
+    pub(crate) fn status(&self) -> ProviderStatus {
+        let info = self.provider.info();
+        let state = self.state();
+        let credentials = self.credentials.read().unwrap_or_else(|e| e.into_inner());
+        let held = self.limiter.held_for();
+        let configured = info.credentials.iter().all(|c| !c.required || credentials.contains_key(c.name));
+        let failing = match (state.last_error_at, state.last_success_at) {
+            (Some(error), Some(success)) => error > success,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        ProviderStatus {
+            id: info.id.to_string(),
+            name: info.name.to_string(),
+            website: info.website.to_string(),
+            kinds: info.kinds.to_vec(),
+            capabilities: capabilities(self.provider.as_ref()),
+            hosts: info.hosts.iter().map(|host| host.name.to_string()).collect(),
+            credentials: info
+                .credentials
+                .iter()
+                .map(|c| CredentialStatus {
+                    name: c.name.to_string(),
+                    label: c.label.to_string(),
+                    required: c.required,
+                    is_set: credentials.contains_key(c.name),
+                })
+                .collect(),
+            configured,
+            healthy: configured && !state.key_rejected && !failing,
+            key_rejected: state.key_rejected,
+            rate_limited: held.is_some(),
+            rate_limited_until: held
+                .and_then(|d| chrono::Duration::from_std(d).ok())
+                .map(|d| mediarr_db::now() + d),
+            limit: LimitStatus {
+                requests: info.limit.requests,
+                per_seconds: info.limit.per.as_secs(),
+                source: info.limit.source.to_string(),
+            },
+            asks_for_contact: info.asks_for_contact,
+            last_success: state.last_success_at,
+            last_error: if failing { state.last_error.clone() } else { None },
+            last_error_at: state.last_error_at,
+        }
+    }
+}
+
+/// Removes the secret parts of every address found in `text`.
+fn scrub_addresses(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (index, word) in text.split(' ').enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        let Some(start) = word.find("http://").or_else(|| word.find("https://")) else {
+            out.push_str(word);
+            continue;
+        };
+        let (head, rest) = word.split_at(start);
+        let end = rest.trim_end_matches([')', ']', '}', ',', '.', ':', ';', '"', '\'']).len();
+        let (address, tail) = rest.split_at(end);
+        out.push_str(head);
+        match Url::parse(address) {
+            Ok(url) => out.push_str(&mediarr_http::audit::redact(&url)),
+            Err(_) => out.push_str(address),
+        }
+        out.push_str(tail);
+    }
+    out
+}
+
+/// What every session shares.
+#[derive(Debug, Clone)]
+pub(crate) struct Shared {
+    pub http: HttpClient,
+    pub db: Db,
+    pub store: Store,
+    pub events: EventBus,
+    pub settings: SettingsStore,
+}
+
+impl Shared {
+    /// The name every request goes out under, for a provider that does or does not ask for a
+    /// contact. The contact is the user's setting and nothing else.
+    pub(crate) fn user_agent(&self, runtime: &Runtime) -> (String, bool) {
+        let name = concat!("Mediarr/", env!("CARGO_PKG_VERSION"));
+        if !runtime.provider.info().asks_for_contact {
+            return (name.to_string(), false);
+        }
+        let contact = self.settings.get::<MetadataSettings>().contact;
+        if contact.trim().is_empty() {
+            (name.to_string(), true)
+        } else {
+            (format!("{name} ( {} )", contact.trim()), false)
+        }
+    }
+
+    /// Writes the provider's state and tells subscribers when `announce` is set.
+    pub(crate) async fn save(&self, runtime: &Runtime, announce: bool) {
+        let now = mediarr_db::now();
+        let state = runtime.change(|state| {
+            state.saved_at = Some(now);
+            state.clone()
+        });
+        let credentials: serde_json::Map<String, serde_json::Value> = runtime
+            .credentials()
+            .into_iter()
+            .map(|(name, value)| (name, serde_json::Value::String(value)))
+            .collect();
+        let row = provider_row::ActiveModel {
+            id: Set(runtime.id().to_string()),
+            credentials: Set(serde_json::Value::Object(credentials)),
+            key_rejected: Set(state.key_rejected),
+            contact_missed_at: Set(state.contact_missed_at),
+            last_success_at: Set(state.last_success_at),
+            last_error_at: Set(state.last_error_at),
+            last_error: Set(state.last_error),
+            updated_at: Set(now),
+        };
+        let written = provider_row::Entity::insert(row)
+            .on_conflict(
+                OnConflict::column(provider_row::Column::Id)
+                    .update_columns([
+                        provider_row::Column::Credentials,
+                        provider_row::Column::KeyRejected,
+                        provider_row::Column::ContactMissedAt,
+                        provider_row::Column::LastSuccessAt,
+                        provider_row::Column::LastErrorAt,
+                        provider_row::Column::LastError,
+                        provider_row::Column::UpdatedAt,
+                    ])
+                    .to_owned(),
+            )
+            .exec(self.db.conn())
+            .await;
+        if let Err(error) = written {
+            tracing::warn!(provider = runtime.id(), %error, "the state of a metadata provider could not be saved");
+        }
+        if announce {
+            self.events.publish(PROVIDER_EVENT, Action::Updated, None, &runtime.status());
+        }
+    }
+
+    async fn succeeded(&self, runtime: &Runtime) {
+        let now = mediarr_db::now();
+        let (was_failing, due) = runtime.change(|state| {
+            let was_failing = state.key_rejected || state.last_error_at > state.last_success_at;
+            state.last_success_at = Some(now);
+            state.key_rejected = false;
+            (was_failing, state.saved_at.is_none_or(|at| now - at > chrono::Duration::minutes(1)))
+        });
+        if was_failing || due {
+            self.save(runtime, was_failing).await;
+        }
+    }
+
+    async fn failed(&self, runtime: &Runtime, error: &Error) {
+        let now = mediarr_db::now();
+        let rejected = matches!(error, Error::KeyRejected { .. });
+        let news = runtime.change(|state| {
+            let news = state.last_error_at <= state.last_success_at || (rejected && !state.key_rejected);
+            state.last_error_at = Some(now);
+            state.last_error = Some(error.to_string());
+            state.key_rejected |= rejected;
+            news
+        });
+        tracing::warn!(provider = runtime.id(), %error, "a metadata provider could not be asked");
+        self.save(runtime, news).await;
+    }
+}
+
+/// How current the parts of an answer are, taken together.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Age {
+    pub fetched_at: Option<DateTime<Utc>>,
+    pub stale_since: Option<DateTime<Utc>>,
+}
+
+/// One provider's access to its site for the length of one call.
+pub struct Session {
+    shared: Arc<Shared>,
+    runtime: Arc<Runtime>,
+    mode: Mode,
+    parts: Mutex<Age>,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session").field("provider", &self.runtime.id()).field("mode", &self.mode).finish()
+    }
+}
+
+impl Session {
+    pub(crate) fn new(shared: Arc<Shared>, runtime: Arc<Runtime>, mode: Mode) -> Self {
+        Self { shared, runtime, mode, parts: Mutex::new(Age::default()) }
+    }
+
+    /// The short name of the provider this session belongs to.
+    pub fn provider(&self) -> &'static str {
+        self.runtime.id()
+    }
+
+    /// The value the user entered for a credential, when there is one.
+    pub fn credential(&self, name: &str) -> Option<String> {
+        self.runtime.credential(name)
+    }
+
+    /// The value of a credential the provider cannot work without.
+    pub fn key(&self, name: &str) -> Result<String> {
+        self.credential(name)
+            .ok_or_else(|| Error::NoKey { provider: self.runtime.provider.info().name.to_string() })
+    }
+
+    /// Marks a token the provider was given as something that must never be written out.
+    pub fn conceal(&self, secret: &str) {
+        self.runtime.concealed.write().unwrap_or_else(|e| e.into_inner()).push(secret.to_string());
+    }
+
+    /// How current everything read through this session so far is.
+    pub fn age(&self) -> Age {
+        *self.parts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn note(&self, fetched: &Fetched) {
+        let mut age = self.parts.lock().unwrap_or_else(|e| e.into_inner());
+        let older =
+            |known: Option<DateTime<Utc>>, new: DateTime<Utc>| Some(known.map_or(new, |k| k.min(new)));
+        age.fetched_at = older(age.fetched_at, fetched.fetched_at);
+        if let Some(since) = fetched.stale_since {
+            age.stale_since = older(age.stale_since, since);
+        }
+    }
+
+    fn name(&self) -> String {
+        self.runtime.provider.info().name.to_string()
+    }
+
+    fn unexpected(&self, detail: impl AsRef<str>) -> Error {
+        Error::Unexpected { provider: self.name(), detail: self.runtime.redact(detail.as_ref()) }
+    }
+
+    /// The answer as JSON.
+    pub async fn json(&self, class: Class, ask: Ask) -> Result<serde_json::Value> {
+        let fetched = self.text(class, ask).await?;
+        serde_json::from_str(&fetched.body)
+            .map_err(|error| self.unexpected(format!("the answer is not JSON: {error}")))
+    }
+
+    /// The answer as text, with how current it is.
+    pub async fn text(&self, class: Class, ask: Ask) -> Result<Fetched> {
+        let key = ask.key();
+        if key.len() > LONGEST_KEY {
+            return Err(Error::invalid("the request is too long to ask a provider"));
+        }
+        let covered = self.runtime.provider.info().hosts.iter().any(|host| host.covers(ask.host()));
+        if !covered || ask.url.scheme() != "https" {
+            return Err(Error::Internal(format!("{} is not a host of {}", ask.host(), self.name())));
+        }
+        if self.mode == Mode::Probe {
+            let fetched = self.from_provider(class, &ask, &key, None).await?;
+            self.note(&fetched);
+            return Ok(fetched);
+        }
+        let cached = self.shared.store.get(self.runtime.id(), &key).await?;
+        let now = mediarr_db::now();
+        if let Some(row) = &cached
+            && self.mode == Mode::Normal
+            && row.expires_at > now
+        {
+            self.shared.store.used(row).await?;
+            return self.served(row, None);
+        }
+        match self.from_provider(class, &ask, &key, cached.as_ref()).await {
+            Ok(fetched) => {
+                self.note(&fetched);
+                Ok(fetched)
+            }
+            Err(Error::NotFound(what)) => Err(Error::NotFound(what)),
+            Err(error) => {
+                let unanswered = matches!(
+                    error,
+                    Error::RateLimited { .. } | Error::Unreachable { .. } | Error::Unexpected { .. }
+                );
+                match cached {
+                    // The provider cannot be asked: what it said last is better than nothing.
+                    Some(row) if unanswered => {
+                        let since = (row.expires_at <= now).then_some(row.expires_at);
+                        self.served(&row, since)
+                    }
+                    _ => Err(error),
+                }
+            }
+        }
+    }
+
+    /// A cached answer, as the body it is or as the absence it records.
+    fn served(&self, row: &cache::Model, stale_since: Option<DateTime<Utc>>) -> Result<Fetched> {
+        let fetched = Fetched { body: Arc::from(row.body.as_str()), fetched_at: row.fetched_at, stale_since };
+        self.note(&fetched);
+        if row.found { Ok(fetched) } else { Err(Error::NotFound(format!("{} at {}", row.key, self.name()))) }
+    }
+
+    async fn from_provider(
+        &self,
+        class: Class,
+        ask: &Ask,
+        key: &str,
+        cached: Option<&cache::Model>,
+    ) -> Result<Fetched> {
+        let patience =
+            Duration::from_secs(self.shared.settings.get::<MetadataSettings>().longest_wait_seconds);
+        let mut renewed = false;
+        for attempt in 0..3 {
+            let signed = self.runtime.provider.sign(self, ask.clone()).await?;
+            self.wait(patience).await?;
+            let mut request = self.request(Request::get(signed.url.as_str()), &signed)?;
+            if let Some(row) = cached.filter(|row| row.found) {
+                if let Some(etag) = &row.etag {
+                    request =
+                        request.header("if-none-match", etag).map_err(|e| self.unexpected(e.to_string()))?;
+                }
+                if let Some(modified) = &row.last_modified {
+                    request = request
+                        .header("if-modified-since", modified)
+                        .map_err(|e| self.unexpected(e.to_string()))?;
+                }
+            }
+            let response = match self.shared.http.execute(request).await {
+                Ok(response) => response,
+                Err(error) => {
+                    let error = Error::Unreachable {
+                        provider: self.name(),
+                        detail: self.runtime.redact(&error.to_string()),
+                    };
+                    self.shared.failed(&self.runtime, &error).await;
+                    return Err(error);
+                }
+            };
+            let status = response.status();
+            let header = |name: &str| {
+                response.headers().get(name).and_then(|value| value.to_str().ok()).map(str::to_string)
+            };
+            if status == StatusCode::NOT_MODIFIED
+                && let Some(row) = cached
+            {
+                self.shared.store.confirm(row.id, class.lifetime()).await?;
+                self.shared.succeeded(&self.runtime).await;
+                return Ok(Fetched {
+                    body: Arc::from(row.body.as_str()),
+                    fetched_at: row.fetched_at,
+                    stale_since: None,
+                });
+            }
+            if status.is_success() {
+                let (etag, last_modified) = (header("etag"), header("last-modified"));
+                let body = self.body(response).await?;
+                let fetched_at = self
+                    .shared
+                    .store
+                    .put(Entry {
+                        provider: self.runtime.id(),
+                        class,
+                        key,
+                        found: true,
+                        body: &body,
+                        etag,
+                        last_modified,
+                        lifetime: class.lifetime(),
+                    })
+                    .await?;
+                self.shared.succeeded(&self.runtime).await;
+                return Ok(Fetched { body: Arc::from(body), fetched_at, stale_since: None });
+            }
+            if status == StatusCode::NOT_FOUND || status == StatusCode::GONE {
+                self.shared
+                    .store
+                    .put(Entry {
+                        provider: self.runtime.id(),
+                        class,
+                        key,
+                        found: false,
+                        body: "",
+                        etag: None,
+                        last_modified: None,
+                        lifetime: class.lifetime_of_absence(),
+                    })
+                    .await?;
+                // The provider answered; that it has nothing is not a failure of the provider.
+                self.shared.succeeded(&self.runtime).await;
+                return Err(Error::NotFound(format!("{key} at {}", self.name())));
+            }
+            if status == StatusCode::UNAUTHORIZED {
+                if !renewed && self.runtime.provider.renew(self).await {
+                    renewed = true;
+                    continue;
+                }
+                let error = Error::KeyRejected { provider: self.name() };
+                self.shared.failed(&self.runtime, &error).await;
+                return Err(error);
+            }
+            let retry_after = header("retry-after").and_then(|value| retry_after(&value));
+            if status == StatusCode::TOO_MANY_REQUESTS
+                || (status == StatusCode::SERVICE_UNAVAILABLE && retry_after.is_some())
+            {
+                let retry_after = retry_after.unwrap_or(UNSAID_RETRY);
+                self.runtime.limiter.hold(retry_after);
+                if retry_after <= patience && attempt < 2 {
+                    continue;
+                }
+                let error = Error::RateLimited { provider: self.name(), retry_after };
+                self.shared.failed(&self.runtime, &error).await;
+                return Err(error);
+            }
+            let error = self.unexpected(format!("it answered {status}"));
+            self.shared.failed(&self.runtime, &error).await;
+            return Err(error);
+        }
+        let error = Error::RateLimited { provider: self.name(), retry_after: UNSAID_RETRY };
+        self.shared.failed(&self.runtime, &error).await;
+        Err(error)
+    }
+
+    /// Waits for the provider's rate limit, or says how long it would have been.
+    pub(crate) async fn wait(&self, patience: Duration) -> Result<()> {
+        self.runtime
+            .limiter
+            .acquire(patience)
+            .await
+            .map_err(|retry_after| Error::RateLimited { provider: self.name(), retry_after })
+    }
+
+    /// Puts the common headers and the signature on a request.
+    fn request(&self, request: mediarr_http::Result<Request>, signed: &Ask) -> Result<Request> {
+        let mut request = request.map_err(|error| self.unexpected(error.to_string()))?.timeout(TIMEOUT);
+        if !signed.secret_query.is_empty() {
+            request = request.query(&signed.secret_query);
+        }
+        let (agent, contact_missing) = self.shared.user_agent(&self.runtime);
+        let mut headers =
+            vec![("accept".to_string(), signed.accept.clone()), ("user-agent".to_string(), agent)];
+        headers.extend(signed.headers.iter().cloned());
+        headers.extend(signed.secret_headers.iter().cloned());
+        for (name, value) in &headers {
+            request = request.header(name, value).map_err(|_| {
+                self.unexpected(format!("the header {name} cannot be sent with the value it was given"))
+            })?;
+        }
+        if contact_missing {
+            self.contact_missed();
+        }
+        Ok(request)
+    }
+
+    /// Records that the provider was asked without the contact it wants. The first time is
+    /// saved and announced; the health page takes it from there.
+    fn contact_missed(&self) {
+        let first = self.runtime.change(|state| {
+            let first = state.contact_missed_at.is_none();
+            state.contact_missed_at.get_or_insert_with(mediarr_db::now);
+            first
+        });
+        if first {
+            let (shared, runtime) = (self.shared.clone(), self.runtime.clone());
+            tokio::spawn(async move { shared.save(&runtime, true).await });
+        }
+    }
+
+    async fn body(&self, mut response: mediarr_http::Response) -> Result<String> {
+        let mut bytes: Vec<u8> = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    if bytes.len() + chunk.len() > LARGEST_BODY {
+                        return Err(self.unexpected("the answer is larger than any answer should be"));
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    let error = Error::Unreachable {
+                        provider: self.name(),
+                        detail: self.runtime.redact(&error.to_string()),
+                    };
+                    self.shared.failed(&self.runtime, &error).await;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Exchanges the user's key for a token: one POST of `body` as JSON to the provider's
+    /// sign-in address. Nothing of it is kept.
+    pub async fn sign_in(&self, address: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
+        let patience =
+            Duration::from_secs(self.shared.settings.get::<MetadataSettings>().longest_wait_seconds);
+        self.wait(patience).await?;
+        let ask = Ask::at(address)?;
+        let request = Request::post(address).and_then(|request| request.json(body));
+        let request = self.request(request, &ask)?;
+        let response = match self.shared.http.execute(request).await {
+            Ok(response) => response,
+            Err(error) => {
+                let error = Error::Unreachable {
+                    provider: self.name(),
+                    detail: self.runtime.redact(&error.to_string()),
+                };
+                self.shared.failed(&self.runtime, &error).await;
+                return Err(error);
+            }
+        };
+        let status = response.status();
+        if status == StatusCode::UNAUTHORIZED {
+            let error = Error::KeyRejected { provider: self.name() };
+            self.shared.failed(&self.runtime, &error).await;
+            return Err(error);
+        }
+        if !status.is_success() {
+            let error = self.unexpected(format!("its sign-in answered {status}"));
+            self.shared.failed(&self.runtime, &error).await;
+            return Err(error);
+        }
+        let body = self.body(response).await?;
+        serde_json::from_str(&body).map_err(|_| self.unexpected("the answer of its sign-in is not JSON"))
+    }
+}
+
+/// The time a `Retry-After` header asks for: a number of seconds, or a date.
+fn retry_after(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let at = DateTime::parse_from_rfc2822(value).ok()?.with_timezone(&Utc);
+    Some((at - mediarr_db::now()).to_std().unwrap_or(Duration::ZERO))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ask_is_kept_under_its_address_without_what_identifies_the_user() {
+        let ask = Ask::get("https://api.example.org/3", &["movie", "603"])
+            .unwrap()
+            .query("language", "en-US")
+            .secret_query("api_key", "S3cretKey")
+            .secret_header("authorization", "Bearer S3cretToken");
+        assert_eq!(ask.key(), "https://api.example.org/3/movie/603?language=en-US");
+        assert_eq!(ask.host(), "api.example.org");
+        // A segment is one segment, whatever is in it.
+        let odd = Ask::get("https://api.example.org/3/", &["movie", "a/b?c#d"]).unwrap();
+        assert_eq!(odd.key(), "https://api.example.org/3/movie/a%2Fb%3Fc%23d");
+        let dots = Ask::get("https://api.example.org/3", &["..", "..", "admin"]).unwrap();
+        assert!(dots.key().starts_with("https://api.example.org/3/"), "{}", dots.key());
+    }
+
+    #[test]
+    fn retry_after_is_read_as_seconds_or_as_a_date() {
+        assert_eq!(retry_after("1"), Some(Duration::from_secs(1)));
+        assert_eq!(retry_after(" 120 "), Some(Duration::from_secs(120)));
+        let later = (mediarr_db::now() + chrono::Duration::seconds(90)).to_rfc2822();
+        let read = retry_after(&later).unwrap();
+        assert!(read > Duration::from_secs(80) && read <= Duration::from_secs(90), "{read:?}");
+        // A date in the past asks for no wait at all.
+        assert_eq!(retry_after("Wed, 21 Oct 2015 07:28:00 GMT"), Some(Duration::ZERO));
+        assert_eq!(retry_after("soon"), None);
+    }
+
+    #[test]
+    fn addresses_in_a_message_lose_their_secret_parts() {
+        let text = "error sending request for url (http://127.0.0.1:4010/3/movie/603?api_key=abcdef&language=en): refused";
+        let scrubbed = scrub_addresses(text);
+        assert!(!scrubbed.contains("abcdef"), "{scrubbed}");
+        assert!(scrubbed.contains("/3/movie/603") && scrubbed.contains("language=en"), "{scrubbed}");
+        assert!(scrubbed.ends_with("): refused"), "{scrubbed}");
+        assert_eq!(scrub_addresses("nothing to see here"), "nothing to see here");
+    }
+}
