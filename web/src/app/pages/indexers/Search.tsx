@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
-import { urlBase } from "@/lib/api";
+import { apiPost, urlBase } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import {
   categoriesQuery,
@@ -19,7 +19,9 @@ import {
   type SearchView,
   searchQuery,
 } from "@/lib/indexers";
-import { Button } from "@/ui/Button";
+import type { GrabResult } from "@/lib/shapes";
+import { useAction } from "@/lib/useAction";
+import { Button, IconButton } from "@/ui/Button";
 import { type Column, DataList } from "@/ui/DataList";
 import { Badge, Banner, EmptyState, ErrorState, Loading } from "@/ui/feedback";
 import { SelectField, TextField } from "@/ui/form";
@@ -43,6 +45,16 @@ function peersOf(release: ReleaseResource): string {
   const seeders = release.seeders ?? null;
   const leechers = release.leechers ?? (release.peers !== null && release.peers !== undefined && seeders !== null ? Math.max(0, release.peers - seeders) : null);
   return `${seeders ?? "?"} / ${leechers ?? "?"}`;
+}
+
+/** Sends a release to a download client, chosen by protocol and priority. */
+function GrabButton({ release }: { release: ReleaseResource }) {
+  const grab = useAction(() => apiPost<GrabResult>("/search/grab", { release }), {
+    refresh: ["queue"],
+    done: (result) => `${release.title ?? "The release"} was sent to ${result.downloadClient}`,
+    failed: "The release was not sent to a download client.",
+  });
+  return <IconButton icon="plus" label={`Send ${release.title ?? "the release"} to a download client`} busy={grab.isPending} onClick={() => grab.mutate(undefined)} />;
 }
 
 function Flags({ release }: { release: ReleaseResource }) {
@@ -153,8 +165,10 @@ function Results({ view }: { view: SearchView }) {
           columns={columns}
           rows={sorted(results.data.releases, sort)}
           rowKey={(release) => `${release.indexerId}:${release.guid ?? release.title ?? ""}`}
-          actions={(release) =>
-            release.proxiedDownloadUrl ? (
+          actions={(release) => (
+            <span className="inline-flex items-center">
+              <GrabButton release={release} />
+              {release.proxiedDownloadUrl ? (
               <a
                 href={`${urlBase()}/api/v1/${release.proxiedDownloadUrl.replace(/^\/+/, "")}`}
                 className="inline-flex size-11 items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
@@ -175,8 +189,9 @@ function Results({ view }: { view: SearchView }) {
               </a>
             ) : (
               <Badge>No link</Badge>
-            )
-          }
+            )}
+            </span>
+          )}
         />
       )}
     </div>

@@ -1,0 +1,36 @@
+[package]
+name = "mediarr-downloads"
+description = "Mediarr download clients: every torrent and usenet client, the queue of what was grabbed, completed and failed download handling, remote path mappings and the blocklist."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+data-encoding.workspace = true
+hex.workspace = true
+hmac.workspace = true
+md-5 = "0.11"
+mediarr-core.workspace = true
+mediarr-db.workspace = true
+mediarr-fs.workspace = true
+mediarr-http.workspace = true
+regex.workspace = true
+roxmltree.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+utoipa.workspace = true
+
+[lints]
+workspace = true

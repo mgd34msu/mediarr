@@ -1,0 +1,451 @@
+import { useQuery } from "@tanstack/react-query";
+import { type FormEvent, useState } from "react";
+import { QueryView } from "@/app/QueryView";
+import { apiDelete, apiPost, apiPut } from "@/lib/api";
+import { downloadClientKindsQuery, downloadClientsQuery, tagsQuery } from "@/lib/queries";
+import type { ClientField, ClientScope, DownloadClientInput, DownloadClientKind, DownloadClientTest, DownloadClientView, TagDetail } from "@/lib/shapes";
+import { useAction } from "@/lib/useAction";
+import { Button, IconButton } from "@/ui/Button";
+import { ConfirmDialog, Dialog } from "@/ui/Dialog";
+import { Badge, EmptyState } from "@/ui/feedback";
+import { SelectField, Switch, TextField } from "@/ui/form";
+import { LoadedSection } from "./General";
+
+const REFRESH = ["downloadClient", "health"];
+const card = "rounded-xl border border-line bg-surface";
+
+/** What a control holds while it is being edited: numbers and lists as the text typed. */
+type FormValue = string | boolean;
+type FieldDraft = FormValue | Record<string, FormValue>;
+
+function toForm(field: ClientField, value: unknown): FormValue {
+  switch (field.kind.type) {
+    case "checkbox":
+      return value === true;
+    case "number":
+    case "decimal":
+      return typeof value === "number" ? String(value) : "";
+    case "textList":
+      return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string").join(", ") : "";
+    default:
+      return typeof value === "string" ? value : "";
+  }
+}
+
+/** The value to send for what was typed, or why it cannot be sent. */
+function fromForm(field: ClientField, value: FormValue): { value: unknown } | { error: string } {
+  const kind = field.kind;
+  switch (kind.type) {
+    case "checkbox":
+      return { value: value === true };
+    case "number":
+    case "decimal": {
+      const text = String(value).trim();
+      const number = Number(text);
+      if (text === "" || !Number.isFinite(number)) return { error: "A number." };
+      if (kind.type === "number" && !Number.isInteger(number)) return { error: "A whole number." };
+      if (number < kind.min || number > kind.max) return { error: `From ${kind.min} to ${kind.max}.` };
+      return { value: number };
+    }
+    case "textList":
+      return {
+        value: String(value)
+          .split(/[,\n]/)
+          .map((item) => item.trim())
+          .filter(Boolean),
+      };
+    default: {
+      const text = String(value);
+      if (field.required && text.trim() === "") return { error: "Required." };
+      return { value: text };
+    }
+  }
+}
+
+function draftOf(fields: ClientField[], settings: Record<string, unknown>, scopes: ClientScope[]): Record<string, FieldDraft> {
+  const draft: Record<string, FieldDraft> = {};
+  for (const field of fields) {
+    const value = field.key in settings ? settings[field.key] : field.default;
+    if (field.perMedia) {
+      const values = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+      const defaults = field.default && typeof field.default === "object" ? (field.default as Record<string, unknown>) : {};
+      draft[field.key] = Object.fromEntries(scopes.map((scope) => [scope.id, toForm(field, scope.id in values ? values[scope.id] : defaults[scope.id])]));
+    } else {
+      draft[field.key] = toForm(field, value);
+    }
+  }
+  return draft;
+}
+
+function settingsOf(fields: ClientField[], draft: Record<string, FieldDraft>): { settings: Record<string, unknown>; errors: Record<string, string> } {
+  const settings: Record<string, unknown> = {};
+  const errors: Record<string, string> = {};
+  for (const field of fields) {
+    const value = draft[field.key];
+    if (value === undefined) continue;
+    if (field.perMedia && typeof value === "object") {
+      const out: Record<string, unknown> = {};
+      for (const [scope, one] of Object.entries(value)) {
+        const result = fromForm(field, one);
+        if ("error" in result) errors[`${field.key}.${scope}`] = result.error;
+        else out[scope] = result.value;
+      }
+      settings[field.key] = out;
+    } else if (typeof value !== "object") {
+      const result = fromForm(field, value);
+      if ("error" in result) errors[field.key] = result.error;
+      else settings[field.key] = result.value;
+    }
+  }
+  return { settings, errors };
+}
+
+function Control({ field, label, value, error, onChange }: { field: ClientField; label: string; value: FormValue; error: string | undefined; onChange: (value: FormValue) => void }) {
+  const kind = field.kind;
+  const help = [field.help, field.unit ? `In ${field.unit}.` : ""].filter(Boolean).join(" ");
+  if (kind.type === "checkbox") return <Switch label={label} help={help} checked={value === true} onChange={onChange} />;
+  if (kind.type === "select") {
+    return (
+      <SelectField label={label} help={help} error={error} value={String(value)} onChange={(event) => onChange(event.target.value)}>
+        {kind.options.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </SelectField>
+    );
+  }
+  const numeric = kind.type === "number" || kind.type === "decimal";
+  return (
+    <TextField
+      label={label}
+      help={help}
+      error={error}
+      type={kind.type === "password" ? "password" : "text"}
+      inputMode={numeric ? "decimal" : undefined}
+      value={String(value)}
+      placeholder={field.placeholder ?? undefined}
+      onChange={(event) => onChange(event.target.value)}
+      autoComplete={kind.type === "password" ? "new-password" : "off"}
+      autoCapitalize="none"
+      spellCheck={false}
+      required={field.required}
+    />
+  );
+}
+
+function SettingField({
+  field,
+  scopes,
+  value,
+  errors,
+  onChange,
+}: {
+  field: ClientField;
+  scopes: ClientScope[];
+  value: FieldDraft;
+  errors: Record<string, string>;
+  onChange: (value: FieldDraft) => void;
+}) {
+  if (field.perMedia && typeof value === "object") {
+    return (
+      <fieldset className="flex flex-col gap-3 rounded-lg border border-line p-3">
+        <legend className="px-1 text-sm font-medium">{field.label}</legend>
+        {scopes.map((scope) => (
+          <Control
+            key={scope.id}
+            field={{ ...field, help: "" }}
+            label={scope.label}
+            value={value[scope.id] ?? ""}
+            error={errors[`${field.key}.${scope.id}`]}
+            onChange={(one) => onChange({ ...value, [scope.id]: one })}
+          />
+        ))}
+        {field.help ? <p className="text-sm text-ink-muted">{field.help}</p> : null}
+      </fieldset>
+    );
+  }
+  if (typeof value === "object") return null;
+  return <Control field={field} label={field.label} value={value} error={errors[field.key]} onChange={onChange} />;
+}
+
+function TestResult({ result }: { result: DownloadClientTest }) {
+  if (result.failures.length === 0) {
+    return (
+      <p role="status" className="rounded-lg border border-ok/50 p-3 text-sm text-ok">
+        The client answered and everything checked is in order.
+      </p>
+    );
+  }
+  return (
+    <ul role="status" className="flex flex-col gap-2">
+      {result.failures.map((failure, index) => (
+        <li key={`${failure.field ?? ""}-${index}`} className={`rounded-lg border p-3 text-sm ${failure.warning ? "border-warn/50 text-warn" : "border-danger/50 text-danger"}`}>
+          <p>{failure.message}</p>
+          {failure.detail ? <p className="mt-1 text-ink-muted">{failure.detail}</p> : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind; client: DownloadClientView | null; tags: TagDetail[]; onClose: () => void }) {
+  const [name, setName] = useState(client?.name ?? kind.name);
+  const [enable, setEnable] = useState(client?.enable ?? true);
+  const [priority, setPriority] = useState(String(client?.priority ?? 1));
+  const [removeCompleted, setRemoveCompleted] = useState(client?.removeCompletedDownloads ?? true);
+  const [removeFailed, setRemoveFailed] = useState(client?.removeFailedDownloads ?? true);
+  const [chosenTags, setChosenTags] = useState<number[]>(client?.tags ?? []);
+  const [draft, setDraft] = useState(() => draftOf(kind.fields, (client?.settings as Record<string, unknown> | undefined) ?? {}, kind.scopes));
+  const [advanced, setAdvanced] = useState(false);
+  const [tried, setTried] = useState(false);
+  const [test, setTest] = useState<DownloadClientTest | null>(null);
+
+  const { settings, errors } = settingsOf(kind.fields, draft);
+  const priorityNumber = Number(priority);
+  const priorityError = Number.isInteger(priorityNumber) && priorityNumber >= 1 && priorityNumber <= 50 ? undefined : "A whole number from 1 to 50.";
+  const nameError = name.trim() === "" ? "Required." : undefined;
+  const valid = Object.keys(errors).length === 0 && !priorityError && !nameError;
+  const input: DownloadClientInput = {
+    name: name.trim(),
+    implementation: kind.id,
+    enable,
+    priority: priorityNumber,
+    removeCompletedDownloads: removeCompleted,
+    removeFailedDownloads: removeFailed,
+    settings,
+    tags: chosenTags,
+  };
+
+  const save = useAction(() => (client ? apiPut<DownloadClientView>(`/downloadclient/${client.id}`, input) : apiPost<DownloadClientView>("/downloadclient", input)), {
+    refresh: REFRESH,
+    done: (saved) => `${saved.name} was saved`,
+    failed: "The download client was not saved.",
+    onDone: onClose,
+  });
+  const testing = useAction(() => apiPost<DownloadClientTest>(client ? `/downloadclient/${client.id}/test` : "/downloadclient/test", input), {
+    refresh: [],
+    failed: "The test could not be run.",
+    onDone: (result) => setTest(result),
+  });
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    setTried(true);
+    if (valid) save.mutate(undefined);
+  };
+  const shown = kind.fields.filter((field) => advanced || !field.advanced);
+  const hasAdvanced = kind.fields.some((field) => field.advanced);
+  const formId = "download-client-form";
+  const shownErrors = tried ? errors : {};
+
+  return (
+    <Dialog
+      open
+      title={client ? `Edit ${client.name}` : `Add ${kind.name}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            icon="play"
+            busy={testing.isPending}
+            disabled={!valid}
+            onClick={() => {
+              setTried(true);
+              setTest(null);
+              if (valid) testing.mutate(undefined);
+            }}
+          >
+            Test
+          </Button>
+          <Button variant="primary" type="submit" form={formId} busy={save.isPending}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="flex flex-col gap-4" noValidate>
+        <p className="text-sm text-ink-muted">
+          {kind.description}{" "}
+          {kind.infoUrl ? (
+            <a href={kind.infoUrl} target="_blank" rel="noreferrer noopener" className="text-accent underline">
+              About {kind.name}
+            </a>
+          ) : null}
+        </p>
+        <TextField label="Name" value={name} error={tried ? nameError : undefined} onChange={(event) => setName(event.target.value)} autoComplete="off" required />
+        <Switch label="Enabled" help="Releases are sent to it and its downloads are followed." checked={enable} onChange={setEnable} />
+        {shown.map((field) => (
+          <SettingField
+            key={field.key}
+            field={field}
+            scopes={kind.scopes}
+            value={draft[field.key] ?? ""}
+            errors={shownErrors}
+            onChange={(value) => setDraft({ ...draft, [field.key]: value })}
+          />
+        ))}
+        {hasAdvanced ? (
+          <Switch label="Show advanced settings" checked={advanced} onChange={setAdvanced} />
+        ) : null}
+        {advanced || !hasAdvanced ? (
+          <>
+            <TextField
+              label="Client priority"
+              help="1 to 50. Clients with a lower number are used first; clients with the same number take turns."
+              inputMode="numeric"
+              value={priority}
+              error={tried ? priorityError : undefined}
+              onChange={(event) => setPriority(event.target.value)}
+            />
+            <Switch label="Remove completed downloads" help="Once imported and done seeding, the download is removed from the client." checked={removeCompleted} onChange={setRemoveCompleted} />
+            <Switch label="Remove failed downloads" help="A failed download is removed from the client once it is blocklisted." checked={removeFailed} onChange={setRemoveFailed} />
+          </>
+        ) : null}
+        {tags.length > 0 ? (
+          <fieldset className="flex flex-col gap-2">
+            <legend className="mb-1 text-sm font-medium">Tags</legend>
+            <p className="text-sm text-ink-muted">With tags, the client only takes releases for titles that have one of them. Without, it takes releases for titles no tagged client takes.</p>
+            {tags.map((tag) => (
+              <Switch
+                key={tag.id}
+                label={tag.label}
+                checked={chosenTags.includes(tag.id)}
+                onChange={(on) => setChosenTags(on ? [...chosenTags, tag.id] : chosenTags.filter((id) => id !== tag.id))}
+              />
+            ))}
+          </fieldset>
+        ) : null}
+        {test ? <TestResult result={test} /> : null}
+      </form>
+    </Dialog>
+  );
+}
+
+function KindPicker({ kinds, onPick, onClose }: { kinds: DownloadClientKind[]; onPick: (kind: DownloadClientKind) => void; onClose: () => void }) {
+  const groups: [string, DownloadClientKind[]][] = [
+    ["Usenet", kinds.filter((kind) => kind.protocol === "usenet")],
+    ["Torrents", kinds.filter((kind) => kind.protocol === "torrent")],
+  ];
+  return (
+    <Dialog open title="Add a download client" onClose={onClose}>
+      <div className="flex flex-col gap-6">
+        {groups.map(([label, list]) => (
+          <section key={label} aria-label={label}>
+            <h3 className="mb-2 text-sm font-semibold text-ink-muted">{label}</h3>
+            <ul className="grid gap-2 sm:grid-cols-2">
+              {list.map((kind) => (
+                <li key={kind.id}>
+                  <button type="button" onClick={() => onPick(kind)} className="flex min-h-11 w-full flex-col items-start rounded-lg border border-line px-3 py-2 text-left hover:border-accent">
+                    <span className="font-medium">{kind.name}</span>
+                    <span className="text-xs text-ink-muted">{kind.description}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+      </div>
+    </Dialog>
+  );
+}
+
+function ClientRow({ client, onEdit, onRemove }: { client: DownloadClientView; onEdit: () => void; onRemove: () => void }) {
+  const failing = client.health.disabledTill !== null && new Date(client.health.disabledTill) > new Date();
+  return (
+    <li className="flex items-start justify-between gap-3 px-4 py-3" data-testid="download-client">
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">{client.name}</p>
+        <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ink-muted">
+          <span>{client.implementationName}</span>
+          <Badge tone={client.protocol === "torrent" ? "accent" : "neutral"}>{client.protocol === "torrent" ? "Torrent" : "Usenet"}</Badge>
+          {client.enable ? <Badge tone="ok">Enabled</Badge> : <Badge>Disabled</Badge>}
+          <span>Priority {client.priority}</span>
+          {failing ? <Badge tone="danger">Left alone after failures</Badge> : null}
+        </p>
+        {client.health.lastError ? <p className="mt-1 text-sm wrap-anywhere text-danger">{client.health.lastError}</p> : null}
+      </div>
+      <div className="flex shrink-0 gap-1">
+        <IconButton icon="edit" label={`Edit ${client.name}`} onClick={onEdit} />
+        <IconButton icon="trash" label={`Remove ${client.name}`} onClick={onRemove} />
+      </div>
+    </li>
+  );
+}
+
+export function DownloadClientsPage() {
+  const kinds = useQuery(downloadClientKindsQuery());
+  const clients = useQuery(downloadClientsQuery());
+  const tags = useQuery(tagsQuery());
+  const [picking, setPicking] = useState(false);
+  const [editing, setEditing] = useState<{ kind: DownloadClientKind; client: DownloadClientView | null } | null>(null);
+  const [removing, setRemoving] = useState<DownloadClientView | null>(null);
+  const remove = useAction((client: DownloadClientView) => apiDelete(`/downloadclient/${client.id}`), {
+    refresh: REFRESH,
+    done: (_, client) => `${client.name} was removed`,
+    failed: "The download client was not removed.",
+    onDone: () => setRemoving(null),
+  });
+
+  return (
+    <>
+      <p className="mb-6 max-w-3xl text-ink-muted">Download clients fetch the releases Mediarr grabs. Mediarr follows each download and imports it when it is done.</p>
+      <QueryView query={kinds} loading="Loading" failure="The kinds of download client could not be loaded.">
+        {(kindList) => (
+          <QueryView query={clients} loading="Loading download clients" failure="The download clients could not be loaded.">
+            {(list) => (
+              <section aria-labelledby="clients-heading" className="flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-3">
+                  <h2 id="clients-heading" className="text-lg font-semibold">
+                    Download clients
+                  </h2>
+                  <Button icon="plus" onClick={() => setPicking(true)}>
+                    Add client
+                  </Button>
+                </div>
+                {list.length === 0 ? (
+                  <EmptyState icon="download" title="No download client yet">
+                    Add one to download releases.
+                  </EmptyState>
+                ) : (
+                  <ul className={`${card} divide-y divide-line`}>
+                    {list.map((client) => {
+                      const kind = kindList.find((one) => one.id === client.implementation);
+                      return <ClientRow key={client.id} client={client} onEdit={() => kind && setEditing({ kind, client })} onRemove={() => setRemoving(client)} />;
+                    })}
+                  </ul>
+                )}
+                {picking ? (
+                  <KindPicker
+                    kinds={kindList}
+                    onClose={() => setPicking(false)}
+                    onPick={(kind) => {
+                      setPicking(false);
+                      setEditing({ kind, client: null });
+                    }}
+                  />
+                ) : null}
+              </section>
+            )}
+          </QueryView>
+        )}
+      </QueryView>
+      <div className="mt-10">
+        <LoadedSection name="downloadHandling" />
+      </div>
+      {editing ? <ClientForm kind={editing.kind} client={editing.client} tags={tags.data ?? []} onClose={() => setEditing(null)} /> : null}
+      <ConfirmDialog
+        open={removing !== null}
+        title="Remove this download client?"
+        confirmLabel="Remove client"
+        destructive
+        busy={remove.isPending}
+        onConfirm={() => removing && remove.mutate(removing)}
+        onClose={() => setRemoving(null)}
+      >
+        Mediarr stops sending releases to {removing?.name} and stops following its downloads. What is in the client stays there.
+      </ConfirmDialog>
+    </>
+  );
+}

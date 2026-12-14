@@ -2200,6 +2200,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "mediarr-downloads"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "data-encoding",
+ "hex",
+ "hmac",
+ "md-5",
+ "mediarr-core",
+ "mediarr-db",
+ "mediarr-fs",
+ "mediarr-http",
+ "regex",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "utoipa",
+]
+
+[[package]]
 name = "mediarr-fs"
 version = "0.1.0"
 dependencies = [
@@ -2324,12 +2353,14 @@ dependencies = [
 name = "mediarr-server"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "chrono",
  "clap",
  "futures-util",
  "mediarr-core",
  "mediarr-db",
+ "mediarr-downloads",
  "mediarr-fs",
  "mediarr-http",
  "mediarr-indexers",

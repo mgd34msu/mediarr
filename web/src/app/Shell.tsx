@@ -145,6 +145,10 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
         ))}
         {areas.state === "known" ? null : <AreasUnknown state={areas.state} className={cn(sideItem, "hover:bg-transparent hover:text-ink-muted")} />}
         <div className="my-2 border-t border-line" />
+        <Link to="/activity" className={sideItem}>
+          <Icon name="download" />
+          Activity
+        </Link>
         <Link to="/indexers" className={sideItem}>
           <Icon name="indexer" />
           Indexers
@@ -211,6 +215,10 @@ function BottomBar({ areas, issues }: { areas: Areas; issues: Health }) {
               {type.plural}
             </AreaLink>
           ))}
+          <Link to="/activity" className={sheetItem} onClick={close}>
+            <Icon name="download" />
+            Activity
+          </Link>
           <Link to="/indexers" className={sheetItem} onClick={close}>
             <Icon name="indexer" />
             Indexers

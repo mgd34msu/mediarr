@@ -11,6 +11,7 @@
 
 pub mod backups;
 pub mod commands;
+pub mod downloads;
 pub mod events;
 pub mod indexers;
 pub mod library;
@@ -73,6 +74,10 @@ application's own pages and from programs; a page of another site gets `403`, co
         (name = "Backups", description = "Archives of the database and the configuration file"),
         (name = "Events", description = "The realtime channel"),
         (name = "Metadata", description = "What the metadata providers know about titles, through the gateway and its cache"),
+        (name = "Download clients", description = "The torrent and usenet clients releases are sent to"),
+        (name = "Remote path mappings", description = "How folders a download client names are reached from this machine"),
+        (name = "Queue", description = "Downloads that were grabbed and are followed until they are imported"),
+        (name = "Blocklist", description = "Releases that are not grabbed again"),
         (name = "Indexers", description = "The indexers releases are searched on, their history and statistics"),
         (name = "Search", description = "Searches across indexers, and each indexer as a Newznab or Torznab API"),
     ),
@@ -82,6 +87,7 @@ application's own pages and from programs; a page of another site gets `403`, co
         mediarr_core::backups::BackupSettings,
         mediarr_core::housekeeping::HistorySettings,
         mediarr_core::logs::LogSettings,
+        mediarr_downloads::settings::DownloadHandling,
         mediarr_indexers::service::IndexerSettings,
     ))
 )]
@@ -146,6 +152,24 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(metadata::cache))
         .routes(routes!(metadata::purge))
         .routes(routes!(metadata::refresh))
+        .routes(routes!(downloads::kinds))
+        .routes(routes!(downloads::list_clients, downloads::create_client))
+        .routes(routes!(downloads::get_client, downloads::update_client, downloads::delete_client))
+        .routes(routes!(downloads::test_new_client))
+        .routes(routes!(downloads::test_client))
+        .routes(routes!(downloads::list_mappings, downloads::create_mapping))
+        .routes(routes!(downloads::get_mapping, downloads::update_mapping, downloads::delete_mapping))
+        .routes(routes!(downloads::queue))
+        .routes(routes!(downloads::queue_status))
+        .routes(routes!(downloads::refresh_queue))
+        .routes(routes!(downloads::remove_from_queue))
+        .routes(routes!(downloads::retry))
+        .routes(routes!(downloads::blocklist, downloads::delete_blocked_many))
+        .routes(routes!(downloads::delete_blocked))
+        .routes(routes!(downloads::clear_blocklist))
+        .routes(routes!(downloads::grab))
+        .routes(routes!(downloads::grab_found))
+        .routes(routes!(downloads::grab_found_bulk))
         .routes(routes!(indexers::list, indexers::create))
         .routes(routes!(indexers::schema))
         .routes(routes!(indexers::categories))

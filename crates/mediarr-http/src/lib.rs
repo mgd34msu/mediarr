@@ -528,6 +528,32 @@ impl HttpClient {
         })
     }
 
+    /// A client for one service the user set up, such as a download client. It guards and
+    /// refuses everything this client does, in the same safe mode, and records to the same
+    /// places. In safe mode the service at `service_url` is also registered as a guarded host
+    /// under `label` with `allow`, its read allowlist: only the requests listed there are sent
+    /// to it. Outside safe mode nothing more is restricted. The new client has connections and
+    /// cookies of its own, so that a session with the service is kept apart from all others.
+    pub fn for_service(&self, label: &str, service_url: &str, allow: ReadAllowlist) -> Result<HttpClient> {
+        let mut policy = Policy::new().with_default(self.policy.default_access());
+        policy.merge(&self.policy);
+        if policy.safe_mode() {
+            policy.guard_service(label, service_url, allow).map_err(|_| {
+                Error::InvalidUrl(Url::parse(service_url).map(|url| audit::redact(&url)).unwrap_or_default())
+            })?;
+        }
+        let policy = Arc::new(policy);
+        let inner = transport_client(&self.transport, &policy, self.proxy.as_ref())?;
+        Ok(HttpClient {
+            inner,
+            policy,
+            audit: self.audit.clone(),
+            max_redirects: self.max_redirects,
+            transport: self.transport.clone(),
+            proxy: self.proxy.clone(),
+        })
+    }
+
     /// The proxy this client sends through, if any.
     pub fn proxy(&self) -> Option<&OutboundProxy> {
         self.proxy.as_ref()
