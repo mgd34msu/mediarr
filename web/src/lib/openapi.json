@@ -2043,6 +2043,97 @@
         }
       }
     },
+    "/auth/oidc/callback": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Where the OpenID Connect provider sends the browser back to: signs in and goes on to the\npage the sign-in started from, or back to the sign-in page with `ssoError`.",
+        "operationId": "finishOidcLogin",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "iss",
+            "in": "query",
+            "description": "The issuer, for providers that name it (RFC 9207).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error_description",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Signed in and on to Mediarr, or back to the sign-in page with why not"
+          }
+        }
+      }
+    },
+    "/auth/oidc/start": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Starts single sign-on: sends the browser to the OpenID Connect provider (upstream's\n`/login/sso`). When it cannot start, back to the sign-in page with `ssoError`.",
+        "operationId": "startOidcLogin",
+        "parameters": [
+          {
+            "name": "returnUrl",
+            "in": "query",
+            "description": "The path inside Mediarr to go on to once signed in.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "remember",
+            "in": "query",
+            "description": "Whether the session outlasts the browser.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "To the provider, or back to the sign-in page with why not"
+          }
+        }
+      }
+    },
     "/auth/plex/pin": {
       "post": {
         "tags": [
@@ -3191,6 +3282,16 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "titleId",
+            "in": "query",
+            "description": "Only releases of this title.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
             }
           }
         ],
@@ -4834,6 +4935,98 @@
       }
     },
     "/customformat/bulk": {
+      "put": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Changes several custom formats: all of them or none.",
+        "operationId": "updateCustomFormats",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomFormatBulkChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The formats as they are now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CustomFormat"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "tags": [
           "Releases"
@@ -7454,6 +7647,317 @@
         }
       }
     },
+    "/downloadclient/action/{name}": {
+      "post": {
+        "tags": [
+          "Download clients"
+        ],
+        "summary": "Asks a client, with the settings of its form, for what a field offers to choose from\n(upstream's provider action). `categories` lists the categories the client has.",
+        "operationId": "downloadClientAction",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The action: `categories`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "description": "The stored client being changed: its secrets stand in for those sent as `********`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadClientInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The choices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DownloadClientActionOption"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: the download client, or the indexer the release is on, could not be\nreached, refused the credentials or answered with an error. The message says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/downloadclient/bulk": {
+      "put": {
+        "tags": [
+          "Download clients"
+        ],
+        "summary": "Changes several download clients at once: all of them or none.",
+        "operationId": "bulkUpdateDownloadClients",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientBulkChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The clients as they are now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DownloadClientView"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Download clients"
+        ],
+        "summary": "Deletes several download clients: all of them or none.",
+        "operationId": "bulkDeleteDownloadClients",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "They are gone"
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/downloadclient/kind": {
       "get": {
         "tags": [
@@ -7558,6 +8062,50 @@
           },
           "422": {
             "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/downloadclient/testall": {
+      "post": {
+        "tags": [
+          "Download clients"
+        ],
+        "summary": "Tests every enabled download client as it is saved.",
+        "operationId": "testAllDownloadClients",
+        "responses": {
+          "200": {
+            "description": "How each test went",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DownloadClientTestOutcome"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8580,6 +9128,182 @@
         }
       }
     },
+    "/file/bulk": {
+      "put": {
+        "tags": [
+          "Library files"
+        ],
+        "summary": "Changes several media files at once (upstream's file editor): all of them or none.",
+        "operationId": "updateMediaFiles",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MediaFileBulkChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MediaFile"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Library files"
+        ],
+        "summary": "Deletes several media files from disk (into the recycle bin when one is set) and from\nthe library, each as `DELETE /file/{id}` would.",
+        "operationId": "deleteMediaFiles",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MediaFileIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The files are gone"
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/file/{id}": {
       "get": {
         "tags": [
@@ -8612,6 +9336,117 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Library files"
+        ],
+        "summary": "Changes what is recorded of a media file: its quality, languages, release group,\nedition, scene name or indexer flags.",
+        "operationId": "updateMediaFile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the media file",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MediaFileChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaFile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -8666,6 +9501,212 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/filesystem": {
+      "get": {
+        "tags": [
+          "Root folders"
+        ],
+        "summary": "The folders, and with `includeFiles` the files, of a folder on the server. Without a path\nthe filesystems are listed: the top of the filesystem and every root folder.",
+        "operationId": "listFileSystem",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "An absolute path; empty lists the filesystems.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "includeFiles",
+            "in": "query",
+            "description": "Files too, not only folders.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "includeHidden",
+            "in": "query",
+            "description": "Hidden entries (names starting with a dot) too.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The folder's contents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileSystemListing"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/filesystem/mediafiles": {
+      "get": {
+        "tags": [
+          "Root folders"
+        ],
+        "summary": "The video (or, with `kind=audio`, audio) files below a folder.",
+        "operationId": "listFileSystemMediaFiles",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "An absolute path of a folder.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "`audio` for music files; video files otherwise.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The files found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FileSystemMediaFile"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/filesystem/type": {
+      "get": {
+        "tags": [
+          "Root folders"
+        ],
+        "summary": "Whether a path is a folder, a file or nothing.",
+        "operationId": "getFileSystemType",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "An absolute path.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What is there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileSystemType"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8751,7 +9792,7 @@
           {
             "name": "eventType",
             "in": "query",
-            "description": "`query`, `rss`, `grab` or `auth`.",
+            "description": "`query`, `rss`, `grab`, `auth` or `info`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -10528,6 +11569,30 @@
                   "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/Category"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/indexer/flags": {
+      "get": {
+        "tags": [
+          "Indexers"
+        ],
+        "summary": "The flags indexers put on releases, which an indexer's `requiredFlags` can ask for.",
+        "operationId": "listIndexerFlags",
+        "responses": {
+          "200": {
+            "description": "The flags",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/IndexerFlagInfo"
                   }
                 }
               }
@@ -12651,6 +13716,59 @@
         }
       }
     },
+    "/item/{id}": {
+      "get": {
+        "tags": [
+          "Library files"
+        ],
+        "summary": "One item of a title (an episode, an album or a track), as the calendar and the wanted\nlists name it by id.",
+        "operationId": "getItem",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the item",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The item",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Item"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/library/counts": {
       "get": {
         "tags": [
@@ -12802,6 +13920,103 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/localization": {
+      "get": {
+        "tags": [
+          "Localization"
+        ],
+        "summary": "The words of the interface in the installation's language (the interface settings'\nlanguage; English when none is set).",
+        "operationId": "getLocalization",
+        "responses": {
+          "200": {
+            "description": "The words",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalizationStrings"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/localization/options": {
+      "get": {
+        "tags": [
+          "Localization"
+        ],
+        "summary": "The languages the interface can be shown in.",
+        "operationId": "listLocalizationOptions",
+        "responses": {
+          "200": {
+            "description": "The languages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LocalizationOption"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/localization/{id}": {
+      "get": {
+        "tags": [
+          "Localization"
+        ],
+        "summary": "The words of the interface in one language, by its tag (`de`, `pt-BR`); a language there is\nno catalogue of gets its base language's, else English.",
+        "operationId": "getLocalizationOf",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The language tag, for example `de` or `pt-BR`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The words",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalizationStrings"
                 }
               }
             }
@@ -16320,6 +17535,118 @@
         }
       }
     },
+    "/metadata/consumer/action/{name}": {
+      "post": {
+        "tags": [
+          "Metadata files"
+        ],
+        "summary": "Runs an action of a writer's form. `preview` names the files the writer would write with the\nsettings given, for a title of the library; nothing is written.",
+        "operationId": "runMetadataConsumerAction",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Name of the action: preview",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsumerAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What the action found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsumerPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/metadata/consumer/schema": {
       "get": {
         "tags": [
@@ -16337,6 +17664,50 @@
                   "items": {
                     "$ref": "#/components/schemas/MetadataConsumerSchema"
                   }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/consumer/testall": {
+      "post": {
+        "tags": [
+          "Metadata files"
+        ],
+        "summary": "Checks the saved settings of every writer that is on.",
+        "operationId": "testAllMetadataConsumers",
+        "responses": {
+          "200": {
+            "description": "How each check went",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ConsumerTest"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -16451,6 +17822,109 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/consumer/{id}/test": {
+      "post": {
+        "tags": [
+          "Metadata files"
+        ],
+        "summary": "Checks settings for a writer without saving them. Writers only write files, so nothing is\ncontacted.",
+        "operationId": "testMetadataConsumer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the writer",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MetadataConsumerInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How the check went",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsumerTest"
                 }
               }
             }
@@ -19160,6 +20634,119 @@
         }
       }
     },
+    "/movie/{id}/alternatetitles": {
+      "put": {
+        "tags": [
+          "Movies"
+        ],
+        "summary": "Sets the names given by hand that a movie also goes by (upstream's user alternative\ntitles). They count when releases and files are matched to it, and refreshes keep them.",
+        "operationId": "setMovieAlternateTitles",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the movie's title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MovieUserAlternateTitles"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The movie as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Title"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/movie/{id}/refresh": {
       "post": {
         "tags": [
@@ -20628,6 +22215,170 @@
         }
       }
     },
+    "/qualitydefinition/{id}": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "One quality definition.",
+        "operationId": "getQualityDefinition",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the definition",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The definition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QualityDefinition"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Changes the title and sizes of one quality definition.",
+        "operationId": "updateQualityDefinition",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the definition",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QualityDefinitionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The definition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QualityDefinition"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/qualityprofile": {
       "get": {
         "tags": [
@@ -21156,6 +22907,318 @@
           },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/queue/bulk": {
+      "delete": {
+        "tags": [
+          "Queue"
+        ],
+        "summary": "Removes several entries from the queue, each as `DELETE /queue/{id}` would.",
+        "operationId": "removeManyFromQueue",
+        "parameters": [
+          {
+            "name": "removeFromClient",
+            "in": "query",
+            "description": "Remove the download and its files from the client.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "blocklist",
+            "in": "query",
+            "description": "Do not grab this release again; search for another one unless `skipRedownload`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "skipRedownload",
+            "in": "query",
+            "description": "When blocklisting: do not search for another release.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "changeCategory",
+            "in": "query",
+            "description": "When not removing from the client: move it to the post-import category instead, so\nthat it is no longer in Mediarr's.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The entries are gone"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`safe_mode`: safe mode is on, and this would change something in a download client.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: the download client, or the indexer the release is on, could not be\nreached, refused the credentials or answered with an error. The message says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/queue/grab/bulk": {
+      "post": {
+        "tags": [
+          "Queue"
+        ],
+        "summary": "Sends several waiting releases of the queue to download clients, each as\n`POST /queue/grab/{id}` would.",
+        "operationId": "grabManyFromQueue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The releases were sent to download clients"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`safe_mode`: safe mode is on, and this would change something in a download client.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: the download client, or the indexer the release is on, could not be\nreached, refused the credentials or answered with an error. The message says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/queue/grab/{id}": {
+      "post": {
+        "tags": [
+          "Queue"
+        ],
+        "summary": "Sends a release that waits in the queue (held back by a delay, or refused by every\ndownload client for now) to a download client at once.",
+        "operationId": "grabFromQueue",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the waiting entry",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The release was sent to a download client"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`safe_mode`: safe mode is on, and this would change something in a download client.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: the download client, or the indexer the release is on, could not be\nreached, refused the credentials or answered with an error. The message says which.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21721,6 +23784,97 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/release/push": {
+      "post": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Decides on a release sent from outside (from autobrr and the like) and grabs it when the\nlibrary wants it, as an RSS sync would (upstream's release push).",
+        "operationId": "pushRelease",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushedRelease"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What became of it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24277,6 +26431,117 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Root folders"
+        ],
+        "summary": "Renames a root folder; its path cannot be changed (add another root folder instead).",
+        "operationId": "renameRootFolder",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the root folder",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RootFolderChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The root folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RootFolder"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -27083,6 +29348,90 @@
         }
       }
     },
+    "/subtitle/info": {
+      "post": {
+        "tags": [
+          "Subtitles"
+        ],
+        "summary": "Reads the language, season and episode from the names of subtitle files, so that several\nuploaded at once can each be put with the right episode (Bazarr's subtitles info).",
+        "operationId": "subtitleNameInfo",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubtitleNames"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What each name says",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SubtitleNameInfo"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/subtitle/language": {
       "get": {
         "tags": [
@@ -27134,6 +29483,196 @@
                   "items": {
                     "$ref": "#/components/schemas/SubtitleModInfo"
                   }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/subtitle/plex/autopulse": {
+      "get": {
+        "tags": [
+          "Subtitles"
+        ],
+        "summary": "An autopulse configuration for the first Plex server, from the template autopulse serves at\nthe external webhook's address (Bazarr's Plex autopulse config).",
+        "operationId": "subtitleAutopulseConfig",
+        "responses": {
+          "200": {
+            "description": "The configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutopulseConfig"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/subtitle/plex/webhook": {
+      "get": {
+        "tags": [
+          "Subtitles"
+        ],
+        "summary": "Whether the Plex account of the first Plex server has the webhook that starts subtitle\nsearches when playback starts (Bazarr's Plex webhook list).",
+        "operationId": "subtitlePlexWebhookState",
+        "responses": {
+          "200": {
+            "description": "The webhook as the account has it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlexWebhookState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Subtitles"
+        ],
+        "summary": "Adds the webhook that starts subtitle searches when playback starts to the Plex account of\nthe first Plex server, with an API key of its own made for the caller (Bazarr's Plex\nwebhook create). The application URL under General must be set, and reachable by Plex.",
+        "operationId": "createSubtitlePlexWebhook",
+        "responses": {
+          "200": {
+            "description": "The webhook as the account has it now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlexWebhookState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Subtitles"
+        ],
+        "summary": "Removes the webhook that starts subtitle searches from the Plex account of the first Plex\nserver, and the caller's API keys made for it (Bazarr's Plex webhook delete).",
+        "operationId": "deleteSubtitlePlexWebhook",
+        "responses": {
+          "200": {
+            "description": "The webhook as the account has it now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlexWebhookState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -29384,6 +31923,352 @@
         }
       }
     },
+    "/system/announcements": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "What the installation has to say once: what changed in each version since the one it was\nupdated from. Dismissed ones are listed too, marked.",
+        "operationId": "listAnnouncements",
+        "responses": {
+          "200": {
+            "description": "The announcements, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Announcement"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Dismisses an announcement.",
+        "operationId": "dismissAnnouncement",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnnouncementDismissal"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "It is dismissed"
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/oidc/secret": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Whether a client secret is kept for single sign-on. The secret itself is never given out.",
+        "operationId": "getOidcClientSecret",
+        "responses": {
+          "200": {
+            "description": "Whether one is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyPasswordState"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Keeps the client secret Mediarr gives the OpenID Connect provider (upstream's\n`OidcClientSecret`); empty forgets it.",
+        "operationId": "setOidcClientSecret",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeyPasswordChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Whether one is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyPasswordState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/restart": {
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Restarts Mediarr: requests in flight are finished, running commands get a moment to end,\nthe database is closed and the program starts again with the same arguments.",
+        "operationId": "restartSystem",
+        "responses": {
+          "202": {
+            "description": "Mediarr is restarting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopAccepted"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/routes": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Every address of the API with its method, from the API's own description.",
+        "operationId": "listApiRoutes",
+        "responses": {
+          "200": {
+            "description": "The routes, by path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ApiRoute"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/routes/duplicate": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Routes that two operations claim: the same method on the same path. Empty when the API is\nsound.",
+        "operationId": "listDuplicateApiRoutes",
+        "responses": {
+          "200": {
+            "description": "Routes listed more than once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ApiRoute"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/shutdown": {
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Shuts Mediarr down. It does not start again by itself unless a service manager starts it.",
+        "operationId": "shutdownSystem",
+        "responses": {
+          "202": {
+            "description": "Mediarr is shutting down",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopAccepted"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/system/status": {
       "get": {
         "tags": [
@@ -29408,6 +32293,157 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/tls/password": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Whether a password is kept for an encrypted HTTPS private key.",
+        "operationId": "getTlsKeyPassword",
+        "responses": {
+          "200": {
+            "description": "Whether one is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyPasswordState"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Keeps the password an encrypted HTTPS private key is opened with (upstream's\n`SslCertPassword`); empty forgets it. Takes effect at the next start.",
+        "operationId": "setTlsKeyPassword",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeyPasswordChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Whether one is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyPasswordState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/updates": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "The version that runs, how it is updated, and the changelog the build carries. Mediarr\nis updated by its package or its container image, never by itself.",
+        "operationId": "getSystemUpdates",
+        "responses": {
+          "200": {
+            "description": "The installed version and its changelog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionInfo"
                 }
               }
             }
@@ -30403,6 +33439,62 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/title/{id}/extras": {
+      "get": {
+        "tags": [
+          "Library files"
+        ],
+        "summary": "The files beside the media files of a title: subtitles, metadata files and other extras\n(upstream's `/extrafile`).",
+        "operationId": "listTitleExtraFiles",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ExtraFile"
+                  }
                 }
               }
             }
@@ -34005,6 +37097,55 @@
           }
         }
       },
+      "Announcement": {
+        "type": "object",
+        "description": "Something the installation has to say once (upstream Bazarr's announcements): what changed\nin each version since the one it was updated from, from the changelog the build carries.",
+        "required": [
+          "hash",
+          "text",
+          "details",
+          "dismissed"
+        ],
+        "properties": {
+          "hash": {
+            "type": "string",
+            "description": "What it is known by, for dismissing it."
+          },
+          "text": {
+            "type": "string"
+          },
+          "details": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The lines below the text."
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The day it is of, as written in the changelog."
+          },
+          "dismissed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AnnouncementDismissal": {
+        "type": "object",
+        "description": "Which announcement to dismiss.",
+        "required": [
+          "hash"
+        ],
+        "properties": {
+          "hash": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "AnnouncementKind": {
         "type": "string",
         "description": "The kinds of announcement, each of which a notification can be set to send.",
@@ -34029,6 +37170,34 @@
           "importFailure",
           "maintenance"
         ]
+      },
+      "ApiRoute": {
+        "type": "object",
+        "description": "One address of the API.",
+        "required": [
+          "method",
+          "path"
+        ],
+        "properties": {
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "AppProfile": {
         "type": "object",
@@ -34721,7 +37890,8 @@
           "none",
           "basic",
           "forms",
-          "external"
+          "external",
+          "oidc"
         ]
       },
       "AuthPlexLogin": {
@@ -34767,7 +37937,8 @@
         "description": "Whether addresses on the local network skip signing in.",
         "enum": [
           "enabled",
-          "disabledForLocalAddresses"
+          "disabledForLocalAddresses",
+          "disabledForLocalhost"
         ]
       },
       "AuthSessionView": {
@@ -34833,6 +38004,19 @@
             "$ref": "#/components/schemas/AuthRequired",
             "default": "enabled"
           },
+          "trustedNetworks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Further networks (`192.0.2.0/24`) whose addresses count as local when sign-in is not\nrequired for local addresses.",
+            "default": []
+          },
+          "trustCgnatAddresses": {
+            "type": "boolean",
+            "description": "Whether carrier-grade NAT addresses (100.64.0.0/10, as Tailscale uses) count as local\nwhen sign-in is not required for local addresses.",
+            "default": false
+          },
           "trustedProxies": {
             "type": "array",
             "items": {
@@ -34875,6 +38059,48 @@
             "type": "boolean",
             "description": "Whether someone signing in with a media server account not imported yet becomes a\nuser. Off, only imported users can sign in that way.",
             "default": true
+          },
+          "oidcLogin": {
+            "type": "boolean",
+            "description": "Sign in with an OpenID Connect provider (single sign-on) on the sign-in page.",
+            "default": false
+          },
+          "oidcIssuer": {
+            "type": "string",
+            "description": "The provider's issuer (upstream's authority), an `https://` address whose\n`/.well-known/openid-configuration` describes it.",
+            "default": ""
+          },
+          "oidcClientId": {
+            "type": "string",
+            "default": ""
+          },
+          "oidcClientSecretFile": {
+            "type": "string",
+            "description": "A file to read the client secret from, instead of the one kept here (Bazarr's\n`oidc_client_secret_file`).",
+            "default": ""
+          },
+          "oidcScopes": {
+            "type": "string",
+            "description": "The scopes asked for, separated by spaces or commas; `openid` among them.",
+            "default": "openid profile email"
+          },
+          "oidcRedirectUrl": {
+            "type": "string",
+            "description": "The address the provider sends people back to. Empty: the application URL followed\nby `/api/v1/auth/oidc/callback`.",
+            "default": ""
+          },
+          "oidcAllowed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Who may sign in: verified email addresses or subjects (`sub`) at the provider. Empty:\nanyone whose verified email is that of a user here, or who signed in this way before.",
+            "default": []
+          },
+          "oidcCreateUsers": {
+            "type": "boolean",
+            "description": "Whether an allowed person who is not a user yet becomes one, with the default\npermissions.",
+            "default": false
           },
           "sessionDays": {
             "type": "integer",
@@ -34922,6 +38148,7 @@
           "method",
           "localLogin",
           "plexLogin",
+          "oidcLogin",
           "jellyfinServer",
           "embyServer",
           "signedIn",
@@ -34941,6 +38168,10 @@
           "plexLogin": {
             "type": "boolean",
             "description": "Plex sign-in is on and a Plex server is set up."
+          },
+          "oidcLogin": {
+            "type": "boolean",
+            "description": "Single sign-on with an OpenID Connect provider is offered."
           },
           "jellyfinServer": {
             "type": [
@@ -35158,6 +38389,39 @@
           }
         }
       },
+      "AutopulseConfig": {
+        "type": "object",
+        "description": "An autopulse configuration that makes autopulse tell Plex about the folders the external\nwebhook names (Bazarr's Plex autopulse config).",
+        "required": [
+          "config",
+          "serverName",
+          "rewriteDetected",
+          "rewriteSuggestion",
+          "templateInfo"
+        ],
+        "properties": {
+          "config": {
+            "type": "string",
+            "description": "The configuration, for autopulse's `config.toml`."
+          },
+          "serverName": {
+            "type": "string"
+          },
+          "rewriteDetected": {
+            "type": "boolean",
+            "description": "The folders differ between Mediarr and Plex, and the configuration rewrites them."
+          },
+          "rewriteSuggestion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "templateInfo": {
+            "type": "string"
+          }
+        }
+      },
       "BTreeMap": {
         "type": "object",
         "additionalProperties": {
@@ -35273,6 +38537,20 @@
             "format": "int32",
             "description": "Days after which scheduled and update backups are removed.",
             "default": 28,
+            "minimum": 0
+          },
+          "hour": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The hour of the day, on this machine's clock, scheduled backups are made at.",
+            "default": 3,
+            "minimum": 0
+          },
+          "weekday": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The day of the week scheduled backups are made on, 0 for Monday to 6 for Sunday, when\nthe days between them are whole weeks.",
+            "default": 6,
             "minimum": 0
           }
         }
@@ -35843,6 +39121,38 @@
           }
         }
       },
+      "ChangelogEntry": {
+        "type": "object",
+        "description": "One version in the changelog.",
+        "required": [
+          "version",
+          "changes",
+          "installed"
+        ],
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The day it was released, as written in the changelog."
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What was added or changed, one line each."
+          },
+          "installed": {
+            "type": "boolean",
+            "description": "Whether this is the version that runs."
+          }
+        }
+      },
       "Choice": {
         "type": "object",
         "description": "One choice of a setting that takes one of a fixed set of values.",
@@ -35920,6 +39230,7 @@
           "disabled",
           "logOnly",
           "keepAndUnmonitor",
+          "keepAndTag",
           "removeAndKeep",
           "removeAndDelete"
         ]
@@ -35937,6 +39248,63 @@
             "minimum": 0
           }
         }
+      },
+      "ClientBulkChange": {
+        "type": "object",
+        "description": "A change to several download clients: what is left out stays as it is.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "enable": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "maximum": 50,
+            "minimum": 1
+          },
+          "removeCompletedDownloads": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "removeFailedDownloads": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "applyTags": {
+            "$ref": "#/components/schemas/DownloadClientTagChange"
+          }
+        },
+        "additionalProperties": false
       },
       "ClientField": {
         "type": "object",
@@ -36392,6 +39760,93 @@
           "leftOut"
         ]
       },
+      "ConsumerAction": {
+        "type": "object",
+        "description": "The settings an action of a writer's form works with.",
+        "required": [
+          "implementation"
+        ],
+        "properties": {
+          "implementation": {
+            "type": "string",
+            "description": "Which writer: `XbmcMetadata`, `MediaBrowserMetadata`, `RoksboxMetadata`, `WdtvMetadata`\nor `PlexMetadata`."
+          },
+          "settings": {
+            "description": "The settings as the form has them; those left out take their defaults."
+          },
+          "titleId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The title to show the files of; the first of the library with files when left out."
+          }
+        }
+      },
+      "ConsumerPreview": {
+        "type": "object",
+        "description": "The files a writer would write for one title with the settings given.",
+        "required": [
+          "titleId",
+          "title",
+          "folder",
+          "files"
+        ],
+        "properties": {
+          "titleId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The title the files are of; none when the library has no title with files the writer\nserves."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder the files would be in."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PreviewFile"
+            }
+          }
+        }
+      },
+      "ConsumerTest": {
+        "type": "object",
+        "description": "How checking a writer's settings went.",
+        "required": [
+          "id",
+          "ok"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What is wrong, when something is."
+          }
+        }
+      },
       "CredentialStatus": {
         "type": "object",
         "description": "One credential of a provider, as far as anyone outside the gateway may know it.",
@@ -36609,6 +40064,29 @@
             }
           }
         }
+      },
+      "CustomFormatBulkChange": {
+        "type": "object",
+        "description": "A change to several custom formats; what is left out stays as it is.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "includeCustomFormatWhenRenaming": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "CustomFormatCondition": {
         "oneOf": [
@@ -38176,6 +41654,22 @@
           }
         }
       },
+      "DownloadClientActionOption": {
+        "type": "object",
+        "description": "One choice a client offers for a field of its form.",
+        "required": [
+          "value",
+          "name"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "DownloadClientHealth": {
         "type": "object",
         "description": "How a client has been doing.",
@@ -38268,7 +41762,8 @@
           "description",
           "infoUrl",
           "fields",
-          "scopes"
+          "scopes",
+          "message"
         ],
         "properties": {
           "id": {
@@ -38300,8 +41795,28 @@
               "$ref": "#/components/schemas/ClientScope"
             },
             "description": "The media types per-media-type fields have a value for, and other grabs."
+          },
+          "message": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProviderMessage",
+                "description": "Something to know before choosing this kind of client, shown on its form."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
+      },
+      "DownloadClientTagChange": {
+        "type": "string",
+        "description": "How the tags of a bulk change apply to each client's tags.",
+        "enum": [
+          "add",
+          "remove",
+          "replace"
+        ]
       },
       "DownloadClientTest": {
         "type": "object",
@@ -38322,6 +41837,26 @@
             }
           }
         }
+      },
+      "DownloadClientTestOutcome": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DownloadClientTest"
+          },
+          {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          }
+        ],
+        "description": "How the test of one saved client went."
       },
       "DownloadClientView": {
         "type": "object",
@@ -38439,6 +41974,23 @@
         },
         "additionalProperties": false
       },
+      "DownloadIds": {
+        "type": "object",
+        "description": "The ids of several entries.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "DownloadItemStatus": {
         "type": "string",
         "description": "Where a download is, as its client tells it.",
@@ -38448,7 +42000,11 @@
           "downloading",
           "completed",
           "failed",
-          "warning"
+          "warning",
+          "delay",
+          "downloadClientUnavailable",
+          "fallback",
+          "unknown"
         ]
       },
       "DownloadProtocol": {
@@ -38751,6 +42307,101 @@
         ],
         "description": "One message on the realtime channel; `type` says which kind."
       },
+      "ExtraFile": {
+        "type": "object",
+        "description": "A file beside the media files of a version.",
+        "required": [
+          "id",
+          "titleId",
+          "versionId",
+          "mediaFileId",
+          "kind",
+          "consumer",
+          "relativePath",
+          "path",
+          "extension",
+          "language",
+          "languageTags",
+          "hash",
+          "addedAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "titleId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "versionId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mediaFileId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ExtraKind"
+          },
+          "consumer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The metadata writer that wrote it."
+          },
+          "relativePath": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "extension": {
+            "type": "string"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "languageTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "addedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ExtraKind": {
+        "type": "string",
+        "description": "What kind of file an extra file is.",
+        "enum": [
+          "subtitle",
+          "metadata",
+          "other"
+        ]
+      },
       "FieldOption": {
         "type": "object",
         "description": "An option of a select field.",
@@ -38805,6 +42456,134 @@
           "localAirDate",
           "release"
         ]
+      },
+      "FileSystemEntry": {
+        "type": "object",
+        "required": [
+          "type",
+          "name",
+          "path"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/FileSystemEntryKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes, for a file.",
+            "minimum": 0
+          },
+          "lastModified": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "FileSystemEntryKind": {
+        "type": "string",
+        "description": "What an entry of a listing is (upstream's `FileSystemEntityType`).",
+        "enum": [
+          "drive",
+          "parent",
+          "folder",
+          "file"
+        ]
+      },
+      "FileSystemListing": {
+        "type": "object",
+        "description": "One folder's contents.",
+        "required": [
+          "path",
+          "directories",
+          "files",
+          "truncated"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The folder listed; empty for the list of filesystems."
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder above it, when there is one."
+          },
+          "directories": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileSystemEntry"
+            }
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileSystemEntry"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "There were more entries than one listing gives."
+          }
+        }
+      },
+      "FileSystemMediaFile": {
+        "type": "object",
+        "description": "A media file found below a folder.",
+        "required": [
+          "path",
+          "relativePath",
+          "name",
+          "size"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "relativePath": {
+            "type": "string",
+            "description": "The path below the folder searched."
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "FileSystemType": {
+        "type": "object",
+        "description": "What is at a path.",
+        "properties": {
+          "type": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FileSystemEntryKind",
+                "description": "`folder`, `file`, or null when nothing is there."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       },
       "FileTags": {
         "type": "object",
@@ -39350,7 +43129,9 @@
           "fileDeleted",
           "folderImported",
           "fileRenamed",
-          "downloadIgnored"
+          "downloadIgnored",
+          "fileRetagged",
+          "importIncomplete"
         ]
       },
       "HistoryPage": {
@@ -39412,7 +43193,7 @@
           },
           "eventType": {
             "type": "string",
-            "description": "`query`, `rss`, `grab` or `auth`."
+            "description": "`query`, `rss`, `grab`, `auth`, or `info` when the indexer's capabilities were read.\nAnother value comes from a newer version and is an unknown event."
           },
           "successful": {
             "type": "boolean"
@@ -40449,6 +44230,15 @@
             "$ref": "#/components/schemas/CleanLibraryLevel",
             "description": "What happens to titles that are in the library but on no list. Only acted on when\nevery list could be read.",
             "default": "disabled"
+          },
+          "listSyncTag": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The tag titles on no list are given when the level is `keepAndTag`.",
+            "default": null
           }
         },
         "additionalProperties": false
@@ -40644,6 +44434,23 @@
           "scene",
           "doubleupload"
         ]
+      },
+      "IndexerFlagInfo": {
+        "type": "object",
+        "description": "A flag an indexer can put on a release (upstream's `/indexerflag`).",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "What releases and the `requiredFlags` setting carry."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
       },
       "IndexerInput": {
         "type": "object",
@@ -41768,6 +45575,31 @@
         },
         "additionalProperties": false
       },
+      "KeyPasswordChange": {
+        "type": "object",
+        "description": "A new password for the HTTPS key; empty forgets it.",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "KeyPasswordState": {
+        "type": "object",
+        "description": "Whether a password is kept for an encrypted HTTPS key. The password itself is never\ngiven out.",
+        "required": [
+          "set"
+        ],
+        "properties": {
+          "set": {
+            "type": "boolean"
+          }
+        }
+      },
       "Kind": {
         "type": "string",
         "description": "The kind of thing metadata is about. A provider serves one or more kinds; a media type\nneeds exactly one.",
@@ -42086,6 +45918,47 @@
           "advanced"
         ]
       },
+      "LocalizationOption": {
+        "type": "object",
+        "description": "A language the interface can be shown in.",
+        "required": [
+          "value",
+          "name"
+        ],
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "The language tag, as `uiLanguage` takes it."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "LocalizationStrings": {
+        "type": "object",
+        "description": "The words of the interface in one language.",
+        "required": [
+          "language",
+          "strings"
+        ],
+        "properties": {
+          "language": {
+            "type": "string",
+            "description": "The language the words are in."
+          },
+          "strings": {
+            "type": "object",
+            "description": "Each English text of the interface, and what it is in that language. Words with no\ntranslation are in English.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "LogFile": {
         "type": "object",
         "description": "A log file in the log directory.",
@@ -42194,6 +46067,48 @@
             "description": "Age in days at which database records are deleted by the `TrimLogs` command.",
             "default": 7,
             "minimum": 0
+          },
+          "consoleLevel": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LogLevel",
+                "description": "Lowest level shown on the console; `None` keeps the level Mediarr was started with."
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "logSql": {
+            "type": "boolean",
+            "description": "Whether the statements sent to the database are logged too (at the debug level).",
+            "default": false
+          },
+          "logIndexerResponse": {
+            "type": "boolean",
+            "description": "Whether the answers of indexers are logged (at the debug level), to find out why a\nsearch found nothing.",
+            "default": false
+          },
+          "viewIncludeFilter": {
+            "type": "string",
+            "description": "The Logs page shows only records whose message contains this text, when it is set.",
+            "default": ""
+          },
+          "viewExcludeFilter": {
+            "type": "string",
+            "description": "The Logs page leaves out records whose message contains this text, when it is set.",
+            "default": ""
+          },
+          "viewUseRegex": {
+            "type": "boolean",
+            "description": "Whether the two filters are regular expressions.",
+            "default": false
+          },
+          "viewIgnoreCase": {
+            "type": "boolean",
+            "description": "Whether the two filters ignore case.",
+            "default": true
           }
         }
       },
@@ -43300,6 +47215,109 @@
           }
         }
       },
+      "MediaFileBulkChange": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/MediaFileChange"
+          },
+          {
+            "type": "object",
+            "required": [
+              "ids"
+            ],
+            "properties": {
+              "ids": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          }
+        ],
+        "description": "A change to several media files."
+      },
+      "MediaFileChange": {
+        "type": "object",
+        "description": "What is changed of recorded media files; what is left out stays as it is. Nothing on\ndisk is touched.",
+        "properties": {
+          "quality": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The quality's id in the media type's catalog (`/release/catalog`)."
+          },
+          "revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The revision: 2 for a proper, more for later ones."
+          },
+          "languages": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Language names from the catalog, such as `English`."
+          },
+          "releaseGroup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Empty clears it."
+          },
+          "edition": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Empty clears it."
+          },
+          "sceneName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Empty clears it."
+          },
+          "indexerFlags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "MediaFileIds": {
+        "type": "object",
+        "description": "Ids of media files.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "MediaHistoryRecord": {
         "type": "object",
         "description": "One record of the history.",
@@ -43732,6 +47750,11 @@
             "type": "boolean",
             "description": "Copy files with hard links when the download is on the same disk.",
             "default": true
+          },
+          "watchLibraryForChanges": {
+            "type": "boolean",
+            "description": "Watch the root folders, and scan a title again once files in its folder changed\n(upstream Lidarr's `WatchLibraryForChanges`). Linux only.",
+            "default": false
           }
         },
         "additionalProperties": false
@@ -46995,6 +51018,23 @@
         },
         "additionalProperties": false
       },
+      "MovieUserAlternateTitles": {
+        "type": "object",
+        "description": "The names a movie also goes by that were given by hand.",
+        "required": [
+          "titles"
+        ],
+        "properties": {
+          "titles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every name given by hand; those not listed are taken away."
+          }
+        },
+        "additionalProperties": false
+      },
       "NamingColonReplacement": {
         "type": "string",
         "description": "What a colon in a name becomes when illegal characters are replaced.",
@@ -47182,6 +51222,17 @@
               "string",
               "null"
             ]
+          },
+          "summary": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NamingSummary",
+                "description": "What the standard file format holds, at a glance."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -47196,6 +51247,49 @@
           "range",
           "prefixedRange"
         ]
+      },
+      "NamingSummary": {
+        "type": "object",
+        "description": "What a file name format holds, at a glance (upstream's basic naming configuration, which\nLidarr reports with its naming settings).",
+        "required": [
+          "includeTitleName",
+          "includePartTitle",
+          "includeQuality",
+          "replaceSpaces",
+          "separator",
+          "numberStyle"
+        ],
+        "properties": {
+          "includeTitleName": {
+            "type": "boolean",
+            "description": "The film's, series' or artist's name is in it."
+          },
+          "includePartTitle": {
+            "type": "boolean",
+            "description": "The episode's or album's title is in it."
+          },
+          "includeQuality": {
+            "type": "boolean"
+          },
+          "replaceSpaces": {
+            "type": "boolean",
+            "description": "Words of a token are joined by something other than a space (`{Movie.Title}`)."
+          },
+          "separator": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What stands between the first two tokens, when only separators do."
+          },
+          "numberStyle": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How the numbers are written, as for the first episode or track: `S01E01`, `1x01`, `01`."
+          }
+        }
       },
       "NamingToken": {
         "type": "object",
@@ -49244,6 +53338,40 @@
           }
         }
       },
+      "PlexWebhookState": {
+        "type": "object",
+        "description": "The Plex webhook that starts subtitle searches when playback starts, as the Plex account\nhas it.",
+        "required": [
+          "server",
+          "address",
+          "registered",
+          "others"
+        ],
+        "properties": {
+          "server": {
+            "type": "string",
+            "description": "The Plex server whose account was asked."
+          },
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address Plex calls, without its key; none until the application URL is set\nunder General."
+          },
+          "registered": {
+            "type": "boolean",
+            "description": "The account has a webhook that calls this address."
+          },
+          "others": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The account's other webhooks."
+          }
+        }
+      },
       "Pong": {
         "type": "object",
         "required": [
@@ -49271,6 +53399,24 @@
           "score": {
             "type": "integer",
             "format": "int32"
+          }
+        }
+      },
+      "PreviewFile": {
+        "type": "object",
+        "description": "A file a writer would write.",
+        "required": [
+          "relativePath",
+          "picture"
+        ],
+        "properties": {
+          "relativePath": {
+            "type": "string",
+            "description": "The path below the folder of the title."
+          },
+          "picture": {
+            "type": "boolean",
+            "description": "A picture, not a metadata file."
           }
         }
       },
@@ -49365,6 +53511,31 @@
         "enum": [
           "torrent",
           "usenet"
+        ]
+      },
+      "ProviderMessage": {
+        "type": "object",
+        "description": "Something to know about a kind of provider before using it (upstream's `ProviderMessage`).",
+        "required": [
+          "message",
+          "type"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/ProviderMessageType"
+          }
+        }
+      },
+      "ProviderMessageType": {
+        "type": "string",
+        "description": "How much a provider's message matters (upstream's `ProviderMessageType`).",
+        "enum": [
+          "info",
+          "warning",
+          "error"
         ]
       },
       "ProviderStatus": {
@@ -49573,6 +53744,167 @@
           }
         },
         "additionalProperties": false
+      },
+      "PushResult": {
+        "type": "object",
+        "description": "What became of a pushed release.",
+        "required": [
+          "mediaType",
+          "approved",
+          "grabbed",
+          "rejections"
+        ],
+        "properties": {
+          "mediaType": {
+            "type": "string"
+          },
+          "titleId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The title of the library it is of, when it is of one."
+          },
+          "titleName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "approved": {
+            "type": "boolean"
+          },
+          "grabbed": {
+            "type": "boolean"
+          },
+          "rejections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Why it was not taken."
+          }
+        }
+      },
+      "PushedRelease": {
+        "type": "object",
+        "description": "A release sent from outside to be decided on and grabbed (upstream's `ReleasePushResource`).",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "downloadUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "magnetUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "protocol": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`torrent` or `usenet`. Left out or `unknown`, the links tell it (a magnet link, an info\nhash or a `.torrent` file is a torrent, an `.nzb` file usenet); when they do not, the\nrelease is refused."
+          },
+          "guid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "infoHash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "infoUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "publishDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "seeders": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "leechers": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "indexer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of one of Mediarr's indexers, when it came from one."
+          },
+          "indexerId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "imdbId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "tmdbId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "tvdbId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "mediaType": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The media type it is for; every media type is tried when left out."
+          }
+        }
       },
       "QualityDefinition": {
         "type": "object",
@@ -51132,6 +55464,20 @@
           }
         }
       },
+      "RootFolderChange": {
+        "type": "object",
+        "description": "What a root folder is called.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "At most 190 characters."
+          }
+        },
+        "additionalProperties": false
+      },
       "ScanResult": {
         "type": "object",
         "description": "What a scan of a version's folder found.",
@@ -51568,6 +55914,10 @@
           "interactive": {
             "type": "boolean",
             "description": "A person searching, who wants to see releases without size or category too."
+          },
+          "anime": {
+            "type": "boolean",
+            "description": "A search for an anime series: it goes to the indexers' anime categories."
           }
         },
         "additionalProperties": false
@@ -52903,6 +57253,26 @@
           }
         }
       },
+      "StopAccepted": {
+        "type": "object",
+        "required": [
+          "what"
+        ],
+        "properties": {
+          "what": {
+            "$ref": "#/components/schemas/StopRequest",
+            "description": "`shutdown` or `restart`."
+          }
+        }
+      },
+      "StopRequest": {
+        "type": "string",
+        "description": "What the program running the server is asked to do.",
+        "enum": [
+          "shutdown",
+          "restart"
+        ]
+      },
       "StoredQuality": {
         "type": "object",
         "description": "A quality as it is stored and accepted: the id within the kind's catalog and the revision.",
@@ -53537,6 +57907,58 @@
             "description": "`remove_HI`, `shift_offset(s=2)`..."
           }
         }
+      },
+      "SubtitleNameInfo": {
+        "type": "object",
+        "description": "What a subtitle file's name says about it (Bazarr's subtitles info): read so that several\nfiles uploaded at once can each be put with the right episode.",
+        "required": [
+          "fileName",
+          "language",
+          "season",
+          "episode"
+        ],
+        "properties": {
+          "fileName": {
+            "type": "string"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language as the upload takes it: `en`, `en:forced`, `en:hi`."
+          },
+          "season": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "episode": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "SubtitleNames": {
+        "type": "object",
+        "description": "The names of subtitle files to read.",
+        "required": [
+          "fileNames"
+        ],
+        "properties": {
+          "fileNames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "SubtitlePlexWebhookResult": {
         "type": "object",
@@ -54545,6 +58967,14 @@
             "description": "Titles with any of these tags get no subtitles searched automatically.",
             "default": []
           },
+          "excludedSeriesTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Series of these types (`standard`, `daily`, `anime`) get no subtitles searched\nautomatically (Bazarr's `excluded_series_types`).",
+            "default": []
+          },
           "excludeSpecials": {
             "type": "boolean",
             "description": "Specials (season 0) get no subtitles searched automatically.",
@@ -54569,6 +58999,16 @@
             "type": "boolean",
             "description": "Ask the media servers to look at the folder after a subtitle is written.",
             "default": true
+          },
+          "plexSetMovieAdded": {
+            "type": "boolean",
+            "description": "Make a film count as just added on the Plex servers that have it once it has a new\nsubtitle, so that it shows among what was added recently (Bazarr's Plex\n`set_movie_added`).",
+            "default": false
+          },
+          "plexSetEpisodeAdded": {
+            "type": "boolean",
+            "description": "The same for an episode (Bazarr's Plex `set_episode_added`).",
+            "default": false
           },
           "postProcessing": {
             "$ref": "#/components/schemas/SubtitlePostProcessing",
@@ -55315,6 +59755,9 @@
         "type": "object",
         "required": [
           "appName",
+          "instanceName",
+          "runtimeMode",
+          "processId",
           "version",
           "safeMode",
           "readOnlyServices",
@@ -55331,6 +59774,27 @@
         "properties": {
           "appName": {
             "type": "string"
+          },
+          "instanceName": {
+            "type": "string",
+            "description": "What this installation is called (host settings)."
+          },
+          "applicationUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address it is reached at, when the host settings give one."
+          },
+          "runtimeMode": {
+            "type": "string",
+            "description": "How it is run: `service` under a service manager, `docker` in a container, `console`\notherwise."
+          },
+          "processId": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The process id.",
+            "minimum": 0
           },
           "version": {
             "type": "string"
@@ -57682,7 +62146,8 @@
           "local",
           "plex",
           "jellyfin",
-          "emby"
+          "emby",
+          "oidc"
         ]
       },
       "UserView": {
@@ -57957,6 +62422,30 @@
           }
         },
         "additionalProperties": false
+      },
+      "VersionInfo": {
+        "type": "object",
+        "description": "The version that runs and how it is updated.",
+        "required": [
+          "version",
+          "updateMechanism",
+          "changelog"
+        ],
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "updateMechanism": {
+            "type": "string",
+            "description": "How a newer version is installed: Mediarr does not update itself."
+          },
+          "changelog": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangelogEntry"
+            }
+          }
+        }
       },
       "WantedEntry": {
         "type": "object",

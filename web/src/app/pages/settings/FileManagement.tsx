@@ -100,6 +100,12 @@ function Form({ stored }: { stored: MediaManagementSettings }) {
         <Switch label={t("Create empty title folders")} help={t("Make a folder for every title when it is added, even before it has files.")} checked={draft.createEmptyFolders} onChange={(value) => set("createEmptyFolders", value)} />
         <Switch label={t("Delete empty title folders")} help={t("Remove a title's folder when its last file was deleted or moved away.")} checked={draft.deleteEmptyFolders} onChange={(value) => set("deleteEmptyFolders", value)} />
         <Switch label={t("Rename folders automatically")} help={t("Rename a title's folder when its name format gives another name.")} checked={draft.autoRenameFolders} onChange={(value) => set("autoRenameFolders", value)} />
+        <Switch
+          label={t("Watch the library for changes")}
+          help={t("Scan a title again once files in its folder were added, changed or removed outside Mediarr. Linux only.")}
+          checked={draft.watchLibraryForChanges}
+          onChange={(value) => set("watchLibraryForChanges", value)}
+        />
         <Switch label={t("Unmonitor deleted files")} help={t("Unmonitor a title or item when its file is deleted from disk outside Mediarr.")} checked={draft.autoUnmonitorPreviouslyDownloaded} onChange={(value) => set("autoUnmonitorPreviouslyDownloaded", value)} />
         <SelectField label={t("Change file date")} help={t("Which date imported files are given.")} value={draft.fileDate} onChange={(event) => set("fileDate", event.target.value as Draft["fileDate"])}>
           <option value="none">{t("None")}</option>

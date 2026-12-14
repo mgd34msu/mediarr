@@ -6,7 +6,7 @@ import { apiDelete, apiPost } from "@/lib/api";
 import type { SubtitleActionResult, SubtitleBlacklistItem, SubtitleCount, SubtitleHistoryItem } from "@/lib/api-types";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { mediaTypesQuery } from "@/lib/queries";
-import { SUBTITLE_ACTIONS, SUBTITLE_PAGE_SIZE, subtitleBlacklistQuery, subtitleProvidersQuery, subtitleStatsQuery } from "@/lib/subtitles";
+import { SUBTITLE_ACTIONS, subtitleBlacklistQuery, subtitlePageSize, subtitleProvidersQuery, subtitleStatsQuery } from "@/lib/subtitles";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
 import { type Column, DataList } from "@/ui/DataList";
@@ -219,7 +219,7 @@ function Blacklist() {
                 rowKey={(item) => item.id}
                 actions={(item) => <IconButton icon="close" label={t("Take {label} off the blacklist", { label: item.label })} onClick={() => remove.mutate(item)} />}
               />
-              <Pagination page={data.page} pageSize={SUBTITLE_PAGE_SIZE} total={data.total} onPage={setPage} />
+              <Pagination page={data.page} pageSize={subtitlePageSize()} total={data.total} onPage={setPage} />
             </>
           )
         }

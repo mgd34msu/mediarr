@@ -117,7 +117,9 @@ pub async fn root_folders(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.tally.imported(&src.key, "rootFolder");
                     ctx.remember(src, "rootFolder", &id, stand_in).await?;
                 }
-                Ok(_) => ctx.tally.skipped(&src.key, "rootFolder", &path, "it is not a directory on this machine"),
+                Ok(_) => {
+                    ctx.tally.skipped(&src.key, "rootFolder", &path, "it is not a directory on this machine")
+                }
                 Err(e) => ctx.tally.skipped(
                     &src.key,
                     "rootFolder",

@@ -43,6 +43,17 @@ fn monitor_option(options: &Value) -> &str {
     options.get("monitor").and_then(Value::as_str).unwrap_or("movieOnly")
 }
 
+/// Upstream's `AddMovieMethod`: `manual`, `list`, `collection`, or `import` for a folder
+/// that was already on disk.
+fn add_method(options: &Value) -> &'static str {
+    match options.get("addMethod").and_then(Value::as_str) {
+        Some("importList" | "list") => "list",
+        Some("collection") => "collection",
+        Some("import") => "import",
+        _ => "manual",
+    }
+}
+
 fn meta_error(error: mediarr_metadata::Error) -> Error {
     match error {
         mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
@@ -177,6 +188,15 @@ impl MovieService {
     }
 
     /// The folder name the naming settings give a film.
+    /// The country whose certification movies show, from the movie settings.
+    fn info_language(&self) -> String {
+        self.core.settings().get::<crate::settings::MovieSettings>().info_language
+    }
+
+    fn certification_country(&self) -> String {
+        self.core.settings().get::<crate::settings::MovieSettings>().certification_country
+    }
+
     async fn folder_name(&self, movie: &Movie) -> Result<String> {
         let releases = self
             .core
@@ -191,7 +211,7 @@ impl MovieService {
             sort_name: movie.title.to_lowercase(),
             year: movie.year,
             overview: None,
-            data: data::title_data(movie),
+            data: data::title_data(movie, &self.certification_country()),
             added_at: Utc::now(),
             updated_at: Utc::now(),
             tags: Vec::new(),
@@ -229,14 +249,19 @@ impl MovieService {
         if version_data.get("minimumAvailability").is_none() {
             version_data["minimumAvailability"] = json!("released");
         }
+        let mut title_data = data::title_data(&movie, &self.certification_country());
+        // How the film came to the library (upstream's `AddMovieMethod`): by hand, from a
+        // list, from a collection or from a folder already on disk.
+        title_data["addMethod"] = json!(add_method(&request.options));
+        let (shown_title, shown_overview) = data::shown_in(&movie, &self.info_language());
         let new = NewTitle {
             media_type: MEDIA_TYPE.into(),
             foreign_id: data::foreign_id(&movie).unwrap_or_else(|| format!("tmdb:{tmdb}")),
-            name: movie.title.clone(),
+            name: shown_title,
             sort_name: None,
             year: movie.year,
-            overview: movie.overview.clone(),
-            data: data::title_data(&movie),
+            overview: shown_overview,
+            data: title_data,
             items: Vec::new(),
             versions: vec![NewVersion {
                 name: request.version_name.clone().unwrap_or_else(|| descriptor.default_version_name.clone()),
@@ -290,6 +315,79 @@ impl MovieService {
         self.core.library().get_title(title_id).await
     }
 
+    /// Sets the names a film also goes by that were given by hand (upstream's alternative
+    /// titles of `SourceType.User`): they count when releases and files are matched to the
+    /// film, and refreshes keep them. Those TMDB gives are left as they are.
+    pub async fn set_user_alternate_titles(&self, title_id: i64, names: Vec<String>) -> Result<Title> {
+        let detail = self.core.library().get_title(title_id).await?;
+        if detail.title.media_type != MEDIA_TYPE {
+            return Err(Error::invalid("that title is not a movie"));
+        }
+        let mut wanted: Vec<String> = Vec::new();
+        for name in names {
+            let name = name.trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            if name.chars().count() > 500 {
+                return Err(Error::invalid("an alternate title is at most 500 characters"));
+            }
+            if !wanted.iter().any(|w| w.eq_ignore_ascii_case(&name)) {
+                wanted.push(name);
+            }
+        }
+        if wanted.len() > 100 {
+            return Err(Error::invalid("a movie takes at most 100 alternate titles given by hand"));
+        }
+        let mut new_data = detail.title.data.clone();
+        data::set_user_alternates(&mut new_data, &wanted);
+        let change = TitleChange {
+            name: None,
+            sort_name: None,
+            year: None,
+            overview: None,
+            data: Some(new_data),
+            links: None,
+        };
+        self.core.library().update_title(title_id, change).await
+    }
+
+    /// Learns the name a release of a film went by, once the release was grabbed and imported
+    /// for it (upstream's alternative titles of `SourceType.Indexer`): when the release named
+    /// the film otherwise than any name it goes by (the indexer tied it to the film by its
+    /// ids), the name counts from then on when releases and files are matched.
+    pub async fn learn_release_name(&self, title_id: i64, release_title: &str) -> Result<bool> {
+        use mediarr_releases::ReleaseKind;
+        use mediarr_releases::parser::{normalize_title_for, parse};
+        let detail = self.core.library().get_title(title_id).await?;
+        if detail.title.media_type != MEDIA_TYPE {
+            return Ok(false);
+        }
+        let parsed = parse(ReleaseKind::Movie, release_title);
+        let Some(movie) = parsed.movie else { return Ok(false) };
+        let normalise = |name: &str| normalize_title_for(ReleaseKind::Movie, name);
+        let known: Vec<String> = data::names_of(&detail.title).iter().map(|n| normalise(n)).collect();
+        if movie.titles.iter().any(|t| known.contains(&normalise(t))) {
+            return Ok(false);
+        }
+        let Some(name) = movie.titles.first() else { return Ok(false) };
+        let mut new_data = detail.title.data.clone();
+        if !data::add_indexer_alternate(&mut new_data, name, &known, normalise) {
+            return Ok(false);
+        }
+        let change = TitleChange {
+            name: None,
+            sort_name: None,
+            year: None,
+            overview: None,
+            data: Some(new_data),
+            links: None,
+        };
+        self.core.library().update_title(title_id, change).await?;
+        tracing::info!(title = title_id, name = %name, "learned a name of a movie from an imported release");
+        Ok(true)
+    }
+
     /// Reads a film's metadata again (upstream's `RefreshMovie`).
     pub async fn refresh(&self, title_id: i64, trigger: Trigger) -> Result<Title> {
         let detail = self.core.library().get_title(title_id).await?;
@@ -305,7 +403,8 @@ impl MovieService {
             },
         };
         let movie = self.fetch(source, &id, Mode::Refresh).await?;
-        let mut new_data = data::title_data(&movie);
+        let mut new_data = data::title_data(&movie, &self.certification_country());
+        data::keep_own_alternates(&mut new_data, &detail.title.data);
         // Keep what is the library's own and not the provider's.
         if let (Some(object), Some(old)) = (new_data.as_object_mut(), detail.title.data.as_object()) {
             for (key, value) in old {
@@ -314,11 +413,12 @@ impl MovieService {
                 }
             }
         }
+        let (shown_title, shown_overview) = data::shown_in(&movie, &self.info_language());
         let change = TitleChange {
-            name: Some(movie.title.clone()),
+            name: Some(shown_title),
             sort_name: None,
             year: Some(movie.year),
-            overview: Some(movie.overview.clone()),
+            overview: Some(shown_overview),
             data: Some(new_data),
             links: Some(data::links_of(&movie)),
         };

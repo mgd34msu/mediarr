@@ -8,6 +8,7 @@ pub mod commands;
 pub mod data;
 pub mod import;
 pub mod service;
+pub mod settings;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,7 +36,10 @@ impl MediaModule for Movies {
     fn declarations(&self) -> mediarr_core::Declarations {
         mediarr_core::Declarations::new()
             .with(mediarr_metadata::Needs::of(mediarr_metadata::Kind::Movie))
-            .with(mediarr_indexers::service::IndexerUse { categories: vec![2000] })
+            .with(mediarr_indexers::service::IndexerUse {
+                categories: vec![2000],
+                setting: "movieCategories",
+            })
             .with(mediarr_importlists::ImportListUse { kind: mediarr_importlists::ListKind::Movie })
             .with(mediarr_releases::ReleasesUse::of(mediarr_releases::ReleaseKind::Movie))
             .with(mediarr_metafiles::MetadataFilesUse { kind: mediarr_metafiles::MetadataKind::Movie })
@@ -111,7 +115,26 @@ impl MediaModule for Movies {
                 &[("announced", "Announced"), ("inCinemas", "In cinemas"), ("released", "Released")],
                 "released",
             )],
-            settings: Vec::new(),
+            settings: vec![mediarr_core::media::SettingsSection {
+                key: <settings::MovieSettings as mediarr_core::settings::Section>::KEY.into(),
+                label: "Movies".into(),
+                fields: vec![
+                    SettingField::one_of(
+                        "certificationCountry",
+                        "Certification country",
+                        "The country whose age rating is shown for movies and used in their names.",
+                        settings::CERTIFICATION_COUNTRIES,
+                        "us",
+                    ),
+                    SettingField::one_of(
+                        "infoLanguage",
+                        "Movie information language",
+                        "The language titles and overviews of movies are shown in, when TMDB has them in it; English when not. Names of files and folders keep the English title. Takes effect as movies are refreshed.",
+                        settings::INFO_LANGUAGES,
+                        "en",
+                    ),
+                ],
+            }],
             sort_keys: vec![
                 SortKey::new("name", "Name"),
                 SortKey::new("added", "Added"),
@@ -140,6 +163,10 @@ impl MediaModule for Movies {
             )],
             title_settings: Vec::new(),
         }
+    }
+
+    fn register_settings(&self, settings: &mediarr_core::settings::SettingsStore) {
+        settings.register::<settings::MovieSettings>();
     }
 
     fn migrations(&self) -> Vec<Box<dyn mediarr_db::sea_orm_migration::MigrationTrait>> {
@@ -196,11 +223,37 @@ impl Extension for MoviesExtension {
             TaskDefinition::every(commands::REFRESH_COLLECTIONS, Duration::from_secs(24 * 3600))
                 .min(Duration::from_secs(6 * 3600)),
         )?;
+        follow_imports(core, movies.clone());
         core.health().register(Arc::new(RemovedMovieCheck(core.clone())));
         core.health().register(Arc::new(CollectionRootFolderCheck(movies.clone())));
         core.provide(movies);
         Ok(())
     }
+}
+
+/// Follows the imports of grabbed releases, for the names releases give films.
+fn follow_imports(core: &Core, movies: Arc<service::MovieService>) {
+    let mut events = core.events().subscribe();
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                mediarr_core::events::Received::Event(event) if event.resource == "downloadImported" => {
+                    let body = &event.body;
+                    let (Some(title_id), Some(release)) = (
+                        body.get("titleId").and_then(serde_json::Value::as_i64),
+                        body.get("sourceTitle").and_then(serde_json::Value::as_str),
+                    ) else {
+                        continue;
+                    };
+                    if let Err(error) = movies.learn_release_name(title_id, release).await {
+                        tracing::debug!(title = title_id, %error, "the name of an imported release could not be learned");
+                    }
+                }
+                mediarr_core::events::Received::Closed => return,
+                _ => {}
+            }
+        }
+    });
 }
 
 /// Upstream's `RemovedMovieCheck`: films TMDB no longer knows.

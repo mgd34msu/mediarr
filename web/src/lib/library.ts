@@ -175,4 +175,6 @@ export const EVENT_LABEL: Record<string, string> = {
   folderImported: t("Folder imported"),
   fileRenamed: t("Renamed"),
   downloadIgnored: t("Ignored"),
+  fileRetagged: t("Tags written"),
+  importIncomplete: t("Partly imported"),
 };

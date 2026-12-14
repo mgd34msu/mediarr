@@ -384,3 +384,108 @@ impl HealthCheck for SafeModeCheck {
         )]
     }
 }
+
+/// Root folders on a filesystem mounted read-only: nothing can be imported, renamed or
+/// deleted there (upstream's MountCheck).
+#[derive(Debug)]
+pub struct MountCheck {
+    pub fs: Fs,
+    pub root_folders: RootFolders,
+}
+
+#[async_trait::async_trait]
+impl HealthCheck for MountCheck {
+    fn name(&self) -> &'static str {
+        "MountCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["rootFolder"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let Ok(folders) = self.root_folders.list(None).await else { return Vec::new() };
+        let mut found: Vec<String> = Vec::new();
+        for folder in folders.into_iter().filter(|f| f.accessible) {
+            if let Some(mount) = self.fs.read_only_mount(std::path::Path::new(&folder.path)).await {
+                found.push(format!("{} ({})", mount.display(), folder.path));
+            }
+        }
+        found.dedup();
+        if found.is_empty() {
+            return Vec::new();
+        }
+        vec![HealthIssue::new(
+            Level::Error,
+            format!("These root folders are on a filesystem mounted read-only: {}", found.join(", ")),
+        )]
+    }
+}
+
+/// A SQLite library too old for the statements Mediarr sends (upstream's SqliteVersionCheck).
+#[derive(Debug)]
+pub struct SqliteVersionCheck {
+    pub db: mediarr_db::Db,
+}
+
+/// The oldest SQLite the database layer works with.
+const SQLITE_SUPPORTED: (u32, u32, u32) = (3, 9, 0);
+
+#[async_trait::async_trait]
+impl HealthCheck for SqliteVersionCheck {
+    fn name(&self) -> &'static str {
+        "SqliteVersionCheck"
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        if self.db.backend() != mediarr_db::Backend::Sqlite {
+            return Vec::new();
+        }
+        let Ok(version) = self.db.server_version().await else { return Vec::new() };
+        let mut parts = version.trim().split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+        let found = (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        if found >= SQLITE_SUPPORTED {
+            return Vec::new();
+        }
+        vec![HealthIssue::new(
+            Level::Error,
+            format!(
+                "SQLite {version} is not supported; {}.{}.{} or later is needed",
+                SQLITE_SUPPORTED.0, SQLITE_SUPPORTED.1, SQLITE_SUPPORTED.2
+            ),
+        )]
+    }
+}
+
+/// A message the packager of this build left for its users (upstream's
+/// PackageGlobalMessageCheck): `MEDIARR_PACKAGE_MESSAGE`, set when the package is built or in
+/// the environment Mediarr runs in. A message starting `Error:` or `Warn:` is shown at that
+/// level, any other as a notice.
+#[derive(Debug, Default)]
+pub struct PackageMessageCheck;
+
+#[async_trait::async_trait]
+impl HealthCheck for PackageMessageCheck {
+    fn name(&self) -> &'static str {
+        "PackageGlobalMessageCheck"
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let message = std::env::var("MEDIARR_PACKAGE_MESSAGE")
+            .ok()
+            .or_else(|| option_env!("MEDIARR_PACKAGE_MESSAGE").map(str::to_string))
+            .unwrap_or_default();
+        let message = message.trim();
+        if message.is_empty() {
+            return Vec::new();
+        }
+        let (level, text) = if let Some(rest) = message.strip_prefix("Error:") {
+            (Level::Error, rest)
+        } else if let Some(rest) = message.strip_prefix("Warn:") {
+            (Level::Warning, rest)
+        } else {
+            (Level::Notice, message)
+        };
+        vec![HealthIssue::new(level, format!("From the packager: {}", text.trim()))]
+    }
+}

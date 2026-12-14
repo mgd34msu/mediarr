@@ -107,7 +107,7 @@ export const myWatchlistQuery = () => queryOptions({ queryKey: ["userWatchlist",
 export const watchlistOfQuery = (userId: number) =>
   queryOptions({ queryKey: ["userWatchlist", userId], queryFn: ({ signal }) => apiGet<UserWatchlistEntry[]>(`/discover/watchlist/${userId}`, signal) });
 
-export const USER_TYPE_LABEL: Record<string, string> = { local: t("Local"), plex: t("Plex"), jellyfin: t("Jellyfin"), emby: t("Emby"), external: t("External") };
+export const USER_TYPE_LABEL: Record<string, string> = { local: t("Local"), plex: t("Plex"), jellyfin: t("Jellyfin"), emby: t("Emby"), oidc: t("Single sign-on"), external: t("External") };
 
 export const NOTIFICATION_LABEL: Record<NotificationType, string> = {
   requestPending: t("A request waits for approval"),

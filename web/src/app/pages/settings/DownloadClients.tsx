@@ -3,14 +3,14 @@ import { type FormEvent, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import { downloadClientKindsQuery, downloadClientsQuery, tagsQuery } from "@/lib/queries";
-import type { ClientField, ClientScope, DownloadClientInput, DownloadClientKind, DownloadClientTest, DownloadClientView, TagDetail } from "@/lib/shapes";
+import type { ClientField, ClientScope, DownloadClientActionOption, DownloadClientInput, DownloadClientKind, DownloadClientTest, DownloadClientView, TagDetail } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { LoadedSection } from "./General";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 
 const REFRESH = ["downloadClient", "health"];
 const card = "rounded-xl border border-line bg-surface";
@@ -101,7 +101,14 @@ function settingsOf(fields: ClientField[], draft: Record<string, FieldDraft>): {
   return { settings, errors };
 }
 
-function Control({ field, label, value, error, onChange }: { field: ClientField; label: string; value: FormValue; error: string | undefined; onChange: (value: FormValue) => void }) {
+/** The id of the list of the client's own categories, offered in its category fields. */
+const CATEGORY_LIST = "download-client-categories";
+
+function isCategory(field: ClientField): boolean {
+  return field.key.toLowerCase().includes("category");
+}
+
+function Control({ field, label, value, error, onChange, categories }: { field: ClientField; label: string; value: FormValue; error: string | undefined; onChange: (value: FormValue) => void; categories: boolean }) {
   const kind = field.kind;
   const help = [field.help, field.unit ? t("In {unit}.", { unit: field.unit }) : ""].filter(Boolean).join(" ");
   if (kind.type === "checkbox") return <Switch label={label} help={help} checked={value === true} onChange={onChange} />;
@@ -131,6 +138,7 @@ function Control({ field, label, value, error, onChange }: { field: ClientField;
       autoCapitalize="none"
       spellCheck={false}
       required={field.required}
+      list={categories && isCategory(field) && kind.type === "text" ? CATEGORY_LIST : undefined}
     />
   );
 }
@@ -141,12 +149,14 @@ function SettingField({
   value,
   errors,
   onChange,
+  categories,
 }: {
   field: ClientField;
   scopes: ClientScope[];
   value: FieldDraft;
   errors: Record<string, string>;
   onChange: (value: FieldDraft) => void;
+  categories: boolean;
 }) {
   if (field.perMedia && typeof value === "object") {
     return (
@@ -160,6 +170,7 @@ function SettingField({
             value={value[scope.id] ?? ""}
             error={errors[`${field.key}.${scope.id}`]}
             onChange={(one) => onChange({ ...value, [scope.id]: one })}
+            categories={categories}
           />
         ))}
         {field.help ? <p className="text-sm text-ink-muted">{field.help}</p> : null}
@@ -167,7 +178,7 @@ function SettingField({
     );
   }
   if (typeof value === "object") return null;
-  return <Control field={field} label={field.label} value={value} error={errors[field.key]} onChange={onChange} />;
+  return <Control field={field} label={field.label} value={value} error={errors[field.key]} onChange={onChange} categories={categories} />;
 }
 
 function TestResult({ result }: { result: DownloadClientTest }) {
@@ -201,6 +212,7 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
   const [advanced, setAdvanced] = useState(false);
   const [tried, setTried] = useState(false);
   const [test, setTest] = useState<DownloadClientTest | null>(null);
+  const [categories, setCategories] = useState<string[] | null>(null);
 
   const { settings, errors } = settingsOf(kind.fields, draft);
   const priorityNumber = Number(priority);
@@ -229,6 +241,13 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
     failed: t("The test could not be run."),
     onDone: (result) => setTest(result),
   });
+
+  const listCategories = useAction(() => apiPost<DownloadClientActionOption[]>(`/downloadclient/action/categories${client ? `?id=${client.id}` : ""}`, input), {
+    refresh: [],
+    failed: t("The client's categories could not be listed."),
+    onDone: (options) => setCategories(options.map((option) => option.value)),
+  });
+  const hasCategories = kind.fields.some(isCategory);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -275,6 +294,14 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
             </a>
           ) : null}
         </p>
+        {kind.message ? (
+          <p
+            role={kind.message.type === "info" ? "note" : "alert"}
+            className={`rounded-lg border p-3 text-sm ${kind.message.type === "error" ? "border-danger/50 text-danger" : kind.message.type === "warning" ? "border-warn/50 text-warn" : "border-line text-ink-muted"}`}
+          >
+            {kind.message.message}
+          </p>
+        ) : null}
         <TextField label={t("Name")} value={name} error={tried ? nameError : undefined} onChange={(event) => setName(event.target.value)} autoComplete="off" required />
         <Switch label={t("Enabled")} help={t("Releases are sent to it and its downloads are followed.")} checked={enable} onChange={setEnable} />
         {shown.map((field) => (
@@ -285,8 +312,24 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
             value={draft[field.key] ?? ""}
             errors={shownErrors}
             onChange={(value) => setDraft({ ...draft, [field.key]: value })}
+            categories={categories !== null}
           />
         ))}
+        {hasCategories ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <Button icon="refresh" busy={listCategories.isPending} disabled={!valid} onClick={() => listCategories.mutate(undefined)}>
+              {t("List the client's categories")}
+            </Button>
+            {categories !== null ? (
+              <span className="text-sm text-ink-muted">{categories.length === 0 ? t("The client has no categories yet.") : tn("{count} category is offered in the category fields.", "{count} categories are offered in the category fields.", categories.length)}</span>
+            ) : null}
+            <datalist id={CATEGORY_LIST}>
+              {(categories ?? []).map((category) => (
+                <option key={category} value={category} />
+              ))}
+            </datalist>
+          </div>
+        ) : null}
         {hasAdvanced ? (
           <Switch label={t("Show advanced settings")} checked={advanced} onChange={setAdvanced} />
         ) : null}

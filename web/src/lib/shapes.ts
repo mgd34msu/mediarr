@@ -27,6 +27,7 @@ export type {
   NotificationView,
   ClientFieldOption,
   ClientScope,
+  DownloadClientActionOption,
   DownloadClientInput,
   DownloadClientKind,
   DownloadClientTest,

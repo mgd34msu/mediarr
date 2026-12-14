@@ -39,6 +39,27 @@ pub trait Redownload: Send + Sync + 'static {
     ) -> std::result::Result<(), String>;
 }
 
+/// The releases that wait to be grabbed (upstream's pending releases), kept by the search
+/// service and shown in the queue beside the downloads.
+#[async_trait::async_trait]
+pub trait PendingQueue: Send + Sync + 'static {
+    /// The waiting releases, as queue entries; their ids are negative.
+    async fn queue_items(&self, media_type: Option<&str>) -> Result<Vec<crate::tracking::QueueItem>>;
+    /// Drops a waiting release, and blocklists it when asked. False when there is no such entry.
+    async fn remove(&self, queue_id: i64, blocklist: bool) -> Result<bool>;
+    /// Sends a waiting release to a download client now. False when there is no such entry.
+    async fn grab(&self, queue_id: i64) -> Result<bool>;
+}
+
+/// One choice a client offers for a field of its form.
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = DownloadClientActionOption)]
+pub struct ActionOption {
+    pub value: String,
+    pub name: String,
+}
+
 /// The result of testing a client's settings.
 #[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -90,6 +111,7 @@ pub(crate) struct Inner {
     importers: RwLock<HashMap<String, Arc<dyn Importer>>>,
     default_importer: Arc<dyn Importer>,
     redownload: RwLock<Option<Arc<dyn Redownload>>>,
+    pending: RwLock<Option<Arc<dyn PendingQueue>>>,
     indexer_fetch: RwLock<Option<Arc<dyn crate::grab::IndexerFetch>>>,
     pub(crate) started_at: DateTime<Utc>,
     pub(crate) probe: tokio::sync::Mutex<Option<(std::time::Instant, Vec<crate::health::Probe>)>>,
@@ -132,6 +154,7 @@ impl Downloads {
                 importers: RwLock::default(),
                 default_importer,
                 redownload: RwLock::default(),
+                pending: RwLock::default(),
                 indexer_fetch: RwLock::default(),
                 started_at: mediarr_db::now(),
                 probe: tokio::sync::Mutex::default(),
@@ -151,6 +174,17 @@ impl Downloads {
         if let Ok(mut slot) = self.inner.redownload.write() {
             *slot = Some(redownload);
         }
+    }
+
+    /// Shows the releases that wait to be grabbed in the queue.
+    pub fn set_pending(&self, pending: Arc<dyn PendingQueue>) {
+        if let Ok(mut slot) = self.inner.pending.write() {
+            *slot = Some(pending);
+        }
+    }
+
+    pub(crate) fn pending(&self) -> Option<Arc<dyn PendingQueue>> {
+        self.inner.pending.read().ok().and_then(|p| p.clone())
     }
 
     /// Fetches releases' files through the indexers they were found on.
@@ -266,6 +300,85 @@ impl Downloads {
         Ok(())
     }
 
+    /// Changes several clients at once (upstream's bulk editor): all of them or none.
+    pub async fn bulk_update(&self, change: store::ClientBulkChange) -> Result<Vec<DownloadClientView>> {
+        self.inner.events.allow_change()?;
+        if change.ids.is_empty() {
+            return Err(Error::invalid("name at least one download client"));
+        }
+        if let Some(priority) = change.priority
+            && !(1..=50).contains(&priority)
+        {
+            return Err(Error::invalid("the priority is 1 to 50"));
+        }
+        let mut rows = Vec::new();
+        for id in &change.ids {
+            let mut tags = self.client(*id).await?.tags;
+            if let Some(given) = &change.tags {
+                match change.apply_tags {
+                    store::TagChange::Add => {
+                        tags.extend(given.iter().filter(|t| !tags.contains(t)).copied().collect::<Vec<_>>())
+                    }
+                    store::TagChange::Remove => tags.retain(|t| !given.contains(t)),
+                    store::TagChange::Replace => tags = given.clone(),
+                }
+            }
+            rows.push((*id, tags));
+        }
+        self.inner.store.bulk_update(rows, &change).await?;
+        if let Ok(mut clients) = self.inner.clients.lock() {
+            for id in &change.ids {
+                clients.remove(id);
+            }
+        }
+        let mut views = Vec::new();
+        for id in &change.ids {
+            let view = self.client(*id).await?;
+            self.inner.events.publish("downloadClient", Action::Updated, Some(*id), &view);
+            views.push(view);
+        }
+        self.forget_probe().await;
+        Ok(views)
+    }
+
+    /// Deletes several clients: all of them or none.
+    pub async fn bulk_delete(&self, ids: &[i64]) -> Result<()> {
+        self.inner.events.allow_change()?;
+        for id in ids {
+            self.inner.store.get(*id).await?;
+        }
+        self.inner.store.delete_many(ids).await?;
+        for id in ids {
+            if let Ok(mut clients) = self.inner.clients.lock() {
+                clients.remove(id);
+            }
+            self.inner.tracker.lock().await.forget_client(*id);
+            self.inner.events.deleted("downloadClient", *id);
+        }
+        self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
+        self.forget_probe().await;
+        Ok(())
+    }
+
+    /// Tests every enabled client as saved.
+    pub async fn test_all(&self) -> Result<Vec<(i64, DownloadClientTest)>> {
+        let mut out = Vec::new();
+        for view in self.clients().await?.into_iter().filter(|c| c.enable) {
+            let input = DownloadClientInput {
+                name: view.name.clone(),
+                implementation: view.implementation.clone(),
+                enable: view.enable,
+                priority: view.priority,
+                remove_completed_downloads: view.remove_completed_downloads,
+                remove_failed_downloads: view.remove_failed_downloads,
+                settings: view.settings.clone(),
+                tags: view.tags.clone(),
+            };
+            out.push((view.id, self.test_client(input, Some(view.id)).await?));
+        }
+        Ok(out)
+    }
+
     /// Tests settings against the client, without storing them. With `id`, the client being
     /// changed: its stored secrets stand in for those sent as `********`.
     pub async fn test_client(
@@ -292,6 +405,38 @@ impl Downloads {
         let failures = client.test().await;
         let ok = failures.iter().all(|f| f.warning);
         Ok(DownloadClientTest { ok, failures })
+    }
+
+    /// Asks a client, with settings that need not be stored yet, for what its form offers to
+    /// choose from (upstream's provider actions). `categories` lists the categories the client
+    /// has. With `id`, the client being changed: its stored secrets stand in for those sent
+    /// as `********`.
+    pub async fn client_action(
+        &self,
+        name: &str,
+        input: DownloadClientInput,
+        id: Option<i64>,
+    ) -> Result<Vec<ActionOption>> {
+        if name != "categories" {
+            return Err(Error::not_found(format!("the action {name} of a download client")));
+        }
+        let stored = match id {
+            Some(id) => Some(self.inner.store.get(id).await?),
+            None => None,
+        };
+        let implementation =
+            stored.as_ref().map(|s| s.row.implementation.clone()).unwrap_or(input.implementation.clone());
+        let kind = self.kind(&implementation)?;
+        let checked =
+            store::check(&input, &kind, &self.inner.scopes, stored.as_ref().map(|s| &s.row.settings))?;
+        let definition = self.definition_of(id.unwrap_or(0), &checked.name, &kind, &input);
+        let client = self.build(&definition, &kind, &checked.settings, None).await?;
+        let Some(mut categories) = client.categories().await? else {
+            return Err(Error::Unsupported(format!("{} has no categories to list", kind.name)));
+        };
+        categories.sort_by_key(|c| c.to_lowercase());
+        categories.dedup();
+        Ok(categories.into_iter().map(|c| ActionOption { name: c.clone(), value: c }).collect())
     }
 
     fn definition_of(

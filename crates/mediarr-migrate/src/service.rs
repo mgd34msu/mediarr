@@ -79,7 +79,13 @@ fn host_port(url: &str) -> Option<String> {
 
 impl Migrator {
     pub fn new(core: Core) -> Self {
-        Self { core, plans: Mutex::new(Vec::new()), running: Mutex::new(None), progress: Mutex::new(None), counter: AtomicU64::new(1) }
+        Self {
+            core,
+            plans: Mutex::new(Vec::new()),
+            running: Mutex::new(None),
+            progress: Mutex::new(None),
+            counter: AtomicU64::new(1),
+        }
     }
 
     pub fn core(&self) -> &Core {
@@ -88,7 +94,12 @@ impl Migrator {
 
     /// Announces how far a run has come on the realtime channel, and keeps it for `status`.
     pub(crate) fn tell(&self, progress: Progress) {
-        self.core.events().publish(PROGRESS_RESOURCE, mediarr_core::events::Action::Updated, Some(progress.run_id), &progress);
+        self.core.events().publish(
+            PROGRESS_RESOURCE,
+            mediarr_core::events::Action::Updated,
+            Some(progress.run_id),
+            &progress,
+        );
         *self.progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(progress);
     }
 
@@ -168,15 +179,8 @@ impl Migrator {
     async fn source_of(&self, given: SourceInput) -> Result<Source> {
         let instance = source::instance_name(given.instance.as_deref()).map_err(Error::invalid)?;
         let key = source::key_of(given.app, &instance);
-        let mut out = Source {
-            app: given.app,
-            instance,
-            key,
-            url: None,
-            api_key: None,
-            sqlite: None,
-            live_env: None,
-        };
+        let mut out =
+            Source { app: given.app, instance, key, url: None, api_key: None, sqlite: None, live_env: None };
         if let Some(path) = given.sqlite_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
             let path = PathBuf::from(path);
             if !path.is_absolute() {
@@ -210,7 +214,10 @@ impl Migrator {
             out.api_key = given.api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
         }
         let Some(url) = out.url.as_deref() else {
-            return Err(Error::invalid(format!("{}: give the install's address, or a copy of its database", out.key)));
+            return Err(Error::invalid(format!(
+                "{}: give the install's address, or a copy of its database",
+                out.key
+            )));
         };
         match url::Url::parse(url) {
             Ok(parsed) if matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some() => {}
@@ -243,7 +250,11 @@ impl Migrator {
             .iter()
             .filter(|s| s.access() == Access::Api)
             .filter_map(|s| {
-                Some(ImportSource { label: s.guard_label(), url: s.url.clone()?, allow: import_allowlist(s.app) })
+                Some(ImportSource {
+                    label: s.guard_label(),
+                    url: s.url.clone()?,
+                    allow: import_allowlist(s.app),
+                })
             })
             .collect();
         if guarded.is_empty() {
@@ -290,7 +301,12 @@ impl Migrator {
         let command = self
             .core
             .commands()
-            .push(COMMAND, json!({ "planId": request.plan_id, "dryRun": request.dry_run }), Priority::High, Trigger::Manual)
+            .push(
+                COMMAND,
+                json!({ "planId": request.plan_id, "dryRun": request.dry_run }),
+                Priority::High,
+                Trigger::Manual,
+            )
             .await?;
         Ok(Started { command_id: command.id })
     }
@@ -350,7 +366,11 @@ impl Migrator {
         if !dry_run {
             let marked = self.core.mark_safe_mode().await;
             if let Err(e) = marked.as_ref().map_err(ToString::to_string).and_then(|_| {
-                if self.core.fs().safe_mode() { Ok(()) } else { Err("the safe-mode mark does not hold".to_string()) }
+                if self.core.fs().safe_mode() {
+                    Ok(())
+                } else {
+                    Err("the safe-mode mark does not hold".to_string())
+                }
             }) {
                 report.status = "refused".into();
                 report.message = format!(
@@ -392,13 +412,23 @@ impl Migrator {
                 (None, Some(client)) => match source::http::Api::new(client.clone(), src) {
                     Ok(api) => source::http::read(&api, src, &tell).await,
                     Err(e) => {
-                        let mut d = SourceData { key: src.key.clone(), app: Some(src.app), instance: src.instance.clone(), ..Default::default() };
+                        let mut d = SourceData {
+                            key: src.key.clone(),
+                            app: Some(src.app),
+                            instance: src.instance.clone(),
+                            ..Default::default()
+                        };
                         d.problem("connection", e);
                         d
                     }
                 },
                 (None, None) => {
-                    let mut d = SourceData { key: src.key.clone(), app: Some(src.app), instance: src.instance.clone(), ..Default::default() };
+                    let mut d = SourceData {
+                        key: src.key.clone(),
+                        app: Some(src.app),
+                        instance: src.instance.clone(),
+                        ..Default::default()
+                    };
                     d.problem("connection", "no address");
                     d
                 }
@@ -417,7 +447,11 @@ impl Migrator {
                 read: read.problems.is_empty(),
                 version: read.version.clone(),
                 message: if unreachable {
-                    read.problems.iter().find(|(k, _)| k == "connection").map(|(_, p)| p.clone()).unwrap_or_default()
+                    read.problems
+                        .iter()
+                        .find(|(k, _)| k == "connection")
+                        .map(|(_, p)| p.clone())
+                        .unwrap_or_default()
                 } else if read.problems.is_empty() {
                     "read".into()
                 } else {
@@ -490,7 +524,12 @@ impl Migrator {
         // The run is over before pages hear of it, so what they read again says so.
         *self.running.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.progress.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        self.core.events().publish("migrationRun", mediarr_core::events::Action::Updated, Some(run_id), &detail.summary);
+        self.core.events().publish(
+            "migrationRun",
+            mediarr_core::events::Action::Updated,
+            Some(run_id),
+            &detail.summary,
+        );
         Ok(detail)
     }
 
@@ -580,7 +619,10 @@ async fn test_sqlite(src: &Source, path: &std::path::Path) -> ConnectionTest {
                     version: None,
                     message: format!("a database of {} with {tables} tables, opened read-only", app.label()),
                 },
-                Some(app) => failed_test(src, format!("this is a database of {}, not of {}", app.label(), src.app.label())),
+                Some(app) => failed_test(
+                    src,
+                    format!("this is a database of {}, not of {}", app.label(), src.app.label()),
+                ),
                 None => failed_test(src, format!("this is not a database of {}", src.app.label())),
             }
         }
@@ -602,11 +644,12 @@ pub async fn cli_sources(from: &[String], sqlite: &[String]) -> Result<Vec<Sourc
         };
         match rest {
             Some(rest) => {
-                let app = SourceApp::parse(app_text)
-                    .ok_or_else(|| Error::invalid(format!("{app_text} is not an application Mediarr imports from")))?;
-                let (url, key) = rest
-                    .rsplit_once(',')
-                    .ok_or_else(|| Error::invalid(format!("--from {name}=URL,KEY: the API key is missing")))?;
+                let app = SourceApp::parse(app_text).ok_or_else(|| {
+                    Error::invalid(format!("{app_text} is not an application Mediarr imports from"))
+                })?;
+                let (url, key) = rest.rsplit_once(',').ok_or_else(|| {
+                    Error::invalid(format!("--from {name}=URL,KEY: the API key is missing"))
+                })?;
                 out.push(SourceInput {
                     app,
                     instance,
@@ -619,8 +662,9 @@ pub async fn cli_sources(from: &[String], sqlite: &[String]) -> Result<Vec<Sourc
             None => {
                 // A name of `.env.live`, such as RADARR or RADARR_2.
                 let label = name.to_ascii_uppercase();
-                let (app, number) = live_label(&label)
-                    .ok_or_else(|| Error::invalid(format!("{name} is neither NAME=URL,KEY nor an entry of .env.live")))?;
+                let (app, number) = live_label(&label).ok_or_else(|| {
+                    Error::invalid(format!("{name} is neither NAME=URL,KEY nor an entry of .env.live"))
+                })?;
                 out.push(SourceInput {
                     app,
                     instance: Some(number),
@@ -643,13 +687,16 @@ pub async fn cli_sources(from: &[String], sqlite: &[String]) -> Result<Vec<Sourc
                     Some((app, instance)) => (app, Some(instance.to_string())),
                     None => (name, None),
                 };
-                let app = SourceApp::parse(app_text)
-                    .ok_or_else(|| Error::invalid(format!("{app_text} is not an application Mediarr imports from")))?;
+                let app = SourceApp::parse(app_text).ok_or_else(|| {
+                    Error::invalid(format!("{app_text} is not an application Mediarr imports from"))
+                })?;
                 (app, instance)
             }
             None => {
                 // The application is told from the tables of the copy.
-                let db = SourceDb::open(std::path::Path::new(path)).await.map_err(|e| Error::invalid(e.to_string()))?;
+                let db = SourceDb::open(std::path::Path::new(path))
+                    .await
+                    .map_err(|e| Error::invalid(e.to_string()))?;
                 let app = source::sqlite::detect(&db);
                 db.close().await;
                 let app = app.ok_or_else(|| {
@@ -659,7 +706,14 @@ pub async fn cli_sources(from: &[String], sqlite: &[String]) -> Result<Vec<Sourc
                 (app, (taken > 0).then(|| (taken + 1).to_string()))
             }
         };
-        out.push(SourceInput { app, instance, url: None, api_key: None, sqlite_path: Some(path.to_string()), live_env: None });
+        out.push(SourceInput {
+            app,
+            instance,
+            url: None,
+            api_key: None,
+            sqlite_path: Some(path.to_string()),
+            live_env: None,
+        });
     }
     Ok(out)
 }

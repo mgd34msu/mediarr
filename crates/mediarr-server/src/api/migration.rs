@@ -125,7 +125,10 @@ pub async fn start(
 #[utoipa::path(get, path = "/migration/run", operation_id = "listMigrationRuns", tag = "Migration",
     params(MigrationRunQuery),
     responses((status = 200, description = "The runs", body = Vec<RunSummary>), answers::Invalid, answers::Internal))]
-pub async fn runs(State(core): State<Core>, Query(query): Query<MigrationRunQuery>) -> ApiResult<Vec<RunSummary>> {
+pub async fn runs(
+    State(core): State<Core>,
+    Query(query): Query<MigrationRunQuery>,
+) -> ApiResult<Vec<RunSummary>> {
     Ok(Json(service(&core)?.runs(query.limit).await?))
 }
 

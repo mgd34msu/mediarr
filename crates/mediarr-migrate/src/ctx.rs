@@ -52,9 +52,23 @@ impl Ctx {
         let rows = map::Entity::find().all(core.db().conn()).await?;
         let maps = rows
             .into_iter()
-            .map(|r| (MapKey { app: r.app, instance: r.instance, kind: r.kind, source_id: r.source_id }, r.target_id))
+            .map(|r| {
+                (
+                    MapKey { app: r.app, instance: r.instance, kind: r.kind, source_id: r.source_id },
+                    r.target_id,
+                )
+            })
             .collect();
-        Ok(Self { core, dry_run, run_id, tally: Tally::default(), maps, pending: Vec::new(), next_placeholder: -1, marks: Default::default() })
+        Ok(Self {
+            core,
+            dry_run,
+            run_id,
+            tally: Tally::default(),
+            maps,
+            pending: Vec::new(),
+            next_placeholder: -1,
+            marks: Default::default(),
+        })
     }
 
     pub fn key(src: &SourceData, kind: &str, source_id: &str) -> MapKey {
@@ -92,7 +106,13 @@ impl Ctx {
     }
 
     /// Remembers what a source record became. Written with the next batch.
-    pub async fn remember(&mut self, src: &SourceData, kind: &str, source_id: &str, target: i64) -> Result<()> {
+    pub async fn remember(
+        &mut self,
+        src: &SourceData,
+        kind: &str,
+        source_id: &str,
+        target: i64,
+    ) -> Result<()> {
         let key = Self::key(src, kind, source_id);
         if self.maps.get(&key) == Some(&target) {
             return Ok(());
@@ -147,7 +167,12 @@ impl Ctx {
     pub fn progress(&self, stage: &str, source: &str, kind: &str, done: u64, total: u64) {
         let message = match total {
             0 => format!("{} {}: {}", stage_label(stage), source, crate::report::label_of(kind)),
-            _ => format!("{} {}: {} {done} of {total}", stage_label(stage), source, crate::report::label_of(kind)),
+            _ => format!(
+                "{} {}: {} {done} of {total}",
+                stage_label(stage),
+                source,
+                crate::report::label_of(kind)
+            ),
         };
         let progress = Progress {
             run_id: self.run_id,

@@ -240,7 +240,30 @@ pub async fn retag(core: &Core, title_id: i64, file_ids: Option<&[i64]>) -> Resu
             continue;
         }
         match write_file(core, &detail, &file).await {
-            Ok(true) => written += 1,
+            Ok(true) => {
+                written += 1;
+                let recorded = core
+                    .history()
+                    .record(mediarr_core::history::NewHistory {
+                        media_type: detail.title.media_type.clone(),
+                        title_id: Some(title_id),
+                        version_id: Some(file.version_id),
+                        item_ids: file.item_ids.clone(),
+                        event_type: Some(mediarr_core::history::HistoryEventType::FileRetagged),
+                        source_title: file.relative_path.clone(),
+                        quality: Some(file.quality.clone()),
+                        quality_name: Some(file.quality_name.clone()),
+                        languages: file.languages.clone(),
+                        custom_formats: Vec::new(),
+                        custom_format_score: file.custom_format_score,
+                        download_id: None,
+                        data: [("path".to_string(), file.path.clone())].into_iter().collect(),
+                    })
+                    .await;
+                if let Err(error) = recorded {
+                    tracing::warn!(file = %file.path, %error, "the retagging of a file could not be put in the history");
+                }
+            }
             Ok(false) => {}
             Err(error) if file_ids.is_some() => return Err(error),
             Err(error) => {

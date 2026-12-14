@@ -452,7 +452,7 @@ impl Pipeline {
             relative_path: None,
             path: Some(local.path.display().to_string()),
             release_group: local.release_group.clone(),
-            release_hash: local.file_info.release_hash.clone(),
+            release_hash: local.release_hash.clone(),
             edition: local.edition.clone(),
             media_info: local.media_info.as_ref().map(naming_media_info),
             custom_formats: formats

@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
+import { PathField } from "@/app/components/PathField";
 import { QueryView } from "@/app/QueryView";
-import { apiDelete, apiPost } from "@/lib/api";
+import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import { mediaTypesQuery, rootFolderQuery, rootFoldersQuery } from "@/lib/queries";
 import type { MediaTypeDescriptor, RootFolder } from "@/lib/shapes";
@@ -54,14 +55,11 @@ function AddForm({ types, initialType, onClose }: { types: MediaTypeDescriptor[]
             </option>
           ))}
         </SelectField>
-        <TextField
+        <PathField
           label={t("Path")}
           value={path}
           onChange={(event) => setPath(event.target.value)}
-          help={t("The full path of a folder that exists on the machine Mediarr runs on, for example /data/media/movies.")}
-          autoComplete="off"
-          autoCapitalize="none"
-          spellCheck={false}
+          help={t("The full path of a folder that exists on the machine Mediarr runs on, for example /data/media/movies. Folders on the server are offered as you type.")}
           required
         />
         <TextField label={t("Name")} value={name} onChange={(event) => setName(event.target.value)} help={t("What to call it in lists. The last part of the path when left empty.")} autoComplete="off" />
@@ -70,7 +68,43 @@ function AddForm({ types, initialType, onClose }: { types: MediaTypeDescriptor[]
   );
 }
 
+function RenameForm({ folder, onClose }: { folder: RootFolder; onClose: () => void }) {
+  const [name, setName] = useState(folder.name);
+  const rename = useAction(() => apiPut<RootFolder>(`/rootfolder/${folder.id}`, { name: name.trim() }), {
+    refresh: REFRESH,
+    done: (renamed) => t("The folder is now called {name}", { name: renamed.name }),
+    failed: t("The folder was not renamed."),
+    onDone: onClose,
+  });
+  const formId = "root-folder-rename-form";
+  const ready = name.trim() !== "" && name.trim() !== folder.name;
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (ready) rename.mutate(undefined);
+  };
+  return (
+    <Dialog
+      open
+      title={t("Rename the root folder")}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
+          <Button variant="primary" type="submit" form={formId} busy={rename.isPending} disabled={!ready}>
+            {t("Rename")}
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="flex flex-col gap-4">
+        <TextField label={t("Name")} value={name} onChange={(event) => setName(event.target.value)} help={t("What {path} is called in lists. The path stays as it is.", { path: folder.path })} autoComplete="off" required />
+      </form>
+    </Dialog>
+  );
+}
+
 function Folder({ folder, onRemove }: { folder: RootFolder; onRemove: () => void }) {
+  const [renaming, setRenaming] = useState(false);
   // The list of root folders does not say what is inside each; that is asked folder by folder.
   const inside = useQuery(rootFolderQuery(folder.id));
   return (
@@ -91,8 +125,10 @@ function Folder({ folder, onRemove }: { folder: RootFolder; onRemove: () => void
             )}
           </p>
         </div>
+        <IconButton icon="edit" label={t("Rename {path}", { path: folder.path })} onClick={() => setRenaming(true)} />
         <IconButton icon="trash" label={t("Remove {path}", { path: folder.path })} onClick={onRemove} />
       </div>
+      {renaming ? <RenameForm folder={folder} onClose={() => setRenaming(false)} /> : null}
       {/* Nothing is said only once it is known that there is nothing to say. */}
       {inside.data?.unmappedFolders.length === 0 && !inside.isError ? null : (
         <div className="mt-2">

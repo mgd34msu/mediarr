@@ -28,6 +28,18 @@ pub fn spawn(pipeline: Arc<Pipeline>) {
                             Some(id) => failed(&pipeline, id, &event.body).await,
                             None => Ok(()),
                         },
+                        ("downloadIgnored", Action::Created) => match event.id {
+                            Some(id) => {
+                                noted(&pipeline, id, &event.body, HistoryEventType::DownloadIgnored).await
+                            }
+                            None => Ok(()),
+                        },
+                        ("importIncomplete", Action::Created) => match event.id {
+                            Some(id) => {
+                                noted(&pipeline, id, &event.body, HistoryEventType::ImportIncomplete).await
+                            }
+                            None => Ok(()),
+                        },
                         _ => Ok(()),
                     };
                     if let Err(error) = outcome {
@@ -45,7 +57,11 @@ pub fn spawn(pipeline: Arc<Pipeline>) {
 
 async fn grabbed(pipeline: &Pipeline, grab_id: i64) -> mediarr_core::Result<()> {
     let Some(grab) = pipeline.grab_by_id(grab_id).await else { return Ok(()) };
-    let Some(title_id) = grab.title_id else { return Ok(()) };
+    let Some(title_id) = grab.title_id else {
+        // A release grabbed from a search of the indexers, for no title of the library.
+        pipeline.core().events().announce(Body::ReleaseGrab { release: release_info(&grab, None, &[], 0) });
+        return Ok(());
+    };
     let Ok(detail) = pipeline.core().library().get_title(title_id).await else { return Ok(()) };
     let row = {
         use mediarr_db::sea_orm::EntityTrait;
@@ -110,6 +126,49 @@ async fn grabbed(pipeline: &Pipeline, grab_id: i64) -> mediarr_core::Result<()> 
         items: item_infos(&detail.items, &grab.item_ids),
         release: announced,
     });
+    Ok(())
+}
+
+/// A download put in the history as ignored, or as only partly imported.
+async fn noted(
+    pipeline: &Pipeline,
+    grab_id: i64,
+    body: &Value,
+    kind: HistoryEventType,
+) -> mediarr_core::Result<()> {
+    let Some(grab) = pipeline.grab_by_id(grab_id).await else { return Ok(()) };
+    let Some(title_id) = grab.title_id else { return Ok(()) };
+    let Ok(detail) = pipeline.core().library().get_title(title_id).await else { return Ok(()) };
+    let mut data = std::collections::BTreeMap::new();
+    if let Some(message) = body.get("message").and_then(Value::as_str) {
+        data.insert("message".to_string(), message.to_string());
+    }
+    if let Some(client) = &grab.client {
+        data.insert("downloadClient".to_string(), client.clone());
+        data.insert("downloadClientName".to_string(), client.clone());
+    }
+    if let Some(indexer) = &grab.indexer {
+        data.insert("indexer".to_string(), indexer.clone());
+    }
+    pipeline
+        .core()
+        .history()
+        .record(NewHistory {
+            media_type: detail.title.media_type.clone(),
+            title_id: Some(title_id),
+            version_id: None,
+            item_ids: grab.item_ids.clone(),
+            event_type: Some(kind),
+            source_title: grab.title.clone(),
+            quality: None,
+            quality_name: grab.quality.clone(),
+            languages: grab.languages.clone(),
+            custom_formats: Vec::new(),
+            custom_format_score: 0,
+            download_id: grab.download_id.clone(),
+            data,
+        })
+        .await?;
     Ok(())
 }
 

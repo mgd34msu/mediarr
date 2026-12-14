@@ -93,6 +93,9 @@ impl Extension for IndexersExtension {
         core.health().register(Arc::new(OutdatedCheck { indexers: service.clone() }));
         core.health().register(Arc::new(GlobalProxyCheck { core: core.clone(), indexers: service.clone() }));
         core.health().register(Arc::new(EnabledCheck { indexers: service.clone() }));
+        core.health().register(Arc::new(UsableCheck { indexers: service.clone(), rss: true }));
+        core.health().register(Arc::new(UsableCheck { indexers: service.clone(), rss: false }));
+        core.health().register(Arc::new(JackettAllCheck { indexers: service.clone() }));
         core.health().register(Arc::new(ProxyCheck { indexers: service.clone() }));
         core.housekeeping().register(Arc::new(HistoryJob { indexers: service.clone() }));
         core.housekeeping().register(Arc::new(FutureStatusJob { db: core.db().clone() }));
@@ -247,6 +250,117 @@ impl HealthCheck for VipCheck {
             ));
         }
         out
+    }
+}
+
+/// No indexer can take part in RSS sync, or in automatic searches: upstream's IndexerRssCheck
+/// and IndexerSearchCheck.
+#[derive(Debug)]
+struct UsableCheck {
+    indexers: Arc<Indexers>,
+    /// RSS sync when true, automatic searches when false.
+    rss: bool,
+}
+
+#[async_trait::async_trait]
+impl HealthCheck for UsableCheck {
+    fn name(&self) -> &'static str {
+        if self.rss { "IndexerRssCheck" } else { "IndexerSearchCheck" }
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["indexer", "indexerStatus", "appProfile"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let Ok(list) = self.indexers.list().await else { return Vec::new() };
+        let Ok(profiles) = self.indexers.profiles().await else { return Vec::new() };
+        let enabled: Vec<_> = list.into_iter().filter(|i| i.enable).collect();
+        if enabled.is_empty() {
+            // The indexer check says that no indexer is enabled.
+            return Vec::new();
+        }
+        let takes_part = |i: &&crate::service::IndexerResource| {
+            let profile = profiles.iter().find(|p| p.id == i.app_profile_id);
+            if self.rss {
+                i.supports_rss && profile.is_none_or(|p| p.enable_rss)
+            } else {
+                i.supports_search && profile.is_none_or(|p| p.enable_automatic_search)
+            }
+        };
+        let usable: Vec<_> = enabled.iter().filter(takes_part).collect();
+        let what = if self.rss { "RSS sync" } else { "automatic searches" };
+        if usable.is_empty() {
+            let outcome = if self.rss {
+                "new releases are not grabbed automatically"
+            } else {
+                "nothing is searched for automatically"
+            };
+            return vec![HealthIssue::new(
+                Level::Warning,
+                format!("No indexer takes part in {what} (see the indexers' app profiles), so {outcome}"),
+            )];
+        }
+        let now = Utc::now();
+        if usable.iter().all(|i| i.status.as_ref().and_then(|s| s.disabled_till).is_some_and(|t| t > now)) {
+            return vec![HealthIssue::new(
+                Level::Warning,
+                format!(
+                    "Every indexer that takes part in {what} is unavailable for now because of recent failures"
+                ),
+            )];
+        }
+        Vec::new()
+    }
+}
+
+/// Torznab indexers that point at Jackett's "all" endpoint, which gives poor results and
+/// cannot be told apart per tracker (upstream's IndexerJackettAllCheck).
+#[derive(Debug)]
+struct JackettAllCheck {
+    indexers: Arc<Indexers>,
+}
+
+#[async_trait::async_trait]
+impl HealthCheck for JackettAllCheck {
+    fn name(&self) -> &'static str {
+        "IndexerJackettAllCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["indexer"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        const ALL: [&str; 2] = ["/torznab/all/api", "/api/v2.0/indexers/all/results/torznab"];
+        let Ok(list) = self.indexers.list().await else { return Vec::new() };
+        let text = |i: &crate::service::IndexerResource, name: &str| -> String {
+            i.fields
+                .iter()
+                .find(|f| f.name == name)
+                .and_then(|f| f.value.as_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+        };
+        let names: Vec<String> = list
+            .iter()
+            .filter(|i| i.enable && i.implementation.eq_ignore_ascii_case("Torznab"))
+            .filter(|i| {
+                let (base, path) = (text(i, "baseUrl"), text(i, "apiPath"));
+                ALL.iter().any(|all| base.contains(all) || path.contains(all))
+            })
+            .map(|i| i.name.clone())
+            .collect();
+        if names.is_empty() {
+            return Vec::new();
+        }
+        vec![HealthIssue::new(
+            Level::Warning,
+            format!(
+                "These indexers use Jackett's \"all\" endpoint, which is not supported; add each tracker on its own: {}",
+                names.join(", ")
+            ),
+        )]
     }
 }
 

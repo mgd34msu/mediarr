@@ -274,6 +274,170 @@ pub async fn plex_webhook(
     Ok(Json(service(&core)?.plex_webhook(&payload).await?))
 }
 
+/// The name of the API keys made for the Plex webhook.
+const PLEX_WEBHOOK_KEY: &str = "Plex webhook";
+
+/// The Plex webhook that starts subtitle searches when playback starts, as the Plex account
+/// has it.
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PlexWebhookState {
+    /// The Plex server whose account was asked.
+    pub server: String,
+    /// The address Plex calls, without its key; none until the application URL is set
+    /// under General.
+    #[schema(required = true)]
+    pub address: Option<String>,
+    /// The account has a webhook that calls this address.
+    pub registered: bool,
+    /// The account's other webhooks.
+    pub others: Vec<String>,
+}
+
+fn plex_hook_address(core: &Core) -> Option<String> {
+    let host: mediarr_core::host::HostSettings = core.settings().get();
+    host.application_url().map(|url| format!("{url}/api/v1/subtitle/webhook/plex"))
+}
+
+fn plex_hook_state(core: &Core, server: String, hooks: &[String]) -> PlexWebhookState {
+    let address = plex_hook_address(core);
+    let ours = |hook: &String| address.as_deref().is_some_and(|a| hook.starts_with(a));
+    PlexWebhookState {
+        server,
+        registered: hooks.iter().any(ours),
+        others: hooks.iter().filter(|hook| !ours(hook)).cloned().collect(),
+        address,
+    }
+}
+
+fn media_servers(core: &Core) -> Result<Arc<mediarr_mediaservers::MediaServers>, ApiError> {
+    core.service::<mediarr_mediaservers::MediaServers>()
+        .ok_or_else(|| mediarr_core::Error::Internal("the media server service is not running".into()).into())
+}
+
+/// Whether the Plex account of the first Plex server has the webhook that starts subtitle
+/// searches when playback starts (Bazarr's Plex webhook list).
+#[utoipa::path(
+    get,
+    path = "/subtitle/plex/webhook",
+    operation_id = "subtitlePlexWebhookState",
+    tag = "Subtitles",
+    responses(
+        (status = 200, description = "The webhook as the account has it", body = PlexWebhookState),
+        answers::Invalid,
+        answers::Internal
+    )
+)]
+pub async fn plex_webhook_state(State(core): State<Core>) -> ApiResult<PlexWebhookState> {
+    let (server, hooks) = media_servers(&core)?.plex_webhooks().await?;
+    Ok(Json(plex_hook_state(&core, server, &hooks)))
+}
+
+/// Adds the webhook that starts subtitle searches when playback starts to the Plex account of
+/// the first Plex server, with an API key of its own made for the caller (Bazarr's Plex
+/// webhook create). The application URL under General must be set, and reachable by Plex.
+#[utoipa::path(
+    post,
+    path = "/subtitle/plex/webhook",
+    operation_id = "createSubtitlePlexWebhook",
+    tag = "Subtitles",
+    responses(
+        (status = 200, description = "The webhook as the account has it now", body = PlexWebhookState),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::Conflict,
+        answers::Internal
+    )
+)]
+pub async fn create_plex_webhook(
+    State(core): State<Core>,
+    crate::auth::Caller(identity): crate::auth::Caller,
+) -> ApiResult<PlexWebhookState> {
+    let Some(address) = plex_hook_address(&core) else {
+        return Err(ApiError::invalid(
+            "Set the application URL under General first: Plex calls Mediarr at that address",
+        ));
+    };
+    let servers = media_servers(&core)?;
+    let (server, hooks) = servers.plex_webhooks().await?;
+    if hooks.iter().any(|hook| hook.starts_with(&address)) {
+        return Ok(Json(plex_hook_state(&core, server, &hooks)));
+    }
+    let users = super::auth::users(&core)?;
+    let key = users.create_api_key(identity.id(), PLEX_WEBHOOK_KEY).await?;
+    let mut wanted = hooks.clone();
+    wanted.push(format!("{address}?apikey={}", key.secret));
+    match servers.set_plex_webhooks(&wanted).await {
+        Ok((server, hooks)) => Ok(Json(plex_hook_state(&core, server, &hooks))),
+        Err(error) => {
+            // The key is of no use without the webhook.
+            if let Err(cleanup) = users.delete_api_key(identity.id(), key.key.id).await {
+                tracing::warn!(error = %cleanup, "the API key made for the Plex webhook could not be removed");
+            }
+            Err(error.into())
+        }
+    }
+}
+
+/// Removes the webhook that starts subtitle searches from the Plex account of the first Plex
+/// server, and the caller's API keys made for it (Bazarr's Plex webhook delete).
+#[utoipa::path(
+    delete,
+    path = "/subtitle/plex/webhook",
+    operation_id = "deleteSubtitlePlexWebhook",
+    tag = "Subtitles",
+    responses(
+        (status = 200, description = "The webhook as the account has it now", body = PlexWebhookState),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::Internal
+    )
+)]
+pub async fn delete_plex_webhook(
+    State(core): State<Core>,
+    crate::auth::Caller(identity): crate::auth::Caller,
+) -> ApiResult<PlexWebhookState> {
+    let servers = media_servers(&core)?;
+    let (server, hooks) = servers.plex_webhooks().await?;
+    let marker = "/api/v1/subtitle/webhook/plex";
+    let (ours, kept): (Vec<String>, Vec<String>) = hooks.into_iter().partition(|hook| hook.contains(marker));
+    if ours.is_empty() {
+        return Ok(Json(plex_hook_state(&core, server, &kept)));
+    }
+    let (server, hooks) = servers.set_plex_webhooks(&kept).await?;
+    let secrets: Vec<String> = ours
+        .iter()
+        .filter_map(|hook| url::Url::parse(hook).ok())
+        .filter_map(|url| url.query_pairs().find(|(k, _)| k == "apikey").map(|(_, v)| v.into_owned()))
+        .collect();
+    let users = super::auth::users(&core)?;
+    for key in users.api_keys(identity.id()).await? {
+        if key.name == PLEX_WEBHOOK_KEY && secrets.iter().any(|secret| secret.starts_with(&key.prefix)) {
+            users.delete_api_key(identity.id(), key.id).await?;
+        }
+    }
+    Ok(Json(plex_hook_state(&core, server, &hooks)))
+}
+
+/// An autopulse configuration for the first Plex server, from the template autopulse serves at
+/// the external webhook's address (Bazarr's Plex autopulse config).
+#[utoipa::path(
+    get,
+    path = "/subtitle/plex/autopulse",
+    operation_id = "subtitleAutopulseConfig",
+    tag = "Subtitles",
+    responses(
+        (status = 200, description = "The configuration", body = mediarr_subtitles::output::AutopulseConfig),
+        answers::Invalid,
+        answers::Internal
+    )
+)]
+pub async fn autopulse_config(
+    State(core): State<Core>,
+) -> ApiResult<mediarr_subtitles::output::AutopulseConfig> {
+    Ok(Json(service(&core)?.autopulse_config().await?))
+}
+
 /// The languages subtitles can be in.
 #[utoipa::path(
     get,
@@ -284,6 +448,30 @@ pub async fn plex_webhook(
 )]
 pub async fn languages(State(core): State<Core>) -> ApiResult<Vec<SubtitleLanguageOption>> {
     Ok(Json(service(&core)?.languages()))
+}
+
+/// Reads the language, season and episode from the names of subtitle files, so that several
+/// uploaded at once can each be put with the right episode (Bazarr's subtitles info).
+#[utoipa::path(
+    post,
+    path = "/subtitle/info",
+    operation_id = "subtitleNameInfo",
+    tag = "Subtitles",
+    request_body = SubtitleNames,
+    responses(
+        (status = 200, description = "What each name says", body = Vec<SubtitleNameInfo>),
+        answers::Invalid,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn name_info(Body(names): Body<SubtitleNames>) -> ApiResult<Vec<SubtitleNameInfo>> {
+    if names.file_names.len() > 1000 {
+        return Err(ApiError::invalid("At most 1000 names are read at once"));
+    }
+    Ok(Json(names.file_names.iter().map(|name| SubtitleNameInfo::of(name)).collect()))
 }
 
 /// The modifications that can be made to subtitles, with their settings.
@@ -926,6 +1114,9 @@ pub fn routes() -> OpenApiRouter<Core> {
         .routes(routes!(test_lapse))
         .routes(routes!(plex_webhook))
         .routes(routes!(languages))
+        .routes(routes!(name_info))
+        .routes(routes!(plex_webhook_state, create_plex_webhook, delete_plex_webhook))
+        .routes(routes!(autopulse_config))
         .routes(routes!(mods))
         .routes(routes!(list_profiles, create_profile))
         .routes(routes!(get_profile, update_profile, delete_profile))

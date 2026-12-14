@@ -123,6 +123,34 @@ impl PlexTv {
         Ok(text(&found, "authToken"))
     }
 
+    /// The addresses the account's webhooks call (a Plex Pass feature).
+    pub async fn webhooks(&self, token: &str) -> Result<Vec<String>> {
+        let found = self.get(&self.tv, "/api/v2/user/webhooks", token).await?;
+        Ok(found
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|hook| text(hook, "url").or_else(|| hook.as_str().map(str::to_string)))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// Makes `urls` the account's webhooks, in place of those it had.
+    pub async fn set_webhooks(&self, token: &str, urls: &[String]) -> Result<Vec<String>> {
+        let pairs: Vec<(&str, &str)> = if urls.is_empty() {
+            vec![("urls", "")]
+        } else {
+            urls.iter().map(|u| ("urls[]", u.as_str())).collect()
+        };
+        let request = self
+            .request(&self.tv, "POST", "/api/v2/user/webhooks", Some(token))?
+            .form(&pairs)
+            .map_err(request_error)?;
+        self.tv.change("changing the webhooks of the Plex account", request).await?;
+        self.webhooks(token).await
+    }
+
     /// The account a token belongs to.
     pub async fn account(&self, token: &str) -> Result<MediaServerAccount> {
         let found = self.get(&self.tv, "/api/v2/user", token).await.map_err(|error| match error {

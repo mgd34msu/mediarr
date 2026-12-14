@@ -44,7 +44,11 @@ impl Source {
             app: self.app,
             instance: self.instance.clone(),
             access: self.access(),
-            address: self.url.as_deref().and_then(|u| url::Url::parse(u).ok()).map(|u| mediarr_http::audit::redact(&u)),
+            address: self
+                .url
+                .as_deref()
+                .and_then(|u| url::Url::parse(u).ok())
+                .map(|u| mediarr_http::audit::redact(&u)),
             sqlite_path: self.sqlite.as_ref().map(|p| p.display().to_string()),
             live_env: self.live_env.clone(),
             has_api_key: self.api_key.as_deref().is_some_and(|k| !k.is_empty()),

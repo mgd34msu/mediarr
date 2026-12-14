@@ -20,7 +20,9 @@ use crate::source::SourceData;
 use crate::value as v;
 
 fn downloads(ctx: &Ctx) -> Result<Arc<Downloads>> {
-    ctx.core.service::<Downloads>().ok_or_else(|| Error::Internal("the download clients are not running".into()))
+    ctx.core
+        .service::<Downloads>()
+        .ok_or_else(|| Error::Internal("the download clients are not running".into()))
 }
 
 /// The kind of download client of an upstream implementation name.
@@ -32,7 +34,9 @@ fn kind_for<'a>(kinds: &'a [DownloadClientKind], implementation: &str) -> Option
         "RQBit" | "RQbit" => "rqbit".to_string(),
         other => other.to_ascii_lowercase(),
     };
-    kinds.iter().find(|k| k.id.to_ascii_lowercase() == wanted || k.id.replace('_', "").to_ascii_lowercase() == wanted)
+    kinds
+        .iter()
+        .find(|k| k.id.to_ascii_lowercase() == wanted || k.id.replace('_', "").to_ascii_lowercase() == wanted)
 }
 
 /// Whether `value` is one `field` takes.
@@ -41,8 +45,12 @@ fn fits(field: &Field, value: &Value) -> bool {
         (FieldKind::Text | FieldKind::Password | FieldKind::Path, Value::String(text)) => {
             !text.contains(['\n', '\r']) && text.chars().count() <= 2000
         }
-        (FieldKind::Number { min, max }, Value::Number(n)) => n.as_i64().is_some_and(|n| (*min..=*max).contains(&n)),
-        (FieldKind::Decimal { min, max }, Value::Number(n)) => n.as_f64().is_some_and(|n| n >= *min && n <= *max),
+        (FieldKind::Number { min, max }, Value::Number(n)) => {
+            n.as_i64().is_some_and(|n| (*min..=*max).contains(&n))
+        }
+        (FieldKind::Decimal { min, max }, Value::Number(n)) => {
+            n.as_f64().is_some_and(|n| n >= *min && n <= *max)
+        }
         (FieldKind::Checkbox, Value::Bool(_)) => true,
         (FieldKind::Select { options }, Value::String(text)) => options.iter().any(|o| o.value == *text),
         (FieldKind::TextList, Value::Array(items)) => items.iter().all(Value::is_string),
@@ -62,7 +70,12 @@ fn converted(field: &Field, value: &Value) -> Option<Value> {
             json!(options.get(index)?.value)
         }
         (FieldKind::Select { options }, Value::String(text)) => {
-            json!(options.iter().find(|o| o.value.eq_ignore_ascii_case(text) || o.label.eq_ignore_ascii_case(text))?.value)
+            json!(
+                options
+                    .iter()
+                    .find(|o| o.value.eq_ignore_ascii_case(text) || o.label.eq_ignore_ascii_case(text))?
+                    .value
+            )
         }
         (FieldKind::TextList, Value::String(text)) => {
             json!(text.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>())
@@ -132,7 +145,12 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let name = v::name_of(record);
         let implementation = v::text(record, "implementation");
         let Some(kind) = kind_for(&kinds, &implementation) else {
-            ctx.tally.skipped(&src.key, "downloadClient", &name, format!("Mediarr has no download client of the kind {implementation}"));
+            ctx.tally.skipped(
+                &src.key,
+                "downloadClient",
+                &name,
+                format!("Mediarr has no download client of the kind {implementation}"),
+            );
             continue;
         };
         let source = v::settings_of(record);
@@ -163,7 +181,9 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ),
                 }
             } else {
-                let Some((source_key, value)) = source.iter().find(|(k, _)| k.eq_ignore_ascii_case(&field.key)) else {
+                let Some((source_key, value)) =
+                    source.iter().find(|(k, _)| k.eq_ignore_ascii_case(&field.key))
+                else {
                     continue;
                 };
                 used.push(source_key.clone());
@@ -316,7 +336,10 @@ pub async fn mappings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }
             continue;
         }
-        match service.add_mapping(RemotePathMappingInput { host, remote_path: remote, local_path: local }).await {
+        match service
+            .add_mapping(RemotePathMappingInput { host, remote_path: remote, local_path: local })
+            .await
+        {
             Ok(mapping) => {
                 ctx.tally.imported(&src.key, "remotePathMapping");
                 ctx.remember(src, "remotePathMapping", &id, mapping.id).await?;

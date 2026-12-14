@@ -1294,9 +1294,11 @@ impl Gateway {
             .store
             .prune(day * limits.keep_stale_days, u64::from(limits.max_megabytes) * megabyte)
             .await?;
-        let pictures = self
-            .prune_images(day * limits.image_keep_days, u64::from(limits.image_max_megabytes) * megabyte)
-            .await?;
+        let bad = self.remove_bad_images().await?;
+        let pictures = bad
+            + self
+                .prune_images(day * limits.image_keep_days, u64::from(limits.image_max_megabytes) * megabyte)
+                .await?;
         if answers > 0 || pictures > 0 {
             self.shared.events.publish(
                 CACHE_EVENT,
@@ -1305,7 +1307,9 @@ impl Gateway {
                 &serde_json::json!({ "removed": answers, "removedImages": pictures }),
             );
         }
-        Ok(format!("removed {answers} cached answers ({bytes} bytes) and {pictures} pictures"))
+        Ok(format!(
+            "removed {answers} cached answers ({bytes} bytes) and {pictures} pictures, {bad} of them damaged or missing"
+        ))
     }
 
     // ----- for the health page ---------------------------------------------------------------

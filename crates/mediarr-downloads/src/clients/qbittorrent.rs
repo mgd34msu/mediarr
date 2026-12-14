@@ -646,6 +646,7 @@ impl DownloadClient for QBittorrent {
                 "forcedDL" | "moving" | "downloading" => item.status = ItemStatus::Downloading,
                 other => {
                     tracing::info!(state = %other, "unknown qBittorrent torrent state");
+                    item.status = ItemStatus::Unknown;
                     item.message = Some(format!("Unknown download state: {other}"));
                 }
             }

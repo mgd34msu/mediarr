@@ -2,6 +2,7 @@
 
 import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 import { apiGet } from "./api";
+import { uiSettings } from "./uiSettings";
 import type {
   Page,
   SubtitleBlacklistItem,
@@ -18,7 +19,10 @@ import type {
 } from "./api-types";
 import { t } from "@/lib/i18n";
 
-export const SUBTITLE_PAGE_SIZE = 50;
+/** Rows on a page of the subtitle tables: the page size of the UI settings. */
+export function subtitlePageSize(): number {
+  return uiSettings().pageSize;
+}
 
 function withQuery(path: string, values: Record<string, string | number | undefined>): string {
   const query = new URLSearchParams();
@@ -74,8 +78,8 @@ export const subtitleStatsQuery = (days: number) =>
 
 export const subtitleBlacklistQuery = (page: number) =>
   queryOptions({
-    queryKey: ["subtitleBlacklist", page],
-    queryFn: ({ signal }) => apiGet<Page<SubtitleBlacklistItem>>(withQuery("/subtitle/blacklist", { page, pageSize: SUBTITLE_PAGE_SIZE }), signal),
+    queryKey: ["subtitleBlacklist", page, subtitlePageSize()],
+    queryFn: ({ signal }) => apiGet<Page<SubtitleBlacklistItem>>(withQuery("/subtitle/blacklist", { page, pageSize: subtitlePageSize() }), signal),
     placeholderData: keepPreviousData,
   });
 

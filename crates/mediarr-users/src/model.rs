@@ -20,6 +20,8 @@ pub enum UserType {
     Plex,
     Jellyfin,
     Emby,
+    /// Signs in with an OpenID Connect provider.
+    Oidc,
 }
 
 impl UserType {
@@ -29,6 +31,7 @@ impl UserType {
             UserType::Plex => "plex",
             UserType::Jellyfin => "jellyfin",
             UserType::Emby => "emby",
+            UserType::Oidc => "oidc",
         }
     }
 
@@ -37,6 +40,7 @@ impl UserType {
             "plex" => UserType::Plex,
             "jellyfin" => UserType::Jellyfin,
             "emby" => UserType::Emby,
+            "oidc" => UserType::Oidc,
             _ => UserType::Local,
         }
     }
@@ -288,6 +292,8 @@ pub struct AuthStatus {
     pub local_login: bool,
     /// Plex sign-in is on and a Plex server is set up.
     pub plex_login: bool,
+    /// Single sign-on with an OpenID Connect provider is offered.
+    pub oidc_login: bool,
     /// Jellyfin sign-in is on; the server's name when one is set up.
     #[schema(required = true)]
     pub jellyfin_server: Option<String>,

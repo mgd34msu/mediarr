@@ -197,10 +197,18 @@ impl Blocklist {
     }
 
     /// One page of the blocklist, newest first.
-    pub async fn page(&self, paging: Paging, media_type: Option<&str>) -> Result<Page<BlocklistItem>> {
+    pub async fn page(
+        &self,
+        paging: Paging,
+        media_type: Option<&str>,
+        title_id: Option<i64>,
+    ) -> Result<Page<BlocklistItem>> {
         let mut query = row::Entity::find();
         if let Some(media_type) = media_type {
             query = query.filter(row::Column::MediaType.eq(media_type));
+        }
+        if let Some(title_id) = title_id {
+            query = query.filter(row::Column::TitleId.eq(title_id));
         }
         let paginator = query
             .order_by_desc(row::Column::BlockedAt)

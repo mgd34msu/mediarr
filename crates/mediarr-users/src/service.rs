@@ -62,6 +62,8 @@ pub(crate) struct Inner {
     pub pins: Mutex<HashMap<i64, Instant>>,
     /// Failed sign-ins by address, to slow down guessing.
     pub failures: Mutex<HashMap<String, (u32, Instant)>>,
+    /// Single sign-on sign-ins under way, and the provider's configuration.
+    pub oidc: crate::oidc::OidcState,
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +79,7 @@ impl Users {
                 basic: Mutex::new(HashMap::new()),
                 pins: Mutex::new(HashMap::new()),
                 failures: Mutex::new(HashMap::new()),
+                oidc: crate::oidc::OidcState::default(),
             }),
         }
     }
@@ -146,6 +149,52 @@ impl Users {
 
     pub(crate) async fn owner(&self) -> Result<Option<user::Model>> {
         Ok(user::Entity::find().filter(user::Column::IsOwner.eq(true)).one(self.conn()).await?)
+    }
+
+    /// Leaves one owner (upstream's `CleanupAdditionalUsers`, which keeps a single account):
+    /// an installation has one owner, the first, and every other account marked as one (by an
+    /// import, or a database edited by hand) becomes an administrator. Returns how many did.
+    pub async fn demote_additional_owners(&self) -> Result<u64> {
+        use mediarr_db::sea_orm::{ActiveModelTrait, QueryOrder, Set};
+        let owners = user::Entity::find()
+            .filter(user::Column::IsOwner.eq(true))
+            .order_by_asc(user::Column::Id)
+            .all(self.conn())
+            .await?;
+        let extra: Vec<i64> = owners.iter().skip(1).map(|row| row.id).collect();
+        if extra.is_empty() {
+            return Ok(0);
+        }
+        let changed = self
+            .core()
+            .db()
+            .write(|txn| {
+                let extra = extra.clone();
+                async move {
+                    let mut changed = Vec::new();
+                    for id in extra {
+                        let Some(row) = user::Entity::find_by_id(id).one(&*txn).await? else { continue };
+                        if !row.is_owner {
+                            continue;
+                        }
+                        let mut active: user::ActiveModel = row.into();
+                        active.is_owner = Set(false);
+                        active.permissions = Set(permissions::ADMIN);
+                        changed.push(active.update(&*txn).await?);
+                    }
+                    Ok::<_, Error>(changed)
+                }
+            })
+            .await?;
+        for row in &changed {
+            self.core().events().publish(
+                "user",
+                mediarr_core::Action::Updated,
+                Some(row.id),
+                &Self::view_with(row, 0),
+            );
+        }
+        Ok(changed.len() as u64)
     }
 
     pub(crate) fn display_name(row: &user::Model) -> String {

@@ -79,10 +79,14 @@ fn event_of(app: SourceApp, value: Option<&Value>) -> (HistoryEventType, Option<
     };
     let event = match name.as_str() {
         "grabbed" => HistoryEventType::Grabbed,
-        "downloadFolderImported" | "trackFileImported" | "downloadImported" => HistoryEventType::DownloadFolderImported,
+        "downloadFolderImported" | "trackFileImported" | "downloadImported" => {
+            HistoryEventType::DownloadFolderImported
+        }
         "downloadFailed" => HistoryEventType::DownloadFailed,
         "movieFileDeleted" | "episodeFileDeleted" | "trackFileDeleted" => HistoryEventType::FileDeleted,
-        "movieFolderImported" | "seriesFolderImported" | "artistFolderImported" => HistoryEventType::FolderImported,
+        "movieFolderImported" | "seriesFolderImported" | "artistFolderImported" => {
+            HistoryEventType::FolderImported
+        }
         "movieFileRenamed" | "episodeFileRenamed" | "trackFileRenamed" => HistoryEventType::FileRenamed,
         "downloadIgnored" => HistoryEventType::DownloadIgnored,
         _ => return (HistoryEventType::Unknown, Some(name)),
@@ -121,7 +125,8 @@ fn items_of(ctx: &Ctx, src: &SourceData, app: SourceApp, record: &Value) -> Vec<
         }
         _ => {}
     }
-    let mut out: Vec<i64> = sources.iter().filter_map(|s| ctx.mapped(src, "item", s)).filter(|i| *i > 0).collect();
+    let mut out: Vec<i64> =
+        sources.iter().filter_map(|s| ctx.mapped(src, "item", s)).filter(|i| *i > 0).collect();
     out.sort_unstable();
     out.dedup();
     out
@@ -312,8 +317,12 @@ pub async fn blocklist(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             published_at: Set(v::date(record, "publishedDate")),
             blocked_at: Set(v::date(record, "date").unwrap_or_else(mediarr_db::now)),
             message: Set(v::s(record, "message").filter(|s| !s.is_empty())),
-            torrent_info_hash: Set(v::s(record, "torrentInfoHash").filter(|s| !s.is_empty()).map(|h| h.to_uppercase())),
-            download_client: Set(v::s(record, "downloadClient").or_else(|| v::s(record, "downloadClientName"))),
+            torrent_info_hash: Set(v::s(record, "torrentInfoHash")
+                .filter(|s| !s.is_empty())
+                .map(|h| h.to_uppercase())),
+            download_client: Set(
+                v::s(record, "downloadClient").or_else(|| v::s(record, "downloadClientName"))
+            ),
             ..Default::default()
         };
         batch.push((Ctx::key(src, "blocklist", &id), row));

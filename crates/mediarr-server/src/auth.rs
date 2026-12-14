@@ -48,8 +48,10 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
     let second = segments.get(1).copied().unwrap_or_default();
     match first {
         "ping" | "openapi.json" => Rule::Open,
+        // The words of the interface are those of the web pages, which anyone may load.
+        "localization" => Rule::Open,
         "auth" => match second {
-            "status" | "login" | "setup" | "plex" => Rule::Open,
+            "status" | "login" | "setup" | "plex" | "oidc" => Rule::Open,
             _ => Rule::SignedIn,
         },
         "me" | "discover" | "request" | "issue" | "events" => Rule::SignedIn,
@@ -64,6 +66,8 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
         }
         "mediaserver" => SETTINGS,
         "system" if second == "status" => Rule::SignedIn,
+        // How dates and lists are shown is read by every page.
+        "settings" if reads && second == "ui" => Rule::SignedIn,
         "mediatype" => Rule::SignedIn,
         "metadata" => {
             let third = segments.get(2).copied().unwrap_or_default();
@@ -74,7 +78,7 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
                 SETTINGS
             }
         }
-        "library" | "title" | "version" if reads => LIBRARY_READ,
+        "library" | "title" | "version" | "item" if reads => LIBRARY_READ,
         "tag" | "rootfolder" if reads => CHOICES,
         _ => SETTINGS,
     }
@@ -177,7 +181,14 @@ fn basic(headers: &HeaderMap) -> Option<(String, String)> {
 }
 
 fn peer(request: &Request) -> Option<IpAddr> {
-    request.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(address)| address.ip())
+    request.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(address)| address.ip()).or_else(
+        || {
+            request
+                .extensions()
+                .get::<ConnectInfo<crate::tls::TlsPeer>>()
+                .map(|ConnectInfo(peer)| peer.0.ip())
+        },
+    )
 }
 
 /// Recognises who sends a request and lets it through if the address allows them.
@@ -209,8 +220,10 @@ pub async fn authenticate(State(core): State<Core>, mut request: Request, next: 
             address: users.client_address(peer, forwarded_for.as_deref()),
             user_agent: header_text(headers, header::USER_AGENT.as_str()),
         },
-        secure: trusted
-            && header_text(headers, "x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https")),
+        secure: request.extensions().get::<ConnectInfo<crate::tls::TlsPeer>>().is_some()
+            || (trusted
+                && header_text(headers, "x-forwarded-proto")
+                    .is_some_and(|p| p.eq_ignore_ascii_case("https"))),
     };
     let identity = match users.authenticate(&credentials).await {
         Ok(identity) => identity,

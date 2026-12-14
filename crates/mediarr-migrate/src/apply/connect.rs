@@ -37,7 +37,10 @@ fn triggers_of(record: &Value) -> Triggers {
         on_download: any(record, &["onDownload", "onReleaseImport"]),
         on_upgrade: any(record, &["onUpgrade"]),
         on_rename: any(record, &["onRename"]),
-        on_title_added: any(record, &["onMovieAdded", "onSeriesAdd", "onSeriesAdded", "onArtistAdd", "onArtistAdded"]),
+        on_title_added: any(
+            record,
+            &["onMovieAdded", "onSeriesAdd", "onSeriesAdded", "onArtistAdd", "onArtistAdded"],
+        ),
         on_title_delete: any(record, &["onMovieDelete", "onSeriesDelete", "onArtistDelete"]),
         on_file_delete: any(record, &["onMovieFileDelete", "onEpisodeFileDelete", "onTrackFileDelete"]),
         on_file_delete_for_upgrade: any(
@@ -99,7 +102,13 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             ctx.tally.masked(&src.key, format!("notification: {name}"), field.clone());
         }
         for (field, value, why) in &filled.unmapped {
-            ctx.tally.unmapped(&src.key, format!("notification: {name}"), field.clone(), v::shown(field, value), why.clone());
+            ctx.tally.unmapped(
+                &src.key,
+                format!("notification: {name}"),
+                field.clone(),
+                v::shown(field, value),
+                why.clone(),
+            );
         }
         let triggers = triggers_of(record);
         let tags = real(tags_of(ctx, src, record));
@@ -109,7 +118,9 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             .or_else(|| {
                 existing
                     .iter()
-                    .find(|n| n.implementation.eq_ignore_ascii_case(&kind.id) && n.name.eq_ignore_ascii_case(&name))
+                    .find(|n| {
+                        n.implementation.eq_ignore_ascii_case(&kind.id) && n.name.eq_ignore_ascii_case(&name)
+                    })
                     .map(|n| n.id)
             });
         if ctx.dry_run {
@@ -175,7 +186,9 @@ fn monitor_of(app: SourceApp, record: &Value) -> Option<String> {
     let raw = v::get(record, "monitor").or_else(|| v::get(record, "shouldMonitor"))?;
     let text = match (app, raw) {
         (_, Value::String(s)) => s.clone(),
-        (SourceApp::Radarr, other) => ["movieOnly", "movieAndCollection", "none"].get(usize::try_from(v::as_i64(other)?).ok()?)?.to_string(),
+        (SourceApp::Radarr, other) => ["movieOnly", "movieAndCollection", "none"]
+            .get(usize::try_from(v::as_i64(other)?).ok()?)?
+            .to_string(),
         (SourceApp::Sonarr, other) => [
             "unknown",
             "all",
@@ -194,9 +207,9 @@ fn monitor_of(app: SourceApp, record: &Value) -> Option<String> {
         ]
         .get(usize::try_from(v::as_i64(other)?).ok()?)?
         .to_string(),
-        (SourceApp::Lidarr, other) => {
-            ["none", "specificAlbum", "entireArtist"].get(usize::try_from(v::as_i64(other)?).ok()?)?.to_string()
-        }
+        (SourceApp::Lidarr, other) => ["none", "specificAlbum", "entireArtist"]
+            .get(usize::try_from(v::as_i64(other)?).ok()?)?
+            .to_string(),
         (_, Value::Bool(true)) => "all".into(),
         (_, Value::Bool(false)) => "none".into(),
         _ => return None,
@@ -225,7 +238,9 @@ pub fn availability(value: &Value) -> Option<&'static str> {
 }
 
 pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
-    let (Some(app), Some(media_type)) = (src.app, src.app.and_then(|a| a.media_type())) else { return Ok(()) };
+    let (Some(app), Some(media_type)) = (src.app, src.app.and_then(|a| a.media_type())) else {
+        return Ok(());
+    };
     let records = src.list("importList");
     ctx.tally.found(&src.key, "importList", records.len());
     if records.is_empty() {
@@ -246,11 +261,21 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let name = v::name_of(record);
         let implementation = v::text(record, "implementation");
         let Some(kind) = schema.kinds.iter().find(|k| k.id.eq_ignore_ascii_case(&implementation)) else {
-            ctx.tally.skipped(&src.key, "importList", &name, format!("Mediarr has no import list of the kind {implementation}"));
+            ctx.tally.skipped(
+                &src.key,
+                "importList",
+                &name,
+                format!("Mediarr has no import list of the kind {implementation}"),
+            );
             continue;
         };
         if !kind.media_types.iter().any(|m| m == media_type) {
-            ctx.tally.skipped(&src.key, "importList", &name, format!("Mediarr's {} lists do not add {media_type} titles", kind.name));
+            ctx.tally.skipped(
+                &src.key,
+                "importList",
+                &name,
+                format!("Mediarr's {} lists do not add {media_type} titles", kind.name),
+            );
             continue;
         }
         let filled = fill(&described(&kind.fields), &v::settings_of(record));
@@ -258,7 +283,13 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             ctx.tally.masked(&src.key, format!("import list: {name}"), field.clone());
         }
         for (field, value, why) in &filled.unmapped {
-            ctx.tally.unmapped(&src.key, format!("import list: {name}"), field.clone(), v::shown(field, value), why.clone());
+            ctx.tally.unmapped(
+                &src.key,
+                format!("import list: {name}"),
+                field.clone(),
+                v::shown(field, value),
+                why.clone(),
+            );
         }
         let monitor = monitor_of(app, record);
         let monitor = match monitor {
@@ -278,7 +309,10 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let root_path = v::s(record, "rootFolderPath").unwrap_or_default();
         let root = roots
             .iter()
-            .find(|r| r.media_type == media_type && r.path.trim_end_matches(['/', '\\']) == root_path.trim_end_matches(['/', '\\']))
+            .find(|r| {
+                r.media_type == media_type
+                    && r.path.trim_end_matches(['/', '\\']) == root_path.trim_end_matches(['/', '\\'])
+            })
             .map(|r| r.id);
         if root.is_none() && !root_path.is_empty() {
             ctx.tally.unmapped(
@@ -314,7 +348,9 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             implementation: kind.id.clone(),
             media_type: media_type.to_string(),
             enabled: v::b(record, "enabled").or_else(|| v::b(record, "enable")).unwrap_or(true),
-            enable_auto: v::b(record, "enableAutomaticAdd").or_else(|| v::b(record, "enableAuto")).unwrap_or(true),
+            enable_auto: v::b(record, "enableAutomaticAdd")
+                .or_else(|| v::b(record, "enableAuto"))
+                .unwrap_or(true),
             monitor,
             search_on_add: v::flag(record, "searchOnAdd")
                 || v::flag(record, "searchForMissingEpisodes")
@@ -325,12 +361,19 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             settings: Value::Object(filled.settings),
             tags: real(tags_of(ctx, src, record)),
         };
-        let target = ctx.mapped(src, "importList", &id).filter(|t| existing.iter().any(|l| l.id == *t)).or_else(|| {
-            existing
-                .iter()
-                .find(|l| l.media_type == media_type && l.implementation == kind.id && l.name.eq_ignore_ascii_case(&name))
-                .map(|l| l.id)
-        });
+        let target = ctx
+            .mapped(src, "importList", &id)
+            .filter(|t| existing.iter().any(|l| l.id == *t))
+            .or_else(|| {
+                existing
+                    .iter()
+                    .find(|l| {
+                        l.media_type == media_type
+                            && l.implementation == kind.id
+                            && l.name.eq_ignore_ascii_case(&name)
+                    })
+                    .map(|l| l.id)
+            });
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {
@@ -366,7 +409,9 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
 }
 
 pub async fn exclusions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
-    let (Some(app), Some(media_type)) = (src.app, src.app.and_then(|a| a.media_type())) else { return Ok(()) };
+    let (Some(app), Some(media_type)) = (src.app, src.app.and_then(|a| a.media_type())) else {
+        return Ok(());
+    };
     let records = src.list("importListExclusion");
     ctx.tally.found(&src.key, "importListExclusion", records.len());
     if records.is_empty() {
@@ -398,7 +443,12 @@ pub async fn exclusions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
         .unwrap_or_default();
         if links.is_empty() {
-            ctx.tally.skipped(&src.key, "importListExclusion", &title, "it has no identifier Mediarr knows titles by");
+            ctx.tally.skipped(
+                &src.key,
+                "importListExclusion",
+                &title,
+                "it has no identifier Mediarr knows titles by",
+            );
             continue;
         }
         if let Some(target) = ctx.mapped(src, "importListExclusion", &id) {

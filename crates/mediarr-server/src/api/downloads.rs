@@ -218,6 +218,45 @@ pub async fn test_new_client(
     Ok(Json(downloads(&core)?.test_client(input, None).await?))
 }
 
+/// Which stored client an action is asked of, when its form edits one.
+#[derive(Debug, Clone, Copy, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct ClientActionQuery {
+    /// The stored client being changed: its secrets stand in for those sent as `********`.
+    pub id: Option<i64>,
+}
+
+/// Asks a client, with the settings of its form, for what a field offers to choose from
+/// (upstream's provider action). `categories` lists the categories the client has.
+#[utoipa::path(
+    post,
+    path = "/downloadclient/action/{name}",
+    operation_id = "downloadClientAction",
+    tag = "Download clients",
+    params(("name", description = "The action: `categories`"), ClientActionQuery),
+    request_body = DownloadClientInput,
+    responses(
+        (status = 200, description = "The choices", body = Vec<mediarr_downloads::service::ActionOption>),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        Unavailable,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn client_action(
+    State(core): State<Core>,
+    Path(name): Path<String>,
+    Query(query): Query<ClientActionQuery>,
+    Body(input): Body<DownloadClientInput>,
+) -> ApiResult<Vec<mediarr_downloads::service::ActionOption>> {
+    Ok(Json(downloads(&core)?.client_action(&name, input, query.id).await?))
+}
+
 /// Tests changed settings of a stored client; secrets sent as `********` are the stored ones.
 #[utoipa::path(
     post,
@@ -441,6 +480,60 @@ pub async fn remove_from_queue(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Sends a release that waits in the queue (held back by a delay, or refused by every
+/// download client for now) to a download client at once.
+#[utoipa::path(
+    post,
+    path = "/queue/grab/{id}",
+    operation_id = "grabFromQueue",
+    tag = "Queue",
+    params(("id", description = "Id of the waiting entry")),
+    responses(
+        (status = 204, description = "The release was sent to a download client"),
+        answers::Invalid,
+        answers::OtherSite,
+        SafeMode,
+        answers::NotFound,
+        Unavailable,
+        answers::Internal
+    )
+)]
+pub async fn grab_from_queue(State(core): State<Core>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
+    downloads(&core)?.grab_from_queue(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Sends several waiting releases of the queue to download clients, each as
+/// `POST /queue/grab/{id}` would.
+#[utoipa::path(
+    post,
+    path = "/queue/grab/bulk",
+    operation_id = "grabManyFromQueue",
+    tag = "Queue",
+    request_body = Ids,
+    responses(
+        (status = 204, description = "The releases were sent to download clients"),
+        answers::Invalid,
+        answers::OtherSite,
+        SafeMode,
+        answers::NotFound,
+        Unavailable,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn grab_many_from_queue(
+    State(core): State<Core>,
+    Body(ids): Body<Ids>,
+) -> Result<StatusCode, ApiError> {
+    let downloads = downloads(&core)?;
+    for id in ids.ids {
+        downloads.grab_from_queue(id).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Tries an entry again: a blocked import is checked and imported again; for a failed
 /// download another release is searched for.
 #[utoipa::path(
@@ -500,11 +593,14 @@ pub struct BlocklistQuery {
     /// Only releases of titles of this media type.
     #[param(value_type = String, required = false)]
     pub media_type: Option<String>,
+    /// Only releases of this title.
+    #[param(value_type = i64, required = false)]
+    pub title_id: Option<i64>,
 }
 
 impl Default for BlocklistQuery {
     fn default() -> Self {
-        Self { page: 1, page_size: 50, media_type: None }
+        Self { page: 1, page_size: 50, media_type: None, title_id: None }
     }
 }
 
@@ -529,7 +625,7 @@ pub async fn blocklist(
     Query(query): Query<BlocklistQuery>,
 ) -> ApiResult<Page<BlocklistItem>> {
     let paging = Paging::new(query.page, query.page_size)?;
-    Ok(Json(downloads(&core)?.blocklist().page(paging, query.media_type.as_deref()).await?))
+    Ok(Json(downloads(&core)?.blocklist().page(paging, query.media_type.as_deref(), query.title_id).await?))
 }
 
 /// Which entries to remove.
@@ -649,6 +745,11 @@ impl IndexerFetch for IndexerFiles {
             Ok(Download::File { data, .. }) => Ok(Fetched::File(data.into())),
             Err(error) => Err(error.to_string()),
         }
+    }
+
+    async fn setting(&self, indexer_id: i64, name: &str) -> Option<serde_json::Value> {
+        let indexer = self.0.get(indexer_id).await.ok()?;
+        indexer.fields.into_iter().find(|field| field.name == name).map(|field| field.value)
     }
 }
 
@@ -810,4 +911,119 @@ pub async fn grab_found_bulk(
         outcomes.push(outcome);
     }
     Ok(Json(outcomes))
+}
+
+/// Changes several download clients at once: all of them or none.
+#[utoipa::path(
+    put,
+    path = "/downloadclient/bulk",
+    operation_id = "bulkUpdateDownloadClients",
+    tag = "Download clients",
+    request_body = mediarr_downloads::store::ClientBulkChange,
+    responses(
+        (status = 200, description = "The clients as they are now", body = [DownloadClientView]),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn bulk_update_clients(
+    State(core): State<Core>,
+    Body(change): Body<mediarr_downloads::store::ClientBulkChange>,
+) -> ApiResult<Vec<DownloadClientView>> {
+    Ok(Json(downloads(&core)?.bulk_update(change).await?))
+}
+
+/// The ids of several entries.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schema(as = DownloadIds)]
+pub struct Ids {
+    pub ids: Vec<i64>,
+}
+
+/// Deletes several download clients: all of them or none.
+#[utoipa::path(
+    delete,
+    path = "/downloadclient/bulk",
+    operation_id = "bulkDeleteDownloadClients",
+    tag = "Download clients",
+    request_body = Ids,
+    responses(
+        (status = 204, description = "They are gone"),
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn bulk_delete_clients(
+    State(core): State<Core>,
+    Body(ids): Body<Ids>,
+) -> Result<StatusCode, ApiError> {
+    downloads(&core)?.bulk_delete(&ids.ids).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// How the test of one saved client went.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadClientTestOutcome {
+    pub id: i64,
+    #[serde(flatten)]
+    pub result: DownloadClientTest,
+}
+
+/// Tests every enabled download client as it is saved.
+#[utoipa::path(
+    post,
+    path = "/downloadclient/testall",
+    operation_id = "testAllDownloadClients",
+    tag = "Download clients",
+    responses(
+        (status = 200, description = "How each test went", body = [DownloadClientTestOutcome]),
+        answers::OtherSite,
+        answers::Internal
+    )
+)]
+pub async fn test_all_clients(State(core): State<Core>) -> ApiResult<Vec<DownloadClientTestOutcome>> {
+    let results = downloads(&core)?.test_all().await?;
+    Ok(Json(results.into_iter().map(|(id, result)| DownloadClientTestOutcome { id, result }).collect()))
+}
+
+/// Removes several entries from the queue, each as `DELETE /queue/{id}` would.
+#[utoipa::path(
+    delete,
+    path = "/queue/bulk",
+    operation_id = "removeManyFromQueue",
+    tag = "Queue",
+    params(QueueRemoval),
+    request_body = Ids,
+    responses(
+        (status = 204, description = "The entries are gone"),
+        answers::Invalid,
+        SafeMode,
+        answers::NotFound,
+        answers::Conflict,
+        Unavailable,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn remove_many_from_queue(
+    State(core): State<Core>,
+    Query(removal): Query<QueueRemoval>,
+    Body(ids): Body<Ids>,
+) -> Result<StatusCode, ApiError> {
+    let downloads = downloads(&core)?;
+    for id in ids.ids {
+        downloads.remove_from_queue(id, removal).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }

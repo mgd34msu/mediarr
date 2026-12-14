@@ -70,6 +70,9 @@ pub struct MediaManagementSettings {
     pub minimum_free_space_when_importing: u32,
     /// Copy files with hard links when the download is on the same disk.
     pub copy_using_hardlinks: bool,
+    /// Watch the root folders, and scan a title again once files in its folder changed
+    /// (upstream Lidarr's `WatchLibraryForChanges`). Linux only.
+    pub watch_library_for_changes: bool,
 }
 
 impl Default for MediaManagementSettings {
@@ -95,6 +98,7 @@ impl Default for MediaManagementSettings {
             skip_free_space_check_when_importing: false,
             minimum_free_space_when_importing: 100,
             copy_using_hardlinks: true,
+            watch_library_for_changes: false,
         }
     }
 }

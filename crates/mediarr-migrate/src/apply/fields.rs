@@ -23,11 +23,7 @@ pub struct Filled {
 fn options(kind: &Value) -> Vec<(String, String)> {
     kind.get("options")
         .and_then(Value::as_array)
-        .map(|o| {
-            o.iter()
-                .map(|o| (v::text(o, "value"), v::text(o, "label")))
-                .collect()
-        })
+        .map(|o| o.iter().map(|o| (v::text(o, "value"), v::text(o, "label"))).collect())
         .unwrap_or_default()
 }
 
@@ -115,7 +111,9 @@ fn convert(kind: &Value, value: &Value) -> Option<Value> {
                     })
                     .collect::<Vec<_>>()
             )),
-            Value::String(s) => Some(json!(s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>())),
+            Value::String(s) => {
+                Some(json!(s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>()))
+            }
             _ => None,
         },
         "keyValueList" => match value {
@@ -141,7 +139,9 @@ pub fn fill(fields: &[Value], source: &Map<String, Value>) -> Filled {
     let mut used: Vec<&str> = Vec::new();
     for field in fields {
         let key = v::text(field, "key");
-        let Some((source_key, value)) = source.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key)) else { continue };
+        let Some((source_key, value)) = source.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key)) else {
+            continue;
+        };
         used.push(source_key);
         if value.is_null() {
             continue;

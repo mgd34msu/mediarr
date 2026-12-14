@@ -4,7 +4,8 @@ use std::process::ExitCode;
 use clap::Parser;
 use mediarr_server::cli::Command;
 use mediarr_server::{
-    Cli, finish_logging, init_logging, lift_safe_mode, media_modules, migrate, serve, stop_signal, write_openapi,
+    Cli, Exit, finish_logging, init_logging, lift_safe_mode, media_modules, migrate, serve, stop_signal,
+    write_openapi,
 };
 
 #[tokio::main]
@@ -50,12 +51,22 @@ async fn main() -> ExitCode {
                 if args.markdown {
                     let _ = write!(out, "{}", mediarr_migrate::report::markdown(&detail.report));
                 } else {
-                    let _ = writeln!(out, "mediarr: import {} (run {}): {}", detail.summary.status, detail.summary.id, detail.report.message);
+                    let _ = writeln!(
+                        out,
+                        "mediarr: import {} (run {}): {}",
+                        detail.summary.status, detail.summary.id, detail.report.message
+                    );
                     for count in &detail.report.counts {
                         let _ = writeln!(
                             out,
                             "  {:<20} {:<22} found {:>6}  imported {:>6}  merged {:>6}  skipped {:>6}  failed {:>6}",
-                            count.source, count.label, count.found, count.imported, count.merged, count.skipped, count.failed
+                            count.source,
+                            count.label,
+                            count.found,
+                            count.imported,
+                            count.merged,
+                            count.skipped,
+                            count.failed
                         );
                     }
                     if !detail.report.unmapped.is_empty() || !detail.report.masked.is_empty() {
@@ -78,7 +89,13 @@ async fn main() -> ExitCode {
         };
     }
     match serve(&cli, media_modules(), stop_signal()).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(Exit::Stopped) => ExitCode::SUCCESS,
+        Ok(Exit::Restart) => {
+            // Everything was closed in order; the program starts again in this one's place.
+            let error = mediarr_fs::restart_current_process();
+            let _ = writeln!(std::io::stderr(), "mediarr: could not start again: {error}");
+            ExitCode::FAILURE
+        }
         Err(e) => {
             tracing::error!(error = %e, "mediarr stopped with an error");
             // If the application got as far as having a stored log, the reason is in it too.

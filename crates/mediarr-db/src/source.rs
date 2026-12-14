@@ -46,14 +46,12 @@ impl SourceDb {
             .read_only(true)
             .immutable(true)
             .create_if_missing(false);
-        let mut conn = options
-            .connect()
-            .await
-            .map_err(|e| Error::Source(format!("{} is not a database that can be read: {e}", path.display())))?;
-        let rows = sea_orm::sqlx::query(LIST_TABLES)
-            .fetch_all(&mut conn)
-            .await
-            .map_err(|e| Error::Source(format!("{} is not a database that can be read: {e}", path.display())))?;
+        let mut conn = options.connect().await.map_err(|e| {
+            Error::Source(format!("{} is not a database that can be read: {e}", path.display()))
+        })?;
+        let rows = sea_orm::sqlx::query(LIST_TABLES).fetch_all(&mut conn).await.map_err(|e| {
+            Error::Source(format!("{} is not a database that can be read: {e}", path.display()))
+        })?;
         let tables = rows
             .iter()
             .filter_map(|row| row.try_get::<String, _>(0).ok())
@@ -89,10 +87,10 @@ impl SourceDb {
         let mut conn = self.conn.lock().await;
         // The name is one the file lists among its tables, a plain identifier, quoted by the
         // query builder: nothing in the statement comes from outside the file.
-        let rows = sea_orm::sqlx::query(sea_orm::sqlx::AssertSqlSafe(sql))
-            .fetch_all(&mut *conn)
-            .await
-            .map_err(|e| Error::Source(format!("the table {name} of {} cannot be read: {e}", self.path.display())))?;
+        let rows =
+            sea_orm::sqlx::query(sea_orm::sqlx::AssertSqlSafe(sql)).fetch_all(&mut *conn).await.map_err(
+                |e| Error::Source(format!("the table {name} of {} cannot be read: {e}", self.path.display())),
+            )?;
         let mut out = Vec::with_capacity(rows.len());
         for row in &rows {
             let mut object = Map::new();

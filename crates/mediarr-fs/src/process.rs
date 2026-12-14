@@ -148,3 +148,48 @@ async fn spawn(program: &Path, spec: Program) -> Result<ProgramOutput> {
         ))),
     }
 }
+
+impl Fs {
+    /// Opens `url` in the desktop's default browser. Refused in safe mode, like every program
+    /// that is not a reader.
+    pub async fn open_in_browser(&self, url: &str) -> Result<()> {
+        let opener: &Path = if cfg!(target_os = "windows") {
+            Path::new("explorer.exe")
+        } else if cfg!(target_os = "macos") {
+            Path::new("open")
+        } else {
+            Path::new("xdg-open")
+        };
+        if self.safe_mode() {
+            return Err(self.refuse(Mutation::Execute, opener));
+        }
+        spawn(opener, Program::new().arg(url).timeout(Duration::from_secs(30))).await.map(|_| ())
+    }
+}
+
+/// Starts this program again, with the arguments it was started with, in place of the running
+/// process: on Unix the process image is replaced, keeping its process id for the service
+/// manager; elsewhere a new process is started and this one ends. Returns only when the new
+/// program could not be started, with the reason. Called after the application has closed
+/// its database and let go of its data directory.
+pub fn restart_current_process() -> std::io::Error {
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(error) => return error,
+    };
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.exec()
+    }
+    #[cfg(not(unix))]
+    {
+        match command.spawn() {
+            Ok(_) => std::process::exit(0),
+            Err(error) => error,
+        }
+    }
+}

@@ -32,6 +32,7 @@ pub mod media;
 pub mod migrations;
 pub mod model;
 pub mod notify;
+pub mod oidc;
 pub mod permissions;
 pub mod placement;
 pub mod requests;
@@ -62,6 +63,7 @@ impl Extension for UsersExtension {
 
     async fn attach(&self, core: &mediarr_core::Core) -> mediarr_core::Result<()> {
         core.settings().register::<settings::AuthSettings>();
+        core.settings().register::<settings::AuthSecrets>();
         core.settings().register::<settings::MediaRequestSettings>();
         let users = Users::new(core.clone());
         users.ensure_sliders().await.map_err(|e| mediarr_core::Error::Internal(e.to_string()))?;
@@ -78,8 +80,39 @@ impl Extension for UsersExtension {
                 .max(Duration::from_secs(24 * 3600)),
         )?;
         core.housekeeping().register(Arc::new(tasks::Cleanup(users.clone())));
+        core.health().register(Arc::new(AllowedHostsCheck(core.clone())));
+        core.health().register(Arc::new(oidc::OidcConfigurationCheck(users.clone())));
         tasks::follow(users.clone(), core.events());
         core.provide(Arc::new(users));
         Ok(())
+    }
+}
+
+/// Any host name is accepted while sign-in can be skipped: a page on another site can reach
+/// Mediarr through a name that points at it (upstream's AllowedHostsCheck).
+struct AllowedHostsCheck(mediarr_core::Core);
+
+#[async_trait::async_trait]
+impl mediarr_core::health::HealthCheck for AllowedHostsCheck {
+    fn name(&self) -> &'static str {
+        "AllowedHostsCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["settings/auth"]
+    }
+
+    async fn check(&self) -> Vec<mediarr_core::health::HealthIssue> {
+        if !self.0.config().allowed_hosts.iter().any(|h| h == "*") {
+            return Vec::new();
+        }
+        let auth = self.0.settings().get::<settings::AuthSettings>();
+        if auth.method != settings::AuthMethod::None && auth.required == settings::AuthRequired::Enabled {
+            return Vec::new();
+        }
+        vec![mediarr_core::health::HealthIssue::new(
+            mediarr_core::health::Level::Warning,
+            "Allowed hosts is *, so requests for any host name are accepted, while signing in can be skipped. Name the host names Mediarr is reached by in the configuration file, or require signing in.",
+        )]
     }
 }

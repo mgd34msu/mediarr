@@ -27,6 +27,8 @@ const EVENTS: Record<string, { label: string; icon: string; tone: Tone }> = {
   fileDeleted: { label: t("File deleted"), icon: "trash", tone: "warn" },
   fileRenamed: { label: t("File renamed"), icon: "edit", tone: "neutral" },
   downloadIgnored: { label: t("Ignored"), icon: "close", tone: "neutral" },
+  fileRetagged: { label: t("Tags written"), icon: "tag", tone: "neutral" },
+  importIncomplete: { label: t("Partly imported"), icon: "warning", tone: "warn" },
   unknown: { label: t("Unknown"), icon: "info", tone: "neutral" },
 };
 

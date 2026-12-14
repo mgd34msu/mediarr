@@ -3,8 +3,10 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { releaseMediaTypesQuery } from "@/app/pages/releaseMediaTypes";
-import { apiDelete, apiPost, apiPut, urlBase } from "@/lib/api";
+import { apiDelete, apiGet, apiPost, apiPut, urlBase } from "@/lib/api";
 import type {
+  AutopulseConfig,
+  PlexWebhookState,
   SubtitleProfile,
   SubtitleProfileGroup,
   SubtitleProfileInput,
@@ -31,7 +33,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, Banner, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { useToast } from "@/ui/toast";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface p-4";
 
@@ -258,6 +260,7 @@ function General({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
           {t("To search when playback starts in Plex, add this webhook under Plex › Settings › Webhooks, with an API key of yours:")}{" "}
           <code className="break-all">{`${window.location.origin}${urlBase()}/api/v1/subtitle/webhook/plex?apikey=…`}</code>
         </p>
+        <PlexWebhook />
         <Switch label={t("Adaptive searching")} help={t("Media files not found for long are searched less often.")} checked={draft.adaptiveSearching} onChange={(v) => edit((d) => void (d.adaptiveSearching = v))} />
         {draft.adaptiveSearching ? (
           <div className="grid gap-3 sm:grid-cols-2">
@@ -314,6 +317,18 @@ function General({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
       </Group>
       <Group title={t("Telling others")}>
         <Switch label={t("Ask the media servers to look")} checked={draft.refreshMediaServers} onChange={(v) => edit((d) => void (d.refreshMediaServers = v))} />
+        <Switch
+          label={t("Films with a new subtitle count as just added on Plex")}
+          help={t("So that they show among what was added recently.")}
+          checked={draft.plexSetMovieAdded}
+          onChange={(v) => edit((d) => void (d.plexSetMovieAdded = v))}
+        />
+        <Switch
+          label={t("Episodes with a new subtitle count as just added on Plex")}
+          help={t("So that they show among what was added recently.")}
+          checked={draft.plexSetEpisodeAdded}
+          onChange={(v) => edit((d) => void (d.plexSetEpisodeAdded = v))}
+        />
         <Switch label={t("Do not notify about what is done by hand")} checked={draft.dontNotifyManualActions} onChange={(v) => edit((d) => void (d.dontNotifyManualActions = v))} />
         <Switch label={t("External webhook")} help={t("Calls a service such as autopulse with the subtitle's path.")} checked={draft.externalWebhook.enabled} onChange={(v) => edit((d) => void (d.externalWebhook.enabled = v))} />
         {draft.externalWebhook.enabled ? (
@@ -332,6 +347,7 @@ function General({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
               ) : null}
             </div>
             <TestOutcome result={webhookTest} />
+            <AutopulseConfigPanel />
           </>
         ) : null}
       </Group>
@@ -622,6 +638,23 @@ function Languages({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
         })}
         <Chips label={t("Tags removed once they set a profile")} values={draft.removeProfileTags} onChange={(v) => edit((d) => void (d.removeProfileTags = v))} />
         <Chips label={t("Titles with these tags get no automatic searches")} values={draft.excludedTags} onChange={(v) => edit((d) => void (d.excludedTags = v))} />
+        <fieldset className="flex flex-col gap-2">
+          <legend className="text-sm font-medium">{t("Series types that get no automatic searches")}</legend>
+          {(
+            [
+              ["standard", t("Standard")],
+              ["daily", t("Daily")],
+              ["anime", t("Anime")],
+            ] as const
+          ).map(([type, name]) => (
+            <Switch
+              key={type}
+              label={name}
+              checked={draft.excludedSeriesTypes.includes(type)}
+              onChange={(on) => edit((d) => void (d.excludedSeriesTypes = on ? [...d.excludedSeriesTypes.filter((x) => x !== type), type] : d.excludedSeriesTypes.filter((x) => x !== type)))}
+            />
+          ))}
+        </fieldset>
         <Switch label={t("Only monitored titles")} help={t("Leave unmonitored titles and episodes out of the wanted searches.")} checked={draft.onlyMonitored} onChange={(v) => edit((d) => void (d.onlyMonitored = v))} />
         <Switch label={t("No automatic searches for specials")} help={t("Season 0 of a series is left out of the wanted list.")} checked={draft.excludeSpecials} onChange={(v) => edit((d) => void (d.excludeSpecials = v))} />
       </Group>
@@ -768,7 +801,7 @@ function Providers() {
                   </div>
                   <p className="text-sm text-ink-muted">{provider.description}</p>
                   <p className="text-xs text-ink-muted">
-                    {[provider.movies ? "Films" : "", provider.episodes ? "Episodes" : ""].filter(Boolean).join(" and ")}
+                    {[provider.movies ? t("Films") : "", provider.episodes ? t("Episodes") : ""].filter(Boolean).join(" and ")}
                     {provider.languages.length > 0 ? " " + t("· {length} language(s)", { length: provider.languages.length }) : ""}
                     {provider.hashes.length > 0 ? " " + t("· hashes: {hashes}", { hashes: provider.hashes.join(", ") }) : ""}
                   </p>
@@ -1075,5 +1108,89 @@ export function SubtitleSettingsPage() {
         {(saved) => <SettingsForm saved={saved} tab={tab} />}
       </QueryView>
     </>
+  );
+}
+
+/** The Plex webhook, added to or removed from the Plex account of the first Plex server. */
+function PlexWebhook() {
+  const [asked, setAsked] = useState(false);
+  const state = useQuery({
+    queryKey: ["subtitlePlexWebhook"],
+    queryFn: ({ signal }) => apiGet<PlexWebhookState>("/subtitle/plex/webhook", signal),
+    enabled: asked,
+    retry: false,
+  });
+  const create = useAction(() => apiPost<PlexWebhookState>("/subtitle/plex/webhook"), {
+    refresh: ["subtitlePlexWebhook"],
+    done: () => t("The webhook was added to the Plex account."),
+    failed: t("The webhook could not be added:"),
+  });
+  const remove = useAction(() => apiDelete<PlexWebhookState>("/subtitle/plex/webhook"), {
+    refresh: ["subtitlePlexWebhook"],
+    done: () => t("The webhook was removed from the Plex account."),
+    failed: t("The webhook could not be removed:"),
+  });
+  if (!asked) {
+    return (
+      <div>
+        <Button variant="secondary" onClick={() => setAsked(true)}>
+          {t("Look at the Plex account's webhooks")}
+        </Button>
+      </div>
+    );
+  }
+  if (state.isPending) return <p className="text-sm text-ink-muted">{t("Asking plex.tv…")}</p>;
+  if (state.isError) return <Banner tone="danger" title={t("plex.tv could not be asked")}>{state.error.message}</Banner>;
+  const hook = state.data;
+  return (
+    <div className="grid gap-2 text-sm">
+      <p>
+        {hook.registered ? t("The Plex account of {server} has the webhook.", { server: hook.server }) : t("The Plex account of {server} does not have the webhook.", { server: hook.server })}
+        {hook.others.length > 0 ? ` ${tn("It has {count} other webhook.", "It has {count} other webhooks.", hook.others.length)}` : ""}
+      </p>
+      {hook.address ? null : <p className="text-ink-muted">{t("Set the application URL under Settings › General first: Plex calls Mediarr at that address.")}</p>}
+      <div className="flex gap-2">
+        {hook.registered ? (
+          <Button variant="secondary" busy={remove.isPending} onClick={() => remove.mutate(undefined)}>
+            {t("Remove the webhook")}
+          </Button>
+        ) : (
+          <Button variant="secondary" busy={create.isPending} disabled={!hook.address} onClick={() => create.mutate(undefined)}>
+            {t("Add the webhook")}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The autopulse configuration for the first Plex server, written from autopulse's template. */
+function AutopulseConfigPanel() {
+  const [config, setConfig] = useState<AutopulseConfig | null>(null);
+  const make = useAction(() => apiGet<AutopulseConfig>("/subtitle/plex/autopulse"), {
+    refresh: [],
+    failed: t("The autopulse configuration could not be written:"),
+    onDone: (result) => setConfig(result),
+  });
+  return (
+    <div className="grid gap-2 text-sm">
+      <div>
+        <Button busy={make.isPending} onClick={() => make.mutate(undefined)}>
+          {t("Write an autopulse configuration for Plex")}
+        </Button>
+      </div>
+      {config ? (
+        <>
+          <p className="text-ink-muted">
+            {t("{info}, for {server}. Saved settings are used.", { info: config.templateInfo, server: config.serverName })}
+          </p>
+          {config.rewriteSuggestion ? <Banner tone="warn" title={t("Folders are rewritten")}>{config.rewriteSuggestion}</Banner> : null}
+          <textarea readOnly aria-label={t("Autopulse configuration")} className="h-64 w-full rounded-lg border border-line bg-canvas px-3 py-2 font-mono text-xs text-ink" value={config.config} />
+          <div>
+            <Button onClick={() => void navigator.clipboard.writeText(config.config)}>{t("Copy")}</Button>
+          </div>
+        </>
+      ) : null}
+    </div>
   );
 }

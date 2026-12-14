@@ -80,6 +80,9 @@ pub struct LocalFile {
     pub quality: QualityModel,
     pub languages: Vec<Language>,
     pub release_group: Option<String>,
+    /// The hash some release names end with (`[ABCD1234]`): the file's, else the grabbed
+    /// release's, else the folder's (upstream's `AggregateReleaseHash`).
+    pub release_hash: Option<String>,
     pub edition: Option<String>,
     pub scene_name: Option<String>,
     pub custom_formats: Vec<i64>,
@@ -284,6 +287,7 @@ impl LocalFile {
             quality: file_info.quality,
             languages: file_info.languages.clone(),
             release_group: None,
+            release_hash: None,
             edition: None,
             scene_name: None,
             file_info,
@@ -326,6 +330,11 @@ impl LocalFile {
             self.file_info.release_group.as_ref(),
             self.folder_info.as_ref().and_then(|f| f.release_group.as_ref()),
             self.grab_info.as_ref().and_then(|g| g.release_group.as_ref()),
+        ]);
+        self.release_hash = first_some([
+            self.file_info.release_hash.as_ref(),
+            self.grab_info.as_ref().and_then(|g| g.release_hash.as_ref()),
+            self.folder_info.as_ref().and_then(|f| f.release_hash.as_ref()),
         ]);
         let edition = |p: &ParsedRelease| p.movie.as_ref().and_then(|m| m.edition.clone());
         self.edition = edition(&self.file_info)

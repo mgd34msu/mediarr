@@ -113,13 +113,16 @@ pub async fn read(path: &Path, source: &Source) -> SourceData {
     let found = detect(&db);
     let same_family = matches!(
         (found, source.app),
-        (Some(SourceApp::Jellyseerr), SourceApp::Overseerr) | (Some(SourceApp::Jellyseerr), SourceApp::Jellyseerr)
+        (Some(SourceApp::Jellyseerr), SourceApp::Overseerr)
+            | (Some(SourceApp::Jellyseerr), SourceApp::Jellyseerr)
     );
     if found != Some(source.app) && !same_family {
         data.problem(
             "connection",
             match found {
-                Some(app) => format!("the file is a {} database, not a {} one", app.label(), source.app.label()),
+                Some(app) => {
+                    format!("the file is a {} database, not a {} one", app.label(), source.app.label())
+                }
                 None => format!("the file is not a {} database", source.app.label()),
             },
         );
@@ -128,7 +131,9 @@ pub async fn read(path: &Path, source: &Source) -> SourceData {
     }
     data.version = schema_version(&db).await;
     let outcome = match source.app {
-        SourceApp::Radarr | SourceApp::Sonarr | SourceApp::Lidarr => read_servarr(&db, source.app, &mut data).await,
+        SourceApp::Radarr | SourceApp::Sonarr | SourceApp::Lidarr => {
+            read_servarr(&db, source.app, &mut data).await
+        }
         SourceApp::Prowlarr => read_prowlarr(&db, &mut data).await,
         SourceApp::Bazarr => read_bazarr(&db, &mut data).await,
         SourceApp::Jellyseerr | SourceApp::Overseerr => read_seerr(&db, &mut data).await,
@@ -223,11 +228,15 @@ fn custom_formats(rows: Vec<Value>) -> Vec<Value> {
                 .iter()
                 .map(|spec| {
                     let body = v::get(spec, "body").cloned().unwrap_or_else(|| spec.clone());
-                    let implementation = v::s(spec, "type").or_else(|| v::s(spec, "implementation")).unwrap_or_default();
+                    let implementation =
+                        v::s(spec, "type").or_else(|| v::s(spec, "implementation")).unwrap_or_default();
                     let mut fields = Map::new();
                     if let Some(obj) = body.as_object() {
                         for (key, value) in obj {
-                            if !matches!(key.to_ascii_lowercase().as_str(), "name" | "negate" | "required" | "implementationname") {
+                            if !matches!(
+                                key.to_ascii_lowercase().as_str(),
+                                "name" | "negate" | "required" | "implementationname"
+                            ) {
                                 fields.insert(camel(key), value.clone());
                             }
                         }

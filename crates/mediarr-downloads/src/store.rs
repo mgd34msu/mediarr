@@ -23,7 +23,7 @@ use crate::model::Protocol;
 pub const TAG_KIND: &str = "downloadClient";
 
 /// Seconds a client is left alone at each level of failure.
-const BACK_OFF: [i64; 6] = [0, 60, 5 * 60, 15 * 60, 30 * 60, 60 * 60];
+pub(crate) const BACK_OFF: [i64; 6] = [0, 60, 5 * 60, 15 * 60, 30 * 60, 60 * 60];
 
 /// How long after a first failure further failures do not yet raise the level.
 const GRACE: i64 = 5 * 60;
@@ -42,6 +42,52 @@ pub struct DownloadClientKind {
     pub fields: Vec<Field>,
     /// The media types per-media-type fields have a value for, and other grabs.
     pub scopes: Vec<Scope>,
+    /// Something to know before choosing this kind of client, shown on its form.
+    #[schema(required = true)]
+    pub message: Option<ProviderMessage>,
+}
+
+/// How much a provider's message matters (upstream's `ProviderMessageType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderMessageType {
+    Info,
+    Warning,
+    Error,
+}
+
+/// Something to know about a kind of provider before using it (upstream's `ProviderMessage`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderMessage {
+    pub message: String,
+    #[serde(rename = "type")]
+    pub kind: ProviderMessageType,
+}
+
+impl ProviderMessage {
+    pub fn new(message: impl Into<String>, kind: ProviderMessageType) -> Self {
+        Self { message: message.into(), kind }
+    }
+}
+
+/// What upstream tells about a kind of client, where it holds for Mediarr too.
+fn message_of(id: &str) -> Option<ProviderMessage> {
+    match id {
+        "torrent_download_station" | "usenet_download_station" => Some(ProviderMessage::new(
+            "Mediarr cannot sign in to Download Station when two-factor authentication is on for the DSM account.",
+            ProviderMessageType::Warning,
+        )),
+        "utorrent" => Some(ProviderMessage::new(
+            "uTorrent has a history of including cryptominers, malware and ads; a different client is strongly recommended.",
+            ProviderMessageType::Warning,
+        )),
+        "flood" => Some(ProviderMessage::new(
+            "Flood removes torrents once they are done seeding only when Mediarr is set to remove completed downloads; the seed goals are those of the indexers.",
+            ProviderMessageType::Info,
+        )),
+        _ => None,
+    }
 }
 
 impl DownloadClientKind {
@@ -54,6 +100,7 @@ impl DownloadClientKind {
             info_url: kind.info_url.into(),
             fields: (kind.fields)(scopes),
             scopes: scopes.to_vec(),
+            message: message_of(kind.id),
         }
     }
 }
@@ -98,6 +145,37 @@ pub struct DownloadClientView {
     pub health: DownloadClientHealth,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// How the tags of a bulk change apply to each client's tags.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = DownloadClientTagChange)]
+pub enum TagChange {
+    #[default]
+    Add,
+    Remove,
+    Replace,
+}
+
+/// A change to several download clients: what is left out stays as it is.
+#[derive(Debug, Clone, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientBulkChange {
+    pub ids: Vec<i64>,
+    #[serde(default)]
+    pub enable: Option<bool>,
+    #[serde(default)]
+    #[schema(minimum = 1, maximum = 50)]
+    pub priority: Option<i32>,
+    #[serde(default)]
+    pub remove_completed_downloads: Option<bool>,
+    #[serde(default)]
+    pub remove_failed_downloads: Option<bool>,
+    #[serde(default)]
+    pub tags: Option<Vec<i64>>,
+    #[serde(default)]
+    pub apply_tags: TagChange,
 }
 
 /// A download client as it is added or changed.
@@ -353,24 +431,72 @@ impl Store {
             .await
     }
 
-    pub async fn delete(&self, id: i64) -> Result<()> {
+    /// Changes several clients in one write: each `(id, tags)` gets the switches of `change`
+    /// that are given and these tags. Nothing changes unless every client is there.
+    pub async fn bulk_update(&self, rows: Vec<(i64, Vec<i64>)>, change: &ClientBulkChange) -> Result<()> {
+        let now = mediarr_db::now();
+        let change = change.clone();
         self.db
-            .write(|txn| async move {
-                let gone = client::Entity::delete_by_id(id).exec(&*txn).await?;
-                if gone.rows_affected == 0 {
-                    return Err(Error::not_found(format!("download client {id}")));
+            .write(|txn| {
+                let (rows, change) = (rows.clone(), change.clone());
+                async move {
+                    for (id, tags) in rows {
+                        let row = client::Entity::find_by_id(id)
+                            .one(&*txn)
+                            .await?
+                            .ok_or_else(|| Error::not_found(format!("download client {id}")))?;
+                        let mut active: client::ActiveModel = row.into();
+                        if let Some(enable) = change.enable {
+                            active.enable = Set(enable);
+                        }
+                        if let Some(priority) = change.priority {
+                            active.priority = Set(priority);
+                        }
+                        if let Some(remove) = change.remove_completed_downloads {
+                            active.remove_completed_downloads = Set(remove);
+                        }
+                        if let Some(remove) = change.remove_failed_downloads {
+                            active.remove_failed_downloads = Set(remove);
+                        }
+                        active.updated_at = Set(now);
+                        active.update(&*txn).await?;
+                        replace_links(&txn, TAG_KIND, id, &tags).await?;
+                    }
+                    Ok::<_, Error>(())
                 }
-                client_status::Entity::delete_by_id(id).exec(&*txn).await?;
-                replace_links(&txn, TAG_KIND, id, &[]).await?;
-                crate::entity::grab::Entity::update_many()
-                    .col_expr(
-                        crate::entity::grab::Column::ClientId,
-                        mediarr_db::sea_orm::sea_query::Expr::value(Option::<i64>::None),
-                    )
-                    .filter(crate::entity::grab::Column::ClientId.eq(id))
-                    .exec(&*txn)
-                    .await?;
-                Ok::<_, Error>(())
+            })
+            .await
+    }
+
+    pub async fn delete(&self, id: i64) -> Result<()> {
+        self.delete_many(&[id]).await
+    }
+
+    /// Deletes clients, their standing and tags, and forgets them in grabs: all or none.
+    pub async fn delete_many(&self, ids: &[i64]) -> Result<()> {
+        let ids = ids.to_vec();
+        self.db
+            .write(|txn| {
+                let ids = ids.clone();
+                async move {
+                    for id in ids {
+                        let gone = client::Entity::delete_by_id(id).exec(&*txn).await?;
+                        if gone.rows_affected == 0 {
+                            return Err(Error::not_found(format!("download client {id}")));
+                        }
+                        client_status::Entity::delete_by_id(id).exec(&*txn).await?;
+                        replace_links(&txn, TAG_KIND, id, &[]).await?;
+                        crate::entity::grab::Entity::update_many()
+                            .col_expr(
+                                crate::entity::grab::Column::ClientId,
+                                mediarr_db::sea_orm::sea_query::Expr::value(Option::<i64>::None),
+                            )
+                            .filter(crate::entity::grab::Column::ClientId.eq(id))
+                            .exec(&*txn)
+                            .await?;
+                    }
+                    Ok::<_, Error>(())
+                }
             })
             .await
     }

@@ -5,6 +5,8 @@ import { QueryView } from "@/app/QueryView";
 import type { CalendarEntry, MediaTypeDescriptor } from "@/lib/api-types";
 import { calendarFeedUrl, calendarQuery, pictureSrc } from "@/lib/library";
 import { mediaTypesQuery } from "@/lib/queries";
+import { formatPattern } from "@/lib/format";
+import { useUiSettings } from "@/lib/uiSettings";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button, IconButton } from "@/ui/Button";
 import { Badge } from "@/ui/feedback";
@@ -14,20 +16,17 @@ import { useToast } from "@/ui/toast";
 import { Artwork } from "./MetadataSearch";
 import { locale, t } from "@/lib/i18n";
 
-/** The days of the week from Monday, as the language of the interface shortens them. 5 January 2026 was a Monday. */
-const WEEKDAYS = Array.from({ length: 7 }, (_, index) => new Intl.DateTimeFormat(locale(), { weekday: "short" }).format(new Date(2026, 0, 5 + index)));
-
 function iso(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
-/** The first day of the month of `month` (yyyy-MM), and the six weeks shown for it. */
-function weeksOf(month: string): { first: Date; days: Date[] } {
+/** The first day of the month of `month` (yyyy-MM), and the six weeks shown for it, weeks starting on `weekStart` (0 Sunday, 1 Monday). */
+function weeksOf(month: string, weekStart = 0): { first: Date; days: Date[] } {
   const [year, number] = month.split("-").map(Number);
   const first = new Date(year ?? 1970, (number ?? 1) - 1, 1);
-  const offset = (first.getDay() + 6) % 7;
+  const offset = (first.getDay() - weekStart + 7) % 7;
   const start = new Date(first);
   start.setDate(first.getDate() - offset);
   const days = Array.from({ length: 42 }, (_, index) => {
@@ -74,13 +73,20 @@ export function CalendarPage() {
   const navigate = useNavigate({ from: "/calendar" });
   const toast = useToast();
   const month = view.month || iso(new Date()).slice(0, 7);
-  const { first, days } = weeksOf(month);
+  const ui = useUiSettings();
+  const { first, days } = weeksOf(month, ui.firstDayOfWeek);
   const [unmonitored, setUnmonitored] = useState(false);
+  const [weekOnly, setWeekOnly] = useState(false);
+  // The week shown on its own: the one with today in it in this month, else the month's first.
+  const todayKey = iso(new Date());
+  const weekIndex = Math.max(0, Math.floor(days.findIndex((day) => iso(day) === todayKey) / 7));
+  const shown = weekOnly ? days.slice(weekIndex * 7, weekIndex * 7 + 7) : days;
+  const weekdays = days.slice(0, 7).map((day) => new Intl.DateTimeFormat(locale(), { weekday: "short" }).format(day));
   const types = useQuery(mediaTypesQuery());
   const entries = useQuery(calendarQuery({ start: iso(days[0] ?? first), end: iso(days[41] ?? first), unmonitored }));
-  const heading = first.toLocaleDateString(locale(), { month: "long", year: "numeric" });
+  const heading = new Intl.DateTimeFormat(locale(), { month: "long", year: "numeric" }).format(first);
   usePageTitle(heading, t("Calendar"));
-  const today = iso(new Date());
+  const today = todayKey;
 
   return (
     <>
@@ -108,8 +114,13 @@ export function CalendarPage() {
           {t("Today")}
         </Button>
         <IconButton icon="chevronRight" label={t("Month after")} onClick={() => void navigate({ search: { month: shiftMonth(month, 1) } })} />
-        <div className="ms-auto sm:w-64">
-          <Switch label={t("Show unmonitored")} checked={unmonitored} onChange={setUnmonitored} />
+        <div className="ms-auto flex flex-wrap gap-4">
+          <div className="hidden sm:w-40 md:block">
+            <Switch label={t("Week view")} checked={weekOnly} onChange={setWeekOnly} />
+          </div>
+          <div className="sm:w-64">
+            <Switch label={t("Show unmonitored")} checked={unmonitored} onChange={setUnmonitored} />
+          </div>
         </div>
       </div>
       <QueryView query={entries} loading={t("Loading the calendar")} failure={t("The calendar could not be loaded.")}>
@@ -125,14 +136,14 @@ export function CalendarPage() {
               {/* A month as a grid where there is room for one. */}
               <div className="hidden overflow-hidden rounded-xl border border-line md:block">
                 <div className="grid grid-cols-7 border-b border-line bg-surface text-sm text-ink-muted">
-                  {WEEKDAYS.map((day) => (
+                  {(weekOnly ? shown.map((day) => formatPattern(day, ui.calendarWeekColumnHeader)) : weekdays).map((day) => (
                     <div key={day} className="px-2 py-1.5">
                       {day}
                     </div>
                   ))}
                 </div>
                 <div className="grid grid-cols-7">
-                  {days.map((day) => {
+                  {shown.map((day) => {
                     const key = iso(day);
                     const outside = day.getMonth() !== first.getMonth();
                     return (
@@ -154,7 +165,7 @@ export function CalendarPage() {
                   .sort(([a], [b]) => a.localeCompare(b))
                   .map(([key, dayEntries]) => (
                     <li key={key}>
-                      <h2 className="mb-2 text-sm font-semibold text-ink-muted">{new Date(`${key}T00:00:00`).toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long" })}</h2>
+                      <h2 className="mb-2 text-sm font-semibold text-ink-muted">{formatPattern(new Date(`${key}T00:00:00`), ui.longDateFormat)}</h2>
                       <ul className="flex flex-col gap-2">
                         {dayEntries.map((entry) => {
                           const type = all.find((candidate) => candidate.id === entry.mediaType);

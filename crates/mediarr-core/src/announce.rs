@@ -318,6 +318,10 @@ pub struct SubtitleInfo {
 pub enum Body {
     #[serde(rename_all = "camelCase")]
     Grab { title: TitleInfo, items: Vec<ItemInfo>, release: ReleaseInfo },
+    /// A release found by searching the indexers was sent to a download client without being
+    /// for a title of the library (Prowlarr's grab).
+    #[serde(rename_all = "camelCase")]
+    ReleaseGrab { release: ReleaseInfo },
     /// A file was imported. `deleted_files` are those it replaced; non-empty for an upgrade.
     #[serde(rename_all = "camelCase")]
     Download {
@@ -422,7 +426,7 @@ impl Announcement {
     /// The kind a notification is set to send it by.
     pub fn kind(&self) -> AnnouncementKind {
         match &self.body {
-            Body::Grab { .. } => AnnouncementKind::Grab,
+            Body::Grab { .. } | Body::ReleaseGrab { .. } => AnnouncementKind::Grab,
             Body::Download { is_upgrade: true, .. } => AnnouncementKind::Upgrade,
             Body::Download { .. } => AnnouncementKind::Download,
             Body::Rename { .. } => AnnouncementKind::Rename,
@@ -463,6 +467,7 @@ impl Announcement {
             Body::HealthIssue { .. }
             | Body::HealthRestored { .. }
             | Body::ApplicationUpdate { .. }
+            | Body::ReleaseGrab { .. }
             | Body::Maintenance { .. } => None,
         }
     }

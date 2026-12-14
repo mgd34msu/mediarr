@@ -125,6 +125,7 @@ const logs = createRoute({
 });
 const backups = createRoute({ getParentRoute: () => system, path: "backups", component: lazyRouteComponent(() => import("./pages/system/Backups"), "BackupsPage") });
 const parse = createRoute({ getParentRoute: () => system, path: "parse", component: lazyRouteComponent(() => import("./pages/system/Parse"), "ParsePage") });
+const updates = createRoute({ getParentRoute: () => system, path: "updates", component: lazyRouteComponent(() => import("./pages/system/Updates"), "UpdatesPage") });
 const subtitleProviders = createRoute({ getParentRoute: () => system, path: "subtitle-providers", component: lazyRouteComponent(() => import("./pages/subtitles/ProviderStatus"), "SubtitleProviderStatusPage") });
 
 const indexers = createRoute({ getParentRoute: () => root, path: "indexers", component: IndexersSection });
@@ -152,6 +153,7 @@ const settingsIndex = createRoute({
   },
 });
 const general = createRoute({ getParentRoute: () => settings, path: "general", component: lazyRouteComponent(() => import("./pages/settings/General"), "GeneralSettingsPage") });
+const uiSettingsRoute = createRoute({ getParentRoute: () => settings, path: "ui", component: lazyRouteComponent(() => import("./pages/settings/UiSettings"), "UiSettingsPage") });
 const rootFolders = createRoute({ getParentRoute: () => settings, path: "root-folders", component: lazyRouteComponent(() => import("./pages/settings/RootFolders"), "RootFoldersPage") });
 const tags = createRoute({ getParentRoute: () => settings, path: "tags", component: lazyRouteComponent(() => import("./pages/settings/Tags"), "TagsPage") });
 const metadata = createRoute({ getParentRoute: () => settings, path: "metadata", component: lazyRouteComponent(() => import("./pages/settings/Metadata"), "MetadataSettingsPage") });
@@ -302,11 +304,12 @@ const routeTree = root.addChildren([
   users,
   user,
   profile,
-  system.addChildren([systemIndex, status, health, tasks, queue, subtitleProviders, logs, parse, backups]),
+  system.addChildren([systemIndex, status, health, tasks, queue, subtitleProviders, logs, parse, backups, updates]),
   indexers.addChildren([indexersIndex, indexerList, indexerSearch, indexerStats, indexerHistory, indexerProxies, indexerProfiles, indexerSettings]),
   settings.addChildren([
     settingsIndex,
     general,
+    uiSettingsRoute,
     mediaManagement,
     profiles,
     quality,

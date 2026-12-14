@@ -2376,6 +2376,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "url",
+ "utoipa",
  "webpki-roots",
 ]
 
@@ -2391,6 +2392,7 @@ dependencies = [
  "mediarr-fs",
  "mediarr-mediaservers",
  "mediarr-releases",
+ "nix",
  "regex",
  "serde",
  "serde_json",
@@ -2581,6 +2583,7 @@ dependencies = [
  "mediarr-releases",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
  "utoipa",
 ]
@@ -2663,6 +2666,7 @@ name = "mediarr-server"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "chrono",
@@ -2691,10 +2695,12 @@ dependencies = [
  "mediarr-users",
  "mime_guess",
  "rust-embed",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tower",
  "tracing",
  "tracing-subscriber",
@@ -2792,6 +2798,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "async-trait",
+ "aws-lc-rs",
  "chrono",
  "data-encoding",
  "getrandom 0.3.4",

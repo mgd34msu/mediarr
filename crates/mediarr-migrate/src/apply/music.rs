@@ -23,7 +23,10 @@ fn entries(record: &Value, key: &str, inner: &[&str], all: &[&str]) -> Vec<Profi
                 Value::String(s) => s.clone(),
                 other => all.get(usize::try_from(v::as_i64(other)?).ok()?)?.to_string(),
             };
-            let name = all.iter().find(|n| n.eq_ignore_ascii_case(&name) || n.replace('-', "").eq_ignore_ascii_case(&name.replace(['-', ' '], "")))?;
+            let name = all.iter().find(|n| {
+                n.eq_ignore_ascii_case(&name)
+                    || n.replace('-', "").eq_ignore_ascii_case(&name.replace(['-', ' '], ""))
+            })?;
             Some(ProfileEntry { name: (*name).to_string(), allowed: v::flag(entry, "allowed") })
         })
         .collect()
@@ -42,7 +45,12 @@ pub async fn metadata_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let name = v::name_of(record);
         let input = MetadataProfileInput {
             name: name.clone(),
-            primary_album_types: entries(record, "primaryAlbumTypes", &["albumType", "primaryAlbumType"], &PRIMARY_TYPES),
+            primary_album_types: entries(
+                record,
+                "primaryAlbumTypes",
+                &["albumType", "primaryAlbumType"],
+                &PRIMARY_TYPES,
+            ),
             secondary_album_types: entries(
                 record,
                 "secondaryAlbumTypes",

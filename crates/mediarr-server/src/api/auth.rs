@@ -279,6 +279,140 @@ pub async fn login_plex(
     }
 }
 
+/// The cookie that binds a single sign-on under way to the browser that started it.
+const OIDC_COOKIE: &str = "mediarr_oidc";
+
+fn base_path(core: &Core) -> String {
+    core.config().url_base.trim_end_matches('/').to_string()
+}
+
+fn oidc_cookie(core: &Core, state: Option<&str>, secure: bool) -> Option<axum::http::HeaderValue> {
+    let base = base_path(core);
+    let path = if base.is_empty() { "/".to_string() } else { base };
+    let mut value = match state {
+        Some(state) => format!("{OIDC_COOKIE}={state}; Path={path}; HttpOnly; SameSite=Lax; Max-Age=600"),
+        None => format!("{OIDC_COOKIE}=; Path={path}; HttpOnly; SameSite=Lax; Max-Age=0"),
+    };
+    if secure {
+        value.push_str("; Secure");
+    }
+    axum::http::HeaderValue::from_str(&value).ok()
+}
+
+/// Back to the sign-in page, saying why single sign-on did not work.
+fn sso_failed(core: &Core, message: &str) -> Response {
+    let query: String =
+        url::form_urlencoded::Serializer::new(String::new()).append_pair("ssoError", message).finish();
+    let mut headers = HeaderMap::new();
+    if let Ok(location) = axum::http::HeaderValue::from_str(&format!("{}/?{query}", base_path(core))) {
+        headers.insert(header::LOCATION, location);
+    }
+    headers.insert(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+    (StatusCode::FOUND, headers).into_response()
+}
+
+/// Where single sign-on starts.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct OidcStartQuery {
+    /// The path inside Mediarr to go on to once signed in.
+    #[param(value_type = String, required = false)]
+    pub return_url: Option<String>,
+    /// Whether the session outlasts the browser.
+    #[param(value_type = bool, required = false)]
+    pub remember: Option<bool>,
+}
+
+/// Starts single sign-on: sends the browser to the OpenID Connect provider (upstream's
+/// `/login/sso`). When it cannot start, back to the sign-in page with `ssoError`.
+#[utoipa::path(
+    get,
+    path = "/auth/oidc/start",
+    operation_id = "startOidcLogin",
+    tag = "Auth",
+    params(OidcStartQuery),
+    responses((status = 302, description = "To the provider, or back to the sign-in page with why not"))
+)]
+pub async fn oidc_start(
+    State(core): State<Core>,
+    client: Client,
+    super::Query(query): super::Query<OidcStartQuery>,
+) -> Response {
+    let users = match users(&core) {
+        Ok(users) => users,
+        Err(error) => return sso_failed(&core, &error.message),
+    };
+    let start = match users
+        .oidc_start(query.return_url.as_deref().unwrap_or("/"), query.remember.unwrap_or(true))
+        .await
+    {
+        Ok(start) => start,
+        Err(error) => {
+            tracing::warn!(%error, "single sign-on could not start");
+            return sso_failed(&core, &error.to_string());
+        }
+    };
+    let mut headers = HeaderMap::new();
+    match axum::http::HeaderValue::from_str(&start.url) {
+        Ok(location) => headers.insert(header::LOCATION, location),
+        Err(_) => return sso_failed(&core, "the provider's address cannot be sent to a browser"),
+    };
+    if let Some(cookie) = oidc_cookie(&core, Some(&start.state), client.secure) {
+        headers.insert(header::SET_COOKIE, cookie);
+    }
+    headers.insert(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+    headers.insert(header::REFERRER_POLICY, axum::http::HeaderValue::from_static("no-referrer"));
+    (StatusCode::FOUND, headers).into_response()
+}
+
+/// Where the OpenID Connect provider sends the browser back to: signs in and goes on to the
+/// page the sign-in started from, or back to the sign-in page with `ssoError`.
+#[utoipa::path(
+    get,
+    path = "/auth/oidc/callback",
+    operation_id = "finishOidcLogin",
+    tag = "Auth",
+    params(mediarr_users::oidc::OidcCallback),
+    responses((status = 302, description = "Signed in and on to Mediarr, or back to the sign-in page with why not"))
+)]
+pub async fn oidc_callback(
+    State(core): State<Core>,
+    client: Client,
+    request_headers: HeaderMap,
+    super::Query(callback): super::Query<mediarr_users::oidc::OidcCallback>,
+) -> Response {
+    let users = match users(&core) {
+        Ok(users) => users,
+        Err(error) => return sso_failed(&core, &error.message),
+    };
+    let browser = crate::auth::cookie(&request_headers, OIDC_COOKIE);
+    let mut response = match users.oidc_finish(&callback, browser.as_deref(), &client.info).await {
+        Ok((signed, return_to)) => {
+            let mut headers = HeaderMap::new();
+            if let Ok(location) =
+                axum::http::HeaderValue::from_str(&format!("{}{return_to}", base_path(&core)))
+            {
+                headers.insert(header::LOCATION, location);
+            }
+            headers.append(
+                header::SET_COOKIE,
+                session_cookie(&core, Some(&signed.token), signed.max_age, client.secure),
+            );
+            headers.insert(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+            (StatusCode::FOUND, headers).into_response()
+        }
+        Err(error) => sso_failed(&core, &error.to_string()),
+    };
+    if let Some(cookie) = oidc_cookie(&core, None, client.secure) {
+        response.headers_mut().append(header::SET_COOKIE, cookie);
+    }
+    response
+        .headers_mut()
+        .insert(header::REFERRER_POLICY, axum::http::HeaderValue::from_static("no-referrer"));
+    response
+}
+
 /// Signs out: the session ends and the cookie is removed.
 #[utoipa::path(
     post,

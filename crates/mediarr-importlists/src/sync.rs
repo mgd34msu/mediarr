@@ -46,14 +46,16 @@ pub struct SyncReport {
     pub skipped: u64,
     pub added: u64,
     pub unmonitored: u64,
+    /// Titles given the list sync tag.
+    pub tagged: u64,
     pub removed: u64,
 }
 
 impl SyncReport {
     pub fn summary(&self) -> String {
         format!(
-            "{} lists read, {} failed, {} left out; {} titles added, {} unmonitored, {} removed",
-            self.read, self.failed, self.skipped, self.added, self.unmonitored, self.removed
+            "{} lists read, {} failed, {} left out; {} titles added, {} unmonitored, {} tagged, {} removed",
+            self.read, self.failed, self.skipped, self.added, self.unmonitored, self.tagged, self.removed
         )
     }
 }
@@ -307,6 +309,18 @@ impl ImportLists {
                             };
                             self.inner.library.update_version(version.id, change).await?;
                             report.unmonitored += 1;
+                        }
+                    }
+                    CleanLevel::KeepAndTag => {
+                        let Some(tag) = self.options().list_sync_tag else {
+                            tracing::warn!("clean library level is keep and tag, but no tag is chosen");
+                            continue;
+                        };
+                        if !title.tags.contains(&tag) {
+                            let mut tags = title.tags.clone();
+                            tags.push(tag);
+                            self.inner.library.set_tags(title.id, &tags).await?;
+                            report.tagged += 1;
                         }
                     }
                     CleanLevel::RemoveAndKeep | CleanLevel::RemoveAndDelete => {

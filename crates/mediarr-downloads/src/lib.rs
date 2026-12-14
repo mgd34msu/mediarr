@@ -87,6 +87,8 @@ impl Extension for DownloadsExtension {
         });
         core.commands().register(Arc::new(tasks::RefreshCommand(downloads.clone())))?;
         core.housekeeping().register(Arc::new(tasks::GrabsJob(downloads.clone())));
+        core.housekeeping().register(Arc::new(tasks::OrphansJob(downloads.clone())));
+        core.housekeeping().register(Arc::new(tasks::FutureStatusJob(downloads.clone())));
         core.scheduler().register(
             TaskDefinition::every(tasks::REFRESH, Duration::from_secs(60))
                 .min(Duration::from_secs(60))

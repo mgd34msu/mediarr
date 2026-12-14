@@ -146,9 +146,9 @@ impl Tally {
     }
 
     pub fn totals(&self) -> (u64, u64, u64, u64) {
-        self.counts.iter().fold((0, 0, 0, 0), |(i, m, s, f), c| {
-            (i + c.imported, m + c.merged, s + c.skipped, f + c.failed)
-        })
+        self.counts
+            .iter()
+            .fold((0, 0, 0, 0), |(i, m, s, f), c| (i + c.imported, m + c.merged, s + c.skipped, f + c.failed))
     }
 
     pub fn into_parts(self) -> (Vec<KindCount>, Vec<UnmappedSetting>, Vec<MaskedCredential>) {
@@ -218,8 +218,11 @@ pub fn markdown(report: &Report) -> String {
             c.failed
         );
     }
-    let with_reasons: Vec<&KindCount> =
-        report.counts.iter().filter(|c| !c.skipped_reasons.is_empty() || !c.failed_reasons.is_empty()).collect();
+    let with_reasons: Vec<&KindCount> = report
+        .counts
+        .iter()
+        .filter(|c| !c.skipped_reasons.is_empty() || !c.failed_reasons.is_empty())
+        .collect();
     if !with_reasons.is_empty() {
         let _ = writeln!(out, "\n## Skipped and failed\n");
         for c in with_reasons {
@@ -231,7 +234,8 @@ pub fn markdown(report: &Report) -> String {
                     let _ = writeln!(out, "| {} | {} |", cell(&r.item), cell(&r.reason));
                 }
                 if c.skipped as usize > c.skipped_reasons.len() {
-                    let _ = writeln!(out, "\n{} more not listed.", c.skipped as usize - c.skipped_reasons.len());
+                    let _ =
+                        writeln!(out, "\n{} more not listed.", c.skipped as usize - c.skipped_reasons.len());
                 }
                 let _ = writeln!(out);
             }
@@ -242,7 +246,8 @@ pub fn markdown(report: &Report) -> String {
                     let _ = writeln!(out, "| {} | {} |", cell(&r.item), cell(&r.reason));
                 }
                 if c.failed as usize > c.failed_reasons.len() {
-                    let _ = writeln!(out, "\n{} more not listed.", c.failed as usize - c.failed_reasons.len());
+                    let _ =
+                        writeln!(out, "\n{} more not listed.", c.failed as usize - c.failed_reasons.len());
                 }
                 let _ = writeln!(out);
             }

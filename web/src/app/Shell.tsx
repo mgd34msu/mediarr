@@ -2,7 +2,9 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, type LinkProps, Outlet, useLocation } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { hasAny, useMe } from "@/lib/auth";
-import { healthQuery, mediaTypesQuery, queueStatusQuery, statusQuery } from "@/lib/queries";
+import { healthQuery, mediaTypesQuery, queueStatusQuery, settingsQuery, statusQuery } from "@/lib/queries";
+import { setInstanceName, setUiSettings, type UiSettings, useInstanceName, useUiSettings } from "@/lib/uiSettings";
+import { applyDefaultTheme } from "@/lib/theme";
 import { localSrc } from "@/lib/requests";
 import type { ConnectionState } from "@/lib/realtime";
 import type { HealthIssue, MediaTypeDescriptor } from "@/lib/shapes";
@@ -74,6 +76,18 @@ export function ThemeButton() {
   const theme = useTheme();
   const other: Theme = theme === "dark" ? "light" : "dark";
   return <IconButton icon={theme === "dark" ? "sun" : "moon"} label={t("Switch to the {other} theme", { other })} onClick={() => chooseTheme(other)} />;
+}
+
+/** Says that updates arrive as they happen, when the UI settings ask for it. */
+function LiveBadge({ state }: { state: ConnectionState }) {
+  const { showLiveBadge } = useUiSettings();
+  if (!showLiveBadge || state !== "online") return null;
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent" data-testid="live-badge" title={t("Changes show as they happen")}>
+      <span aria-hidden="true" className="size-1.5 rounded-full bg-accent" />
+      {t("Live")}
+    </span>
+  );
 }
 
 function Connection({ state }: { state: ConnectionState }) {
@@ -185,13 +199,14 @@ function ShellLoading({ what }: { what: string[] }) {
 
 function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: Health; version: string | undefined; loading: string[] }) {
   const nav = useNav();
+  const instanceName = useInstanceName();
   const types = nav.library ? areas.types : [];
   const arrows = useArrowKeys("vertical");
   return (
     <nav ref={arrows} aria-label={t("Main")} className="sticky top-0 hidden h-dvh shrink-0 flex-col border-e border-line bg-surface md:flex md:w-24 lg:w-60">
       <div className="flex h-16 items-center gap-2 px-4 md:justify-center lg:justify-start">
         <Icon name="library" className="size-6 shrink-0 text-accent" />
-        <span className="text-lg font-semibold md:hidden lg:inline">{t("Mediarr")}</span>
+        <span className="text-lg font-semibold md:hidden lg:inline">{instanceName}</span>
       </div>
       <div className="flex flex-1 flex-col gap-1 overflow-y-auto p-2">
         {nav.requesting.map((link) => (
@@ -391,6 +406,17 @@ export function Shell() {
   const me = useMe();
   const admin = hasAny(me.user.permissions, "MANAGE_SETTINGS");
   const status = useQuery(statusQuery());
+  const ui = useQuery(settingsQuery<UiSettings>("ui"));
+  const instanceName = useInstanceName();
+  useEffect(() => {
+    if (ui.data) {
+      setUiSettings(ui.data);
+      applyDefaultTheme(ui.data.theme);
+    }
+  }, [ui.data]);
+  useEffect(() => {
+    if (status.data?.instanceName) setInstanceName(status.data.instanceName);
+  }, [status.data?.instanceName]);
   const mediaTypes = useQuery(mediaTypesQuery());
   const health = useQuery({ ...healthQuery(), enabled: admin });
   const areas: Areas = { types: mediaTypes.data ?? [], state: mediaTypes.data !== undefined ? "known" : mediaTypes.isError ? "failed" : "loading" };
@@ -443,9 +469,10 @@ export function Shell() {
         <header className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-surface pe-2 ps-4 md:hidden">
           <span className="flex items-center gap-2 text-lg font-semibold">
             <Icon name="library" className="size-6 text-accent" />
-            {t("Mediarr")}
+            {instanceName}
           </span>
-          <span className="flex items-center">
+          <span className="flex items-center gap-2">
+            <LiveBadge state={connection} />
             {admin ? <CommandActivity className="px-2" /> : null}
             <ShellLoading what={loading} />
             <ThemeButton />

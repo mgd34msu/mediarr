@@ -40,6 +40,42 @@ pub async fn refresh(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult
     Ok(Json(movies(&core)?.refresh(id, Trigger::Manual).await?))
 }
 
+/// The names a movie also goes by that were given by hand.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MovieUserAlternateTitles {
+    /// Every name given by hand; those not listed are taken away.
+    pub titles: Vec<String>,
+}
+
+/// Sets the names given by hand that a movie also goes by (upstream's user alternative
+/// titles). They count when releases and files are matched to it, and refreshes keep them.
+#[utoipa::path(
+    put,
+    path = "/movie/{id}/alternatetitles",
+    operation_id = "setMovieAlternateTitles",
+    tag = "Movies",
+    params(("id", description = "Id of the movie's title")),
+    request_body = MovieUserAlternateTitles,
+    responses(
+        (status = 200, description = "The movie as it is now", body = Title),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn set_alternate_titles(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+    Body(input): Body<MovieUserAlternateTitles>,
+) -> ApiResult<Title> {
+    Ok(Json(movies(&core)?.set_user_alternate_titles(id, input.titles).await?))
+}
+
 /// Deletes a movie from the library, with its folders if asked, and keeps lists from adding it
 /// again if asked.
 #[utoipa::path(

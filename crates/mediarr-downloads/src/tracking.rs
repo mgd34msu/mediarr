@@ -614,6 +614,35 @@ impl Downloads {
             );
             return;
         };
+        if let Some((class, file)) = self.unsafe_file(std::path::Path::new(&output_path)).await {
+            let message = match class {
+                UnsafeFile::Executable => format!("Caution: found the executable file {file}"),
+                UnsafeFile::Dangerous => format!("Caution: found the potentially dangerous file {file}"),
+            };
+            // The indexer decides whether such a download fails (and is blocklisted and searched
+            // for again) or waits for a person.
+            let fails = match (grab.release.as_ref().and_then(|r| r.indexer_id), self.indexer_fetch()) {
+                (Some(indexer_id), Some(through)) => through
+                    .setting(indexer_id, "failDownloads")
+                    .await
+                    .and_then(|value| value.as_array().cloned())
+                    .is_some_and(|chosen| {
+                        chosen.iter().any(|c| {
+                            c.as_i64().or_else(|| c.as_str().and_then(|t| t.trim().parse().ok()))
+                                == Some(class as i64)
+                        })
+                    }),
+                _ => false,
+            };
+            if fails {
+                tracked.state = TrackedState::FailedPending;
+                self.process_failed(stored, client, tracked, grab, &message, false, true).await;
+            } else {
+                tracked.state = TrackedState::ImportBlocked;
+                tracked.warn("Unsafe file", vec![message]);
+            }
+            return;
+        }
         let Some(release) = grab.release.clone() else {
             tracked.state = TrackedState::ImportBlocked;
             tracked.fail(
@@ -622,6 +651,7 @@ impl Downloads {
             );
             return;
         };
+        let source_title = release.title.clone();
         let job = ImportJob {
             grab_id: grab.id,
             media_type: grab.media_type.clone(),
@@ -643,7 +673,12 @@ impl Downloads {
                 "downloadImported",
                 Action::Created,
                 Some(grab.id),
-                &serde_json::json!({ "grabId": grab.id, "titleId": grab.title_id, "files": outcome.files }),
+                &serde_json::json!({
+                    "grabId": grab.id,
+                    "titleId": grab.title_id,
+                    "sourceTitle": source_title,
+                    "files": outcome.files,
+                }),
             );
             match client.mark_imported(&tracked.item).await {
                 Ok(()) | Err(Error::Unsupported(_)) => {}
@@ -669,6 +704,12 @@ impl Downloads {
         if outcome.files.is_empty() {
             tracked.warn("Nothing to import", vec!["No media files were found in the download.".into()]);
         } else if outcome.imported_any() {
+            self.inner.events.publish(
+                "importIncomplete",
+                Action::Created,
+                Some(grab.id),
+                &serde_json::json!({ "grabId": grab.id, "titleId": grab.title_id, "message": failures.join("; ") }),
+            );
             tracked.warn("Not every file was imported", failures);
         } else {
             tracked.warn("The download could not be imported", failures);
@@ -686,6 +727,33 @@ impl Downloads {
                 tracked.warn("Could not be removed from the download client", vec![error.to_string()]);
             }
         }
+    }
+
+    /// The first executable or potentially dangerous file in a finished download, looked for
+    /// a few folders deep.
+    async fn unsafe_file(&self, path: &std::path::Path) -> Option<(UnsafeFile, String)> {
+        let mut folders = vec![(path.to_path_buf(), 0usize)];
+        let mut looked = 0usize;
+        if let Some(class) = unsafe_class(path) {
+            return Some((class, paths::file_name(&path.to_string_lossy()).to_string()));
+        }
+        while let Some((folder, depth)) = folders.pop() {
+            let Ok(entries) = self.inner.fs.read_dir(&folder).await else { continue };
+            for entry in entries {
+                looked += 1;
+                if looked > 5000 {
+                    return None;
+                }
+                if entry.is_dir && !entry.is_symlink && depth < 4 {
+                    folders.push((entry.path.clone(), depth + 1));
+                } else if entry.is_file
+                    && let Some(class) = unsafe_class(&entry.path)
+                {
+                    return Some((class, entry.file_name.to_string_lossy().into_owned()));
+                }
+            }
+        }
+        None
     }
 
     /// A failed download: blocklisted, announced, removed when the client is set to, and
@@ -833,14 +901,19 @@ impl Downloads {
         }
     }
 
-    /// One page of the queue: what Mediarr follows that is not finished, oldest first.
+    /// One page of the queue: what Mediarr follows that is not finished, and the releases
+    /// that wait to be grabbed, oldest first.
     pub async fn queue(
         &self,
         paging: Paging,
         media_type: Option<&str>,
         include_unknown: bool,
     ) -> Result<Page<QueueItem>> {
-        let mut entries: Vec<Tracked> = {
+        enum Entry {
+            Tracked(Box<Tracked>),
+            Pending(Box<QueueItem>),
+        }
+        let mut entries: Vec<(DateTime<Utc>, i64, Entry)> = {
             let tracker = self.inner.tracker.lock().await;
             tracker
                 .all()
@@ -850,36 +923,84 @@ impl Downloads {
                     media_type
                         .is_none_or(|m| t.grab.as_ref().and_then(|g| g.media_type.as_deref()) == Some(m))
                 })
-                .cloned()
+                .map(|t| {
+                    let added = t.grab.as_ref().map(|g| g.grabbed_at).unwrap_or(t.first_seen);
+                    (added, t.queue_id(), Entry::Tracked(Box::new(t.clone())))
+                })
                 .collect()
         };
-        entries
-            .sort_by_key(|t| (t.grab.as_ref().map(|g| g.grabbed_at).unwrap_or(t.first_seen), t.queue_id()));
+        if let Some(pending) = self.pending() {
+            entries.extend(
+                pending
+                    .queue_items(media_type)
+                    .await?
+                    .into_iter()
+                    .map(|item| (item.added, item.id, Entry::Pending(Box::new(item)))),
+            );
+        }
+        entries.sort_by_key(|(added, id, _)| (*added, *id));
         let total = entries.len() as u64;
         let start = usize::try_from(paging.offset()).unwrap_or(usize::MAX).min(entries.len());
         let end = start.saturating_add(paging.page_size() as usize).min(entries.len());
-        let page = &entries[start..end];
-        let ids: Vec<i64> = page.iter().filter_map(|t| t.grab.as_ref().and_then(|g| g.title_id)).collect();
+        let page: Vec<Entry> = entries.drain(start..end).map(|(_, _, entry)| entry).collect();
+        let ids: Vec<i64> = page
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Tracked(t) => t.grab.as_ref().and_then(|g| g.title_id),
+                Entry::Pending(_) => None,
+            })
+            .collect();
         let names = title_names(&self.inner.db, &ids).await?;
-        Ok(paging.page_of(total, page.iter().map(|t| Self::queue_item(t, &names)).collect()))
+        Ok(paging.page_of(
+            total,
+            page.into_iter()
+                .map(|e| match e {
+                    Entry::Tracked(t) => Self::queue_item(&t, &names),
+                    Entry::Pending(item) => *item,
+                })
+                .collect(),
+        ))
     }
 
     pub async fn queue_summary(&self) -> QueueSummary {
-        let tracker = self.inner.tracker.lock().await;
         let mut summary = QueueSummary::default();
-        for t in tracker.all().filter(|t| !matches!(t.state, TrackedState::Imported | TrackedState::Ignored))
         {
-            summary.total += 1;
-            match t.status {
-                TrackedStatus::Warning => summary.warnings += 1,
-                TrackedStatus::Error => summary.errors += 1,
-                TrackedStatus::Ok => {}
+            let tracker = self.inner.tracker.lock().await;
+            for t in
+                tracker.all().filter(|t| !matches!(t.state, TrackedState::Imported | TrackedState::Ignored))
+            {
+                summary.total += 1;
+                match t.status {
+                    TrackedStatus::Warning => summary.warnings += 1,
+                    TrackedStatus::Error => summary.errors += 1,
+                    TrackedStatus::Ok => {}
+                }
+                if t.grab.is_none() {
+                    summary.unknown += 1;
+                }
             }
-            if t.grab.is_none() {
-                summary.unknown += 1;
+        }
+        if let Some(pending) = self.pending() {
+            match pending.queue_items(None).await {
+                Ok(items) => summary.total += items.len() as u64,
+                Err(error) => tracing::debug!(%error, "the waiting releases could not be counted"),
             }
         }
         summary
+    }
+
+    /// Sends a release that waits to be grabbed to a download client now (upstream's
+    /// queue grab).
+    pub async fn grab_from_queue(&self, queue_id: i64) -> Result<()> {
+        self.inner.events.allow_change()?;
+        let Some(pending) = self.pending() else {
+            return Err(Error::not_found(format!("waiting release {queue_id}")));
+        };
+        if pending.grab(queue_id).await? {
+            Ok(())
+        } else {
+            Err(Error::not_found(format!("waiting release {queue_id}")))
+        }
     }
 
     async fn entry(&self, queue_id: i64) -> Result<(Tracked, Stored, Arc<dyn DownloadClient>)> {
@@ -903,6 +1024,13 @@ impl Downloads {
     /// Removes an entry from the queue.
     pub async fn remove_from_queue(&self, queue_id: i64, removal: QueueRemoval) -> Result<()> {
         self.inner.events.allow_change()?;
+        if queue_id < 0 {
+            // A release that waits to be grabbed.
+            return match self.pending() {
+                Some(pending) if pending.remove(queue_id, removal.blocklist).await? => Ok(()),
+                _ => Err(Error::not_found(format!("queue entry {queue_id}"))),
+            };
+        }
         let _running = self.inner.refreshing.lock().await;
         let (mut tracked, stored, client) = self.entry(queue_id).await?;
         if removal.remove_from_client {
@@ -938,9 +1066,17 @@ impl Downloads {
                     "Mediarr did not grab this download, so it does not know the release to blocklist",
                 ));
             }
-            (false, _) => {
+            (false, grab) => {
                 tracked.state = TrackedState::Ignored;
                 tracked.reset();
+                if let Some(grab) = grab {
+                    self.inner.events.publish(
+                        "downloadIgnored",
+                        Action::Created,
+                        Some(grab.id),
+                        &serde_json::json!({ "grabId": grab.id, "titleId": grab.title_id, "message": "Removed from the queue by a person" }),
+                    );
+                }
             }
         }
         self.save(&tracked).await;
@@ -1023,5 +1159,22 @@ impl Downloads {
     /// Problems with download folders found while following downloads, by client.
     pub(crate) async fn path_problems(&self) -> HashMap<i64, Vec<String>> {
         self.inner.tracker.lock().await.path_problems.clone()
+    }
+}
+
+/// Files no release of media should hold (upstream's `FailDownloads`); the numbers are the
+/// values of the indexers' `failDownloads` setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnsafeFile {
+    Executable = 0,
+    Dangerous = 1,
+}
+
+fn unsafe_class(path: &std::path::Path) -> Option<UnsafeFile> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "bat" | "cmd" | "exe" | "sh" => Some(UnsafeFile::Executable),
+        "arj" | "lnk" | "lzh" | "ps1" | "scr" | "vbs" | "zipx" => Some(UnsafeFile::Dangerous),
+        _ => None,
     }
 }

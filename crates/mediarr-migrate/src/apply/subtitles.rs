@@ -8,10 +8,10 @@ use mediarr_db::sea_orm::ActiveModelTrait;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_subtitles::Subtitles;
 use mediarr_subtitles::entity::history as history_row;
+use mediarr_subtitles::model::SubtitleProviderInput;
 use mediarr_subtitles::profiles::{HiMode, SubtitleProfileInput, SubtitleProfileItem};
 use mediarr_subtitles::providers::FieldKind;
 use mediarr_subtitles::settings::SubtitleSettings;
-use mediarr_subtitles::model::SubtitleProviderInput;
 use serde_json::{Map, Value, json};
 
 use crate::ctx::{Ctx, MapKey, upsert};
@@ -46,10 +46,30 @@ const RENAMED: &[(&str, &str)] = &[
 
 /// Settings of Bazarr that are about Bazarr itself, or that Mediarr does elsewhere.
 const NOT_HERE: &[&str] = &[
-    "ip", "port", "base_url", "path_mappings", "path_mappings_movie", "debug", "branch", "auto_update",
-    "single_language", "page_size", "theme", "use_sonarr", "use_radarr", "enabled_providers", "flask_secret_key",
-    "serie_default_enabled", "serie_default_profile", "movie_default_enabled", "movie_default_profile",
-    "serie_tag_enabled", "movie_tag_enabled", "instance_name", "hostname", "dont_notify_manual_actions_ignored",
+    "ip",
+    "port",
+    "base_url",
+    "path_mappings",
+    "path_mappings_movie",
+    "debug",
+    "branch",
+    "auto_update",
+    "single_language",
+    "page_size",
+    "theme",
+    "use_sonarr",
+    "use_radarr",
+    "enabled_providers",
+    "flask_secret_key",
+    "serie_default_enabled",
+    "serie_default_profile",
+    "movie_default_enabled",
+    "movie_default_profile",
+    "serie_tag_enabled",
+    "movie_tag_enabled",
+    "instance_name",
+    "hostname",
+    "dont_notify_manual_actions_ignored",
 ];
 
 fn camel(key: &str) -> String {
@@ -107,7 +127,11 @@ pub async fn settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             if NOT_HERE.contains(&key.as_str()) || raw.is_null() {
                 continue;
             }
-            let target = RENAMED.iter().find(|(from, _)| from == key).map(|(_, to)| (*to).to_string()).unwrap_or_else(|| camel(key));
+            let target = RENAMED
+                .iter()
+                .find(|(from, _)| from == key)
+                .map(|(_, to)| (*to).to_string())
+                .unwrap_or_else(|| camel(key));
             let value = loose(raw);
             let mut candidate = out.clone();
             let placed = set_path(&mut candidate, &target, value.clone())
@@ -115,7 +139,13 @@ pub async fn settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             if placed {
                 out = candidate;
             } else {
-                ctx.tally.unmapped(&src.key, "subtitle settings", key.clone(), v::shown(key, raw), "Mediarr has no such subtitle setting, or not with this value");
+                ctx.tally.unmapped(
+                    &src.key,
+                    "subtitle settings",
+                    key.clone(),
+                    v::shown(key, raw),
+                    "Mediarr has no such subtitle setting, or not with this value",
+                );
             }
         }
     }
@@ -127,9 +157,16 @@ pub async fn settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     ] {
         let on = v::get(&general, enabled).map(loose).and_then(|v| v.as_bool()).unwrap_or(false);
         let source = v::get(&general, profile).and_then(v::as_i64);
-        let target = source.and_then(|p| ctx.mapped(src, "subtitleProfile", &p.to_string())).filter(|p| *p > 0);
+        let target =
+            source.and_then(|p| ctx.mapped(src, "subtitleProfile", &p.to_string())).filter(|p| *p > 0);
         if on && source.is_some() && target.is_none() && !ctx.dry_run {
-            ctx.tally.unmapped(&src.key, "subtitle settings", profile, source.map(|s| s.to_string()), "the profile was not imported");
+            ctx.tally.unmapped(
+                &src.key,
+                "subtitle settings",
+                profile,
+                source.map(|s| s.to_string()),
+                "the profile was not imported",
+            );
         }
         let entry = settings.default_profiles.entry(media_type.to_string()).or_default();
         entry.enabled = on && (target.is_some() || ctx.dry_run);
@@ -166,7 +203,9 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let service = subtitles(ctx)?;
     let existing = service.profiles().await.map_err(ext)?;
     for record in records {
-        let Some(id) = v::i(record, "profileId").or_else(|| v::i(record, "id")).map(|i| i.to_string()) else { continue };
+        let Some(id) = v::i(record, "profileId").or_else(|| v::i(record, "id")).map(|i| i.to_string()) else {
+            continue;
+        };
         let name = v::name_of(record);
         let items: Vec<SubtitleProfileItem> = v::arr(record, "items")
             .iter()
@@ -191,9 +230,9 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let words = |key: &str| -> Vec<String> {
             match v::get(record, key) {
                 Some(Value::Array(a)) => a.iter().filter_map(|w| w.as_str().map(str::to_string)).collect(),
-                Some(Value::String(s)) => {
-                    serde_json::from_str::<Vec<String>>(s).unwrap_or_else(|_| s.split(',').map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect())
-                }
+                Some(Value::String(s)) => serde_json::from_str::<Vec<String>>(s).unwrap_or_else(|_| {
+                    s.split(',').map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect()
+                }),
                 _ => Vec::new(),
             }
         };
@@ -268,7 +307,12 @@ pub async fn providers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     ctx.tally.found(&src.key, "subtitleProvider", keys.len());
     for (n, key) in keys.iter().enumerate() {
         let Some(provider) = known.iter().find(|p| p.key.eq_ignore_ascii_case(key)) else {
-            ctx.tally.skipped(&src.key, "subtitleProvider", key, "Mediarr has no subtitle provider of this name");
+            ctx.tally.skipped(
+                &src.key,
+                "subtitleProvider",
+                key,
+                "Mediarr has no subtitle provider of this name",
+            );
             continue;
         };
         let section = v::get(doc, &provider.key).cloned().unwrap_or(Value::Null);
@@ -276,7 +320,11 @@ pub async fn providers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         for field in &provider.fields {
             let Some(raw) = v::get(&section, &field.key).filter(|r| !r.is_null()) else { continue };
             if v::is_masked(raw) {
-                ctx.tally.masked(&src.key, format!("subtitle provider: {}", provider.name), field.key.clone());
+                ctx.tally.masked(
+                    &src.key,
+                    format!("subtitle provider: {}", provider.name),
+                    field.key.clone(),
+                );
                 continue;
             }
             let value = match (field.kind, loose(raw)) {
@@ -284,7 +332,9 @@ pub async fn providers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 (FieldKind::Number, n @ Value::Number(_)) => Some(n),
                 (FieldKind::Number, Value::String(s)) => s.trim().parse::<f64>().ok().map(|n| json!(n)),
                 (FieldKind::Chips, a @ Value::Array(_)) => Some(a),
-                (FieldKind::Select, Value::String(s)) if field.options.iter().any(|(o, _)| *o == s) => Some(json!(s)),
+                (FieldKind::Select, Value::String(s)) if field.options.iter().any(|(o, _)| *o == s) => {
+                    Some(json!(s))
+                }
                 (FieldKind::Text | FieldKind::Password, Value::String(s)) => Some(json!(s)),
                 (FieldKind::Text | FieldKind::Password, Value::Number(n)) => Some(json!(n.to_string())),
                 _ => None,
@@ -303,11 +353,7 @@ pub async fn providers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }
         }
         let on = enabled.contains(&provider.key);
-        let input = SubtitleProviderInput {
-            enabled: on,
-            priority: i32::try_from(n).unwrap_or(0),
-            values,
-        };
+        let input = SubtitleProviderInput { enabled: on, priority: i32::try_from(n).unwrap_or(0), values };
         if ctx.dry_run {
             if provider.enabled || !provider.values.is_empty() {
                 ctx.tally.merged(&src.key, "subtitleProvider");
@@ -396,14 +442,18 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         if ctx.dry_run {
             continue;
         }
-        let media_type = titles.get(&title_id).cloned().unwrap_or_else(|| if of == "movie" { "movie".into() } else { "series".into() });
+        let media_type = titles
+            .get(&title_id)
+            .cloned()
+            .unwrap_or_else(|| if of == "movie" { "movie".into() } else { "series".into() });
         let list = |key: &str| -> Value {
             match v::get(record, key) {
                 Some(Value::Array(a)) => Value::Array(a.clone()),
-                Some(Value::String(s)) => serde_json::from_str::<Value>(s)
-                    .ok()
-                    .filter(Value::is_array)
-                    .unwrap_or_else(|| json!(s.split(',').map(str::trim).filter(|w| !w.is_empty()).collect::<Vec<_>>())),
+                Some(Value::String(s)) => {
+                    serde_json::from_str::<Value>(s).ok().filter(Value::is_array).unwrap_or_else(|| {
+                        json!(s.split(',').map(str::trim).filter(|w| !w.is_empty()).collect::<Vec<_>>())
+                    })
+                }
                 _ => json!([]),
             }
         };
@@ -413,7 +463,9 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             None => (v::i32_of(record, "score"), None),
         };
         let language = match v::get(record, "language") {
-            Some(Value::Object(_)) => v::at(record, &["language", "code2"]).and_then(|c| c.as_str().map(str::to_string)),
+            Some(Value::Object(_)) => {
+                v::at(record, &["language", "code2"]).and_then(|c| c.as_str().map(str::to_string))
+            }
             Some(Value::String(s)) => Some(s.clone()),
             _ => None,
         };
@@ -425,7 +477,9 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             kind: Set(if of == "movie" { "movie".into() } else { "episode".into() }),
             language: Set(language),
             provider: Set(v::s(record, "provider").filter(|p| !p.is_empty())),
-            subtitle_id: Set(v::s(record, "subs_id").or_else(|| v::s(record, "subsId")).filter(|s| !s.is_empty())),
+            subtitle_id: Set(v::s(record, "subs_id")
+                .or_else(|| v::s(record, "subsId"))
+                .filter(|s| !s.is_empty())),
             score: Set(score),
             score_out_of: Set(out_of),
             description: Set(v::text(record, "description")),

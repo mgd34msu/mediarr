@@ -5,6 +5,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import type { AlbumStatistics, ArtistStatistics, FileTags, MediaFile, RetagOutcome, RetagPreview } from "@/lib/api-types";
 import { formatBytes } from "@/lib/format";
 import { titleFilesQuery } from "@/lib/library";
+import { type UiSettings, useUiSettings } from "@/lib/uiSettings";
 import type { Item, MediaTypeDescriptor, TitleDetail, Version } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
@@ -82,6 +83,23 @@ function byDate(a: Item, b: Item): number {
   return text(a, "releaseDate").localeCompare(text(b, "releaseDate")) || a.name.localeCompare(b.name);
 }
 
+/** Whether a group of an artist's albums starts open, as the UI settings say for its kind. */
+function expandedByDefault(ui: UiSettings, group: string): boolean {
+  const kind = group.split(" (")[0];
+  switch (kind) {
+    case "Album":
+      return ui.expandAlbumByDefault;
+    case "Single":
+      return ui.expandSingleByDefault;
+    case "EP":
+      return ui.expandEPByDefault;
+    case "Broadcast":
+      return ui.expandBroadcastByDefault;
+    default:
+      return ui.expandOtherByDefault;
+  }
+}
+
 /** The albums of an artist, grouped by their kind, as covers to open (upstream Lidarr's artist details). */
 export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTypeDescriptor }) {
   const [versionId, setVersionId] = useState(title.versions[0]?.id);
@@ -92,6 +110,7 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
   const [retagging, setRetagging] = useState(false);
   const [monitoring, setMonitoring] = useState(false);
   const albumKind = type.itemKinds[0];
+  const ui = useUiSettings();
   const albums = useMemo(() => title.items.filter((item) => item.parentId === null).sort(byDate).reverse(), [title.items]);
   const groups = useMemo(() => {
     const map = new Map<string, Item[]>();
@@ -154,10 +173,10 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
         <p className={`${card} p-4 text-sm text-ink-muted`}>{t("No {plural} are known for this yet. Refresh the artist to fetch them.", { plural: albumKind.plural.toLowerCase() })}</p>
       ) : (
         groups.map(([group, members]) => (
-          <section key={group} aria-label={group} className="mb-6">
-            <h3 className="mb-2 font-semibold">
+          <details key={group} aria-label={group} className="mb-6" open={expandedByDefault(ui, group)}>
+            <summary className="mb-2 min-h-11 cursor-pointer font-semibold">
               {group} <span className="text-sm font-normal text-ink-muted">({members.length})</span>
-            </h3>
+            </summary>
             <ul className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
               {members.map((album) => (
                 <AlbumCard
@@ -171,7 +190,7 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
                 />
               ))}
             </ul>
-          </section>
+          </details>
         ))
       )}
       {open ? (

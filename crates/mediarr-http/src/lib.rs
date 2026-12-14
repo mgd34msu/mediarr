@@ -68,6 +68,7 @@
 pub mod allowlist;
 mod ambient;
 pub mod audit;
+pub mod cert;
 pub mod disposable;
 pub mod live_env;
 pub mod mail;
@@ -86,6 +87,7 @@ pub use url::Url;
 
 pub use allowlist::{Access, ReadAllowlist};
 pub use audit::{AuditRecord, AuditSink, FileAudit, MemoryAudit};
+pub use cert::{CertificateValidation, certificate_validation, set_certificate_validation};
 pub use live_env::LiveEnv;
 pub use policy::{
     Decision, DefaultAccess, GuardError, NameResolver, Policy, SERVARR_DOMAINS, SERVARR_GUARD,
@@ -444,6 +446,7 @@ impl HttpClientBuilder {
             max_redirects: self.max_redirects,
             transport,
             proxy: None,
+            lenient: Arc::default(),
         })
     }
 }
@@ -510,6 +513,9 @@ pub struct HttpClient {
     max_redirects: usize,
     transport: Transport,
     proxy: Option<OutboundProxy>,
+    /// The same transport accepting certificates it cannot verify, made the first time the
+    /// application's certificate validation setting asks for it. Shared by clones.
+    lenient: Arc<std::sync::OnceLock<reqwest::Client>>,
 }
 
 impl HttpClient {
@@ -546,6 +552,7 @@ impl HttpClient {
             max_redirects: self.max_redirects,
             transport: self.transport.clone(),
             proxy: Some(proxy.clone()),
+            lenient: Arc::default(),
         })
     }
 
@@ -572,6 +579,7 @@ impl HttpClient {
             max_redirects: self.max_redirects,
             transport: self.transport.clone(),
             proxy: self.proxy.clone(),
+            lenient: Arc::default(),
         })
     }
 
@@ -585,9 +593,13 @@ impl HttpClient {
     pub fn for_import_sources(&self, sources: &[ImportSource]) -> Result<HttpClient> {
         let mut policy = Policy::new().with_default(DefaultAccess::RegisteredOnly);
         for source in sources {
-            policy.guard_live_service(source.label.clone(), &source.url, source.allow.clone()).map_err(|_| {
-                Error::InvalidUrl(Url::parse(&source.url).map(|url| audit::redact(&url)).unwrap_or_default())
-            })?;
+            policy.guard_live_service(source.label.clone(), &source.url, source.allow.clone()).map_err(
+                |_| {
+                    Error::InvalidUrl(
+                        Url::parse(&source.url).map(|url| audit::redact(&url)).unwrap_or_default(),
+                    )
+                },
+            )?;
         }
         HttpClient::builder()
             .policy(policy)
@@ -610,7 +622,43 @@ impl HttpClient {
             max_redirects: self.max_redirects,
             transport,
             proxy: self.proxy.clone(),
+            lenient: Arc::default(),
         })
+    }
+
+    /// The transport for a hop to `url`: the strict one, unless the application's
+    /// certificate validation setting waives the check for this destination.
+    async fn transport_for(&self, url: &Url) -> Result<&reqwest::Client> {
+        if self.transport.accept_invalid_certs || url.scheme() != "https" {
+            return Ok(&self.inner);
+        }
+        let waived = match certificate_validation() {
+            CertificateValidation::Enabled => false,
+            CertificateValidation::Disabled => true,
+            CertificateValidation::DisabledForLocalAddresses => match url.host() {
+                Some(url::Host::Ipv4(ip)) => cert::is_local(std::net::IpAddr::V4(ip)),
+                Some(url::Host::Ipv6(ip)) => cert::is_local(std::net::IpAddr::V6(ip)),
+                Some(url::Host::Domain(name)) => {
+                    name.eq_ignore_ascii_case("localhost")
+                        || match self.policy.connect_addresses(name).await {
+                            Ok(addresses) => {
+                                !addresses.is_empty() && addresses.iter().all(|a| cert::is_local(a.ip()))
+                            }
+                            Err(_) => false,
+                        }
+                }
+                None => false,
+            },
+        };
+        if !waived {
+            return Ok(&self.inner);
+        }
+        if let Some(client) = self.lenient.get() {
+            return Ok(client);
+        }
+        let transport = Transport { accept_invalid_certs: true, ..self.transport.clone() };
+        let client = transport_client(&transport, &self.policy, self.proxy.as_ref())?;
+        Ok(self.lenient.get_or_init(|| client))
     }
 
     /// The proxy this client sends through, if any.
@@ -697,8 +745,11 @@ impl HttpClient {
             }
             let cleared = self.admit(&mut req).await?;
 
-            let mut builder =
-                self.inner.request(req.method.clone(), req.url.clone()).headers(req.headers.clone());
+            let mut builder = self
+                .transport_for(&req.url)
+                .await?
+                .request(req.method.clone(), req.url.clone())
+                .headers(req.headers.clone());
             if let Some(body) = &req.body {
                 builder = builder.body(body.clone());
             }

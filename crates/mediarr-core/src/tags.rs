@@ -72,11 +72,63 @@ pub fn normalize_label(raw: &str) -> Result<String> {
 pub struct Tags {
     db: Db,
     events: EventBus,
+    /// JSON columns that may name tags outside the links table, as (table, column).
+    holders: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
 }
 
 impl Tags {
     pub fn new(db: Db, events: EventBus) -> Self {
-        Self { db, events }
+        Self { db, events, holders: Default::default() }
+    }
+
+    /// Says that a JSON column may name tags (under a key that has "tag" in it): a tag named
+    /// there is in use, and is not removed as unused.
+    pub fn held_in(&self, table: &str, column: &str) {
+        let mut holders = self.holders.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = (table.to_string(), column.to_string());
+        if !holders.contains(&entry) {
+            holders.push(entry);
+        }
+    }
+
+    /// Removes the tags nothing carries or names (upstream's `CleanupUnusedTags`): no link,
+    /// no setting and no JSON column said to hold tags names them. When any of those cannot
+    /// be read, nothing is removed.
+    pub async fn delete_unused(&self) -> Result<Vec<Tag>> {
+        let tags = self.list().await?;
+        if tags.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut used: std::collections::BTreeSet<i64> = tag_link::Entity::find()
+            .select_only()
+            .column(tag_link::Column::TagId)
+            .distinct()
+            .into_tuple::<i64>()
+            .all(self.db.conn())
+            .await?
+            .into_iter()
+            .collect();
+        let mut sources = vec![("setting".to_string(), "value".to_string())];
+        sources.extend(self.holders.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
+        for (table, column) in sources {
+            let values =
+                self.db.column_values(&table, &column).await.map_err(|error| {
+                    Error::Internal(format!("{table}.{column} could not be read: {error}"))
+                })?;
+            for value in values {
+                named_tags(&value, column.contains("tag"), &mut used);
+            }
+        }
+        let mut removed = Vec::new();
+        for tag in tags.into_iter().filter(|t| !used.contains(&t.id)) {
+            let id = tag.id;
+            // Linked since it was read: the delete refuses and the tag stays.
+            if self.db.write(|txn| async move { delete_unused(&txn, id).await }).await.is_ok() {
+                self.events.deleted("tag", id);
+                removed.push(tag);
+            }
+        }
+        Ok(removed)
     }
 
     /// Every tag, by label. The order is made here and not by the database, whose order
@@ -280,6 +332,36 @@ async fn delete_unused(txn: &DatabaseTransaction, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Collects the numbers a JSON document has under keys that name tags, such as `tags`,
+/// `includeTags` or `listSyncTag`.
+fn named_tags(value: &serde_json::Value, under_tag_key: bool, out: &mut std::collections::BTreeSet<i64>) {
+    match value {
+        serde_json::Value::Number(n) if under_tag_key => {
+            if let Some(id) = n.as_i64() {
+                out.insert(id);
+            }
+        }
+        serde_json::Value::String(text) if under_tag_key => {
+            if let Ok(id) = text.trim().parse::<i64>() {
+                out.insert(id);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                named_tags(item, under_tag_key, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, item) in map {
+                let key = key.to_ascii_lowercase();
+                let names_tags = under_tag_key || (key.contains("tag") && key != "etag");
+                named_tags(item, names_tags, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// What carries a tag, for a message: `2 of kind title (ids 3, 7)`.
 fn in_words(usage: &BTreeMap<String, Vec<i64>>) -> String {
     let kinds: Vec<String> = usage
@@ -344,4 +426,24 @@ pub async fn replace_links(
             .await?;
     }
     Ok(())
+}
+
+/// Removes the tags nothing uses, as housekeeping.
+#[derive(Debug)]
+pub struct UnusedTagsJob(pub Tags);
+
+#[async_trait::async_trait]
+impl crate::housekeeping::HousekeepingJob for UnusedTagsJob {
+    fn name(&self) -> &'static str {
+        "unused tags"
+    }
+
+    async fn run(&self) -> std::result::Result<String, String> {
+        let removed = self.0.delete_unused().await.map_err(|e| e.to_string())?;
+        if removed.is_empty() {
+            return Ok("none unused".into());
+        }
+        let labels: Vec<String> = removed.into_iter().map(|t| t.label).collect();
+        Ok(format!("removed {}", labels.join(", ")))
+    }
 }

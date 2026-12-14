@@ -13,6 +13,7 @@ const SYSTEM: SectionTab[] = [
   { to: "/system/logs", label: t("Logs"), icon: "logs" },
   { to: "/system/parse", label: t("Parse"), icon: "search" },
   { to: "/system/backups", label: t("Backups"), icon: "backup" },
+  { to: "/system/updates", label: t("Updates"), icon: "restore" },
 ];
 
 const INDEXERS: SectionTab[] = [
@@ -27,6 +28,7 @@ const INDEXERS: SectionTab[] = [
 
 const SETTINGS: SectionTab[] = [
   { to: "/settings/general", label: t("General"), icon: "settings" },
+  { to: "/settings/ui", label: t("Interface"), icon: "settings" },
   { to: "/settings/media-management", label: t("Media management"), icon: "folder" },
   { to: "/settings/profiles", label: t("Profiles"), icon: "tasks" },
   { to: "/settings/quality", label: t("Quality"), icon: "stats" },

@@ -91,7 +91,11 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 obj.insert(to.into(), json!(b));
             }
         }
-        for (from, to) in [("region", "discoverRegion"), ("originalLanguage", "originalLanguage"), ("locale", "discoverLanguage")] {
+        for (from, to) in [
+            ("region", "discoverRegion"),
+            ("originalLanguage", "originalLanguage"),
+            ("locale", "discoverLanguage"),
+        ] {
             if let Some(s) = v::s(main, from) {
                 obj.insert(to.into(), json!(s));
             }
@@ -113,9 +117,18 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     continue;
                 }
                 let prefix = if four_k { "fourK" } else { "" };
-                let key = |k: &str| if prefix.is_empty() { k.to_string() } else { format!("{prefix}{}{}", k[..1].to_uppercase(), &k[1..]) };
+                let key = |k: &str| {
+                    if prefix.is_empty() {
+                        k.to_string()
+                    } else {
+                        format!("{prefix}{}{}", k[..1].to_uppercase(), &k[1..])
+                    }
+                };
                 if let Some(dir) = v::s(server, "activeDirectory") {
-                    match roots.iter().find(|r| r.media_type == media_type && r.path.trim_end_matches('/') == dir.trim_end_matches('/')) {
+                    match roots.iter().find(|r| {
+                        r.media_type == media_type
+                            && r.path.trim_end_matches('/') == dir.trim_end_matches('/')
+                    }) {
                         Some(root) => {
                             defaults.insert(key("rootFolderId"), json!(root.id));
                         }
@@ -163,15 +176,27 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         obj.insert("defaultPermissions".into(), json!(permissions & !permissions::ADMIN));
     }
     if let Some(obj) = auth.as_object_mut() {
-        for (from, to) in [("localLogin", "localLogin"), ("newPlexLogin", "newMediaServerUsers"), ("mediaServerLogin", "jellyfinLogin")] {
+        for (from, to) in [
+            ("localLogin", "localLogin"),
+            ("newPlexLogin", "newMediaServerUsers"),
+            ("mediaServerLogin", "jellyfinLogin"),
+        ] {
             if let Some(b) = v::b(main, from) {
                 obj.insert(to.into(), json!(b));
             }
         }
     }
-    for key in ["applicationTitle", "applicationUrl", "csrfProtection", "trustProxy", "defaultQuotas", "cacheImages"] {
+    for key in
+        ["applicationTitle", "applicationUrl", "csrfProtection", "trustProxy", "defaultQuotas", "cacheImages"]
+    {
         if let Some(value) = v::get(main, key).filter(|v| !v.is_null()) {
-            ctx.tally.unmapped(&src.key, "request settings", key, v::shown(key, value), "Mediarr has this elsewhere or not at all");
+            ctx.tally.unmapped(
+                &src.key,
+                "request settings",
+                key,
+                v::shown(key, value),
+                "Mediarr has this elsewhere or not at all",
+            );
         }
     }
     if ctx.dry_run {
@@ -217,7 +242,9 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let email = v::s(record, "email").filter(|e| e.contains('@'));
         let email_key = email.as_deref().map(mediarr_core::text::id_key);
         let username_key = mediarr_core::text::id_key(&username);
-        let plex_id = v::get(record, "plexId").filter(|p| !p.is_null()).map(|p| p.as_str().map(str::to_string).unwrap_or_else(|| p.to_string()));
+        let plex_id = v::get(record, "plexId")
+            .filter(|p| !p.is_null())
+            .map(|p| p.as_str().map(str::to_string).unwrap_or_else(|| p.to_string()));
         let server_user = v::s(record, "jellyfinUserId").filter(|s| !s.is_empty());
         let owner = v::i(record, "id") == Some(1);
         let found = ctx
@@ -226,7 +253,11 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             .or_else(|| if owner { all.iter().find(|u| u.is_owner) } else { None })
             .or_else(|| email_key.as_ref().and_then(|k| all.iter().find(|u| u.email_key.as_ref() == Some(k))))
             .or_else(|| plex_id.as_ref().and_then(|p| all.iter().find(|u| u.plex_id.as_ref() == Some(p))))
-            .or_else(|| server_user.as_ref().and_then(|s| all.iter().find(|u| u.media_server_user_id.as_ref() == Some(s))))
+            .or_else(|| {
+                server_user
+                    .as_ref()
+                    .and_then(|s| all.iter().find(|u| u.media_server_user_id.as_ref() == Some(s)))
+            })
             .or_else(|| all.iter().find(|u| u.username_key == username_key));
         if let Some(existing) = found {
             ctx.tally.merged(&src.key, "user");
@@ -280,7 +311,11 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             media_server_kind: Set(server_kind.filter(|k| *k != "plex").map(str::to_string)),
             media_server_user_id: Set(server_user.clone()),
             media_server_username: Set(v::s(record, "jellyfinUsername")),
-            permissions: Set(if make_owner { permissions::ADMIN } else { raw_permissions & !permissions::ADMIN }),
+            permissions: Set(if make_owner {
+                permissions::ADMIN
+            } else {
+                raw_permissions & !permissions::ADMIN
+            }),
             is_owner: Set(make_owner),
             disabled: Set(false),
             settings: Set(json!({})),
@@ -316,7 +351,8 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
 // ----- requests ---------------------------------------------------------------------------------
 
 fn request_status(record: &Value) -> &'static str {
-    let media_status = v::at(record, &["media", if v::flag(record, "is4k") { "status4k" } else { "status" }]).and_then(v::as_i64);
+    let media_status = v::at(record, &["media", if v::flag(record, "is4k") { "status4k" } else { "status" }])
+        .and_then(v::as_i64);
     match v::i(record, "status") {
         Some(1) => "pending",
         Some(3) => "declined",
@@ -340,8 +376,14 @@ async fn version_names(ctx: &Ctx) -> HashMap<(String, bool), String> {
         && let Some(media) = v::get(&settings, "media").and_then(Value::as_object)
     {
         for (media_type, defaults) in media {
-            out.insert((media_type.clone(), false), v::s(defaults, "versionName").unwrap_or_else(|| "Standard".into()));
-            out.insert((media_type.clone(), true), v::s(defaults, "fourKVersionName").unwrap_or_else(|| "4K".into()));
+            out.insert(
+                (media_type.clone(), false),
+                v::s(defaults, "versionName").unwrap_or_else(|| "Standard".into()),
+            );
+            out.insert(
+                (media_type.clone(), true),
+                v::s(defaults, "fourKVersionName").unwrap_or_else(|| "4K".into()),
+            );
         }
     }
     out
@@ -360,7 +402,12 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let media = v::get(record, "media").cloned().unwrap_or(Value::Null);
         let kind = v::s(record, "type").or_else(|| v::s(&media, "mediaType")).unwrap_or_default();
         let Some(media_type) = media_type_of(&kind) else {
-            ctx.tally.skipped(&src.key, "request", format!("#{id}"), format!("Mediarr takes no requests of {kind}"));
+            ctx.tally.skipped(
+                &src.key,
+                "request",
+                format!("#{id}"),
+                format!("Mediarr takes no requests of {kind}"),
+            );
             continue;
         };
         let Some(tmdb) = v::i(&media, "tmdbId").filter(|i| *i > 0) else {
@@ -409,7 +456,10 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             poster: Set(None),
             backdrop: Set(None),
             status: Set(status.into()),
-            version_name: Set(versions.get(&(media_type.to_string(), four_k)).cloned().unwrap_or_else(|| if four_k { "4K".into() } else { "Standard".into() })),
+            version_name: Set(versions
+                .get(&(media_type.to_string(), four_k))
+                .cloned()
+                .unwrap_or_else(|| if four_k { "4K".into() } else { "Standard".into() })),
             is_4k: Set(four_k),
             whole: Set(media_type == "movie" || seasons.is_empty()),
             requested_by: Set(requested_by),
@@ -441,7 +491,11 @@ pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                             kind: Set("season".into()),
                             number: Set(Some(*number)),
                             foreign_id: Set(None),
-                            name: Set(if *number == 0 { "Specials".into() } else { format!("Season {number}") }),
+                            name: Set(if *number == 0 {
+                                "Specials".into()
+                            } else {
+                                format!("Season {number}")
+                            }),
                             expected: Set(0),
                             status: Set((*status).into()),
                             ..Default::default()
@@ -534,17 +588,17 @@ pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             updated_at: Set(v::date(record, "updatedAt").unwrap_or(now)),
             ..Default::default()
         };
-        let comment_rows: Vec<(i64, String, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> = kept
-            .iter()
-            .map(|(user, c)| {
-                (
-                    *user,
-                    v::text(c, "message"),
-                    v::date(c, "createdAt").unwrap_or(now),
-                    v::date(c, "updatedAt").unwrap_or(now),
-                )
-            })
-            .collect();
+        let comment_rows: Vec<(i64, String, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> =
+            kept.iter()
+                .map(|(user, c)| {
+                    (
+                        *user,
+                        v::text(c, "message"),
+                        v::date(c, "createdAt").unwrap_or(now),
+                        v::date(c, "updatedAt").unwrap_or(now),
+                    )
+                })
+                .collect();
         let key = Ctx::key(src, "issue", &id);
         let comment_rows = &comment_rows;
         let saved = ctx
@@ -637,7 +691,13 @@ fn found_servers(ctx: &mut Ctx, src: &SourceData) -> Vec<Found> {
     if let Some(jf) = src.object("settingsJellyfin")
         && let Some(host) = v::s(jf, "ip").or_else(|| v::s(jf, "hostname")).filter(|h| !h.is_empty())
     {
-        let kind = if src.app == Some(SourceApp::Jellyseerr) && v::s(jf, "name").is_some_and(|n| n.to_lowercase().contains("emby")) { "emby" } else { "jellyfin" };
+        let kind = if src.app == Some(SourceApp::Jellyseerr)
+            && v::s(jf, "name").is_some_and(|n| n.to_lowercase().contains("emby"))
+        {
+            "emby"
+        } else {
+            "jellyfin"
+        };
         out.push(Found {
             source_id: "jellyfin".into(),
             name: v::s(jf, "name").filter(|n| !n.is_empty()).unwrap_or_else(|| "Jellyfin".into()),
@@ -661,7 +721,10 @@ fn found_servers(ctx: &mut Ctx, src: &SourceData) -> Vec<Found> {
         let Some(id) = v::source_id(n) else { continue };
         let settings = v::settings_of(n);
         let field = |k: &str| settings.get(k).cloned();
-        let Some(host) = field("host").and_then(|h| h.as_str().map(str::to_string)).filter(|h| !h.is_empty()) else { continue };
+        let Some(host) = field("host").and_then(|h| h.as_str().map(str::to_string)).filter(|h| !h.is_empty())
+        else {
+            continue;
+        };
         let area = format!("media server: {}", v::name_of(n));
         let token = if kind == "plex" {
             token_of(ctx, &area, settings.get("authToken"), "authToken")
@@ -673,7 +736,10 @@ fn found_servers(ctx: &mut Ctx, src: &SourceData) -> Vec<Found> {
             name: v::name_of(n),
             kind,
             host,
-            port: field("port").and_then(|p| v::as_i64(&p)).and_then(|p| i32::try_from(p).ok()).unwrap_or(if kind == "plex" { 32400 } else { 8096 }),
+            port: field("port")
+                .and_then(|p| v::as_i64(&p))
+                .and_then(|p| i32::try_from(p).ok())
+                .unwrap_or(if kind == "plex" { 32400 } else { 8096 }),
             use_ssl: field("useSsl").and_then(|b| b.as_bool()).unwrap_or(false),
             url_base: field("urlBase").and_then(|u| u.as_str().map(str::to_string)).unwrap_or_default(),
             token,

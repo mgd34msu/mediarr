@@ -6,6 +6,7 @@ pub mod assets;
 pub mod auth;
 pub mod cli;
 pub mod guard;
+pub mod tls;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -111,7 +112,10 @@ pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> 
 /// as a starting application does, without serving anything, and imports the installs given
 /// (or, with `--dry-run`, only reports). The report is stored like that of an import started
 /// from the web interface.
-pub async fn migrate(overrides: &Overrides, args: &cli::Migrate) -> Result<mediarr_migrate::model::RunDetail, StartError> {
+pub async fn migrate(
+    overrides: &Overrides,
+    args: &cli::Migrate,
+) -> Result<mediarr_migrate::model::RunDetail, StartError> {
     if args.from.is_empty() && args.sqlite.is_empty() {
         return Err(StartError::Core(mediarr_core::Error::invalid(
             "give at least one install: --from NAME=URL,KEY, --from ENTRY of .env.live, or --sqlite PATH",
@@ -240,6 +244,24 @@ pub fn extensions() -> Vec<Arc<dyn mediarr_core::extension::Extension>> {
 /// Lets the extensions use one another where one needs what another offers: the download
 /// clients fetch releases' files through the indexers they were found on.
 fn connect_services(core: &Core) {
+    // The JSON columns outside the core that may name tags; a tag named in one is in use.
+    for (table, column) in [
+        ("movie_collection", "tags"),
+        ("notification", "tags"),
+        ("notification", "settings"),
+        ("media_request", "tags"),
+        ("request_rule", "tags"),
+        ("app_user", "settings"),
+        ("download_client", "settings"),
+        ("import_list", "settings"),
+        ("indexer", "settings"),
+        ("indexer_proxy", "settings"),
+        ("metadata_consumer", "settings"),
+        ("custom_format", "specifications"),
+        ("maintenance_rule", "definition"),
+    ] {
+        core.tags().held_in(table, column);
+    }
     if let (Some(downloads), Some(indexers)) = (
         core.service::<mediarr_downloads::Downloads>(),
         core.service::<mediarr_indexers::service::Indexers>(),
@@ -340,6 +362,15 @@ async fn below_base(
     }
 }
 
+/// How a run of the server ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// It was told to stop.
+    Stopped,
+    /// A restart was asked for: the program is to start itself again.
+    Restart,
+}
+
 /// Runs the application with the given media types until it is told to stop.
 ///
 /// `stop` resolves when the process should shut down. Requests in flight are finished,
@@ -348,7 +379,7 @@ pub async fn serve(
     cli: &Cli,
     modules: Vec<Arc<dyn MediaModule>>,
     stop: impl Future<Output = ()> + Send + 'static,
-) -> Result<(), StartError> {
+) -> Result<Exit, StartError> {
     let (config, fs, http) = gates(&cli.overrides()).await?;
     // In safe mode, safe mode becomes the rule for the whole process, for as long as it runs:
     // no gate built anywhere in it, by any code, can then do what these gates refuse.
@@ -398,19 +429,119 @@ pub async fn serve(
         version = env!("CARGO_PKG_VERSION"),
         "mediarr listening"
     );
+    // Stopping is asked for by the signal the caller waits for, or from inside the
+    // application: the Shutdown and Restart commands.
+    let (ending, ended) = tokio::sync::watch::channel(false);
+    let lifecycle = core.lifecycle().clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            () = stop => {}
+            _ = lifecycle.wait() => {}
+        }
+        let _ = ending.send(true);
+    });
+    let until_ended = |mut ended: tokio::sync::watch::Receiver<bool>| async move {
+        let _ = ended.wait_for(|ended| *ended).await;
+    };
+    follow_console_level(&core);
+    let host: mediarr_core::host::HostSettings = core.settings().get();
+    let https =
+        if host.enable_ssl { serve_https(&core, &host, until_ended(ended.clone())).await } else { None };
+    if host.launch_browser {
+        let (fs, url) = (core.fs().clone(), local_url(&config));
+        tokio::spawn(async move {
+            if let Err(error) = fs.open_in_browser(&url).await {
+                tracing::info!(%error, "the browser could not be opened");
+            }
+        });
+    }
     let served =
         axum::serve(listener, router(core.clone()).into_make_service_with_connect_info::<SocketAddr>())
-            .with_graceful_shutdown(stop)
+            .with_graceful_shutdown(until_ended(ended))
             .await;
+    if let Some(https) = https {
+        let _ = https.await;
+    }
     core.stop(Duration::from_secs(20)).await;
     // The last things this run reports, said while the stored log still takes them: closing
     // the core is what writes them out and ends the stored log.
     if let Err(error) = &served {
         tracing::error!(%error, "the server stopped serving on its own");
     }
-    tracing::info!("mediarr stopped");
+    let exit = match core.lifecycle().requested() {
+        Some(mediarr_core::host::StopRequest::Restart) => {
+            tracing::info!("mediarr stopped and starts again");
+            Exit::Restart
+        }
+        _ => {
+            tracing::info!("mediarr stopped");
+            Exit::Stopped
+        }
+    };
     core.close().await;
-    served.map_err(StartError::Serve)
+    served.map_err(StartError::Serve).map(|()| exit)
+}
+
+/// The address of the interface on this machine, for the browser.
+fn local_url(config: &Config) -> String {
+    let host = match config.bind {
+        std::net::IpAddr::V4(v4) if v4.is_unspecified() => "localhost".to_string(),
+        std::net::IpAddr::V6(v6) if v6.is_unspecified() => "localhost".to_string(),
+        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+        address => address.to_string(),
+    };
+    format!("http://{host}:{}{}/", config.port, config.url_base)
+}
+
+/// Serves the application over HTTPS as well, on the port the host settings name, until
+/// `stop` resolves. A certificate that cannot be used is reported and HTTPS is left off;
+/// the application goes on over HTTP.
+async fn serve_https(
+    core: &Core,
+    host: &mediarr_core::host::HostSettings,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let password = core.settings().get::<mediarr_core::host::HostSecrets>().ssl_key_password;
+    let acceptor = match tls::acceptor(core.fs(), host, &password).await {
+        Ok(acceptor) => acceptor,
+        Err(error) => {
+            tracing::error!(%error, "HTTPS is turned on but cannot be served; serving HTTP only");
+            return None;
+        }
+    };
+    let address = SocketAddr::new(core.config().bind, host.ssl_port);
+    let listener = match tls::TlsListener::bind(address, acceptor).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            tracing::error!(%address, %error, "could not listen for HTTPS; serving HTTP only");
+            return None;
+        }
+    };
+    tracing::info!(%address, "mediarr listening for HTTPS");
+    let app = router(core.clone()).into_make_service_with_connect_info::<tls::TlsPeer>();
+    Some(tokio::spawn(async move {
+        if let Err(error) = axum::serve(listener, app).with_graceful_shutdown(stop).await {
+            tracing::error!(%error, "the HTTPS server stopped serving on its own");
+        }
+    }))
+}
+
+/// Keeps the console at the level the log settings choose, when they choose one.
+fn follow_console_level(core: &Core) {
+    let Some(log) = PROCESS_LOG.get().cloned() else { return };
+    let settings = core.settings().clone();
+    log.set_console_level(settings.get::<mediarr_core::logs::LogSettings>().console_level);
+    let mut events = core.events().subscribe();
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                mediarr_core::events::Received::Event(event) if event.resource != "settings/logs" => continue,
+                mediarr_core::events::Received::Closed => return,
+                _ => {}
+            }
+            log.set_console_level(settings.get::<mediarr_core::logs::LogSettings>().console_level);
+        }
+    });
 }
 
 /// Resolves when the process is asked to stop: Ctrl-C, or a termination signal where the
