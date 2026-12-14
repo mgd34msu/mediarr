@@ -38,10 +38,10 @@ impl MediaImport for MovieImport {
                 return Some(found.id);
             }
         }
-        if let Some(imdb) = movie.imdb_id.as_deref().filter(|i| !i.is_empty()) {
-            if let Some(found) = titles.iter().find(|t| t.links.get("imdb").is_some_and(|v| v.eq_ignore_ascii_case(imdb))) {
-                return Some(found.id);
-            }
+        if let Some(imdb) = movie.imdb_id.as_deref().filter(|i| !i.is_empty())
+            && let Some(found) = titles.iter().find(|t| t.links.get("imdb").is_some_and(|v| v.eq_ignore_ascii_case(imdb)))
+        {
+            return Some(found.id);
         }
         for name in &movie.titles {
             let clean = clean_title_for(ReleaseKind::Movie, name);

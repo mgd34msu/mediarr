@@ -2283,6 +2283,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "mediarr-importlists"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "hex",
+ "mediarr-core",
+ "mediarr-db",
+ "mediarr-fs",
+ "mediarr-http",
+ "mediarr-metadata",
+ "regex",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "utoipa",
+]
+
+[[package]]
 name = "mediarr-indexers"
 version = "0.1.0"
 dependencies = [
@@ -2362,6 +2386,7 @@ dependencies = [
  "mediarr-core",
  "mediarr-db",
  "mediarr-import",
+ "mediarr-importlists",
  "mediarr-indexers",
  "mediarr-metadata",
  "mediarr-metafiles",
@@ -2444,6 +2469,7 @@ dependencies = [
  "mediarr-fs",
  "mediarr-http",
  "mediarr-import",
+ "mediarr-importlists",
  "mediarr-indexers",
  "mediarr-metadata",
  "mediarr-metafiles",
