@@ -1303,6 +1303,88 @@ mod tests {
         assert_eq!(state.observed(), Some(StopCause::Shutdown));
     }
 
+    /// A command that ends at once, with a closing message.
+    struct Quick;
+
+    #[async_trait::async_trait]
+    impl CommandHandler for Quick {
+        fn name(&self) -> &'static str {
+            "Quick"
+        }
+
+        async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> std::result::Result<Option<String>, String> {
+            Ok(Some("quick".into()))
+        }
+    }
+
+    async fn queue_on_test_db() -> (mediarr_testkit::TestDb, CommandQueue) {
+        let db = mediarr_testkit::TestDb::empty().await;
+        db.migrate(mediarr_db::MigrationSet::new().extend(crate::migrations::all()).unwrap()).await.unwrap();
+        let queue = CommandQueue::new(db.db().clone(), EventBus::default(), 2);
+        queue.register(Arc::new(Quick)).unwrap();
+        (db, queue)
+    }
+
+    /// Marks a waiting command as started by `queue`, as a claim does, without running it.
+    async fn taken_by(queue: &CommandQueue, id: i64) {
+        let changed = command::Entity::update_many()
+            .col_expr(command::Column::Status, Expr::value(Status::Started.as_str()))
+            .col_expr(command::Column::StartedAt, Expr::value(Some(mediarr_db::now())))
+            .col_expr(command::Column::RunId, Expr::value(Some(queue.inner.run_id.clone())))
+            .filter(command::Column::Id.eq(id))
+            .exec(queue.inner.db.conn())
+            .await
+            .unwrap();
+        assert_eq!(changed.rows_affected, 1);
+    }
+
+    /// The end of a command that could not be written when it happened (the database did not
+    /// answer, three times) is written at the next look at the queue: the row does not stay
+    /// marked as running for good.
+    #[tokio::test]
+    async fn an_end_that_could_not_be_written_is_written_at_the_next_look_at_the_queue() {
+        let (_db, queue) = queue_on_test_db().await;
+        let command = queue.push("Quick", serde_json::json!({}), Priority::Normal, Trigger::Manual).await.unwrap();
+        taken_by(&queue, command.id).await;
+        // What `finish` keeps when its last attempt failed.
+        let ended_at = mediarr_db::now();
+        queue.inner.unrecorded.lock().unwrap().push(Ending {
+            id: command.id,
+            status: Status::Completed,
+            message: Some("quick".into()),
+            ended_at,
+        });
+        assert_eq!(queue.get(command.id).await.unwrap().status, Status::Started);
+        assert!(!queue.start_runnable().await.unwrap());
+        let ended = queue.get(command.id).await.unwrap();
+        assert_eq!((ended.status, ended.message.as_deref(), ended.ended_at), (Status::Completed, Some("quick"), Some(ended_at)));
+        assert!(queue.inner.unrecorded.lock().unwrap().is_empty());
+    }
+
+    /// A claim whose update reported an error may have been made all the same. The command it
+    /// took is then marked as started here though nothing here runs it; the next look at the
+    /// queue puts it back, and it runs.
+    #[tokio::test]
+    async fn a_command_taken_but_never_run_waits_again_and_runs() {
+        let (_db, queue) = queue_on_test_db().await;
+        let command = queue.push("Quick", serde_json::json!({}), Priority::Normal, Trigger::Manual).await.unwrap();
+        taken_by(&queue, command.id).await;
+        // Without doubt nothing is looked for: a command that runs here is never put back.
+        assert!(!queue.start_runnable().await.unwrap());
+        assert_eq!(queue.get(command.id).await.unwrap().status, Status::Started);
+        queue.inner.doubt.store(true, Ordering::SeqCst);
+        assert!(queue.start_runnable().await.unwrap(), "it was put back and started");
+        let ended = queue.wait(command.id, Duration::from_secs(20)).await.unwrap();
+        assert_eq!((ended.status, ended.message.as_deref()), (Status::Completed, Some("quick")));
+        // A command started by another dispatcher is that dispatcher's: it is left alone.
+        let other = queue.push("Quick", serde_json::json!({ "n": 2 }), Priority::Normal, Trigger::Manual).await.unwrap();
+        let elsewhere = CommandQueue::new(queue.inner.db.clone(), EventBus::default(), 1);
+        taken_by(&elsewhere, other.id).await;
+        queue.inner.doubt.store(true, Ordering::SeqCst);
+        assert!(!queue.start_runnable().await.unwrap());
+        assert_eq!(queue.get(other.id).await.unwrap().status, Status::Started);
+    }
+
     fn occupied(name: &str, exclusivity: Exclusivity, long_running: bool) -> Occupied {
         Occupied { name: name.to_string(), exclusivity, long_running }
     }
