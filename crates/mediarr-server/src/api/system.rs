@@ -217,6 +217,51 @@ pub async fn updates() -> Json<mediarr_core::host::VersionInfo> {
     Json(mediarr_core::host::version_info())
 }
 
+/// What the installation has to say once: what changed in each version since the one it was
+/// updated from. Dismissed ones are listed too, marked.
+#[utoipa::path(
+    get,
+    path = "/system/announcements",
+    operation_id = "listAnnouncements",
+    tag = "System",
+    responses((status = 200, description = "The announcements, newest first", body = [mediarr_core::host::Announcement]))
+)]
+pub async fn announcements(State(core): State<Core>) -> Json<Vec<mediarr_core::host::Announcement>> {
+    Json(mediarr_core::host::announcements(core.settings()))
+}
+
+/// Which announcement to dismiss.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AnnouncementDismissal {
+    pub hash: String,
+}
+
+/// Dismisses an announcement.
+#[utoipa::path(
+    post,
+    path = "/system/announcements",
+    operation_id = "dismissAnnouncement",
+    tag = "System",
+    request_body = AnnouncementDismissal,
+    responses(
+        (status = 204, description = "It is dismissed"),
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn dismiss_announcement(
+    State(core): State<Core>,
+    super::Body(input): super::Body<AnnouncementDismissal>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    mediarr_core::host::dismiss_announcement(core.settings(), input.hash.trim()).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
 /// One address of the API.
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]

@@ -352,6 +352,42 @@ impl MovieService {
         self.core.library().update_title(title_id, change).await
     }
 
+    /// Learns the name a release of a film went by, once the release was grabbed and imported
+    /// for it (upstream's alternative titles of `SourceType.Indexer`): when the release named
+    /// the film otherwise than any name it goes by (the indexer tied it to the film by its
+    /// ids), the name counts from then on when releases and files are matched.
+    pub async fn learn_release_name(&self, title_id: i64, release_title: &str) -> Result<bool> {
+        use mediarr_releases::ReleaseKind;
+        use mediarr_releases::parser::{normalize_title_for, parse};
+        let detail = self.core.library().get_title(title_id).await?;
+        if detail.title.media_type != MEDIA_TYPE {
+            return Ok(false);
+        }
+        let parsed = parse(ReleaseKind::Movie, release_title);
+        let Some(movie) = parsed.movie else { return Ok(false) };
+        let normalise = |name: &str| normalize_title_for(ReleaseKind::Movie, name);
+        let known: Vec<String> = data::names_of(&detail.title).iter().map(|n| normalise(n)).collect();
+        if movie.titles.iter().any(|t| known.contains(&normalise(t))) {
+            return Ok(false);
+        }
+        let Some(name) = movie.titles.first() else { return Ok(false) };
+        let mut new_data = detail.title.data.clone();
+        if !data::add_indexer_alternate(&mut new_data, name, &known, normalise) {
+            return Ok(false);
+        }
+        let change = TitleChange {
+            name: None,
+            sort_name: None,
+            year: None,
+            overview: None,
+            data: Some(new_data),
+            links: None,
+        };
+        self.core.library().update_title(title_id, change).await?;
+        tracing::info!(title = title_id, name = %name, "learned a name of a movie from an imported release");
+        Ok(true)
+    }
+
     /// Reads a film's metadata again (upstream's `RefreshMovie`).
     pub async fn refresh(&self, title_id: i64, trigger: Trigger) -> Result<Title> {
         let detail = self.core.library().get_title(title_id).await?;

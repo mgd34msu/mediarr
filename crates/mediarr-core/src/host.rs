@@ -431,6 +431,72 @@ impl Section for LastRun {
     const KEY: &'static str = "lastRun";
 }
 
+/// What the announcements remember: the version this installation was updated from, and the
+/// announcements dismissed (upstream Bazarr's announcements).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AnnouncementState {
+    /// The version that ran before the last update; empty when there was none.
+    pub updated_from: String,
+    /// The announcements dismissed, by their hash.
+    pub dismissed: Vec<String>,
+}
+
+impl Section for AnnouncementState {
+    const KEY: &'static str = "announcements";
+}
+
+/// Something the installation has to say once (upstream Bazarr's announcements): what changed
+/// in each version since the one it was updated from, from the changelog the build carries.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Announcement {
+    /// What it is known by, for dismissing it.
+    pub hash: String,
+    pub text: String,
+    /// The lines below the text.
+    pub details: Vec<String>,
+    /// The day it is of, as written in the changelog.
+    pub date: Option<String>,
+    pub dismissed: bool,
+}
+
+/// The announcements, dismissed ones included.
+pub fn announcements(settings: &SettingsStore) -> Vec<Announcement> {
+    let state: AnnouncementState = settings.get();
+    if state.updated_from.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for entry in changelog() {
+        if entry.version == state.updated_from {
+            break;
+        }
+        let hash = format!("update-{}", entry.version);
+        out.push(Announcement {
+            dismissed: state.dismissed.contains(&hash),
+            hash,
+            text: format!("What changed in Mediarr {}", entry.version),
+            details: entry.changes,
+            date: entry.date,
+        });
+    }
+    out
+}
+
+/// Dismisses an announcement, so it is no longer shown as new.
+pub async fn dismiss_announcement(settings: &SettingsStore, hash: &str) -> crate::Result<()> {
+    if !announcements(settings).iter().any(|a| a.hash == hash) {
+        return Err(crate::Error::not_found(format!("announcement {hash}")));
+    }
+    let mut state: AnnouncementState = settings.get();
+    if !state.dismissed.iter().any(|d| d == hash) {
+        state.dismissed.push(hash.to_string());
+        settings.set(&state).await?;
+    }
+    Ok(())
+}
+
 /// Remembers the version that runs and, when it is not the one that ran before, announces
 /// the update. A first start is not an update.
 pub async fn note_version(settings: &SettingsStore, events: &crate::EventBus) -> crate::Result<()> {
@@ -441,6 +507,7 @@ pub async fn note_version(settings: &SettingsStore, events: &crate::EventBus) ->
     }
     settings.set(&LastRun { version: running.to_string() }).await?;
     if !last.version.is_empty() {
+        settings.set(&AnnouncementState { updated_from: last.version.clone(), dismissed: Vec::new() }).await?;
         tracing::info!(previous = %last.version, version = running, "Mediarr was updated");
         events.announce(crate::announce::Body::ApplicationUpdate {
             message: format!("Mediarr was updated from {} to {running}", last.version),

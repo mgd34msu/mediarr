@@ -220,11 +220,37 @@ impl Extension for MoviesExtension {
             TaskDefinition::every(commands::REFRESH_COLLECTIONS, Duration::from_secs(24 * 3600))
                 .min(Duration::from_secs(6 * 3600)),
         )?;
+        follow_imports(core, movies.clone());
         core.health().register(Arc::new(RemovedMovieCheck(core.clone())));
         core.health().register(Arc::new(CollectionRootFolderCheck(movies.clone())));
         core.provide(movies);
         Ok(())
     }
+}
+
+/// Follows the imports of grabbed releases, for the names releases give films.
+fn follow_imports(core: &Core, movies: Arc<service::MovieService>) {
+    let mut events = core.events().subscribe();
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                mediarr_core::events::Received::Event(event) if event.resource == "downloadImported" => {
+                    let body = &event.body;
+                    let (Some(title_id), Some(release)) = (
+                        body.get("titleId").and_then(serde_json::Value::as_i64),
+                        body.get("sourceTitle").and_then(serde_json::Value::as_str),
+                    ) else {
+                        continue;
+                    };
+                    if let Err(error) = movies.learn_release_name(title_id, release).await {
+                        tracing::debug!(title = title_id, %error, "the name of an imported release could not be learned");
+                    }
+                }
+                mediarr_core::events::Received::Closed => return,
+                _ => {}
+            }
+        }
+    });
 }
 
 /// Upstream's `RemovedMovieCheck`: films TMDB no longer knows.

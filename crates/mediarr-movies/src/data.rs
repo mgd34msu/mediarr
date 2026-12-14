@@ -204,17 +204,17 @@ pub fn shown_in(movie: &Movie, language: &str) -> (String, Option<String>) {
     (title, overview)
 }
 
-/// Where an alternate title comes from (upstream's `SourceType`): `tmdb`, or `user` when given
-/// by hand.
+/// Where an alternate title comes from (upstream's `SourceType`): `tmdb`, `user` when given by
+/// hand, `indexer` when learned from a release of the film that was grabbed and imported.
 fn alternate_source(entry: &Value) -> &str {
     entry.get("sourceType").and_then(Value::as_str).unwrap_or("tmdb")
 }
 
-/// Carries the alternate titles that are the library's own (given by hand) from the stored
-/// data into data read again from TMDB.
+/// Carries the alternate titles that are the library's own (given by hand, learned from
+/// releases) from the stored data into data read again from TMDB.
 pub fn keep_own_alternates(new_data: &mut Value, old_data: &Value) {
     let Some(old) = old_data.get("alternateTitles").and_then(Value::as_array) else { return };
-    let own: Vec<Value> = old.iter().filter(|a| alternate_source(a) == "user").cloned().collect();
+    let own: Vec<Value> = old.iter().filter(|a| matches!(alternate_source(a), "user" | "indexer")).cloned().collect();
     if own.is_empty() {
         return;
     }
@@ -241,6 +241,27 @@ pub fn set_user_alternates(data: &mut Value, names: &[String]) {
         list.push(json!({ "title": name, "country": null, "language": null, "sourceType": "user" }));
     }
     data["alternateTitles"] = Value::Array(list);
+}
+
+/// The most names learned from releases a film keeps.
+const INDEXER_NAMES: usize = 20;
+
+/// Adds a name the indexers use for the film, learned from a release of it that was grabbed and
+/// imported, unless it goes by that name already (`known` holds its names as the parser
+/// normalises them). Whether it was added.
+pub fn add_indexer_alternate(data: &mut Value, name: &str, known: &[String], normalise: impl Fn(&str) -> String) -> bool {
+    let name = name.trim();
+    let wanted = normalise(name);
+    if name.is_empty() || wanted.is_empty() || known.contains(&wanted) {
+        return false;
+    }
+    let mut list = data.get("alternateTitles").and_then(Value::as_array).cloned().unwrap_or_default();
+    if list.iter().filter(|a| alternate_source(a) == "indexer").count() >= INDEXER_NAMES {
+        return false;
+    }
+    list.push(json!({ "title": name, "country": null, "language": null, "sourceType": "indexer" }));
+    data["alternateTitles"] = Value::Array(list);
+    true
 }
 
 /// The identifiers a movie is linked to its providers by.

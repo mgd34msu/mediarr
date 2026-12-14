@@ -145,6 +145,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(system::restart))
         .routes(routes!(system::shutdown))
         .routes(routes!(system::updates))
+        .routes(routes!(system::announcements, system::dismiss_announcement))
         .routes(routes!(system::routes))
         .routes(routes!(system::duplicate_routes))
         .routes(routes!(system::tls_password, system::set_tls_password))

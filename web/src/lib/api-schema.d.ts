@@ -5965,6 +5965,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/announcements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What the installation has to say once: what changed in each version since the one it was
+         *     updated from. Dismissed ones are listed too, marked.
+         */
+        get: operations["listAnnouncements"];
+        put?: never;
+        /** Dismisses an announcement. */
+        post: operations["dismissAnnouncement"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/oidc/secret": {
         parameters: {
             query?: never;
@@ -7092,6 +7113,24 @@ export interface components {
             /** Format: int32 */
             offset: number | null;
             episodes: components["schemas"]["AnimeEpisodeMap"][];
+        };
+        /**
+         * @description Something the installation has to say once (upstream Bazarr's announcements): what changed
+         *     in each version since the one it was updated from, from the changelog the build carries.
+         */
+        Announcement: {
+            /** @description What it is known by, for dismissing it. */
+            hash: string;
+            text: string;
+            /** @description The lines below the text. */
+            details: string[];
+            /** @description The day it is of, as written in the changelog. */
+            date?: string | null;
+            dismissed: boolean;
+        };
+        /** @description Which announcement to dismiss. */
+        AnnouncementDismissal: {
+            hash: string;
         };
         /**
          * @description The kinds of announcement, each of which a notification can be set to send.
@@ -43868,6 +43907,106 @@ export interface operations {
             };
             /** @description `invalid`: the body is larger than the server reads (2 MiB). */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listAnnouncements: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The announcements, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Announcement"][];
+                };
+            };
+        };
+    };
+    dismissAnnouncement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnnouncementDismissal"];
+            };
+        };
+        responses: {
+            /** @description It is dismissed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

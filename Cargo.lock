@@ -2583,6 +2583,7 @@ dependencies = [
  "mediarr-releases",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
  "utoipa",
 ]

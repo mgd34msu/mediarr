@@ -651,6 +651,7 @@ impl Downloads {
             );
             return;
         };
+        let source_title = release.title.clone();
         let job = ImportJob {
             grab_id: grab.id,
             media_type: grab.media_type.clone(),
@@ -672,7 +673,12 @@ impl Downloads {
                 "downloadImported",
                 Action::Created,
                 Some(grab.id),
-                &serde_json::json!({ "grabId": grab.id, "titleId": grab.title_id, "files": outcome.files }),
+                &serde_json::json!({
+                    "grabId": grab.id,
+                    "titleId": grab.title_id,
+                    "sourceTitle": source_title,
+                    "files": outcome.files,
+                }),
             );
             match client.mark_imported(&tracked.item).await {
                 Ok(()) | Err(Error::Unsupported(_)) => {}
