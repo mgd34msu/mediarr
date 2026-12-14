@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::MetadataKind;
-use crate::facts::{Contents, Facts, ItemFacts, sort_title};
+use crate::facts::{Contents, Facts, GroupFacts, ItemFacts, sort_title};
 use crate::fields::{Field, FieldOption, Section, defaults};
 use crate::xml::El;
 
@@ -53,7 +53,7 @@ pub enum FileRole {
 const PER_FILE: [&str; 3] = ["nfo", "xml", "metathumb"];
 
 /// The files that describe a whole series, whatever their extension.
-const TITLE_FILES: [&str; 2] = ["tvshow.nfo", ".plexmatch"];
+const TITLE_FILES: [&str; 4] = ["tvshow.nfo", ".plexmatch", "artist.nfo", "album.nfo"];
 
 /// Whether a metadata file with this extension is one of a single media file.
 pub fn role_of_extension(extension: &str) -> FileRole {
@@ -250,7 +250,9 @@ impl Consumer {
     /// The kinds of media the writer writes files for.
     pub fn kinds(self) -> &'static [MetadataKind] {
         match self {
-            Consumer::Xbmc | Consumer::Roksbox | Consumer::Wdtv => &[MetadataKind::Movie, MetadataKind::Series],
+            Consumer::Xbmc | Consumer::Roksbox | Consumer::Wdtv => {
+                &[MetadataKind::Movie, MetadataKind::Series, MetadataKind::Music]
+            }
             Consumer::MediaBrowser => &[MetadataKind::Movie],
             Consumer::Plex => &[MetadataKind::Series],
         }
@@ -265,7 +267,32 @@ impl Consumer {
         if kinds.contains(&MetadataKind::Series) && self.kinds().contains(&MetadataKind::Series) {
             out.extend(self.series_fields());
         }
+        if kinds.contains(&MetadataKind::Music) && self.kinds().contains(&MetadataKind::Music) {
+            out.extend(self.music_fields());
+        }
         out
+    }
+
+    /// The settings of the writer for music (upstream Lidarr's).
+    fn music_fields(self) -> Vec<Field> {
+        let track_metadata = |help: &str| Field::checkbox("trackMetadata", "Track metadata", help, Section::Metadata, true);
+        let artist_images = |help: &str| Field::checkbox("artistImages", "Artist images", help, Section::Image, true);
+        let album_images = |help: &str| Field::checkbox("albumImages", "Album images", help, Section::Image, true);
+        match self {
+            Consumer::Xbmc => vec![
+                Field::checkbox("artistMetadata", "Artist metadata", "artist.nfo", Section::Metadata, true),
+                Field::checkbox("albumMetadata", "Album metadata", "album.nfo", Section::Metadata, true),
+                artist_images("folder.jpg, fanart.jpg and the artist's other pictures"),
+                album_images("folder.jpg and discart.png in the album's folder"),
+            ],
+            Consumer::Roksbox => vec![
+                track_metadata("Album\\filename.xml"),
+                artist_images("Artist Title.jpg"),
+                album_images("Album Title.jpg"),
+            ],
+            Consumer::Wdtv => vec![track_metadata("Album\\filename.xml")],
+            Consumer::MediaBrowser | Consumer::Plex => Vec::new(),
+        }
     }
 
     fn series_fields(self) -> Vec<Field> {
@@ -406,6 +433,14 @@ impl Consumer {
 
     /// The path of the metadata file of a media file, when the settings ask for one.
     pub fn metadata_path(self, settings: &Value, kind: MetadataKind, media_relative: &str) -> Option<String> {
+        if kind == MetadataKind::Music {
+            return match self {
+                Consumer::Roksbox | Consumer::Wdtv => {
+                    flag(settings, "trackMetadata", true).then(|| change_extension(media_relative, "xml"))
+                }
+                Consumer::Xbmc | Consumer::MediaBrowser | Consumer::Plex => None,
+            };
+        }
         if kind == MetadataKind::Series {
             return match self {
                 Consumer::Xbmc => {
@@ -454,7 +489,16 @@ impl Consumer {
         watched: bool,
     ) -> Option<Rendered> {
         let relative_path = self.metadata_path(settings, kind, &file.relative_path)?;
-        let contents = if kind == MetadataKind::Series {
+        let contents = if kind == MetadataKind::Music {
+            if items.is_empty() {
+                return None;
+            }
+            match self {
+                Consumer::Roksbox => roksbox_track_contents(facts, items),
+                Consumer::Wdtv => wdtv_track_contents(facts, items),
+                Consumer::Xbmc | Consumer::MediaBrowser | Consumer::Plex => return None,
+            }
+        } else if kind == MetadataKind::Series {
             if items.is_empty() {
                 return None;
             }
@@ -486,6 +530,12 @@ impl Consumer {
         media: &[MediaFile],
         contents: &Contents,
     ) -> Option<Rendered> {
+        if kind == MetadataKind::Music {
+            if self != Consumer::Xbmc || !flag(settings, "artistMetadata", true) {
+                return None;
+            }
+            return Some(Rendered { relative_path: "artist.nfo".into(), contents: xbmc_artist_contents(facts) });
+        }
         if kind != MetadataKind::Series {
             return None;
         }
@@ -496,6 +546,25 @@ impl Consumer {
         };
         let relative_path = if self == Consumer::Plex { ".plexmatch" } else { "tvshow.nfo" };
         Some(Rendered { relative_path: relative_path.into(), contents })
+    }
+
+    /// The files that describe each group of a title, in the group's folder (Kodi's
+    /// `album.nfo` of each album of an artist).
+    pub fn group_metadata(self, settings: &Value, kind: MetadataKind, facts: &Facts, contents: &Contents) -> Vec<Rendered> {
+        if kind != MetadataKind::Music || self != Consumer::Xbmc || !flag(settings, "albumMetadata", true) {
+            return Vec::new();
+        }
+        contents
+            .groups
+            .iter()
+            .filter_map(|group| {
+                let folder = group.folder.as_deref().filter(|f| !f.is_empty())?;
+                Some(Rendered {
+                    relative_path: in_directory(folder, "album.nfo"),
+                    contents: xbmc_album_contents(facts, group),
+                })
+            })
+            .collect()
     }
 
     /// The pictures of one media file, named after it (an episode's thumbnail).
@@ -540,6 +609,9 @@ impl Consumer {
         if kind == MetadataKind::Series {
             return self.series_images(settings, facts, folder_name, contents);
         }
+        if kind == MetadataKind::Music {
+            return self.music_images(settings, facts, folder_name, contents);
+        }
         match self {
             Consumer::Xbmc => {
                 if !flag(settings, "movieImages", true) {
@@ -579,6 +651,60 @@ impl Consumer {
 }
 
 impl Consumer {
+    /// The pictures of an artist and its albums (upstream Lidarr's `ArtistImages` and
+    /// `AlbumImages`).
+    fn music_images(self, settings: &Value, facts: &Facts, folder_name: &str, contents: &Contents) -> Vec<ImagePlan> {
+        let plan = |relative_path: String, url: &str| ImagePlan { relative_path, url: url.to_string() };
+        let mut out = Vec::new();
+        match self {
+            Consumer::Xbmc => {
+                if flag(settings, "artistImages", true) {
+                    for picture in &facts.pictures {
+                        let name = if picture.kind == "poster" { "folder" } else { picture.kind.as_str() };
+                        let path = format!("{name}.{}", extension_of(&picture.url));
+                        if !out.iter().any(|p: &ImagePlan| p.relative_path == path) {
+                            out.push(plan(path, &picture.url));
+                        }
+                    }
+                }
+                if flag(settings, "albumImages", true) {
+                    for group in &contents.groups {
+                        let Some(folder) = group.folder.as_deref().filter(|f| !f.is_empty()) else { continue };
+                        for (kind, name) in [("cover", "folder"), ("disc", "discart")] {
+                            if let Some(picture) = group.pictures.iter().find(|p| p.kind == kind) {
+                                let file = format!("{name}.{}", extension_of(&picture.url));
+                                out.push(plan(in_directory(folder, &file), &picture.url));
+                            }
+                        }
+                    }
+                }
+            }
+            Consumer::Roksbox => {
+                if flag(settings, "artistImages", true)
+                    && !folder_name.is_empty()
+                    && let Some(picture) = facts.picture("poster").or_else(|| facts.pictures.first())
+                {
+                    out.push(plan(format!("{folder_name}.{}", extension_of(&picture.url)), &picture.url));
+                }
+                if flag(settings, "albumImages", true) {
+                    for group in &contents.groups {
+                        let Some(folder) = group.folder.as_deref().filter(|f| !f.is_empty()) else { continue };
+                        let album_folder = folder.rsplit('/').next().unwrap_or(folder);
+                        let Some(picture) =
+                            group.pictures.iter().find(|p| p.kind == "cover").or_else(|| group.pictures.first())
+                        else {
+                            continue;
+                        };
+                        let file = format!("{album_folder}.{}", extension_of(&picture.url));
+                        out.push(plan(in_directory(folder, &file), &picture.url));
+                    }
+                }
+            }
+            Consumer::Wdtv | Consumer::MediaBrowser | Consumer::Plex => {}
+        }
+        out
+    }
+
     fn series_images(self, settings: &Value, facts: &Facts, folder_name: &str, contents: &Contents) -> Vec<ImagePlan> {
         let mut out = Vec::new();
         let plan = |relative_path: String, url: &str| ImagePlan { relative_path, url: url.to_string() };
@@ -1091,6 +1217,65 @@ fn emby_contents(facts: &Facts) -> String {
     movie.render()
 }
 
+/// Kodi's `artist.nfo` (upstream Lidarr's `XbmcMetadata.ArtistMetadata`).
+fn xbmc_artist_contents(facts: &Facts) -> String {
+    let mut artist = El::new("artist").with(El::text("name", &facts.name));
+    if let Some(rating) = facts.rating.as_ref().filter(|r| r.votes > 0) {
+        artist.push(El::text("rating", number(rating.value)));
+    }
+    artist
+        .with(El::text("musicbrainzartistid", facts.musicbrainz_id.as_deref().unwrap_or_default()))
+        .with(El::text("biography", facts.overview.as_deref().unwrap_or_default()))
+        .with(El::text("outline", facts.overview.as_deref().unwrap_or_default()))
+        .render()
+}
+
+/// Kodi's `album.nfo` (upstream Lidarr's `XbmcMetadata.AlbumMetadata`).
+fn xbmc_album_contents(facts: &Facts, album: &GroupFacts) -> String {
+    let mut out = El::new("album").with(El::text("title", &album.name));
+    if let Some(rating) = album.rating.as_ref().filter(|r| r.votes > 0) {
+        out.push(El::text("rating", number(rating.value)));
+    }
+    out.with(El::text("musicbrainzreleasegroupid", album.musicbrainz_id.as_deref().unwrap_or_default()))
+        .with(El::text("musicbrainzalbumid", album.release_id.as_deref().unwrap_or_default()))
+        .with(El::text("artistdesc", facts.overview.as_deref().unwrap_or_default()))
+        .with(El::text("releasedate", album.release_date.as_deref().unwrap_or_default()))
+        .with(El::text("label", album.label.as_deref().unwrap_or_default()))
+        .render()
+}
+
+/// Roksbox's file of a track file: one `song` for each track it holds.
+fn roksbox_track_contents(facts: &Facts, tracks: &[ItemFacts]) -> String {
+    tracks
+        .iter()
+        .map(|track| {
+            El::new("song")
+                .with(El::text("title", &track.name))
+                .with(El::text("performingartist", &facts.name))
+                .render()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// WDTV's file of a track file: one `details` for each track it holds.
+fn wdtv_track_contents(facts: &Facts, tracks: &[ItemFacts]) -> String {
+    tracks
+        .iter()
+        .map(|track| {
+            El::new("details")
+                .with(El::text("id", facts.id))
+                .with(El::text("title", format!("{} - {} - {}", facts.name, track.number, track.name)))
+                .with(El::text("artist_name", &facts.name))
+                .with(El::text("track_name", &track.name))
+                .with(El::text("track_number", format!("{:02}", track.number)))
+                .with(El::text("member", ""))
+                .render()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn roksbox_contents(facts: &Facts) -> String {
     El::new("video")
         .with(El::text("title", &facts.name))
@@ -1132,7 +1317,12 @@ pub fn recognises(
                 || crate::recognise::XBMC_SEASON_IMAGES.is_match(name)
                 || (extension == "nfo"
                     && is_xbmc_nfo
-                    && (lower == "movie.nfo" || lower == "tvshow.nfo" || movie_name()))
+                    && (lower == "movie.nfo"
+                        || lower == "tvshow.nfo"
+                        || lower == "artist.nfo"
+                        || lower == "album.nfo"
+                        || movie_name()))
+                || (matches!(extension.as_str(), "jpg" | "jpeg" | "png") && stem.eq_ignore_ascii_case("folder"))
         }
         Consumer::Plex => lower == ".plexmatch",
         Consumer::MediaBrowser => lower == "movie.xml",
