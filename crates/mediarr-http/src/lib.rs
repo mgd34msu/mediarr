@@ -564,6 +564,21 @@ impl HttpClient {
         })
     }
 
+    /// The same client (policy, audit, proxy) accepting certificates it cannot verify, for a
+    /// service the user said has a broken certificate. Cookies and connections are its own.
+    pub fn accepting_invalid_certs(&self) -> Result<HttpClient> {
+        let transport = Transport { accept_invalid_certs: true, ..self.transport.clone() };
+        let inner = transport_client(&transport, &self.policy, self.proxy.as_ref())?;
+        Ok(HttpClient {
+            inner,
+            policy: self.policy.clone(),
+            audit: self.audit.clone(),
+            max_redirects: self.max_redirects,
+            transport,
+            proxy: self.proxy.clone(),
+        })
+    }
+
     /// The proxy this client sends through, if any.
     pub fn proxy(&self) -> Option<&OutboundProxy> {
         self.proxy.as_ref()

@@ -43,7 +43,9 @@ mod subsdump;
 mod subsource;
 mod subsro;
 mod subtis;
+mod subf2m;
 mod subtitlecat;
+mod subvault;
 mod subtitulamostv;
 mod subx;
 mod titlovi;
@@ -523,6 +525,12 @@ impl Cx {
             .http
             .for_service(&format!("subtitles:{}", self.key), &origin, allow.build())
             .map_err(|e| self.config_error(e))?;
+        // The providers with a "verify SSL" switch the user turned off.
+        let client = if self.values.get("verify_ssl").and_then(Value::as_bool) == Some(false) {
+            client.accepting_invalid_certs().map_err(|e| self.config_error(e))?
+        } else {
+            client
+        };
         clients.insert(origin, client.clone());
         Ok(client)
     }
@@ -731,7 +739,9 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(subsource::SubSource),
         Arc::new(subsro::SubsRo),
         Arc::new(subtis::Subtis),
+        Arc::new(subf2m::Subf2m),
         Arc::new(subtitlecat::SubtitleCat),
+        Arc::new(subvault::Subvault),
         Arc::new(subtitulamostv::SubtitulamosTv),
         Arc::new(subx::Subx),
         Arc::new(titlovi::Titlovi),
