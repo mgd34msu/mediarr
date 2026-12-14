@@ -352,3 +352,26 @@ pub fn set_cookie(response: &mediarr_http::Response, name: &str) -> Option<Strin
         (k.trim() == name).then(|| value.trim().to_string())
     })
 }
+
+/// Every cookie a response sets, by name.
+pub fn set_cookies(response: &mediarr_http::Response) -> Vec<(String, String)> {
+    response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|v| {
+            let (k, value) = v.split(';').next()?.split_once('=')?;
+            Some((k.trim().to_string(), value.trim().to_string()))
+        })
+        .collect()
+}
+
+/// Whether two frame rates are the same, NTSC's 1000/1001 included.
+pub fn framerate_equal(a: f64, b: f64) -> bool {
+    if a <= 0.0 || b <= 0.0 {
+        return false;
+    }
+    let (hi, lo) = if a > b { (a, b) } else { (b, a) };
+    (hi - lo).abs() < 0.01 || (hi / lo - 1.001).abs() < 0.0005
+}

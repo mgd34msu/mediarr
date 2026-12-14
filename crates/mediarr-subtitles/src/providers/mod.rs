@@ -27,6 +27,7 @@ mod karagarga;
 mod names;
 mod opensubtitlescom;
 mod prijevodionline;
+mod portuguese;
 mod romanian;
 mod subdl;
 mod subsarr;
@@ -574,7 +575,7 @@ impl Cx {
 }
 
 /// A request being put together for a provider.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Req {
     inner: Request,
     key: &'static str,
@@ -684,6 +685,9 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(hebrew::Ktuvit),
         Arc::new(hebrew::SubsCenter),
         Arc::new(hebrew::Wizdom),
+        Arc::new(portuguese::LegendasDivx),
+        Arc::new(portuguese::LegendasNet),
+        Arc::new(portuguese::Pipocas),
         Arc::new(romanian::RegieLive),
         Arc::new(romanian::SubtitrariNoi),
         Arc::new(romanian::Titrari),
