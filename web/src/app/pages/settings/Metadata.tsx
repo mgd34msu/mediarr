@@ -468,9 +468,9 @@ function CacheTable({ stats }: { stats: CacheStatistics }) {
     <div className={card}>
       <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[
-          ["Answers", stats.entries.toLocaleString(locale())],
+          [t("Answers"), stats.entries.toLocaleString(locale())],
           [t("Size of answers"), formatBytes(stats.bytes)],
-          ["Pictures", stats.images.toLocaleString(locale())],
+          [t("Pictures"), stats.images.toLocaleString(locale())],
           [t("Size of pictures"), formatBytes(stats.imageBytes)],
         ].map(([label, value]) => (
           <div key={label}>

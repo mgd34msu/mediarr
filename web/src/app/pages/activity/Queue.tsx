@@ -17,21 +17,21 @@ import { serverList, usePagedRows } from "@/lib/paged";
 const REFRESH = ["queue", "blocklist"];
 
 const STATES: Record<TrackedState, [string, Tone]> = {
-  downloading: ["Downloading", "accent"],
+  downloading: [t("Downloading"), "accent"],
   importBlocked: [t("Import blocked"), "warn"],
   importPending: [t("Waiting to import"), "neutral"],
-  importing: ["Importing", "accent"],
-  imported: ["Imported", "ok"],
-  failedPending: ["Failed", "danger"],
-  failed: ["Failed", "danger"],
-  ignored: ["Removed", "neutral"],
+  importing: [t("Importing"), "accent"],
+  imported: [t("Imported"), "ok"],
+  failedPending: [t("Failed"), "danger"],
+  failed: [t("Failed"), "danger"],
+  ignored: [t("Removed"), "neutral"],
 };
 
 function stateOf(item: QueueItem): [string, Tone] {
   if (item.trackedState === "downloading") {
-    if (item.status === "paused") return ["Paused", "neutral"];
-    if (item.status === "queued") return ["Queued", "neutral"];
-    if (item.status === "completed") return ["Finished", "ok"];
+    if (item.status === "paused") return [t("Paused"), "neutral"];
+    if (item.status === "queued") return [t("Queued"), "neutral"];
+    if (item.status === "completed") return [t("Finished"), "ok"];
     if (item.status === "warning") return ["Downloading, with a warning", "warn"];
   }
   return STATES[item.trackedState];

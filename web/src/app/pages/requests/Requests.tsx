@@ -40,12 +40,12 @@ export function RequestsPage() {
         <dl className="mb-6 grid grid-cols-3 gap-3 sm:grid-cols-6">
           {(
             [
-              ["Pending", counts.data.pending, "pending"],
-              ["Processing", counts.data.processing, "processing"],
-              ["Available", counts.data.available, "available"],
-              ["Declined", counts.data.declined, "declined"],
-              ["Failed", counts.data.failed, "failed"],
-              ["All", counts.data.total, "all"],
+              [t("Pending"), counts.data.pending, "pending"],
+              [t("Processing"), counts.data.processing, "processing"],
+              [t("Available"), counts.data.available, "available"],
+              [t("Declined"), counts.data.declined, "declined"],
+              [t("Failed"), counts.data.failed, "failed"],
+              [t("All"), counts.data.total, "all"],
             ] as const
           ).map(([label, count, filter]) => (
             <button

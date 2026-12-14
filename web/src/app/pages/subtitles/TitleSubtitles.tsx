@@ -184,7 +184,7 @@ function Upload({ file, onClose }: { file: SubtitleFileOverview; onClose: () => 
   const inputId = useId();
   const upload = useAction(
     async () => {
-      if (!chosen) throw new Error("Choose a file first.");
+      if (!chosen) throw new Error(t("Choose a file first."));
       const content = await readBase64(chosen);
       return apiPost<SubtitleActionResult>(`/subtitle/file/${file.mediaFileId}/upload`, { language, fileName: chosen.name, content });
     },

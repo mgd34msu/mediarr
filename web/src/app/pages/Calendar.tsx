@@ -14,7 +14,8 @@ import { useToast } from "@/ui/toast";
 import { Artwork } from "./MetadataSearch";
 import { locale, t } from "@/lib/i18n";
 
-const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+/** The days of the week from Monday, as the language of the interface shortens them. 5 January 2026 was a Monday. */
+const WEEKDAYS = Array.from({ length: 7 }, (_, index) => new Intl.DateTimeFormat(locale(), { weekday: "short" }).format(new Date(2026, 0, 5 + index)));
 
 function iso(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, "0");

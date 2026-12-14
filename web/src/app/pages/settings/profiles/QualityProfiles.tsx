@@ -22,7 +22,7 @@ const keyOf = (item: ProfileItem) => (isGroup(item) ? `group-${item.id ?? 0}` : 
 const cutoffIdOf = (item: ProfileItem) => (isGroup(item) ? (item.id ?? 0) : (item.quality ?? 0));
 
 function qualityName(catalog: ReleaseCatalog, id: number | null | undefined): string {
-  return catalog.qualities.find((quality) => quality.id === id)?.name ?? `Quality ${id ?? "?"}`;
+  return catalog.qualities.find((quality) => quality.id === id)?.name ?? t("Quality {id}", { id: id ?? "?" });
 }
 
 function itemName(catalog: ReleaseCatalog, item: ProfileItem): string {
@@ -32,7 +32,7 @@ function itemName(catalog: ReleaseCatalog, item: ProfileItem): string {
 /** The name of the item a profile stops upgrading at. */
 export function cutoffName(catalog: ReleaseCatalog, profile: QualityProfile): string {
   const item = profile.items.find((entry) => cutoffIdOf(entry) === profile.cutoff);
-  return item ? itemName(catalog, item) : `Quality ${profile.cutoff}`;
+  return item ? itemName(catalog, item) : t("Quality {id}", { id: profile.cutoff });
 }
 
 interface Draft {

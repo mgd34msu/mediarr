@@ -266,7 +266,7 @@ export function AutoTagging() {
     done: (result) => (result.changed === 1 ? t("1 title was tagged differently") : t("{changed} of {checked} titles were tagged differently", { changed: result.changed.toLocaleString(locale()), checked: result.checked.toLocaleString(locale()) })),
     failed: t("The rules were not applied."),
   });
-  const label = (id: number) => tags.data?.find((tag) => tag.id === id)?.label ?? `Tag ${id}`;
+  const label = (id: number) => tags.data?.find((tag) => tag.id === id)?.label ?? t("Tag {id}", { id });
 
   return (
     <section aria-labelledby="auto-tagging" className="mt-10">

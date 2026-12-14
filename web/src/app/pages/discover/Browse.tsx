@@ -196,8 +196,8 @@ export function PersonPage() {
         const picture = pictureOf(detail.images, 500, "headshot", "poster");
         const facts = [
           detail.knownForDepartment,
-          detail.birthday ? `Born ${detail.birthday}${detail.placeOfBirth ? ` in ${detail.placeOfBirth}` : ""}` : null,
-          detail.deathday ? `Died ${detail.deathday}` : null,
+          detail.birthday ? (detail.placeOfBirth ? t("Born {date} in {place}", { date: detail.birthday, place: detail.placeOfBirth }) : t("Born {date}", { date: detail.birthday })) : null,
+          detail.deathday ? t("Died {date}", { date: detail.deathday }) : null,
         ].filter(Boolean);
         const byPopularity = (a: PersonCredit, b: PersonCredit) => (b.title.popularity ?? 0) - (a.title.popularity ?? 0);
         const cast = [...detail.cast].sort(byPopularity);

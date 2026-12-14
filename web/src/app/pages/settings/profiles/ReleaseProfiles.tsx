@@ -180,7 +180,7 @@ export function ReleaseProfiles({ media }: { media: ReleaseMediaType }) {
     failed: t("The release profile was not removed."),
     onDone: () => setRemoving(null),
   });
-  const indexerName = (id: number) => indexers.data?.find((indexer) => indexer.id === id)?.name ?? `Indexer ${id}`;
+  const indexerName = (id: number) => indexers.data?.find((indexer) => indexer.id === id)?.name ?? t("Indexer {id}", { id });
   return (
     <section aria-labelledby="release-profiles-heading" className="flex flex-col gap-3">
       <SectionHeading

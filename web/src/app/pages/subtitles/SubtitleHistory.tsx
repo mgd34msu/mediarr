@@ -59,11 +59,11 @@ function Details({ item, onClose }: { item: SubtitleHistoryItem; onClose: () => 
   });
   const rows: [string, string][] = [
     [t("What happened"), item.description],
-    ["When", formatDateTime(item.createdAt)],
-    ["Language", item.languageName ?? ""],
-    ["Provider", item.provider ?? ""],
-    ["Score", item.scorePercent !== null ? `${item.scorePercent.toFixed(2)}% (${item.score ?? 0} points)` : ""],
-    ["Matched", item.matched.join(", ")],
+    [t("When"), formatDateTime(item.createdAt)],
+    [t("Language"), item.languageName ?? ""],
+    [t("Provider"), item.provider ?? ""],
+    [t("Score"), item.scorePercent !== null ? t("{percent}% ({score} points)", { percent: item.scorePercent.toFixed(2), score: item.score ?? 0 }) : ""],
+    [t("Matched"), item.matched.join(", ")],
     [t("Not matched"), item.notMatched.join(", ")],
     [t("Subtitle file"), item.subtitlesPath ?? ""],
     [t("Media file"), item.videoPath ?? ""],

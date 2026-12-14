@@ -176,12 +176,12 @@ function MovieDetail({ movie, type, freshness }: { movie: Movie; type: MediaType
           [t("In cinemas"), movie.inCinemas],
           [t("Digital release"), movie.digitalRelease],
           [t("Physical release"), movie.physicalRelease],
-          ["Studios", movie.studios.map((studio) => studio.name).join(", ")],
-          ["Collection", movie.collection?.title],
-          ["Ratings", movie.ratings.map(ratingText).join(", ")],
-          ["Identifiers", <Identifiers key="ids" ids={movie.ids} />],
+          [t("Studios"), movie.studios.map((studio) => studio.name).join(", ")],
+          [t("Collection"), movie.collection?.title],
+          [t("Ratings"), movie.ratings.map(ratingText).join(", ")],
+          [t("Identifiers"), <Identifiers key="ids" ids={movie.ids} />],
           [
-            "Website",
+            t("Website"),
             movie.website ? (
               <a href={movie.website} target="_blank" rel="noreferrer noopener" className="text-accent underline-offset-4 hover:underline">
                 {movie.website}
@@ -240,10 +240,10 @@ function SeriesDetail({ series, type, freshness }: { series: Series; type: Media
           [t("Original title"), series.originalTitle !== series.title ? series.originalTitle : null],
           [t("First aired"), series.firstAired],
           [t("Last aired"), series.lastAired],
-          ["Airs", [series.airDays.join(", "), series.airTime].filter(Boolean).join(" at ")],
-          ["Networks", series.networks.map((network) => network.name).join(", ")],
-          ["Ratings", series.ratings.map(ratingText).join(", ")],
-          ["Identifiers", <Identifiers key="ids" ids={series.ids} />],
+          [t("Airs"), series.airTime ? (series.airDays.length > 0 ? t("{days} at {time}", { days: series.airDays.join(", "), time: series.airTime }) : series.airTime) : series.airDays.join(", ")],
+          [t("Networks"), series.networks.map((network) => network.name).join(", ")],
+          [t("Ratings"), series.ratings.map(ratingText).join(", ")],
+          [t("Identifiers"), <Identifiers key="ids" ids={series.ids} />],
         ]}
       />
       <section aria-labelledby="detail-seasons" className="mb-8">
@@ -326,10 +326,10 @@ function ArtistDetail({ artist, type, freshness }: { artist: Artist; type: Media
         rows={[
           [t("Sort name"), artist.sortName !== artist.name ? artist.sortName : null],
           [t("Also known as"), artist.aliases.map((alias) => alias.title).slice(0, 10).join(", ")],
-          ["Ratings", artist.ratings.map(ratingText).join(", ")],
-          ["Identifiers", <Identifiers key="ids" ids={artist.ids} />],
+          [t("Ratings"), artist.ratings.map(ratingText).join(", ")],
+          [t("Identifiers"), <Identifiers key="ids" ids={artist.ids} />],
           [
-            "Links",
+            t("Links"),
             artist.links.length > 0 ? (
               <span className="flex flex-wrap gap-x-3">
                 {artist.links.slice(0, 12).map((link) => (
@@ -392,9 +392,9 @@ function AlbumDetail({ album, type, freshness }: { album: Album; type: MediaType
       <Overview text={album.overview} />
       <Facts
         rows={[
-          ["Disambiguation", album.disambiguation],
-          ["Ratings", album.ratings.map(ratingText).join(", ")],
-          ["Identifiers", <Identifiers key="ids" ids={album.ids} />],
+          [t("Disambiguation"), album.disambiguation],
+          [t("Ratings"), album.ratings.map(ratingText).join(", ")],
+          [t("Identifiers"), <Identifiers key="ids" ids={album.ids} />],
         ]}
       />
       <section aria-labelledby="detail-tracks" className={`${card} mb-8 p-4`}>

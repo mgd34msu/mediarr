@@ -70,12 +70,12 @@ function MovieFacts({ movie }: { movie: ParsedMovie }) {
     <Facts
       title={t("Movie")}
       rows={[
-        ["Titles", list(movie.titles)],
+        [t("Titles"), list(movie.titles)],
         [t("Original title"), text(movie.originalTitle)],
-        ["Year", num(movie.year)],
-        ["Edition", text(movie.edition)],
-        ["IMDb id", text(movie.imdbId)],
-        ["TMDb id", num(movie.tmdbId)],
+        [t("Year"), num(movie.year)],
+        [t("Edition"), text(movie.edition)],
+        [t("IMDb id"), text(movie.imdbId)],
+        [t("TMDb id"), num(movie.tmdbId)],
         [t("Simple title"), movie.simpleReleaseTitle],
       ]}
     />
@@ -96,10 +96,10 @@ function EpisodeFacts({ episode }: { episode: ParsedEpisode }) {
     <Facts
       title={t("Episodes")}
       rows={[
-        ["Series", episode.seriesTitle],
+        [t("Series"), episode.seriesTitle],
         [t("Series year"), num(episode.seriesTitleInfo.year)],
-        ["Season", String(episode.seasonNumber)],
-        ["Episodes", list(episode.episodeNumbers)],
+        [t("Season"), String(episode.seasonNumber)],
+        [t("Episodes"), list(episode.episodeNumbers)],
         [t("Absolute numbers"), list(episode.absoluteEpisodeNumbers)],
         [t("Special absolute numbers"), list(episode.specialAbsoluteEpisodeNumbers)],
         [t("Air date"), text(episode.airDate)],
@@ -116,12 +116,12 @@ function AlbumFacts({ album }: { album: ParsedAlbum }) {
     <Facts
       title={t("Album")}
       rows={[
-        ["Artist", album.artistName],
-        ["Album", album.discography ? none : album.albumTitle],
-        ["Discography", album.discography ? `Yes${album.discographyStart || album.discographyEnd ? `, ${album.discographyStart ?? "…"} to ${album.discographyEnd ?? "…"}` : ""}` : "No"],
+        [t("Artist"), album.artistName],
+        [t("Album"), album.discography ? none : album.albumTitle],
+        [t("Discography"), album.discography ? (album.discographyStart || album.discographyEnd ? t("Yes, {start} to {end}", { start: album.discographyStart ?? "…", end: album.discographyEnd ?? "…" }) : t("Yes")) : t("No")],
         [t("Release date"), text(album.releaseDate)],
         [t("Release year"), num(album.releaseYear)],
-        ["Version", text(album.releaseVersion)],
+        [t("Version"), text(album.releaseVersion)],
       ]}
     />
   );
@@ -134,14 +134,14 @@ function DetailFacts({ details }: { details: ReleaseDetails }) {
       rows={[
         [t("Video codec"), text(details.videoCodec)],
         [t("Bit depth"), num(details.videoBitDepth)],
-        ["HDR", <Pills key="hdr" values={details.hdr} />],
+        [t("HDR"), <Pills key="hdr" values={details.hdr} />],
         [t("Audio codec"), text(details.audioCodec)],
         [t("Audio channels"), text(details.audioChannels)],
         [t("Audio features"), <Pills key="audio" values={details.audioFeatures} />],
         [t("Streaming service"), text(details.streamingService)],
-        ["Flags", <Pills key="flags" values={details.flags} />],
+        [t("Flags"), <Pills key="flags" values={details.flags} />],
         [t("Hardcoded subtitles"), text(details.hardcodedSubs)],
-        ["Sample", yes(details.sample)],
+        [t("Sample"), yes(details.sample)],
         [t("Full disc"), yes(details.rawDisk)],
         [t("Scene naming"), yes(details.scene)],
       ]}
@@ -165,20 +165,20 @@ function Result({ result }: { result: ParseResult }) {
         <Facts
           title={t("Quality")}
           rows={[
-            ["Quality", <strong key="q">{quality.quality.name}</strong>],
-            ["Source", quality.quality.source],
-            ["Resolution", quality.quality.resolution === 0 ? none : `${quality.quality.resolution}p`],
-            ["Modifier", quality.quality.modifier === "none" ? none : quality.quality.modifier],
-            ["Version", String(revision.version)],
-            ["Real", String(revision.real)],
-            ["Repack", yes(revision.isRepack)],
+            [t("Quality"), <strong key="q">{quality.quality.name}</strong>],
+            [t("Source"), quality.quality.source],
+            [t("Resolution"), quality.quality.resolution === 0 ? none : `${quality.quality.resolution}p`],
+            [t("Modifier"), quality.quality.modifier === "none" ? none : quality.quality.modifier],
+            [t("Version"), String(revision.version)],
+            [t("Real"), String(revision.real)],
+            [t("Repack"), yes(revision.isRepack)],
             [t("Read from"), `source ${quality.sourceDetection}, resolution ${quality.resolutionDetection}`],
           ]}
         />
         <Facts
           title={t("Release")}
           rows={[
-            ["Languages", <Pills key="languages" values={parsed.languages.map((language) => language.name)} />],
+            [t("Languages"), <Pills key="languages" values={parsed.languages.map((language) => language.name)} />],
             [t("Release group"), text(parsed.releaseGroup)],
             [t("Release hash"), text(parsed.releaseHash)],
             [

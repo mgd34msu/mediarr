@@ -110,7 +110,7 @@ function strings(list: (number | string)[]): string[] {
 /** A title kept out of the rule, by name. */
 function ExcludedTitle({ id, onRemove }: { id: number; onRemove: () => void }) {
   const title = useQuery(titleQuery(id));
-  const name = title.data ? `${title.data.name}${title.data.year ? ` (${title.data.year})` : ""}` : `Title ${id}`;
+  const name = title.data ? `${title.data.name}${title.data.year ? ` (${title.data.year})` : ""}` : t("Title {id}", { id });
   return (
     <li className="flex items-center justify-between gap-2 text-sm">
       <span className="wrap-anywhere">{name}</span>

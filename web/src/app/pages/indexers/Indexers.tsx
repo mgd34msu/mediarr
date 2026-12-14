@@ -268,7 +268,7 @@ export function IndexersPage() {
     refresh: ["indexerStatus", "indexer"],
     done: (results) => {
       const failed = results.filter((result) => !result.ok).length;
-      return failed === 0 ? `All ${results.length.toLocaleString(locale())} enabled indexers work` : undefined;
+      return failed === 0 ? t("All {count} enabled indexers work", { count: results.length.toLocaleString(locale()) }) : undefined;
     },
     failed: t("The indexers could not be tested."),
     onDone: (results) => {

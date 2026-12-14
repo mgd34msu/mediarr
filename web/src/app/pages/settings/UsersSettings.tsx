@@ -221,7 +221,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
                 {media.fourKEnabled ? (
                   <div className="grid gap-4 sm:grid-cols-2">
                     <TextField label={t("4K version")} value={media.fourKVersionName} onChange={(event) => change({ fourKVersionName: event.target.value })} />
-                    {folderSelect("4K root folder", media.fourKRootFolderId, (fourKRootFolderId) => change({ fourKRootFolderId }))}
+                    {folderSelect(t("4K root folder"), media.fourKRootFolderId, (fourKRootFolderId) => change({ fourKRootFolderId }))}
                     <TextField
                       label={t("4K quality profile id")}
                       inputMode="numeric"

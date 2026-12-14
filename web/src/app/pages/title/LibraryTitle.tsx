@@ -1,3 +1,4 @@
+import { moduleOf } from "@/app/media/registry";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
@@ -93,14 +94,14 @@ export function TitleFacts({ title, type, area }: { title: Title; type: MediaTyp
   if (language) rows.push([t("Original language"), language]);
   if (collection) {
     rows.push([
-      "Collection",
+      t("Collection"),
       <Link key="collection" to="/$area/collections" params={{ area }} className="text-accent underline-offset-4 hover:underline">
         {collection.title}
       </Link>,
     ]);
   }
   const ids = Object.entries(title.links);
-  if (ids.length > 0) rows.push(["Identifiers", ids.map(([scheme, id]) => `${scheme} ${id}`).join(", ")]);
+  if (ids.length > 0) rows.push([t("Identifiers"), ids.map(([scheme, id]) => `${scheme} ${id}`).join(", ")]);
   if (rows.length === 0) return null;
   return (
     <dl className={`${card} mb-8 grid gap-x-6 gap-y-3 p-4 sm:grid-cols-2 lg:grid-cols-3`}>
@@ -263,9 +264,9 @@ export function TitleHistory({ titleId }: { titleId: number }) {
             {(
               [
                 [t("Release or file"), open.sourceTitle],
-                ["When", formatDateTime(open.date)],
-                ["Quality", open.qualityName],
-                ["Languages", open.languages.join(", ")],
+                [t("When"), formatDateTime(open.date)],
+                [t("Quality"), open.qualityName],
+                [t("Languages"), open.languages.join(", ")],
                 [t("Custom formats"), open.customFormats.join(", ")],
                 [t("Custom format score"), open.customFormatScore ? String(open.customFormatScore) : ""],
                 [t("Download id"), open.downloadId],
@@ -350,11 +351,11 @@ export function RenameDialog({ title, onClose }: { title: TitleDetail; onClose: 
 export function DeleteTitleDialog({ title, type, onClose, onDeleted }: { title: TitleDetail; type: MediaTypeDescriptor; onClose: () => void; onDeleted: () => void }) {
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [exclude, setExclude] = useState(false);
-  // Films and artists are removed by their own routes, which also delete files and exclude.
-  const movie = type.id === "movie" || type.id === "artist";
+  // Some types are removed by their own routes, which also delete files and exclude.
+  const ownRemoval = moduleOf(type).ownRemoval;
   const remove = useAction(
     () =>
-      movie
+      ownRemoval
         ? apiDelete(`/${type.api}/${title.id}?deleteFiles=${deleteFiles}&addImportExclusion=${exclude}`)
         : apiDelete(`/title/${title.id}`),
     {
@@ -380,7 +381,7 @@ export function DeleteTitleDialog({ title, type, onClose, onDeleted }: { title: 
     >
       <div className="flex flex-col gap-3">
         <p className="text-sm">{t("Mediarr forgets this {titleLabel}, its versions and what it monitors.", { titleLabel: type.titleLabel.toLowerCase() })}</p>
-        {movie ? (
+        {ownRemoval ? (
           <>
             <Switch
               label={t("Delete its folders")}

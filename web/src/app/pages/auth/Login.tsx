@@ -126,7 +126,7 @@ function PasswordForm({ method, status }: { method: "local" | "jellyfin" | "emby
     try {
       signedIn(await apiPost<AuthMe>(`/auth/login/${method}`, { username: username.trim(), password, remember }));
     } catch (cause) {
-      setError(cause instanceof ApiError && cause.status === 401 ? "The user name or the password is not right." : cause instanceof Error ? cause.message : String(cause));
+      setError(cause instanceof ApiError && cause.status === 401 ? t("The user name or the password is not right.") : cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }

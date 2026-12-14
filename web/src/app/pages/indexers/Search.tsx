@@ -52,7 +52,7 @@ function peersOf(release: ReleaseResource): string {
 function GrabButton({ release }: { release: ReleaseResource }) {
   const grab = useAction(() => apiPost<GrabResult>("/search/grab", { release }), {
     refresh: ["queue"],
-    done: (result) => t("{value} was sent to {downloadClient}", { value: release.title ?? "The release", downloadClient: result.downloadClient }),
+    done: (result) => t("{value} was sent to {downloadClient}", { value: release.title ?? t("The release"), downloadClient: result.downloadClient }),
     failed: t("The release was not sent to a download client."),
   });
   return <IconButton icon="plus" label={t("Send {value} to a download client", { value: release.title ?? "the release" })} busy={grab.isPending} onClick={() => grab.mutate(undefined)} />;

@@ -95,7 +95,7 @@ function readField(field: CustomFormatConditionField, value: FieldValue | undefi
     case "select": {
       const text = String(value ?? "").trim();
       const number = Number(text);
-      if (text === "" || !Number.isFinite(number)) return { error: field.type === "select" ? "Choose one." : "A number." };
+      if (text === "" || !Number.isFinite(number)) return { error: field.type === "select" ? t("Choose one.") : t("A number.") };
       return { value: number };
     }
     case "regex": {

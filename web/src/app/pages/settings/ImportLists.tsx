@@ -86,7 +86,7 @@ function settingsOf(fields: ListField[], draft: Draft): { settings: Record<strin
       const text = String(value).trim();
       const number = Number(text);
       if (text === "" || !Number.isInteger(number)) errors[field.key] = t("A whole number.");
-      else if (number < kind.min || number > kind.max) errors[field.key] = `From ${kind.min} to ${kind.max}.`;
+      else if (number < kind.min || number > kind.max) errors[field.key] = t("From {min} to {max}.", { min: kind.min, max: kind.max });
       else settings[field.key] = number;
     } else {
       if (field.required && typeof value === "string" && value.trim() === "") errors[field.key] = "Required.";
@@ -565,7 +565,7 @@ function SyncOptions() {
   const number = Number(shown);
   const min = task ? task.minIntervalSecs / 3600 : 6;
   const max = task ? task.maxIntervalSecs / 3600 : 168;
-  const error = Number.isFinite(number) && number >= min && number <= max ? undefined : `From ${min} to ${max} hours.`;
+  const error = Number.isFinite(number) && number >= min && number <= max ? undefined : t("From {min} to {max} hours.", { min, max });
   const save = useAction(() => apiPut<Task>(`/task/${SYNC_TASK}`, { intervalSecs: Math.round(number * 3600) }), {
     refresh: ["task"],
     done: () => t("The interval was saved"),

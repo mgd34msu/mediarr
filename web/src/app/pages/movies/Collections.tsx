@@ -1,3 +1,4 @@
+import { hasPage } from "@/app/media/registry";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useState } from "react";
@@ -167,14 +168,15 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
 export function CollectionsPage() {
   const { area } = useParams({ from: "/$area/collections" });
   const { type, known, types } = useArea(area);
-  const collections = useQuery({ ...collectionsQuery(), enabled: type?.id === "movie" });
+  const collections = useQuery({ ...collectionsQuery(), enabled: type !== undefined && hasPage(type, "/$area/collections") });
   const refreshAll = useAction(() => apiPost("/command", { name: "RefreshCollections" }), {
     refresh: ["command"],
     done: () => t("Refreshing every collection"),
     failed: t("The collections were not refreshed."),
   });
-  usePageTitle(known && type?.id !== "movie" ? t("Not found") : t("Collections"), type?.plural);
-  if (known && type?.id !== "movie") return <NotFound />;
+  const offered = type !== undefined && hasPage(type, "/$area/collections");
+  usePageTitle(known && !offered ? t("Not found") : t("Collections"), type?.plural);
+  if (known && !offered) return <NotFound />;
   if (!type) return <AreaUnknown types={types} />;
   return (
     <>

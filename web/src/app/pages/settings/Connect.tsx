@@ -88,8 +88,8 @@ function fromDraft(field: NotificationField, draft: Draft): { value: unknown } |
     case "number": {
       const text = String(draft).trim();
       const number = Number(text);
-      if (text === "" || !Number.isInteger(number)) return { error: "A whole number." };
-      if (number < kind.min || number > kind.max) return { error: `From ${kind.min} to ${kind.max}.` };
+      if (text === "" || !Number.isInteger(number)) return { error: t("A whole number.") };
+      if (number < kind.min || number > kind.max) return { error: t("From {min} to {max}.", { min: kind.min, max: kind.max }) };
       return { value: number };
     }
     case "textList": {
@@ -175,7 +175,7 @@ function SignIn({ field, kind, current, id, apply }: { field: NotificationField;
       apply((answer.fields as Record<string, unknown> | undefined) ?? {});
     } catch (caught) {
       stop();
-      setError(caught instanceof Error ? caught.message : "The sign in failed.");
+      setError(caught instanceof Error ? caught.message : t("The sign in failed."));
     }
   };
 
@@ -197,7 +197,7 @@ function SignIn({ field, kind, current, id, apply }: { field: NotificationField;
       if (url && answer.mode !== "device") window.open(url, "_blank", "noopener,noreferrer");
       if (!needsCode) timer.current = setTimeout(() => void poll(), next.current.interval * 1000);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The sign in could not be started.");
+      setError(caught instanceof Error ? caught.message : t("The sign in could not be started."));
     } finally {
       setBusy(false);
     }
@@ -212,7 +212,7 @@ function SignIn({ field, kind, current, id, apply }: { field: NotificationField;
       stop();
       apply((answer.fields as Record<string, unknown> | undefined) ?? {});
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The sign in failed.");
+      setError(caught instanceof Error ? caught.message : t("The sign in failed."));
     } finally {
       setBusy(false);
     }
@@ -275,7 +275,7 @@ function useChoices(field: NotificationField, kind: NotificationKind, current: (
       const answer = await apiPost<{ options?: Choice[] }>(`/notification/action/${encodeURIComponent(field.action)}`, body);
       setChoices(answer.options ?? []);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The choices could not be loaded.");
+      setError(caught instanceof Error ? caught.message : t("The choices could not be loaded."));
     } finally {
       setBusy(false);
     }

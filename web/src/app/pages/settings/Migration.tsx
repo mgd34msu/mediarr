@@ -411,7 +411,7 @@ function Wizard({ status, live }: { status: MigrationStatus; live: MigrationLive
 
   const start = useAction(
     async (dryRun: boolean) => {
-      if (!plan) throw new Error("Test the installs first.");
+      if (!plan) throw new Error(t("Test the installs first."));
       const command = await apiPost<MigrationStarted>("/migration/run", { planId: plan.id, dryRun });
       return { command, planId: plan.id, afterId: lastId, dryRun };
     },

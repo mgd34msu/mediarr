@@ -24,13 +24,13 @@ export const commandTone: Record<Command["status"], Tone> = {
 };
 
 export const commandStatusLabel: Record<Command["status"], string> = {
-  queued: "Queued",
-  started: "Running",
-  completed: "Done",
+  queued: t("Queued"),
+  started: t("Running"),
+  completed: t("Done"),
   failed: t("Failed"),
-  cancelled: "Cancelled",
-  stopped: "Stopped",
-  orphaned: "Interrupted",
+  cancelled: t("Cancelled"),
+  stopped: t("Stopped"),
+  orphaned: t("Interrupted"),
 };
 
 /** How full a disk is, as a bar and in words. */

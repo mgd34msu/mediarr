@@ -43,9 +43,9 @@ function fromForm(field: ClientField, value: FormValue): { value: unknown } | { 
     case "decimal": {
       const text = String(value).trim();
       const number = Number(text);
-      if (text === "" || !Number.isFinite(number)) return { error: "A number." };
-      if (kind.type === "number" && !Number.isInteger(number)) return { error: "A whole number." };
-      if (number < kind.min || number > kind.max) return { error: `From ${kind.min} to ${kind.max}.` };
+      if (text === "" || !Number.isFinite(number)) return { error: t("A number.") };
+      if (kind.type === "number" && !Number.isInteger(number)) return { error: t("A whole number.") };
+      if (number < kind.min || number > kind.max) return { error: t("From {min} to {max}.", { min: kind.min, max: kind.max }) };
       return { value: number };
     }
     case "textList":
@@ -103,7 +103,7 @@ function settingsOf(fields: ClientField[], draft: Record<string, FieldDraft>): {
 
 function Control({ field, label, value, error, onChange }: { field: ClientField; label: string; value: FormValue; error: string | undefined; onChange: (value: FormValue) => void }) {
   const kind = field.kind;
-  const help = [field.help, field.unit ? `In ${field.unit}.` : ""].filter(Boolean).join(" ");
+  const help = [field.help, field.unit ? t("In {unit}.", { unit: field.unit }) : ""].filter(Boolean).join(" ");
   if (kind.type === "checkbox") return <Switch label={label} help={help} checked={value === true} onChange={onChange} />;
   if (kind.type === "select") {
     return (
@@ -326,8 +326,8 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
 
 function KindPicker({ kinds, onPick, onClose }: { kinds: DownloadClientKind[]; onPick: (kind: DownloadClientKind) => void; onClose: () => void }) {
   const groups: [string, DownloadClientKind[]][] = [
-    ["Usenet", kinds.filter((kind) => kind.protocol === "usenet")],
-    ["Torrents", kinds.filter((kind) => kind.protocol === "torrent")],
+    [t("Usenet"), kinds.filter((kind) => kind.protocol === "usenet")],
+    [t("Torrents"), kinds.filter((kind) => kind.protocol === "torrent")],
   ];
   return (
     <Dialog open title={t("Add a download client")} onClose={onClose}>

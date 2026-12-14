@@ -56,8 +56,8 @@ function WriterForm({ consumer, onClose }: { consumer: MetadataConsumer; onClose
   const hasAdvanced = consumer.fields.some((field) => field.advanced);
   const shown = consumer.fields.filter((field) => advanced || !field.advanced);
   const sections: [string, MetadataConsumerField[]][] = [
-    ["Metadata", shown.filter((field) => field.section === "metadata")],
-    ["Images", shown.filter((field) => field.section === "image")],
+    [t("Metadata"), shown.filter((field) => field.section === "metadata")],
+    [t("Images"), shown.filter((field) => field.section === "image")],
   ];
   const submit = (event: FormEvent) => {
     event.preventDefault();

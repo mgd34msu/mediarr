@@ -70,13 +70,13 @@ export function draftProblem(draft: SourceDraft): string {
   if (draft.instance.length > 60 || !/^[A-Za-z0-9_-]*$/.test(draft.instance)) return t("The instance name is at most 60 letters, digits, dashes and underscores, such as 4k or anime.");
   switch (draft.mode) {
     case "api":
-      if (!/^https?:\/\/\S+$/i.test(draft.url.trim())) return "The address starts with http:// or https://.";
-      if (draft.apiKey.trim() === "") return "The API key is needed.";
+      if (!/^https?:\/\/\S+$/i.test(draft.url.trim())) return t("The address starts with http:// or https://.");
+      if (draft.apiKey.trim() === "") return t("The API key is needed.");
       return "";
     case "live":
-      return draft.liveEnv === "" ? "Choose an entry of .env.live." : "";
+      return draft.liveEnv === "" ? t("Choose an entry of .env.live.") : "";
     case "sqlite":
-      return draft.sqlitePath.trim() === "" ? "Give the path of the database copy." : "";
+      return draft.sqlitePath.trim() === "" ? t("Give the path of the database copy.") : "";
   }
 }
 

@@ -16,7 +16,7 @@ function FieldControl({
   error: string | undefined;
   onChange: (value: FieldValue) => void;
 }) {
-  const help = [field.helpText, field.unit ? `In ${field.unit}.` : ""].filter(Boolean).join(" ") || undefined;
+  const help = [field.helpText, field.unit ? t("In {unit}.", { unit: field.unit }) : ""].filter(Boolean).join(" ") || undefined;
   switch (field.type) {
     case "checkbox":
       return <Switch label={field.label} help={help} checked={value === true} onChange={onChange} />;

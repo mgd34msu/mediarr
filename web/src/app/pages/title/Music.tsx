@@ -101,7 +101,7 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
       const group = secondary ? `${kind} (${secondary})` : kind;
       map.set(group, [...(map.get(group) ?? []), album]);
     }
-    const order = ["Album", "EP", "Single", "Broadcast", "Other"];
+    const order = [t("Album"), "EP", "Single", "Broadcast", "Other"];
     return [...map.entries()].sort(([a], [b]) => {
       const rank = (name: string) => {
         const index = order.findIndex((kind) => name === kind || name.startsWith(`${kind} (`));
@@ -301,11 +301,11 @@ function AlbumDialog({
   });
   const year = text(album, "releaseDate").slice(0, 10);
   const facts: [string, string][] = [
-    ["Released", year],
-    ["Type", [text(album, "albumType"), text(album, "secondaryTypes")].filter(Boolean).join(" · ")],
-    ["Genres", text(album, "genres")],
-    ["Tracks", figures ? `${figures.trackFileCount} of ${figures.totalTrackCount} on disk` : ""],
-    ["Size", figures ? formatBytes(figures.sizeOnDisk) : ""],
+    [t("Released"), year],
+    [t("Type"), [text(album, "albumType"), text(album, "secondaryTypes")].filter(Boolean).join(" · ")],
+    [t("Genres"), text(album, "genres")],
+    [t("Tracks"), figures ? `${figures.trackFileCount} of ${figures.totalTrackCount} on disk` : ""],
+    [t("Size"), figures ? formatBytes(figures.sizeOnDisk) : ""],
   ].filter((entry): entry is [string, string] => entry[1] !== "");
   const overview = text(album, "overview");
   const cover = picture(album, "cover");
@@ -473,23 +473,23 @@ function TrackFileDialog({ file, onClose }: { file: MediaFile; onClose: () => vo
         <QueryView query={tags} loading={t("Reading the tags")} failure={t("The tags could not be read.")} compact>
           {(found) => {
             const rows: [string, string][] = [
-              ["Title", found.title],
-              ["Artist", found.artist],
+              [t("Title"), found.title],
+              [t("Artist"), found.artist],
               [t("Album artist"), found.albumArtist],
-              ["Album", found.album],
-              ["Track", found.trackNumber ? `${found.trackNumber}${found.trackTotal ? ` of ${found.trackTotal}` : ""}` : ""],
-              ["Disc", found.discNumber ? `${found.discNumber}${found.discTotal ? ` of ${found.discTotal}` : ""}` : ""],
-              ["Year", found.year ? String(found.year) : ""],
-              ["Date", found.date],
+              [t("Album"), found.album],
+              [t("Track"), found.trackNumber ? `${found.trackNumber}${found.trackTotal ? ` of ${found.trackTotal}` : ""}` : ""],
+              [t("Disc"), found.discNumber ? `${found.discNumber}${found.discTotal ? ` of ${found.discTotal}` : ""}` : ""],
+              [t("Year"), found.year ? String(found.year) : ""],
+              [t("Date"), found.date],
               [t("Original date"), found.originalDate],
-              ["Label", found.label],
+              [t("Label"), found.label],
               [t("Catalog number"), found.catalogNumber],
-              ["Country", found.country],
-              ["Media", found.mediaFormat],
-              ["Genres", found.genres.join(", ")],
-              ["MusicBrainz recording", found.recordingMbid],
-              ["MusicBrainz track", found.trackMbid],
-              ["Comment", found.comment],
+              [t("Country"), found.country],
+              [t("Media"), found.mediaFormat],
+              [t("Genres"), found.genres.join(", ")],
+              [t("MusicBrainz recording"), found.recordingMbid],
+              [t("MusicBrainz track"), found.trackMbid],
+              [t("Comment"), found.comment],
             ];
             const shown = rows.filter(([, value]) => value !== "");
             return shown.length === 0 ? (

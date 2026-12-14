@@ -21,7 +21,7 @@ function targets(kind: MediaReleaseKind, items: Item[]): { id: number; label: st
     const seasons = new Map(items.filter((item) => item.kind === "season").map((season) => [season.id, season]));
     const out: { id: number; label: string; group: string }[] = [];
     for (const season of [...seasons.values()].sort((a, b) => (a.number ?? 0) - (b.number ?? 0))) {
-      const group = season.number === 0 ? "Specials" : `Season ${season.number ?? "?"}`;
+      const group = season.number === 0 ? t("Specials") : t("Season {number}", { number: season.number ?? "?" });
       out.push({ id: season.id, label: t("The whole of {group}", { group: group.toLowerCase() }), group });
       const episodes = items.filter((item) => item.kind === "episode" && item.parentId === season.id).sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
       for (const episode of episodes) {
@@ -34,7 +34,7 @@ function targets(kind: MediaReleaseKind, items: Item[]): { id: number; label: st
     return items
       .filter((item) => item.kind === "album")
       .sort((a, b) => a.name.localeCompare(b.name))
-      .map((album) => ({ id: album.id, label: album.name, group: "Albums" }));
+      .map((album) => ({ id: album.id, label: album.name, group: t("Albums") }));
   }
   return [];
 }

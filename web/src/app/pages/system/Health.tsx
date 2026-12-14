@@ -9,7 +9,7 @@ import { Badge, Banner, type Tone } from "@/ui/feedback";
 import { t } from "@/lib/i18n";
 
 const tone: Record<HealthLevel, Tone> = { notice: "neutral", warning: "warn", error: "danger" };
-const word: Record<HealthLevel, string> = { notice: "Notice", warning: "Warning", error: "Error" };
+const word: Record<HealthLevel, string> = { notice: t("Notice"), warning: t("Warning"), error: t("Error") };
 const order: Record<HealthLevel, number> = { error: 0, warning: 1, notice: 2 };
 
 export function HealthPage() {
