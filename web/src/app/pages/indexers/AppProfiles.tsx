@@ -192,7 +192,7 @@ export function AppProfilesPage() {
       ) : null}
       <ConfirmDialog
         open={removing !== null}
-        title={t("Delete {value}?", { value: removing?.name ?? "this app profile" })}
+        title={t("Delete {value}?", { value: removing?.name ?? t("this app profile") })}
         confirmLabel={t("Delete app profile")}
         destructive
         busy={remove.isPending}

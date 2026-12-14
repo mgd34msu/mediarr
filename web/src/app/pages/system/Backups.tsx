@@ -159,7 +159,7 @@ export function BackupsPage() {
         onConfirm={() => restoring && restore.mutate(restoring)}
         onClose={() => setRestoring(null)}
       >
-        {t("Everything in the database is replaced by what {name} holds, made", { name: restoring?.name })}{" "}{restoring ? formatRelative(restoring.time) : ""}{t(". What changed since then is lost. Mediarr has to be restarted afterwards.")}
+        {t("Everything in the database is replaced by what {name} holds, made {relative}. What changed since then is lost. Mediarr has to be restarted afterwards.", { name: restoring?.name, relative: restoring ? formatRelative(restoring.time) : "" })}
       </ConfirmDialog>
       <ConfirmDialog
         open={removing !== null}

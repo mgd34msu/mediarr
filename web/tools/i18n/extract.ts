@@ -24,10 +24,17 @@ function sources(dir: string): string[] {
 // t("..."), with the text as one double-quoted literal, as the code base writes them.
 const CALL = /(?<![\w$.])t\(\s*("(?:[^"\\\n]|\\.)*")/g;
 
+// tn("one form", "other form", count), the two forms as literals.
+const PLURAL = /(?<![\w$.])tn\(\s*("(?:[^"\\\n]|\\.)*")\s*,\s*("(?:[^"\\\n]|\\.)*")/g;
+
 const keys = new Set<string>();
 for (const file of sources(SRC)) {
   const text = readFileSync(file, "utf8");
   for (const match of text.matchAll(CALL)) keys.add(JSON.parse(match[1] ?? '""') as string);
+  for (const match of text.matchAll(PLURAL)) {
+    keys.add(JSON.parse(match[1] ?? '""') as string);
+    keys.add(JSON.parse(match[2] ?? '""') as string);
+  }
 }
 keys.delete("");
 

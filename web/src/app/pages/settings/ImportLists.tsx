@@ -29,7 +29,7 @@ import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
 import { LoadedSection } from "./General";
 import { qualityProfilesQuery } from "./profiles/common";
-import { locale, t } from "@/lib/i18n";
+import { locale, t, tn } from "@/lib/i18n";
 
 const REFRESH = ["importList", "health"];
 const SYNC_TASK = "ImportListSync";
@@ -286,7 +286,7 @@ function TestResult({ result }: { result: ImportListTestResult }) {
   if (result.failures.length === 0) {
     return (
       <p role="status" className="rounded-lg border border-ok/50 p-3 text-sm text-ok">
-        {t("The list answered with {count}", { count: result.count })}{" "}{result.count === 1 ? t("title") : t("titles")}.
+        {tn("The list answered with one title.", "The list answered with {count} titles.", result.count)}
       </p>
     );
   }
@@ -747,7 +747,7 @@ function Exclusions({ schema }: { schema: ImportListSchema }) {
         onConfirm={() => removing && remove.mutate(removing)}
         onClose={() => setRemoving(null)}
       >
-        {t("Lists may add")}{" "}{removing && removing.length === 1 ? t("this title") : t("these titles")}{" "}{t("again.")}
+        {tn("Lists may add this title again.", "Lists may add these titles again.", removing?.length ?? 0)}
       </ConfirmDialog>
     </section>
   );

@@ -462,7 +462,7 @@ export function QualityProfiles({ media }: { media: ReleaseMediaType }) {
       {editing && catalog.data ? <ProfileForm media={media} catalog={catalog.data} profile={editing} onClose={() => setEditing(null)} /> : null}
       <ConfirmDialog
         open={removing !== null}
-        title={t("Remove {value}?", { value: removing?.name ?? "this profile" })}
+        title={t("Remove {value}?", { value: removing?.name ?? t("this profile") })}
         confirmLabel={t("Remove profile")}
         destructive
         busy={remove.isPending}

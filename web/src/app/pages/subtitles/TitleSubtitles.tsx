@@ -72,7 +72,7 @@ function ProfilePicker({ overview }: { overview: SubtitleTitleOverview }) {
         value={value}
         disabled={choose.isPending}
         onChange={(event) => choose.mutate(event.target.value)}
-        help={overview.usesDefault ? t("The media type's default: {value}", { value: overview.profileName ?? "none" }) : undefined}
+        help={overview.usesDefault ? t("The media type's default: {value}", { value: overview.profileName ?? t("none") }) : undefined}
       >
         <option value="default">{t("The media type's default")}</option>
         <option value="none">{t("None: no subtitles are wanted")}</option>
@@ -147,7 +147,7 @@ function ManualSearch({ file, onClose }: { file: SubtitleFileOverview; onClose: 
                   </div>
                   {result.releases.length > 0 ? <p className="text-sm wrap-anywhere">{result.releases.join(" · ")}</p> : null}
                   <p className="text-xs text-ink-muted">
-                    {t("Matches:")}{" "}{result.matches.join(", ") || t("none")}
+                    {t("Matches: {matches}", { matches: result.matches.join(", ") || t("none") })}
                     {result.dontMatch.length > 0 ? " " + t("· Not: {dontMatch}", { dontMatch: result.dontMatch.join(", ") }) : ""}
                     {result.uploader ? " " + t("· By {uploader}", { uploader: result.uploader }) : ""}
                   </p>
@@ -320,7 +320,7 @@ function SyncDialog({ track, file, onClose }: { track: SubtitleTrack; file: Subt
           <option value="">{t("The audio (the original language's track when known)")}</option>
           {file.audioLanguages.map((language, index) => (
             <option key={`a${index}`} value={`a:${index}`}>
-              {t("Audio track")}{" "}{index + 1}: {language}
+              {t("Audio track {number}: {language}", { number: index + 1, language })}
             </option>
           ))}
           {embedded.map((track) => (

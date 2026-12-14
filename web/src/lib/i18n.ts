@@ -35,6 +35,22 @@ export function t(key: MessageKey, values?: MessageValues): string {
   });
 }
 
+/**
+ * Text that depends on a count: `one` for a single thing, `other` for any other number, both
+ * English keys of the catalogue. `{count}` in either is the number, formatted for the language.
+ * The catalogues hold the two forms the upstream projects have; a language with more forms
+ * uses its `one` form where its rules say "one" and the other form elsewhere.
+ */
+export function tn(one: MessageKey, other: MessageKey, count: number, values?: MessageValues): string {
+  return t(plurals().select(count) === "one" ? one : other, { count, ...values });
+}
+
+let pluralRules: Intl.PluralRules | undefined;
+function plurals(): Intl.PluralRules {
+  pluralRules ??= new Intl.PluralRules(active);
+  return pluralRules;
+}
+
 /** The language tag in use, for `Intl` and for `lang`. */
 export function locale(): string {
   return active;

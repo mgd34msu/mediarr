@@ -357,7 +357,7 @@ function FieldControl({
             <div className="flex-1">
               <TextField label={t("Value")} value={pair.value} onChange={(event) => onChange(pairs.map((p, i) => (i === index ? { ...p, value: event.target.value } : p)))} autoComplete="off" spellCheck={false} />
             </div>
-            <IconButton icon="trash" label={t("Remove {value}", { value: pair.key || "pair" })} onClick={() => onChange(pairs.filter((_, i) => i !== index))} />
+            <IconButton icon="trash" label={t("Remove {value}", { value: pair.key || t("pair") })} onClick={() => onChange(pairs.filter((_, i) => i !== index))} />
           </div>
         ))}
         <div>

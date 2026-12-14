@@ -17,7 +17,7 @@ import { defaultsOf, VersionFieldInput } from "../AddToLibrary";
 import { AreaUnknown, useArea } from "../Library";
 import { NotFound } from "../NotFound";
 import { qualityProfilesQuery } from "../settings/profiles/common";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 
 /** The provider and id a match is added by: the first of the media type's providers it has. */
 function idOf(type: MediaTypeDescriptor, ids: Record<string, string>): [string, string] | undefined {
@@ -68,7 +68,7 @@ function Candidates({ type, rootFolderId }: { type: MediaTypeDescriptor; rootFol
       ),
     {
       refresh: ["title", "rootFolder", "collection"],
-      done: (added) => t("{length} {value} added", { length: added.length, value: added.length === 1 ? type.titleLabel.toLowerCase() + " was" : type.titlePlural.toLowerCase() + " were" }),
+      done: (added) => tn("One {kind} was added", "{count} {kinds} were added", added.length, { kind: type.titleLabel.toLowerCase(), kinds: type.titlePlural.toLowerCase() }),
       failed: t("The folders were not imported."),
       onDone: () => setSelected(new Set()),
     },
@@ -133,7 +133,7 @@ function Candidates({ type, rootFolderId }: { type: MediaTypeDescriptor; rootFol
             <>
               <div className="mb-3 flex justify-end">
                 <Button variant="primary" icon="plus" busy={run.isPending} disabled={chosen.length === 0} onClick={() => run.mutate(undefined)}>
-                  {t("Import")}{" "}{chosen.length > 0 ? chosen.length : ""}
+                  {chosen.length > 0 ? t("Import {count}", { count: chosen.length }) : t("Import")}
                 </Button>
               </div>
               <DataList

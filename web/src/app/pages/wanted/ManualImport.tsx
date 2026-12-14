@@ -184,7 +184,7 @@ export function ManualImportPage() {
                 </div>
                 <div className="ms-auto">
                   <Button variant="primary" icon="download" busy={run.isPending} disabled={chosen.length === 0} onClick={() => run.mutate(undefined)}>
-                    {t("Import")}{" "}{chosen.length > 0 ? chosen.length : ""}
+                    {chosen.length > 0 ? t("Import {count}", { count: chosen.length }) : t("Import")}
                   </Button>
                 </div>
               </div>

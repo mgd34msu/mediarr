@@ -7,14 +7,14 @@ import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
-import { locale, t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 import { VirtualList } from "@/ui/VirtualList";
 import { serverList, usePagedRows } from "@/lib/paged";
 
 const REFRESH = ["blocklist"];
 
 function removedText(result: BlocklistRemoved): string {
-  return result.removed === 1 ? "1 release was taken off the blocklist" : `${result.removed.toLocaleString(locale())} releases were taken off the blocklist`;
+  return tn("One release was taken off the blocklist", "{count} releases were taken off the blocklist", result.removed);
 }
 
 function Entry({ item, selected, onSelect, onRemove }: { item: BlocklistItem; selected: boolean; onSelect: (on: boolean) => void; onRemove: () => void }) {

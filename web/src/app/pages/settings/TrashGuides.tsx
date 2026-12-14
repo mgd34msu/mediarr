@@ -36,7 +36,7 @@ import { ConfirmDialog } from "@/ui/Dialog";
 import { Badge, Banner, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 
 type Tab = "source" | "picks" | "preview" | "history";
 
@@ -272,7 +272,8 @@ function ProfilePick({
         </SelectField>
       </div>
       <p className="text-sm text-ink-muted">
-        {t("{length} format(s) come with the profile. Cutoff {cutoff}, upgrades", { length: profile.formats.length, cutoff: profile.cutoff })}{" "}{profile.upgradeAllowed ? t("allowed") : t("off")}{t(", minimum score {minFormatScore}, cutoff score {cutoffFormatScore}.", { minFormatScore: profile.minFormatScore, cutoffFormatScore: profile.cutoffFormatScore })}
+        {tn("One format comes with the profile.", "{count} formats come with the profile.", profile.formats.length)}{" "}
+        {(profile.upgradeAllowed ? t("Cutoff {cutoff}, upgrades allowed, minimum score {min}, cutoff score {cutoffScore}.", { cutoff: profile.cutoff, min: profile.minFormatScore, cutoffScore: profile.cutoffFormatScore }) : t("Cutoff {cutoff}, upgrades off, minimum score {min}, cutoff score {cutoffScore}.", { cutoff: profile.cutoff, min: profile.minFormatScore, cutoffScore: profile.cutoffFormatScore }))}
       </p>
       {offered.length > 0 ? (
         <fieldset className="flex flex-col gap-3">
@@ -550,7 +551,7 @@ function PlanItemRow({
             <li key={`${kept.field}-${kept.reason}`} className="flex flex-wrap items-center gap-2">
               <Badge tone="warn">{KEPT_REASON_LABEL[kept.reason]}</Badge>
               <span>
-                {t("{label}: kept", { label: kept.label })}{" "}{kept.local ?? t("as it is")}
+                {t("{label}: kept {how}", { label: kept.label, how: kept.local ?? t("as it is") })}
                 {kept.guide !== null ? t(", the guide says {guide}", { guide: kept.guide }) : ""}
               </span>
             </li>

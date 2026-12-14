@@ -47,7 +47,7 @@ function PreferredTerms({ rows, onChange }: { rows: PreferredRow[]; onChange: (r
                 type="number"
                 step={1}
                 inputMode="numeric"
-                aria-label={t("Score of {value}", { value: row.term || "the term" })}
+                aria-label={t("Score of {value}", { value: row.term || t("the term") })}
                 defaultValue={row.score}
                 onChange={(event) => {
                   const score = Number.parseInt(event.target.value, 10);
@@ -55,7 +55,7 @@ function PreferredTerms({ rows, onChange }: { rows: PreferredRow[]; onChange: (r
                 }}
                 className="min-h-11 w-28 rounded-lg border border-edge bg-canvas px-3 text-base sm:text-sm"
               />
-              <IconButton icon="trash" label={t("Remove {value}", { value: row.term || "the term" })} onClick={() => onChange(rows.filter((other) => other.key !== row.key))} />
+              <IconButton icon="trash" label={t("Remove {value}", { value: row.term || t("the term") })} onClick={() => onChange(rows.filter((other) => other.key !== row.key))} />
             </li>
           ))}
         </ul>
@@ -94,7 +94,7 @@ function ReleaseProfileForm({ media, profile, onClose }: { media: ReleaseMediaTy
     () => (profile ? apiPut<ReleaseProfile>(`/releaseprofile/${profile.id}`, input) : apiPost<ReleaseProfile>(withMediaType("/releaseprofile", media.mediaType), input)),
     {
       refresh: REFRESH,
-      done: (saved) => t("The release profile {value} was saved", { value: saved.name || "without a name" }),
+      done: (saved) => t("The release profile {value} was saved", { value: saved.name || t("without a name") }),
       failed: t("The release profile was not saved."),
       onDone: onClose,
     },
@@ -221,8 +221,8 @@ export function ReleaseProfiles({ media }: { media: ReleaseMediaType }) {
                     </dl>
                   </div>
                   <div className="flex shrink-0 gap-1">
-                    <IconButton icon="edit" label={t("Edit {value}", { value: profile.name || "the release profile" })} onClick={() => setEditing(profile)} />
-                    <IconButton icon="trash" label={t("Remove {value}", { value: profile.name || "the release profile" })} onClick={() => setRemoving(profile)} />
+                    <IconButton icon="edit" label={t("Edit {value}", { value: profile.name || t("the release profile") })} onClick={() => setEditing(profile)} />
+                    <IconButton icon="trash" label={t("Remove {value}", { value: profile.name || t("the release profile") })} onClick={() => setRemoving(profile)} />
                   </div>
                 </li>
               ))}

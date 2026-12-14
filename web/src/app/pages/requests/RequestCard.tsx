@@ -263,7 +263,7 @@ export function RequestCard({ request, showTitle = true }: { request: MediaReque
             </p>
             <p className="mt-1 text-xs text-ink-muted">
               {t("Requested by {displayName}", { displayName: request.requestedBy.displayName })}{" "}<time title={formatDateTime(request.createdAt)}>{formatRelative(request.createdAt)}</time>
-              {request.modifiedBy && !pending ? " " + t("· {value} by {displayName}", { value: request.status === "declined" ? "declined" : "handled", displayName: request.modifiedBy.displayName }) : null}
+              {request.modifiedBy && !pending ? " " + (request.status === "declined" ? t("· declined by {displayName}", { displayName: request.modifiedBy.displayName }) : t("· handled by {displayName}", { displayName: request.modifiedBy.displayName })) : null}
             </p>
             {request.declineReason ? <p className="mt-1 text-sm">{t("Reason: {declineReason}", { declineReason: request.declineReason })}</p> : null}
             {request.note ? <p className="mt-1 text-sm text-warn">{request.note}</p> : null}

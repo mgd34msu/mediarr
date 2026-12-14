@@ -17,7 +17,7 @@ import { SelectField, Switch } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { PageHeader } from "@/ui/PageHeader";
 import { Pagination } from "@/ui/Pagination";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 
 const KINDS: IssueKind[] = ["video", "audio", "subtitles", "other"];
 
@@ -155,7 +155,7 @@ function IssueRow({ issue }: { issue: IssueView }) {
         </div>
         {first ? <p className="mt-1 line-clamp-2 text-sm text-ink-muted">{first.message}</p> : null}
         <p className="mt-1 text-xs text-ink-muted">
-          {t("By {displayName} {relative} · {length}", { displayName: issue.createdBy.displayName, relative: formatRelative(issue.createdAt), length: issue.comments.length })}{" "}{issue.comments.length === 1 ? t("comment") : t("comments")}
+          {tn("By {displayName} {relative} · one comment", "By {displayName} {relative} · {count} comments", issue.comments.length, { displayName: issue.createdBy.displayName, relative: formatRelative(issue.createdAt) })}
         </p>
       </div>
     </Link>

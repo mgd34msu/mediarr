@@ -28,7 +28,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState, Loading } from "@/ui/feedback";
 import { SelectField, TextField } from "@/ui/form";
 import { IndexerForm } from "./IndexerForm";
-import { locale, t } from "@/lib/i18n";
+import { locale, t, tn } from "@/lib/i18n";
 
 const REFRESH = ["indexer", "indexerStatus"];
 /** The schema list is long; this many are shown before the search has to narrow it. */
@@ -67,8 +67,8 @@ function SchemaPicker({ onPick, onClose }: { onPick: (schema: IndexerSchema) => 
         ) : (
           <>
             <p className="text-sm text-ink-muted" aria-live="polite">
-              {list.length.toLocaleString(locale())} {list.length === 1 ? t("indexer") : t("indexers")}
-              {list.length > SHOWN ? t("; the first {sHOWN} are shown", { sHOWN: SHOWN }) : ""}
+              {tn("One indexer", "{count} indexers", list.length)}
+              {list.length > SHOWN ? t("; the first {shown} are shown", { shown: SHOWN }) : ""}
             </p>
             <ul className="flex flex-col gap-1" aria-label={t("Indexers that can be added")}>
               {list.slice(0, SHOWN).map((item) => (
@@ -112,7 +112,7 @@ function StatusCell({ indexer }: { indexer: IndexerResource }) {
       {indexer.definitionMissing ? <span className="text-xs text-ink-muted">{t("Its definition is no longer available; it is not used until added again.")}</span> : null}
       {backingOff && until ? (
         <span className="text-xs text-ink-muted">
-          {t("Not used until {dateTime} ({relative}), after", { dateTime: formatDateTime(until), relative: formatRelative(until) })}{" "}{status?.escalationLevel ?? 0} {status?.escalationLevel === 1 ? t("failure") : t("failures")}{" "}{t("in a row.")}
+          {tn("Not used until {dateTime} ({relative}), after one failure.", "Not used until {dateTime} ({relative}), after {count} failures in a row.", status?.escalationLevel ?? 0, { dateTime: formatDateTime(until), relative: formatRelative(until) })}
         </span>
       ) : failing && status?.mostRecentFailure ? (
         <span className="text-xs text-ink-muted">{t("Last failed {relative}.", { relative: formatRelative(status.mostRecentFailure) })}</span>
@@ -143,7 +143,7 @@ function BulkEdit({ ids, profiles, onClose, onDone }: { ids: number[]; profiles:
   const changes = Object.keys(change).length > 1;
   const save = useAction(() => apiPut<IndexerResource[]>("/indexer/bulk", change), {
     refresh: ["indexer", "tag"],
-    done: (saved) => t("{length} {value} changed", { length: saved.length.toLocaleString(locale()), value: saved.length === 1 ? "indexer was" : "indexers were" }),
+    done: (saved) => tn("One indexer was changed", "{count} indexers were changed", saved.length),
     failed: t("The indexers were not changed."),
     onDone,
   });
@@ -155,7 +155,7 @@ function BulkEdit({ ids, profiles, onClose, onDone }: { ids: number[]; profiles:
   return (
     <Dialog
       open
-      title={t("Change {length} {value}", { length: ids.length.toLocaleString(locale()), value: ids.length === 1 ? "indexer" : "indexers" })}
+      title={tn("Change one indexer", "Change {count} indexers", ids.length)}
       onClose={onClose}
       footer={
         <>
@@ -281,12 +281,12 @@ export function IndexersPage() {
   });
   const setEnabled = useAction((enable: boolean) => apiPut<IndexerResource[]>("/indexer/bulk", { ids: chosen, enable } satisfies BulkChange), {
     refresh: REFRESH,
-    done: (saved, enable) => `${saved.length.toLocaleString(locale())} ${saved.length === 1 ? "indexer was" : "indexers were"} ${enable ? "enabled" : "disabled"}`,
+    done: (saved, enable) => enable ? tn("One indexer was enabled", "{count} indexers were enabled", saved.length) : tn("One indexer was disabled", "{count} indexers were disabled", saved.length),
     failed: t("The indexers were not changed."),
   });
   const removeAll = useAction((ids: number[]) => apiDelete("/indexer/bulk", { ids }), {
     refresh: [...REFRESH, "tag"],
-    done: (_, ids) => t("{length} {value} deleted", { length: ids.length.toLocaleString(locale()), value: ids.length === 1 ? "indexer was" : "indexers were" }),
+    done: (_, ids) => tn("One indexer was deleted", "{count} indexers were deleted", ids.length),
     failed: t("The indexers were not deleted."),
     onDone: () => {
       setBulkRemoving(false);
@@ -320,7 +320,7 @@ export function IndexersPage() {
       {chosen.length > 0 ? (
         <div role="toolbar" aria-label={t("Act on the chosen indexers")} className="sticky top-0 z-10 mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface-raised p-3 shadow-lg">
           <p className="me-auto text-sm font-medium" aria-live="polite">
-            {chosen.length.toLocaleString(locale())} {chosen.length === 1 ? t("indexer") : t("indexers")}{" "}{t("chosen")}
+            {tn("One indexer chosen", "{count} indexers chosen", chosen.length)}
           </p>
           <Button busy={setEnabled.isPending && setEnabled.variables === true} onClick={() => setEnabled.mutate(true)}>
             {t("Enable")}
@@ -377,7 +377,7 @@ export function IndexersPage() {
       {failures ? <TestFailures outcomes={failures} names={names} onClose={() => setFailures(null)} /> : null}
       <ConfirmDialog
         open={removing !== null}
-        title={t("Delete {value}?", { value: removing?.name ?? "this indexer" })}
+        title={t("Delete {value}?", { value: removing?.name ?? t("this indexer") })}
         confirmLabel={t("Delete indexer")}
         destructive
         busy={remove.isPending}
@@ -388,7 +388,7 @@ export function IndexersPage() {
       </ConfirmDialog>
       <ConfirmDialog
         open={bulkRemoving}
-        title={t("Delete {length} {value}?", { length: chosen.length.toLocaleString(locale()), value: chosen.length === 1 ? "indexer" : "indexers" })}
+        title={tn("Delete one indexer?", "Delete {count} indexers?", chosen.length)}
         confirmLabel={t("Delete indexers")}
         destructive
         busy={removeAll.isPending}

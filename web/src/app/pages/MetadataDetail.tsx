@@ -13,7 +13,7 @@ import { AddToLibraryDialog } from "./AddToLibrary";
 import { AreaUnknown, useArea } from "./Library";
 import { Artwork } from "./MetadataSearch";
 import { NotFound } from "./NotFound";
-import { locale, t } from "@/lib/i18n";
+import { locale, t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 
@@ -267,7 +267,7 @@ function SeriesDetail({ series, type, freshness }: { series: Series; type: Media
                     <Icon name="chevronDown" className={`size-5 shrink-0 transition-transform ${expanded ? "" : "-rotate-90"}`} />
                     <span className="flex-1 font-medium">{number === 0 ? t("Specials") : (season?.title ?? t("Season {number}", { number }))}</span>
                     <span className="text-sm text-ink-muted">
-                      {episodes.length || season?.episodeCount || 0}{" "}{t("episodes")}
+                      {tn("One episode", "{count} episodes", episodes.length || season?.episodeCount || 0)}
                       {season?.airDate ? ` · ${season.airDate.slice(0, 4)}` : ""}
                     </span>
                   </button>

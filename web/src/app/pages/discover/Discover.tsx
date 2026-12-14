@@ -53,7 +53,7 @@ function Hero() {
         <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/60 to-transparent" />
         <div className="absolute inset-0 bg-gradient-to-r from-canvas/90 via-canvas/30 to-transparent" />
         <div className="absolute inset-x-0 bottom-0 flex flex-col gap-3 px-4 pb-8 sm:max-w-2xl sm:px-10">
-          <p className="text-xs font-semibold tracking-[0.2em] text-accent uppercase">{t("Trending")}{" "}{entry.media === "series" ? t("series") : t("film")}</p>
+          <p className="text-xs font-semibold tracking-[0.2em] text-accent uppercase">{entry.media === "series" ? t("Trending series") : t("Trending film")}</p>
           {logo ? <img src={logo} alt={entry.title} className="h-14 w-auto max-w-full object-contain object-left sm:h-20" /> : <h2 className="text-3xl font-bold tracking-tight sm:text-5xl">{entry.title}</h2>}
           <p className="text-sm text-ink-muted">
             {[entry.year, entry.voteAverage ? `★ ${entry.voteAverage.toFixed(1)}` : null, status].filter(Boolean).join(" · ")}

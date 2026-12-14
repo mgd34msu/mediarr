@@ -83,7 +83,7 @@ export function FormatDialog({
   return (
     <Dialog
       open
-      title={id !== null ? t("Edit {value}", { value: format?.name ?? "custom format" }) : t("Add a custom format")}
+      title={id !== null ? t("Edit {value}", { value: format?.name ?? t("custom format") }) : t("Add a custom format")}
       onClose={onClose}
       footer={
         <>

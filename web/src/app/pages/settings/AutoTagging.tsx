@@ -326,7 +326,7 @@ export function AutoTagging() {
       {editing && kinds.data ? <RuleForm rule={editing === "new" ? undefined : editing} kinds={kinds.data} onClose={() => setEditing(null)} /> : null}
       <ConfirmDialog
         open={removing !== null}
-        title={t("Delete {value}?", { value: removing?.name ?? "this rule" })}
+        title={t("Delete {value}?", { value: removing?.name ?? t("this rule") })}
         confirmLabel={t("Delete rule")}
         destructive
         busy={remove.isPending}

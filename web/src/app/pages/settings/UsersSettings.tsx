@@ -373,7 +373,7 @@ function Rules() {
       {editing ? <RuleDialog rule={editing === "new" ? null : editing} onClose={() => setEditing(null)} /> : null}
       <ConfirmDialog
         open={deleting !== null}
-        title={t("Remove {value}?", { value: deleting?.name ?? "the rule" })}
+        title={t("Remove {value}?", { value: deleting?.name ?? t("the rule") })}
         confirmLabel={t("Remove")}
         destructive
         busy={remove.isPending}

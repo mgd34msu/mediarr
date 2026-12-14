@@ -516,7 +516,7 @@ function Wizard({ status, live }: { status: MigrationStatus; live: MigrationLive
         onConfirm={() => start.mutate(false)}
         onClose={() => setConfirming(false)}
       >
-        {plan ? plan.sources.map((source) => source.key).join(", ") : ""}{" "}{t("are read once more and what they hold is added to Mediarr. This instance is put into safe mode first and stays in safe mode until you lift it from the command line with mediarr lift-safe-mode.")}
+        {t("{sources} are read once more and what they hold is added to Mediarr. This instance is put into safe mode first and stays in safe mode until you lift it from the command line with mediarr lift-safe-mode.", { sources: plan ? plan.sources.map((source) => source.key).join(", ") : "" })}
       </ConfirmDialog>
     </div>
   );

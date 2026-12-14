@@ -96,10 +96,12 @@ export function useWindowVirtual({ count, estimate, overscan = 6, resetKey }: Wi
   }, [read]);
 
   useEffect(() => {
-    window.addEventListener("scroll", schedule, { passive: true });
+    // Captured, so that a list in a scrolling dialog or panel follows that scrolling too: what is
+    // in sight is measured against the window either way.
+    window.addEventListener("scroll", schedule, { passive: true, capture: true });
     window.addEventListener("resize", schedule);
     return () => {
-      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("scroll", schedule, { capture: true });
       window.removeEventListener("resize", schedule);
       if (frame.current !== 0) window.cancelAnimationFrame(frame.current);
       frame.current = 0;

@@ -19,7 +19,7 @@ import { PageHeader } from "@/ui/PageHeader";
 import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
 import { PermissionEditor } from "./Permissions";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 
 export function Avatar({ src, className = "size-9" }: { src: string | null | undefined; className?: string }) {
   const address = localSrc(src);
@@ -103,7 +103,7 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
         <>
           <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={run.isPending} disabled={picked.size === 0 || chosen === null} onClick={() => run.mutate(undefined)}>
-            {t("Import")}{" "}{picked.size > 0 ? picked.size : ""}
+            {picked.size > 0 ? t("Import {count}", { count: picked.size }) : t("Import")}
           </Button>
         </>
       }
@@ -183,7 +183,7 @@ function BulkDialog({ ids, onClose }: { ids: number[]; onClose: () => void }) {
   return (
     <Dialog
       open
-      title={t("Permissions of {length} {value}", { length: ids.length, value: ids.length === 1 ? "user" : "users" })}
+      title={tn("Permissions of one user", "Permissions of {count} users", ids.length)}
       onClose={onClose}
       footer={
         <>

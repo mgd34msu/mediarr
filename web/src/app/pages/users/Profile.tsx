@@ -44,7 +44,7 @@ function ProfileForm({ profile }: { profile: UserDetail }) {
           <div>
             <h2 className="text-lg font-semibold">{profile.username}</h2>
             <p className="text-sm text-ink-muted">
-              {USER_TYPE_LABEL[profile.userType] ?? profile.userType}{" "}{t("account")}{profile.isOwner ? " " + t("· owner") : ""}
+              {profile.isOwner ? t("{kind} account · owner", { kind: USER_TYPE_LABEL[profile.userType] ?? profile.userType }) : t("{kind} account", { kind: USER_TYPE_LABEL[profile.userType] ?? profile.userType })}
             </p>
           </div>
         </div>
@@ -202,7 +202,7 @@ function ApiKeysCard() {
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium">{key.name}</p>
                     <p className="text-xs text-ink-muted">
-                      <code>{key.prefix}…</code>{" "}{t("· made {relative} ·", { relative: formatRelative(key.createdAt) })}{" "}{key.lastUsedAt ? t("last used {relative}", { relative: formatRelative(key.lastUsedAt) }) : t("never used")}
+                      <code>{key.prefix}…</code>{" "}{key.lastUsedAt ? t("· made {made} · last used {used}", { made: formatRelative(key.createdAt), used: formatRelative(key.lastUsedAt) }) : t("· made {made} · never used", { made: formatRelative(key.createdAt) })}
                     </p>
                   </div>
                   <Button variant="quiet" icon="trash" onClick={() => setDeleting(key.id)}>

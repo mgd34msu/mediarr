@@ -8,10 +8,10 @@ import type { GrabResult, Item, TitleDetail } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { cn } from "@/ui/cn";
-import { DataList } from "@/ui/DataList";
 import { Badge, Banner, EmptyState, ErrorState } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
+import { VirtualDataList } from "@/ui/VirtualDataList";
 
 const two = (value: number | null) => String(value ?? 0).padStart(2, "0");
 
@@ -60,7 +60,7 @@ function TitleCell({ release }: { release: SearchedRelease }) {
       {rejections.length > 0 ? (
         <details className="text-xs font-normal text-ink-muted">
           <summary className="cursor-pointer">
-            {rejections.length === 1 ? t("1 reason") : t("{length} reasons", { length: rejections.length })}{" "}{t("it is not taken")}
+            {tn("One reason it is not taken", "{count} reasons it is not taken", rejections.length)}
           </summary>
           <ul className="mt-1 list-disc ps-5">
             {rejections.map((rejection) => (
@@ -124,17 +124,21 @@ function Results({ releases, onGrab, grabbing }: { releases: SearchedRelease[]; 
       {shown.length === 0 ? (
         <p className="text-sm text-ink-muted">{t("Every release was rejected. Show them to see why.")}</p>
       ) : (
-        <DataList
+        <VirtualDataList
           label={t("Releases found")}
-          rows={shown}
+          count={shown.length}
+          rowAt={(index) => shown[index]}
+          resetKey={showRejected ? "all" : "approved"}
+          actionsWidth="8rem"
           rowKey={(release) => release.key}
           columns={[
             { id: "title", header: t("Release"), primary: true, cell: (release) => <TitleCell release={release} /> },
-            { id: "status", header: t("Status"), cell: (release) => <Status release={release} /> },
-            { id: "indexer", header: t("Indexer"), cell: (release) => release.decision.candidate.indexer.name },
+            { id: "status", header: t("Status"), width: "8rem", cell: (release) => <Status release={release} /> },
+            { id: "indexer", header: t("Indexer"), width: "8rem", cell: (release) => release.decision.candidate.indexer.name },
             {
               id: "age",
               header: t("Age"),
+              width: "6rem",
               wideOnly: true,
               cell: (release) => {
                 const date = release.decision.candidate.release.publishDate;
@@ -144,21 +148,23 @@ function Results({ releases, onGrab, grabbing }: { releases: SearchedRelease[]; 
             {
               id: "size",
               header: t("Size"),
+              width: "6rem",
               align: "end",
               cell: (release) => {
                 const size = release.decision.candidate.release.size;
                 return size === null || size === undefined ? <span className="text-ink-muted">{t("unknown")}</span> : formatBytes(size);
               },
             },
-            { id: "quality", header: t("Quality"), cell: (release) => release.decision.candidate.parsed.quality.quality.name },
+            { id: "quality", header: t("Quality"), width: "8rem", cell: (release) => release.decision.candidate.parsed.quality.quality.name },
             {
               id: "languages",
               header: t("Languages"),
+              width: "8rem",
               wideOnly: true,
               cell: (release) => release.decision.candidate.languages.map((language) => language.name).join(", ") || <span className="text-ink-muted">{t("unknown")}</span>,
             },
-            { id: "formats", header: t("Custom formats"), wideOnly: true, cell: (release) => <Formats release={release} /> },
-            { id: "peers", header: t("Peers"), wideOnly: true, cell: (release) => <Peers release={release} /> },
+            { id: "formats", header: t("Custom formats"), width: "10rem", wideOnly: true, cell: (release) => <Formats release={release} /> },
+            { id: "peers", header: t("Peers"), width: "6rem", wideOnly: true, cell: (release) => <Peers release={release} /> },
           ]}
           actions={(release) => (
             <Button
@@ -181,7 +187,7 @@ function AutomaticOutcome({ result }: { result: AutomaticSearchResult }) {
   const tone = result.grabbed.length > 0 ? "ok" : result.failed.length > 0 ? "danger" : "warn";
   const title =
     result.grabbed.length > 0
-      ? `${result.grabbed.length === 1 ? "1 release was" : `${result.grabbed.length} releases were`} sent to a download client`
+      ? tn("One release was sent to a download client", "{count} releases were sent to a download client", result.grabbed.length)
       : result.failed.length > 0
         ? t("Approved releases could not be sent to a download client")
         : result.found === 0

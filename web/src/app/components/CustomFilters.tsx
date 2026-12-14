@@ -264,7 +264,7 @@ function FilterForm({ screen, fields, filter, onClose, onSaved }: { screen: stri
           return (
             // The position is the identity: conditions have none of their own and are only added or removed at the end.
             <fieldset key={index} className="flex flex-col gap-3 rounded-lg border border-line p-3">
-              <legend className="px-1 text-sm text-ink-muted">{t("Condition")}{" "}{index + 1}</legend>
+              <legend className="px-1 text-sm text-ink-muted">{t("Condition {number}", { number: index + 1 })}</legend>
               <SelectField
                 label={t("Field")}
                 value={field.key}
@@ -378,7 +378,7 @@ export function CustomFilterMenu({ screen, fields, value, onChange }: CustomFilt
       ) : null}
       <ConfirmDialog
         open={removing && chosen !== undefined}
-        title={t("Delete {value}?", { value: chosen?.label ?? "this filter" })}
+        title={t("Delete {value}?", { value: chosen?.label ?? t("this filter") })}
         confirmLabel={t("Delete filter")}
         destructive
         busy={remove.isPending}

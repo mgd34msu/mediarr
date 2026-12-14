@@ -10,7 +10,7 @@ import { Badge } from "@/ui/feedback";
 import { ReleaseMediaTypeSelect, releaseMediaTypesQuery } from "../releaseMediaTypes";
 import { conditionSchemaQuery, customFormatsQuery } from "./customformats/conditions";
 import { ExportDialog, FormatDialog, ImportDialog, NoFormats, REFRESH } from "./customformats/dialogs";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 
@@ -158,8 +158,9 @@ function Formats({ type }: { type: ReleaseMediaType }) {
                   onConfirm={() => removing && remove.mutate(removing)}
                   onClose={() => setRemoving(null)}
                 >
-                  {removing && removing.length === 1 ? removing[0]?.name : removing?.map((format) => format.name).join(", ")}{" "}{t("will no longer be matched, and quality profiles stop scoring")}{" "}
-                  {removing && removing.length === 1 ? t("it") : t("them")}.
+                  {tn("{names} will no longer be matched, and quality profiles stop scoring it.", "{names} will no longer be matched, and quality profiles stop scoring them.", removing?.length ?? 0, {
+                    names: removing?.map((format) => format.name).join(", "),
+                  })}
                 </ConfirmDialog>
               </section>
             );

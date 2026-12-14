@@ -22,11 +22,12 @@ import {
 import type { GrabResult } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
-import { type Column, DataList } from "@/ui/DataList";
+import { type Column } from "@/ui/DataList";
 import { Badge, Banner, EmptyState, ErrorState, Loading } from "@/ui/feedback";
 import { SelectField, TextField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
-import { locale, t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
+import { VirtualDataList } from "@/ui/VirtualDataList";
 
 const DETAIL_LABEL: Record<keyof SearchDetails, { label: string; placeholder?: string }> = {
   imdbId: { label: t("IMDb id"), placeholder: "tt0111161" },
@@ -55,7 +56,7 @@ function GrabButton({ release }: { release: ReleaseResource }) {
     done: (result) => t("{value} was sent to {downloadClient}", { value: release.title ?? t("The release"), downloadClient: result.downloadClient }),
     failed: t("The release was not sent to a download client."),
   });
-  return <IconButton icon="plus" label={t("Send {value} to a download client", { value: release.title ?? "the release" })} busy={grab.isPending} onClick={() => grab.mutate(undefined)} />;
+  return <IconButton icon="plus" label={t("Send {value} to a download client", { value: release.title ?? t("the release") })} busy={grab.isPending} onClick={() => grab.mutate(undefined)} />;
 }
 
 function Flags({ release }: { release: ReleaseResource }) {
@@ -102,6 +103,7 @@ function Results({ view }: { view: SearchView }) {
   if (results.isPending) return <Loading label={t("Searching the indexers")} />;
   if (results.isError) return <ErrorState title={t("The search could not be made.")} error={results.error} onRetry={() => void results.refetch()} />;
   const failures = results.data.indexers.filter((outcome) => outcome.error);
+  const rows = sorted(results.data.releases, sort);
   const columns: Column<ReleaseResource>[] = [
     {
       id: "title",
@@ -116,23 +118,24 @@ function Results({ view }: { view: SearchView }) {
           release.title
         ),
     },
-    { id: "indexer", header: t("Indexer"), cell: (release) => release.indexer },
-    { id: "age", header: t("Age"), cell: (release) => releaseAge(release.ageHours) },
-    { id: "size", header: t("Size"), align: "end", cell: (release) => (release.size ? formatBytes(release.size) : "Unknown") },
+    { id: "indexer", header: t("Indexer"), width: "8rem", cell: (release) => release.indexer },
+    { id: "age", header: t("Age"), width: "6rem", cell: (release) => releaseAge(release.ageHours) },
+    { id: "size", header: t("Size"), width: "6rem", align: "end", cell: (release) => (release.size ? formatBytes(release.size) : t("unknown")) },
     {
       id: "peers",
       header: t("Seeders / leechers"),
+      width: "8rem",
       align: "end",
       cell: (release) => (release.protocol === "torrent" ? peersOf(release) : PROTOCOL_LABEL.usenet),
     },
-    { id: "grabs", header: t("Grabs"), align: "end", cell: (release) => release.grabs ?? "", wideOnly: true },
-    { id: "flags", header: t("Flags"), cell: (release) => <Flags release={release} /> },
+    { id: "grabs", header: t("Grabs"), width: "5rem", align: "end", cell: (release) => release.grabs ?? "", wideOnly: true },
+    { id: "flags", header: t("Flags"), width: "8rem", cell: (release) => <Flags release={release} /> },
     { id: "categories", header: t("Categories"), cell: (release) => categoryNames(release), wideOnly: true },
   ];
   return (
     <div className="flex flex-col gap-3">
       {failures.length > 0 ? (
-        <Banner tone="warn" title={t("{length} {value} could not be searched", { length: failures.length, value: failures.length === 1 ? "indexer" : "indexers" })}>
+        <Banner tone="warn" title={failures.length === 1 ? t("One indexer could not be searched") : t("{length} indexers could not be searched", { length: failures.length })}>
           <ul>
             {failures.map((outcome) => (
               <li key={outcome.indexerId}>
@@ -144,8 +147,8 @@ function Results({ view }: { view: SearchView }) {
       ) : null}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <p className="text-sm text-ink-muted" aria-live="polite">
-          {results.data.releases.length.toLocaleString(locale())} {results.data.releases.length === 1 ? t("release") : t("releases")}{" "}{t("from {length}", { length: results.data.indexers.length.toLocaleString(locale()) })}{" "}
-          {results.data.indexers.length === 1 ? t("indexer") : t("indexers")}
+          {tn("One release", "{count} releases", results.data.releases.length)}{" "}
+          {tn("from one indexer", "from {count} indexers", results.data.indexers.length)}
         </p>
         <div className="w-48">
           <SelectField label={t("Sort by")} value={sort} onChange={(event) => setSort(event.target.value as Sort)}>
@@ -161,10 +164,13 @@ function Results({ view }: { view: SearchView }) {
           {t("No indexer had a release for this search.")}
         </EmptyState>
       ) : (
-        <DataList
+        <VirtualDataList
           label={t("Releases")}
           columns={columns}
-          rows={sorted(results.data.releases, sort)}
+          count={rows.length}
+          rowAt={(index) => rows[index]}
+          resetKey={sort}
+          actionsWidth="7rem"
           rowKey={(release) => `${release.indexerId}:${release.guid ?? release.title ?? ""}`}
           actions={(release) => (
             <span className="inline-flex items-center">
@@ -173,7 +179,7 @@ function Results({ view }: { view: SearchView }) {
               <a
                 href={`${urlBase()}/api/v1/${release.proxiedDownloadUrl.replace(/^\/+/, "")}`}
                 className="inline-flex size-11 items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
-                aria-label={t("Download {value}", { value: release.title ?? "the release" })}
+                aria-label={t("Download {value}", { value: release.title ?? t("the release") })}
                 title={t("Download")}
                 download
               >
@@ -183,7 +189,7 @@ function Results({ view }: { view: SearchView }) {
               <a
                 href={release.magnetUrl}
                 className="inline-flex size-11 items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
-                aria-label={t("Open the magnet link of {value}", { value: release.title ?? "the release" })}
+                aria-label={t("Open the magnet link of {value}", { value: release.title ?? t("the release") })}
                 title={t("Magnet link")}
               >
                 <Icon name="download" className="size-5" />

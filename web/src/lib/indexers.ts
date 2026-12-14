@@ -1,3 +1,4 @@
+import { formatAmount } from "@/lib/format";
 // What the indexer pages read, and the rules they share: how a setting is shown and sent, and
 // how a release is described.
 
@@ -292,10 +293,10 @@ export function proxyInputOf(source: ProxyResource, draft: ProxyDraft): ProxyInp
 
 /** "1 day", "3 hours": how long ago a release was published. */
 export function releaseAge(hours: number): string {
-  if (hours < 1) return `${Math.max(0, Math.round(hours * 60))} min`;
-  if (hours < 48) return `${Math.round(hours)} h`;
-  const days = Math.round(hours / 24);
-  return `${days.toLocaleString(locale())} ${days === 1 ? "day" : "days"}`;
+  const short = (value: number, unit: "minute" | "hour") => new Intl.NumberFormat(locale(), { style: "unit", unit, unitDisplay: "short" }).format(value);
+  if (hours < 1) return short(Math.max(0, Math.round(hours * 60)), "minute");
+  if (hours < 48) return short(Math.round(hours), "hour");
+  return formatAmount(Math.round(hours / 24), "day");
 }
 
 /** Where the categories of a release are shown: the most specific name of each. */

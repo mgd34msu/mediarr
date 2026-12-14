@@ -747,7 +747,7 @@ function Providers() {
   const [filter, setFilter] = useState("");
   const toggle = useAction(
     (provider: SubtitleProviderView) => apiPut<SubtitleProviderView>(`/subtitle/provider/${provider.key}`, { enabled: !provider.enabled, priority: provider.priority, values: {} }),
-    { refresh: ["subtitleProvider"], done: (saved) => t("{name} is {value}", { name: saved.name, value: saved.enabled ? "on" : "off" }), failed: t("The provider was not changed.") },
+    { refresh: ["subtitleProvider"], done: (saved) => t("{name} is {value}", { name: saved.name, value: saved.enabled ? t("on") : t("off") }), failed: t("The provider was not changed.") },
   );
   return (
     <>

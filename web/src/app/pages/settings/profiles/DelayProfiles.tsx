@@ -1,3 +1,4 @@
+import { formatAmount } from "@/lib/format";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { QueryView } from "@/app/QueryView";
@@ -21,9 +22,9 @@ const isDefault = (profile: DelayProfile) => profile.order === DEFAULT_ORDER;
 
 function minutes(value: number): string {
   if (value === 0) return t("No delay");
-  if (value % 1440 === 0) return `${value / 1440} ${value === 1440 ? "day" : "days"}`;
-  if (value % 60 === 0) return `${value / 60} ${value === 60 ? "hour" : "hours"}`;
-  return `${value} ${value === 1 ? "minute" : "minutes"}`;
+  if (value % 1440 === 0) return formatAmount(value / 1440, "day");
+  if (value % 60 === 0) return formatAmount(value / 60, "hour");
+  return formatAmount(value, "minute");
 }
 
 /** Which protocols the profile takes, and which it prefers. */

@@ -11,20 +11,20 @@ import { type Column, DataList } from "@/ui/DataList";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { EmptyState } from "@/ui/feedback";
 import { TextField } from "@/ui/form";
-import { locale, t } from "@/lib/i18n";
+import { locale, t, tn } from "@/lib/i18n";
 
 const REFRESH = ["tag"];
 
 // What uses a tag is counted by the kind of thing that carries it.
-const USERS: Record<string, [string, string]> = { title: ["title", "titles"] };
+const USERS: Record<string, (count: number) => string> = { title: (count) => tn("One title", "{count} titles", count) };
 
 /** "3 titles, 1 indexer"; things not known by name here are still counted, under the name the server gives. */
 export function usedBy(tag: TagDetail): string {
   const parts = Object.entries(tag.usage)
     .filter(([, ids]) => ids.length > 0)
     .map(([kind, ids]) => {
-      const [one, many] = USERS[kind] ?? [kind, kind];
-      return `${ids.length.toLocaleString(locale())} ${ids.length === 1 ? one : many}`;
+      const named = USERS[kind];
+      return named ? named(ids.length) : `${ids.length.toLocaleString(locale())} ${kind}`;
     });
   return parts.length > 0 ? parts.join(", ") : t("Not used");
 }
@@ -125,7 +125,7 @@ export function TagsPage() {
           so the dialog says what carries it instead of offering to delete it. */}
       <ConfirmDialog
         open={removing !== null}
-        title={removing && removing.usageCount > 0 ? t("{label} is in use", { label: removing.label }) : t("Delete {value}?", { value: removing?.label ?? "this tag" })}
+        title={removing && removing.usageCount > 0 ? t("{label} is in use", { label: removing.label }) : t("Delete {value}?", { value: removing?.label ?? t("this tag") })}
         confirmLabel={t("Delete tag")}
         destructive
         busy={remove.isPending}

@@ -27,7 +27,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge } from "@/ui/feedback";
 import { Switch } from "@/ui/form";
 import { Artwork } from "../MetadataSearch";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 const REFRESH = ["title", "mediaFile", "history"];
@@ -293,7 +293,7 @@ export function RenameDialog({ title, onClose }: { title: TitleDetail; onClose: 
   const [skipped, setSkipped] = useState<Set<number>>(() => new Set());
   const rename = useAction((fileIds: number[]) => apiPost<number>(`/title/${title.id}/rename`, { fileIds }), {
     refresh: REFRESH,
-    done: (count) => t("{count} {value} renamed", { count, value: count === 1 ? "file was" : "files were" }),
+    done: (count) => tn("One file was renamed", "{count} files were renamed", count),
     failed: t("The files were not renamed."),
     onDone: onClose,
   });
@@ -307,7 +307,7 @@ export function RenameDialog({ title, onClose }: { title: TitleDetail; onClose: 
         <>
           <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={rename.isPending} disabled={chosen.length === 0} onClick={() => rename.mutate(chosen.map((entry) => entry.fileId))}>
-            {t("Rename")}{" "}{chosen.length > 0 ? chosen.length : ""}
+            {chosen.length > 0 ? t("Rename {count}", { count: chosen.length }) : t("Rename")}
           </Button>
         </>
       }
@@ -405,5 +405,5 @@ export function scanText(results: ScanResult[]): string {
   const missing = results.reduce((sum, result) => sum + result.missing.length, 0);
   if (results.some((result) => result.folderMissing)) return t("The folder is not on disk");
   if (added === 0 && missing === 0) return t("Nothing changed on disk");
-  return [added ? `${added} new ${added === 1 ? "file" : "files"}` : "", missing ? `${missing} gone` : ""].filter(Boolean).join(", ");
+  return [added ? tn("One new file", "{count} new files", added) : "", missing ? tn("one gone", "{count} gone", missing) : ""].filter(Boolean).join(", ");
 }

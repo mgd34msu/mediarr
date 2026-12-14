@@ -339,7 +339,7 @@ function Versions({
             <div className="mt-2 border-t border-line pt-2">
               <Switch
                 label={t("Monitored")}
-                help={t("New {value} are looked for", { value: type.itemKinds.at(-1)?.plural.toLowerCase() ?? "releases" })}
+                help={t("New {value} are looked for", { value: type.itemKinds.at(-1)?.plural.toLowerCase() ?? t("releases") })}
                 checked={version.monitored}
                 busy={monitor.isPending}
                 onChange={(monitored) => monitor.mutate({ version, monitored })}
@@ -358,7 +358,7 @@ function Versions({
       ) : null}
       <ConfirmDialog
         open={removing !== null}
-        title={t("Remove {value}?", { value: removing?.name ?? "this version" })}
+        title={t("Remove {value}?", { value: removing?.name ?? t("this version") })}
         confirmLabel={t("Remove version")}
         destructive
         busy={remove.isPending}

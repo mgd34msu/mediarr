@@ -24,6 +24,11 @@ function unitText(value: number, unit: "millisecond" | "second" | "minute" | "ho
 }
 
 /** How long something took. */
+/** An amount of time in one unit, written out ("3 days"), for the language of the interface. */
+export function formatAmount(value: number, unit: "minute" | "hour" | "day"): string {
+  return new Intl.NumberFormat(locale(), { style: "unit", unit, unitDisplay: "long" }).format(value);
+}
+
 export function formatDuration(ms: number): string {
   if (ms < 1000) return unitText(Math.max(0, Math.round(ms)), "millisecond");
   const seconds = Math.round(ms / 1000);

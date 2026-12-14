@@ -237,7 +237,7 @@ export function ProxiesPage() {
       ) : null}
       <ConfirmDialog
         open={removing !== null}
-        title={t("Delete {value}?", { value: removing?.name ?? "this proxy" })}
+        title={t("Delete {value}?", { value: removing?.name ?? t("this proxy") })}
         confirmLabel={t("Delete proxy")}
         destructive
         busy={remove.isPending}

@@ -11,7 +11,7 @@ import { ConfirmDialog } from "@/ui/Dialog";
 import { Badge, Banner, EmptyState, type Tone } from "@/ui/feedback";
 import { SelectField, TextField } from "@/ui/form";
 import { MetadataWriters } from "./MetadataWriters";
-import { locale, t } from "@/lib/i18n";
+import { locale, t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface p-4";
 const PROVIDER_KEYS = ["metadataProvider", "metadataSettings", "health"];
@@ -26,8 +26,8 @@ function providerState(provider: ProviderStatus): { tone: Tone; label: string } 
 
 function limitText(provider: ProviderStatus): string {
   const { requests, perSeconds, source } = provider.limit;
-  const per = perSeconds === 1 ? "second" : `${perSeconds} seconds`;
-  return `${requests} ${requests === 1 ? "request" : "requests"} per ${per} (${source})`;
+  const per = new Intl.NumberFormat(locale(), { style: "unit", unit: "second", unitDisplay: "long" }).format(perSeconds);
+  return tn("One request per {per} ({source})", "{count} requests per {per} ({source})", requests, { per, source });
 }
 
 // ----- providers -------------------------------------------------------------------------------

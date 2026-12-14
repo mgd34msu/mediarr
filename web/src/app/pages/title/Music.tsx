@@ -13,7 +13,7 @@ import { Badge } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { ReleaseSearch } from "../ReleaseSearch";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 const REFRESH = ["title", "mediaFile", "artistStatistics"];
@@ -518,7 +518,7 @@ export function RetagDialog({ artistId, albumId, name, onClose }: { artistId: nu
   const chosen = (preview.data ?? []).filter((entry) => !skipped.has(entry.fileId)).map((entry) => entry.fileId);
   const write = useAction(() => apiPost<RetagOutcome>("/retag", { artistId, fileIds: chosen }), {
     refresh: REFRESH,
-    done: (outcome) => t("The tags of {written} file{value} were written", { written: outcome.written, value: outcome.written === 1 ? "" : "s" }),
+    done: (outcome) => tn("The tags of one file were written", "The tags of {count} files were written", outcome.written),
     failed: t("The tags were not written."),
     onDone: onClose,
   });

@@ -39,7 +39,7 @@ function Row({ type, title }: { type: MediaTypeDescriptor; title: Title }) {
         </Link>
         {title.year ? <span className="text-ink-muted"> ({title.year})</span> : null}
       </div>
-      <QueryView query={detail} loading={t("Loading the {value}", { value: outer?.plural.toLowerCase() ?? "items" })} failure={t("This could not be loaded.")} compact>
+      <QueryView query={detail} loading={t("Loading the {value}", { value: outer?.plural.toLowerCase() ?? t("items") })} failure={t("This could not be loaded.")} compact>
         {(full: TitleDetail) => {
           const version = full.versions.find((candidate) => candidate.id === versionId) ?? full.versions[0];
           if (!version || !outer) return null;

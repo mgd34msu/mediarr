@@ -15,7 +15,7 @@ import { Dialog } from "@/ui/Dialog";
 import { Icon } from "@/ui/Icon";
 import { useArrowKeys } from "@/ui/keys";
 import { CommandActivity, Shortcuts } from "./ShellExtras";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 
 // The phone's bottom bar has room for this many media areas between Home and More.
 const AREAS_IN_BAR = 3;
@@ -55,7 +55,7 @@ function HealthDot({ issues }: { issues: Health }) {
     >
       <span aria-hidden="true">{count}</span>
       <span className="sr-only">
-        {t("{count} health", { count })}{" "}{count === 1 ? t("issue") : t("issues")}
+        {tn("One health issue", "{count} health issues", count)}
       </span>
     </span>
   );

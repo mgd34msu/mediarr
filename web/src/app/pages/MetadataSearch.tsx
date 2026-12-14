@@ -10,7 +10,7 @@ import { PageHeader } from "@/ui/PageHeader";
 import { SearchBox } from "@/ui/SearchBox";
 import { AreaUnknown, useArea } from "./Library";
 import { NotFound } from "./NotFound";
-import { t } from "@/lib/i18n";
+import { t, tn } from "@/lib/i18n";
 import { moduleOf } from "@/app/media/registry";
 
 /** A poster, cover or picture of a person, or the media type's sign where there is none. */
@@ -91,7 +91,7 @@ function Results({ type, sources, term, scope }: { type: MediaTypeDescriptor; so
             ) : (
               <>
                 <p className="text-sm text-ink-muted">
-                  {hits.results.length} {hits.results.length === 1 ? t("result") : t("results")}
+                  {tn("One result", "{count} results", hits.results.length)}
                   {hits.freshness.sources
                     .filter((report) => report.outcome === "used")
                     .map((report) => report.provider)

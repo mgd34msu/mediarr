@@ -158,7 +158,7 @@ export function MetadataProfiles() {
       {editing && schema.data ? <MetadataProfileForm profile={editing === "new" ? null : editing} schema={schema.data} onClose={() => setEditing(null)} /> : null}
       <ConfirmDialog
         open={removing !== null}
-        title={t("Remove {value}?", { value: removing?.name ?? "the profile" })}
+        title={t("Remove {value}?", { value: removing?.name ?? t("the profile") })}
         confirmLabel={t("Remove")}
         destructive
         busy={remove.isPending}
