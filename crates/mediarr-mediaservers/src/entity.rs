@@ -114,3 +114,53 @@ pub mod item {
 
     impl ActiveModelBehavior for ActiveModel {}
 }
+
+/// An account of a media server, as its watch status is read.
+pub mod account {
+    use mediarr_db::sea_orm;
+    use mediarr_db::sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "media_server_account")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        pub server_id: i64,
+        /// The account's id at the server.
+        pub external_id: String,
+        pub name: String,
+        pub synced_at: DateTimeUtc,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// What one account of a media server watched of one film or series.
+pub mod watch {
+    use mediarr_db::sea_orm;
+    use mediarr_db::sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "media_server_watch")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        pub server_id: i64,
+        /// The account's id at the server.
+        pub account_id: String,
+        /// The server's id of the film or series.
+        pub item_external_id: String,
+        pub plays: i32,
+        /// For a series: how many different episodes were watched.
+        pub watched_children: i32,
+        pub last_played_at: Option<DateTimeUtc>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}

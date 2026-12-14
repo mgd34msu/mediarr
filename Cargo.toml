@@ -30,6 +30,8 @@ mediarr-server = { path = "crates/mediarr-server" }
 mediarr-mediaservers = { path = "crates/mediarr-mediaservers" }
 mediarr-users = { path = "crates/mediarr-users" }
 mediarr-subtitles = { path = "crates/mediarr-subtitles" }
+mediarr-trash = { path = "crates/mediarr-trash" }
+mediarr-maintenance = { path = "crates/mediarr-maintenance" }
 
 async-trait = "0.1"
 sea-orm = { version = "2", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls", "macros", "with-chrono", "with-json", "sqlite-use-returning-for-3_35"] }

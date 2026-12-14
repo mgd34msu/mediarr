@@ -423,6 +423,10 @@ impl Target for Discord {
                 embed["description"] = note.body.clone().into();
                 embed["color"] = COLOR_SUCCESS.into();
             }
+            Body::Maintenance { .. } => {
+                embed["description"] = note.body.clone().into();
+                embed["color"] = COLOR_WARNING.into();
+            }
             Body::SubtitleDownload { title, .. } => {
                 embed["description"] = note.body.clone().into();
                 embed["color"] = COLOR_SUCCESS.into();

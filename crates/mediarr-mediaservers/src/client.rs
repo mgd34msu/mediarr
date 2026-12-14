@@ -193,6 +193,20 @@ pub struct SyncedItem {
     pub added_at: Option<DateTime<Utc>>,
 }
 
+/// What one account of a server watched of one film or series.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserWatch {
+    /// The account's id at the server.
+    pub account_id: String,
+    /// The server's id of the film or series.
+    pub item_external_id: String,
+    /// Times the film, or episodes of the series, were played.
+    pub plays: i32,
+    /// For a series: how many different episodes were watched.
+    pub watched_children: i32,
+    pub last_played_at: Option<DateTime<Utc>>,
+}
+
 /// What every kind of media server can be asked.
 #[async_trait::async_trait]
 pub trait ServerApi: Send + Sync + std::fmt::Debug {
@@ -214,6 +228,14 @@ pub trait ServerApi: Send + Sync + std::fmt::Debug {
 
     /// Asks the server to look at one folder of a library, or at the whole library.
     async fn scan(&self, key: &str, path: Option<&str>) -> Result<()>;
+
+    /// Every account of the server that watch status is known for, and what each of them
+    /// watched of films and series.
+    async fn watches(&self) -> Result<(Vec<MediaServerAccount>, Vec<UserWatch>)>;
+
+    /// Takes an item out of every collection of the library that holds it. Says the names of
+    /// the collections it was taken out of.
+    async fn remove_from_collections(&self, key: &str, external_id: &str) -> Result<Vec<String>>;
 
     /// Where an item is opened in the server's own pages.
     fn link(&self, external_url: Option<&str>, server_id: Option<&str>, external_id: &str) -> Option<String>;

@@ -53,10 +53,13 @@ pub enum AnnouncementKind {
     DownloadFailure,
     /// A download finished but some or all of its files could not be imported.
     ImportFailure,
+    /// Housekeeping of the library or of its settings did something or wants a look: the
+    /// TRaSH guide sync, maintenance rules.
+    Maintenance,
 }
 
 impl AnnouncementKind {
-    pub const ALL: [AnnouncementKind; 18] = [
+    pub const ALL: [AnnouncementKind; 19] = [
         AnnouncementKind::Grab,
         AnnouncementKind::Download,
         AnnouncementKind::Upgrade,
@@ -75,6 +78,7 @@ impl AnnouncementKind {
         AnnouncementKind::Retag,
         AnnouncementKind::DownloadFailure,
         AnnouncementKind::ImportFailure,
+        AnnouncementKind::Maintenance,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -97,6 +101,7 @@ impl AnnouncementKind {
             AnnouncementKind::Retag => "retag",
             AnnouncementKind::DownloadFailure => "downloadFailure",
             AnnouncementKind::ImportFailure => "importFailure",
+            AnnouncementKind::Maintenance => "maintenance",
         }
     }
 }
@@ -379,6 +384,16 @@ pub enum Body {
         /// The folder or file of the download.
         source_path: String,
     },
+    /// Housekeeping did something or found something to look at.
+    #[serde(rename_all = "camelCase")]
+    Maintenance {
+        /// What did it: `TRaSH Guides`, or the name of a maintenance rule.
+        source: String,
+        /// One line saying what happened.
+        subject: String,
+        /// The details, one thing per line.
+        lines: Vec<String>,
+    },
 }
 
 /// One tag of a file that a retag changed.
@@ -425,6 +440,7 @@ impl Announcement {
             Body::Retag { .. } => AnnouncementKind::Retag,
             Body::DownloadFailure { .. } => AnnouncementKind::DownloadFailure,
             Body::ImportFailure { .. } => AnnouncementKind::ImportFailure,
+            Body::Maintenance { .. } => AnnouncementKind::Maintenance,
         }
     }
 
@@ -444,7 +460,10 @@ impl Announcement {
             Body::ManualInteractionRequired { title, .. }
             | Body::DownloadFailure { title, .. }
             | Body::ImportFailure { title, .. } => title.as_ref(),
-            Body::HealthIssue { .. } | Body::HealthRestored { .. } | Body::ApplicationUpdate { .. } => None,
+            Body::HealthIssue { .. }
+            | Body::HealthRestored { .. }
+            | Body::ApplicationUpdate { .. }
+            | Body::Maintenance { .. } => None,
         }
     }
 }

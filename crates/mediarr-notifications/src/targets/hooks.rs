@@ -367,6 +367,13 @@ fn environment(ctx: &Ctx, announcement: &Announcement, usage: &NotificationUse) 
             env.put("Update_PreviousVersion", previous_version);
             env
         }
+        Body::Maintenance { source, subject, lines } => {
+            let mut env = Env::new(usage, ctx, "Maintenance");
+            env.put("Maintenance_Source", source);
+            env.put("Maintenance_Subject", subject);
+            env.put("Maintenance_Lines", &lines.join("\n"));
+            env
+        }
         Body::SubtitleDownload { title, items, subtitle } => {
             let mut env = Env::new(usage, ctx, "SubtitleDownload");
             env.title(usage, title, true, false, false);
@@ -734,6 +741,12 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement) -> Value {
             put("message", message.clone().into());
             put("previousVersion", previous_version.clone().into());
             put("newVersion", new_version.clone().into());
+        }
+        Body::Maintenance { source, subject, lines } => {
+            put("eventType", event("Maintenance"));
+            put("source", source.clone().into());
+            put("message", subject.clone().into());
+            put("lines", lines.clone().into());
         }
         Body::SubtitleDownload { title, items, subtitle } => {
             put("eventType", event("SubtitleDownload"));

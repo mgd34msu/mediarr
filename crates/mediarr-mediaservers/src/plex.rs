@@ -8,7 +8,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::client::{Http, ServerApi, SyncedItem, each, from_epoch, guid_id, int, small, text};
+use crate::client::{Http, ServerApi, SyncedItem, UserWatch, each, from_epoch, guid_id, int, small, text};
 use crate::error::Result;
 use crate::model::{FoundLibrary, MediaServerAccount, MediaServerIdentity, MediaServerLibraryKind};
 
@@ -238,6 +238,107 @@ impl ServerApi for Plex {
         }
         self.http.change("a library scan", request).await?;
         Ok(())
+    }
+
+    async fn watches(&self) -> Result<(Vec<MediaServerAccount>, Vec<UserWatch>)> {
+        let container = self.container(self.get("/accounts")?).await?;
+        let accounts: Vec<MediaServerAccount> = each(&container, "Account")
+            .filter_map(|account| {
+                let id = text(account, "id")?;
+                // Account 0 is the server's own, which nobody watches with.
+                if id == "0" {
+                    return None;
+                }
+                Some(MediaServerAccount {
+                    name: text(account, "name").unwrap_or_else(|| format!("Account {id}")),
+                    is_admin: id == "1",
+                    external_id: id,
+                    email: None,
+                    avatar: text(account, "thumb"),
+                })
+            })
+            .collect();
+        // Everything every account watched, newest first, in pages.
+        let mut seen: std::collections::BTreeMap<
+            (String, String),
+            (UserWatch, std::collections::BTreeSet<String>),
+        > = std::collections::BTreeMap::new();
+        let mut start = 0usize;
+        loop {
+            let request = self.get("/status/sessions/history/all")?.query(&[
+                ("sort", "viewedAt:desc".to_string()),
+                ("X-Plex-Container-Start", start.to_string()),
+                ("X-Plex-Container-Size", PAGE.to_string()),
+            ]);
+            let container = self.container(request).await?;
+            let page: Vec<Value> = each(&container, "Metadata").cloned().collect();
+            for entry in &page {
+                let Some(account) = text(entry, "accountID") else { continue };
+                let (top, episode) = match text(entry, "type").as_deref() {
+                    Some("movie") => (text(entry, "ratingKey"), None),
+                    Some("episode") => (
+                        text(entry, "grandparentRatingKey").or_else(|| {
+                            text(entry, "grandparentKey")
+                                .and_then(|k| k.rsplit('/').next().map(str::to_string))
+                        }),
+                        text(entry, "ratingKey"),
+                    ),
+                    _ => (None, None),
+                };
+                let Some(top) = top else { continue };
+                let viewed = from_epoch(int(entry, "viewedAt"));
+                let slot = seen.entry((account.clone(), top.clone())).or_insert_with(|| {
+                    (
+                        UserWatch { account_id: account, item_external_id: top, ..UserWatch::default() },
+                        std::collections::BTreeSet::new(),
+                    )
+                });
+                slot.0.plays += 1;
+                if viewed > slot.0.last_played_at {
+                    slot.0.last_played_at = viewed;
+                }
+                if let Some(episode) = episode {
+                    slot.1.insert(episode);
+                }
+            }
+            let total = int(&container, "totalSize").and_then(|t| usize::try_from(t).ok());
+            start += page.len();
+            if page.len() < PAGE || total.is_some_and(|total| start >= total) {
+                break;
+            }
+        }
+        let watches = seen
+            .into_values()
+            .map(|(mut watch, episodes)| {
+                watch.watched_children = i32::try_from(episodes.len()).unwrap_or(i32::MAX);
+                watch
+            })
+            .collect();
+        Ok((accounts, watches))
+    }
+
+    async fn remove_from_collections(&self, key: &str, external_id: &str) -> Result<Vec<String>> {
+        let collections = self.container(self.get(&format!("/library/sections/{key}/collections"))?).await?;
+        let mut removed = Vec::new();
+        for collection in each(&collections, "Metadata") {
+            let Some(collection_key) = text(collection, "ratingKey") else { continue };
+            let children =
+                self.container(self.get(&format!("/library/collections/{collection_key}/children"))?).await?;
+            if !each(&children, "Metadata")
+                .any(|child| text(child, "ratingKey").as_deref() == Some(external_id))
+            {
+                continue;
+            }
+            let request = self
+                .http
+                .request("DELETE", &format!("/library/collections/{collection_key}/items/{external_id}"))?
+                .header("Accept", "application/json")
+                .and_then(|r| r.header("X-Plex-Token", &self.token))
+                .map_err(crate::client::request_error)?;
+            self.http.change("taking an item out of a collection", request).await?;
+            removed.push(text(collection, "title").unwrap_or(collection_key));
+        }
+        Ok(removed)
     }
 
     fn link(&self, external_url: Option<&str>, server_id: Option<&str>, external_id: &str) -> Option<String> {

@@ -1,0 +1,151 @@
+// Reads for the maintenance rules, and the words for what they hold. As in queries.ts, the
+// first part of each key is the realtime resource name.
+
+import { keepPreviousData, queryOptions } from "@tanstack/react-query";
+import { apiGet } from "./api";
+import { withQuery } from "./queries";
+import type {
+  MaintenanceAction,
+  MaintenanceCleanupConditions,
+  MaintenanceExclusions,
+  MaintenanceFilters,
+  MaintenanceStalledConditions,
+  MaintenanceOutcome,
+  MaintenanceRule,
+  MaintenanceRuleInput,
+  MaintenanceRuleKind,
+  MaintenanceRunDetail,
+  MaintenanceRunSummary,
+  MaintenanceStatus,
+  Page,
+} from "./shapes";
+
+export const RUN_PAGE_SIZE = 20;
+
+export interface RunView {
+  page: number;
+  ruleId?: number;
+  /** "true" for dry runs, "false" for real runs, "" for both. */
+  dryRun: "" | "true" | "false";
+}
+
+export const maintenanceStatusQuery = () =>
+  queryOptions({ queryKey: ["maintenanceRule", "status"], queryFn: ({ signal }) => apiGet<MaintenanceStatus>("/maintenance/status", signal) });
+
+export const maintenanceRulesQuery = () =>
+  queryOptions({ queryKey: ["maintenanceRule", "list"], queryFn: ({ signal }) => apiGet<MaintenanceRule[]>("/maintenance/rule", signal) });
+
+export const maintenanceRunsQuery = (view: RunView) =>
+  queryOptions({
+    queryKey: ["maintenanceRun", "list", view],
+    queryFn: ({ signal }) =>
+      apiGet<Page<MaintenanceRunSummary>>(withQuery("/maintenance/run", { page: view.page, pageSize: RUN_PAGE_SIZE, ruleId: view.ruleId, dryRun: view.dryRun }), signal),
+    placeholderData: keepPreviousData,
+  });
+
+export const maintenanceRunQuery = (id: number) =>
+  queryOptions({ queryKey: ["maintenanceRun", "one", id], queryFn: ({ signal }) => apiGet<MaintenanceRunDetail>(`/maintenance/run/${id}`, signal) });
+
+export const KIND_LABEL: Record<MaintenanceRuleKind, string> = {
+  stalled: "Stalled downloads",
+  cleanup: "Library cleanup",
+};
+
+export const ACTION_LABEL: Record<MaintenanceAction, string> = {
+  removeFromClient: "Remove from the download client",
+  blocklist: "Blocklist the release",
+  research: "Search for another release",
+  removeFromCollections: "Remove from media server collections",
+  unmonitor: "Unmonitor",
+  deleteFiles: "Delete files (to the recycle bin)",
+  deleteTitle: "Delete the title",
+  notify: "Notify",
+};
+
+export const ACTIONS_OF: Record<MaintenanceRuleKind, MaintenanceAction[]> = {
+  stalled: ["removeFromClient", "blocklist", "research", "notify"],
+  cleanup: ["removeFromCollections", "unmonitor", "deleteFiles", "deleteTitle", "notify"],
+};
+
+/** Actions that delete or remove something; safe mode only lets rules with them do dry runs. */
+export const DELETING: ReadonlySet<MaintenanceAction> = new Set(["removeFromClient", "deleteFiles", "deleteTitle", "removeFromCollections"]);
+
+export const OUTCOME_LABEL: Record<MaintenanceOutcome, string> = {
+  wouldAct: "Would act",
+  acted: "Done",
+  failed: "Failed",
+  waiting: "Grace period",
+  excluded: "Excluded",
+  refused: "Refused",
+};
+
+/** Every field given: what the server always sends, and what the editor holds. */
+type Full<T> = { [K in keyof T]-?: Exclude<T[K], undefined> };
+
+export type RuleDraft = Omit<Full<MaintenanceRuleInput>, "stalled" | "cleanup" | "filters" | "exclusions"> & {
+  stalled: Full<MaintenanceStalledConditions>;
+  cleanup: Full<MaintenanceCleanupConditions>;
+  filters: Full<MaintenanceFilters>;
+  exclusions: Full<MaintenanceExclusions>;
+};
+
+/** A rule as the editor holds it: what is left out is the default of its kind. */
+export function draftOf(input: MaintenanceRuleInput): RuleDraft {
+  const base = newRule(input.kind);
+  return {
+    name: input.name,
+    kind: input.kind,
+    enabled: input.enabled ?? base.enabled,
+    dryRun: input.dryRun ?? base.dryRun,
+    intervalMinutes: input.intervalMinutes ?? base.intervalMinutes,
+    graceHours: input.graceHours ?? base.graceHours,
+    combine: input.combine ?? base.combine,
+    stalled: { ...base.stalled, ...defined(input.stalled) },
+    cleanup: { ...base.cleanup, ...defined(input.cleanup) },
+    filters: { ...base.filters, ...defined(input.filters) },
+    exclusions: { ...base.exclusions, ...defined(input.exclusions) },
+    actions: input.actions ?? base.actions,
+    addImportExclusion: input.addImportExclusion ?? base.addImportExclusion,
+  };
+}
+
+/** The fields that are given, without those left out. */
+function defined<T extends object>(value: T | undefined): Partial<T> {
+  if (!value) return {};
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as Partial<T>;
+}
+
+export function newRule(kind: MaintenanceRuleKind): RuleDraft {
+  return {
+    name: "",
+    kind,
+    enabled: true,
+    dryRun: true,
+    intervalMinutes: kind === "stalled" ? 30 : 24 * 60,
+    graceHours: kind === "stalled" ? 0 : 24,
+    combine: kind === "stalled" ? "any" : "all",
+    stalled: {
+      noProgressMinutes: kind === "stalled" ? 120 : null,
+      noPeersMinutes: null,
+      metadataMinutes: null,
+      slowBelowKib: null,
+      slowMinutes: 30,
+      failedImport: false,
+    },
+    cleanup: {
+      addedDays: kind === "cleanup" ? 365 : null,
+      watchedBy: null,
+      unwatchedDays: null,
+      sizeAboveGib: null,
+      sizeBelowGib: null,
+      qualities: [],
+      rating: null,
+      requestedBy: [],
+      tags: [],
+    },
+    filters: { mediaTypes: [], includeTags: [], excludeTags: [], rootFolders: [], profiles: [], monitored: null, downloadClients: [] },
+    exclusions: { titleIds: [], tagIds: [], activeRequests: true, requestedWithinDays: null },
+    actions: ["notify"],
+    addImportExclusion: false,
+  };
+}

@@ -293,6 +293,14 @@ pub struct QueueItem {
     pub error_message: Option<String>,
     #[schema(required = true)]
     pub output_path: Option<String>,
+    /// Peers with the whole download the client is connected to, when the client says.
+    #[schema(required = true)]
+    pub seeds: Option<i64>,
+    /// Other peers the client is connected to, when the client says.
+    #[schema(required = true)]
+    pub peers: Option<i64>,
+    /// The client is still fetching the torrent's metadata.
+    pub fetching_metadata: bool,
 }
 
 /// Counts for the queue's badge.
@@ -819,6 +827,9 @@ impl Downloads {
             status_messages: tracked.messages.clone(),
             error_message: tracked.item.message.clone(),
             output_path: tracked.item.output_path.clone(),
+            seeds: tracked.item.seeds,
+            peers: tracked.item.peers,
+            fetching_metadata: tracked.item.fetching_metadata,
         }
     }
 
@@ -936,6 +947,27 @@ impl Downloads {
         self.inner.tracker.lock().await.drop_item(tracked.client_id, &tracked.item.download_id);
         self.inner.events.deleted("queue", queue_id);
         Ok(())
+    }
+
+    /// The grab a queue entry came from, when Mediarr grabbed it.
+    pub async fn grab_of(&self, queue_id: i64) -> Result<GrabInfo> {
+        let tracked = self
+            .inner
+            .tracker
+            .lock()
+            .await
+            .find(queue_id)
+            .ok_or_else(|| Error::not_found(format!("queue entry {queue_id}")))?;
+        tracked.grab.ok_or_else(|| {
+            Error::invalid("Mediarr did not grab this download, so it does not know what it was for")
+        })
+    }
+
+    /// Searches for another release of what a grab was for, whatever the setting to search
+    /// again after a failed download says.
+    pub async fn search_instead_of(&self, grab: &GrabInfo) -> Result<()> {
+        self.inner.events.allow_change()?;
+        self.search_again(grab).await
     }
 
     /// Tries a stuck entry again: a blocked import is checked and imported again; for a

@@ -36,6 +36,7 @@ pub mod notification {
         pub on_retag: bool,
         pub on_download_failure: bool,
         pub on_import_failure: bool,
+        pub on_maintenance: bool,
         /// Ids of the tags that limit the titles it is told about.
         pub tags: Json,
         pub created_at: DateTimeUtc,

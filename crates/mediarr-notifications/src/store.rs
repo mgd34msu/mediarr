@@ -52,6 +52,7 @@ impl Stored {
             on_retag: r.on_retag,
             on_download_failure: r.on_download_failure,
             on_import_failure: r.on_import_failure,
+            on_maintenance: r.on_maintenance,
         }
     }
 
@@ -125,6 +126,7 @@ fn fill(active: &mut notification::ActiveModel, checked: &Checked) {
     active.on_retag = Set(t.on_retag);
     active.on_download_failure = Set(t.on_download_failure);
     active.on_import_failure = Set(t.on_import_failure);
+    active.on_maintenance = Set(t.on_maintenance);
     active.tags = Set(Value::from(checked.tags.clone()));
 }
 

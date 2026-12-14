@@ -312,8 +312,10 @@ impl SubDl {
                     return Ok(Checked::Rejected(format!("request rejected ({status}): {m}")));
                 }
                 _ => {
-                    return Err(cx
-                        .err(ProviderErrorKind::ServiceUnavailable, format!("subdl returned HTTP {status}")));
+                    return Err(cx.err(
+                        ProviderErrorKind::ServiceUnavailable,
+                        format!("subdl returned HTTP {status}"),
+                    ));
                 }
             }
         }

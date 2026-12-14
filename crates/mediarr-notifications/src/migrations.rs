@@ -6,7 +6,13 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Notifications), Box::new(ImportComplete), Box::new(SubtitleTrigger), Box::new(MusicEvents)]
+    vec![
+        Box::new(Notifications),
+        Box::new(ImportComplete),
+        Box::new(SubtitleTrigger),
+        Box::new(MusicEvents),
+        Box::new(MaintenanceTrigger),
+    ]
 }
 
 /// The settings to be told of what music adds: an album deleted, tags written, a download
@@ -137,6 +143,29 @@ impl MigrationTrait for SubtitleTrigger {
             Table::alter()
                 .table("notification")
                 .add_column(boolean("on_subtitle_download").default(false))
+                .to_owned(),
+        )
+        .await
+    }
+}
+
+/// The trigger for the TRaSH guide sync and maintenance rules.
+#[derive(Debug)]
+pub struct MaintenanceTrigger;
+
+impl MigrationName for MaintenanceTrigger {
+    fn name(&self) -> &str {
+        "notifications_0005_maintenance_trigger"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for MaintenanceTrigger {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter()
+                .table("notification")
+                .add_column(boolean("on_maintenance").default(false))
                 .to_owned(),
         )
         .await

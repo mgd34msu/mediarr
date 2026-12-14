@@ -255,6 +255,17 @@ pub fn describe(announcement: &Announcement, usage: &NotificationUse, app: &AppI
             "Subtitle Downloaded".to_string(),
             format!("{} : {}", subtitle_subject(title, items), subtitle.message),
         ),
+        Body::Maintenance { source, subject, lines } => {
+            let mut body = subject.clone();
+            for line in lines.iter().take(20) {
+                body.push('\n');
+                body.push_str(line);
+            }
+            if lines.len() > 20 {
+                body.push_str(&format!("\n… and {} more", lines.len() - 20));
+            }
+            (format!("Maintenance: {source}"), body)
+        }
     };
     Note { kind, branded: format!("{} - {title}", app.name), title, body }
 }
