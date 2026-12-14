@@ -14,7 +14,7 @@ use mediarr_core::media::library::{Item, Title, TitleDetail};
 use mediarr_music::profiles::{MetadataProfile, MetadataProfileInput, MetadataProfiles};
 use mediarr_music::retag::RetagPreview;
 use mediarr_music::service::{
-    AddAlbum, AlbumChange, AlbumsMonitored, ArtistService, DeleteOptions, EditorChange, ImportCandidate,
+    AddAlbum, AlbumChange, AlbumStudio, AlbumsMonitored, ArtistService, DeleteOptions, EditorChange, ImportCandidate,
     ImportExisting, MonitorType,
 };
 use mediarr_music::stats::ArtistStatistics;
@@ -155,6 +155,28 @@ pub async fn monitor(
         service.apply_monitoring(id, version.id, change.monitor, &change.albums_to_monitor).await?;
     }
     Ok(Json(service.detail(id).await?))
+}
+
+/// The album studio: albums monitored or not in many artists at once, or a monitoring
+/// option and the monitoring of new albums applied to them.
+#[utoipa::path(
+    post,
+    path = "/albumstudio",
+    operation_id = "albumStudio",
+    tag = "Music",
+    request_body = AlbumStudio,
+    responses(
+        (status = 200, description = "The artists as they are now", body = Vec<Title>),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn album_studio(State(core): State<Core>, Body(studio): Body<AlbumStudio>) -> ApiResult<Vec<Title>> {
+    Ok(Json(artists(&core)?.album_studio(studio).await?))
 }
 
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]

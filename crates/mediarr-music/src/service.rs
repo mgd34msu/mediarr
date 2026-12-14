@@ -168,6 +168,40 @@ pub struct AlbumsMonitored {
     pub version_id: Option<i64>,
 }
 
+/// One album's monitoring in the album studio.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AlbumStudioAlbum {
+    pub album_id: i64,
+    pub monitored: bool,
+}
+
+/// One artist in the album studio.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AlbumStudioArtist {
+    pub title_id: i64,
+    /// The version the change is for; every version of the artist when left out.
+    #[serde(default)]
+    pub version_id: Option<i64>,
+    #[serde(default)]
+    pub monitored: Option<bool>,
+    #[serde(default)]
+    pub albums: Vec<AlbumStudioAlbum>,
+}
+
+/// The album studio: albums monitored for many artists at once, or a monitoring option and
+/// the monitoring of new albums applied to them (upstream's `AlbumStudioResource`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AlbumStudio {
+    pub artists: Vec<AlbumStudioArtist>,
+    #[serde(default)]
+    pub monitor: Option<MonitorType>,
+    #[serde(default)]
+    pub monitor_new_items: Option<NewItemMonitor>,
+}
+
 /// An album changed (upstream's `PUT album/{id}`): its monitoring, whether any release is
 /// good enough, and which release is wanted.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -1241,6 +1275,54 @@ impl ArtistService {
                 self.core.library().set_tags(*title_id, &current).await?;
             }
             out.push(self.core.library().get_title(*title_id).await?.title);
+        }
+        Ok(out)
+    }
+
+    /// The album studio: for each artist, its monitoring, its albums' and the option given.
+    pub async fn album_studio(&self, studio: AlbumStudio) -> Result<Vec<Title>> {
+        self.core.events().allow_change()?;
+        let library = self.core.library();
+        let mut out = Vec::new();
+        for entry in &studio.artists {
+            let detail = self.detail(entry.title_id).await?;
+            let versions: Vec<i64> = detail
+                .title
+                .versions
+                .iter()
+                .filter(|v| entry.version_id.is_none_or(|id| id == v.id))
+                .map(|v| v.id)
+                .collect();
+            if versions.is_empty() {
+                return Err(Error::invalid(format!(
+                    "version {:?} is not of artist {}",
+                    entry.version_id, entry.title_id
+                )));
+            }
+            let albums = data::albums(&detail);
+            for album in &entry.albums {
+                if !albums.iter().any(|a| a.id == album.album_id) {
+                    return Err(Error::invalid(format!("{} has no album {}", detail.title.name, album.album_id)));
+                }
+            }
+            for version_id in &versions {
+                let data = studio.monitor_new_items.map(|m| json!({ "monitorNewItems": m }));
+                if entry.monitored.is_some() || data.is_some() {
+                    library
+                        .update_version(*version_id, VersionChange { monitored: entry.monitored, data, ..Default::default() })
+                        .await?;
+                }
+                for album in &entry.albums {
+                    library.set_items_monitored(*version_id, &[album.album_id], album.monitored, true).await?;
+                }
+                if let Some(monitor) = studio.monitor {
+                    self.apply_monitoring(entry.title_id, *version_id, monitor, &[]).await?;
+                }
+            }
+            for album in &entry.albums {
+                self.settle_release(entry.title_id, album.album_id).await?;
+            }
+            out.push(library.get_title(entry.title_id).await?.title);
         }
         Ok(out)
     }

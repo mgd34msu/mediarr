@@ -79,6 +79,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/albumstudio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The album studio: albums monitored or not in many artists at once, or a monitoring
+         *     option and the monitoring of new albums applied to them.
+         */
+        post: operations["albumStudio"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/appprofile": {
         parameters: {
             query?: never;
@@ -5264,6 +5284,33 @@ export interface components {
             sizeOnDisk: number;
             /** Format: double */
             percentOfTracks: number;
+        };
+        /**
+         * @description The album studio: albums monitored for many artists at once, or a monitoring option and
+         *     the monitoring of new albums applied to them (upstream's `AlbumStudioResource`).
+         */
+        AlbumStudio: {
+            artists: components["schemas"]["AlbumStudioArtist"][];
+            monitor?: components["schemas"]["ArtistMonitorType"] | null;
+            monitorNewItems?: components["schemas"]["ArtistNewItemMonitor"] | null;
+        };
+        /** @description One album's monitoring in the album studio. */
+        AlbumStudioAlbum: {
+            /** Format: int64 */
+            albumId: number;
+            monitored: boolean;
+        };
+        /** @description One artist in the album studio. */
+        AlbumStudioArtist: {
+            /** Format: int64 */
+            titleId: number;
+            /**
+             * Format: int64
+             * @description The version the change is for; every version of the artist when left out.
+             */
+            versionId?: number | null;
+            monitored?: boolean | null;
+            albums?: components["schemas"]["AlbumStudioAlbum"][];
         };
         /** @description Many albums monitored or not at once (upstream's `PUT album/monitor`). */
         AlbumsMonitored: {
@@ -12273,6 +12320,91 @@ export interface operations {
              *     because the name is taken.
              */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    albumStudio: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlbumStudio"];
+            };
+        };
+        responses: {
+            /** @description The artists as they are now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Title"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

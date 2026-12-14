@@ -194,6 +194,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(artist::statistics))
         .routes(routes!(artist::all_statistics))
         .routes(routes!(artist::monitor))
+        .routes(routes!(artist::album_studio))
         .routes(routes!(artist::edit, artist::delete_many))
         .routes(routes!(artist::import_candidates))
         .routes(routes!(artist::import_existing))

@@ -469,6 +469,100 @@
         }
       }
     },
+    "/albumstudio": {
+      "post": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "The album studio: albums monitored or not in many artists at once, or a monitoring\noption and the monitoring of new albums applied to them.",
+        "operationId": "albumStudio",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlbumStudio"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The artists as they are now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Title"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/appprofile": {
       "get": {
         "tags": [
@@ -28280,6 +28374,94 @@
             "format": "double"
           }
         }
+      },
+      "AlbumStudio": {
+        "type": "object",
+        "description": "The album studio: albums monitored for many artists at once, or a monitoring option and\nthe monitoring of new albums applied to them (upstream's `AlbumStudioResource`).",
+        "required": [
+          "artists"
+        ],
+        "properties": {
+          "artists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlbumStudioArtist"
+            }
+          },
+          "monitor": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ArtistMonitorType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "monitorNewItems": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ArtistNewItemMonitor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "AlbumStudioAlbum": {
+        "type": "object",
+        "description": "One album's monitoring in the album studio.",
+        "required": [
+          "albumId",
+          "monitored"
+        ],
+        "properties": {
+          "albumId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "monitored": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AlbumStudioArtist": {
+        "type": "object",
+        "description": "One artist in the album studio.",
+        "required": [
+          "titleId"
+        ],
+        "properties": {
+          "titleId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "versionId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The version the change is for; every version of the artist when left out."
+          },
+          "monitored": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "albums": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlbumStudioAlbum"
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "AlbumsMonitored": {
         "type": "object",
