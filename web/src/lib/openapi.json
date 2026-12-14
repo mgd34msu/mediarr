@@ -20634,6 +20634,119 @@
         }
       }
     },
+    "/movie/{id}/alternatetitles": {
+      "put": {
+        "tags": [
+          "Movies"
+        ],
+        "summary": "Sets the names given by hand that a movie also goes by (upstream's user alternative\ntitles). They count when releases and files are matched to it, and refreshes keep them.",
+        "operationId": "setMovieAlternateTitles",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the movie's title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MovieUserAlternateTitles"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The movie as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Title"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/movie/{id}/refresh": {
       "post": {
         "tags": [
@@ -50741,6 +50854,23 @@
               "null"
             ],
             "description": "`movieOnly`, `movieAndCollection` or `none`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MovieUserAlternateTitles": {
+        "type": "object",
+        "description": "The names a movie also goes by that were given by hand.",
+        "required": [
+          "titles"
+        ],
+        "properties": {
+          "titles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every name given by hand; those not listed are taken away."
           }
         },
         "additionalProperties": false

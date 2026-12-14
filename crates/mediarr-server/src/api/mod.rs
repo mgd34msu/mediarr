@@ -202,6 +202,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(library_files::calendar))
         .routes(routes!(library_files::calendar_feed))
         .routes(routes!(movies::refresh))
+        .routes(routes!(movies::set_alternate_titles))
         .routes(routes!(movies::delete))
         .routes(routes!(movies::edit, movies::delete_many))
         .routes(routes!(movies::import_candidates))

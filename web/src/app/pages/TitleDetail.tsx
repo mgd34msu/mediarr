@@ -26,7 +26,7 @@ import { NotFound } from "./NotFound";
 import { ReleaseSearch } from "./ReleaseSearch";
 import { TitleSubtitles } from "./subtitles/TitleSubtitles";
 import { hasChosenItems, MusicAlbums } from "./title/Music";
-import { DeleteTitleDialog, RenameDialog, scanText, TitleCast, TitleFacts, TitleFiles, TitleHero, TitleHistory } from "./title/LibraryTitle";
+import { DeleteTitleDialog, RenameDialog, scanText, TitleAlternateTitles, TitleCast, TitleFacts, TitleFiles, TitleHero, TitleHistory } from "./title/LibraryTitle";
 import { t } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
@@ -790,6 +790,7 @@ function Detail({
       {hasChosenItems(type) ? <MusicAlbums title={title} type={type} /> : <Items title={title} type={type} />}
       <ReleaseSearch title={title} />
       <TitleHistory titleId={title.id} />
+      <TitleAlternateTitles title={title} type={type} />
       <TitleCast title={title} />
 
       {editingTags ? (

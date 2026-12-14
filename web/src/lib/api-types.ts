@@ -354,6 +354,7 @@ export type MovieEditorChange = components["schemas"]["MovieEditorChange"];
 export type MovieEditorDelete = components["schemas"]["MovieEditorDelete"];
 export type MovieImportCandidate = components["schemas"]["MovieImportCandidate"];
 export type MovieImportExisting = components["schemas"]["MovieImportExisting"];
+export type MovieUserAlternateTitles = components["schemas"]["MovieUserAlternateTitles"];
 export type NamingColonReplacement = components["schemas"]["NamingColonReplacement"];
 export type NamingConfig = components["schemas"]["NamingConfig"];
 export type NamingExamples = components["schemas"]["NamingExamples"];

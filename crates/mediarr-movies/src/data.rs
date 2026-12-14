@@ -177,12 +177,70 @@ pub fn title_data(movie: &Movie, country: &str) -> Value {
             "title": c.title,
             "images": c.images.iter().map(|i| json!({ "kind": image_kind(i.kind), "url": i.url })).collect::<Vec<_>>(),
         })),
+        "providerTitle": movie.title,
         "alternateTitles": movie.alternate_titles.iter().map(|a| json!({ "title": a.title, "country": a.country, "language": a.language, "sourceType": "tmdb" })).collect::<Vec<_>>(),
         "translations": movie.translations.iter().filter(|t| t.title.is_some()).map(|t| json!({ "language": t.language, "title": t.title })).collect::<Vec<_>>(),
         "credits": credits,
         "recommendations": movie.recommendations.iter().filter_map(|r| r.get("tmdb").and_then(|v| v.parse::<i64>().ok())).collect::<Vec<_>>(),
         "sources": movie.sources,
     })
+}
+
+/// The title and overview of a film in the language its information is shown in (upstream's
+/// `MovieInfoLanguage`): TMDB's translation when it has one, the English ones when not.
+pub fn shown_in(movie: &Movie, language: &str) -> (String, Option<String>) {
+    if language.is_empty() || language == "en" {
+        return (movie.title.clone(), movie.overview.clone());
+    }
+    let translation = movie.translations.iter().find(|t| t.language.eq_ignore_ascii_case(language));
+    let title = translation
+        .and_then(|t| t.title.clone())
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| movie.title.clone());
+    let overview = translation
+        .and_then(|t| t.overview.clone())
+        .filter(|o| !o.trim().is_empty())
+        .or_else(|| movie.overview.clone());
+    (title, overview)
+}
+
+/// Where an alternate title comes from (upstream's `SourceType`): `tmdb`, or `user` when given
+/// by hand.
+fn alternate_source(entry: &Value) -> &str {
+    entry.get("sourceType").and_then(Value::as_str).unwrap_or("tmdb")
+}
+
+/// Carries the alternate titles that are the library's own (given by hand) from the stored
+/// data into data read again from TMDB.
+pub fn keep_own_alternates(new_data: &mut Value, old_data: &Value) {
+    let Some(old) = old_data.get("alternateTitles").and_then(Value::as_array) else { return };
+    let own: Vec<Value> = old.iter().filter(|a| alternate_source(a) == "user").cloned().collect();
+    if own.is_empty() {
+        return;
+    }
+    if let Some(list) = new_data.get_mut("alternateTitles").and_then(Value::as_array_mut) {
+        for entry in own {
+            let title = entry.get("title").and_then(Value::as_str).unwrap_or_default().to_lowercase();
+            if !list.iter().any(|a| a.get("title").and_then(Value::as_str).is_some_and(|t| t.to_lowercase() == title)) {
+                list.push(entry);
+            }
+        }
+    } else {
+        new_data["alternateTitles"] = Value::Array(own);
+    }
+}
+
+/// Replaces the alternate titles given by hand with these.
+pub fn set_user_alternates(data: &mut Value, names: &[String]) {
+    let mut list: Vec<Value> = data
+        .get("alternateTitles")
+        .and_then(Value::as_array)
+        .map(|l| l.iter().filter(|a| alternate_source(a) != "user").cloned().collect())
+        .unwrap_or_default();
+    for name in names {
+        list.push(json!({ "title": name, "country": null, "language": null, "sourceType": "user" }));
+    }
+    data["alternateTitles"] = Value::Array(list);
 }
 
 /// The identifiers a movie is linked to its providers by.
@@ -210,7 +268,8 @@ fn text(data: &Value, key: &str) -> Option<String> {
 pub fn naming_title(title: &Title) -> NamingTitle {
     let data = &title.data;
     NamingTitle {
-        title: title.name.clone(),
+        // Names keep the English title whatever language the information is shown in.
+        title: text(data, "providerTitle").unwrap_or_else(|| title.name.clone()),
         year: title.year.unwrap_or(0),
         original_title: text(data, "originalTitle"),
         translations: data
@@ -252,6 +311,7 @@ pub fn naming_title(title: &Title) -> NamingTitle {
 /// The names a movie goes by, for telling which movie a file or release is of.
 pub fn names_of(title: &Title) -> Vec<String> {
     let mut names = vec![title.name.clone()];
+    names.extend(text(&title.data, "providerTitle").filter(|t| *t != title.name));
     names.extend(text(&title.data, "originalTitle"));
     if let Some(list) = title.data.get("alternateTitles").and_then(Value::as_array) {
         names.extend(list.iter().filter_map(|a| {

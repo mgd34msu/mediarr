@@ -189,6 +189,10 @@ impl MovieService {
 
     /// The folder name the naming settings give a film.
     /// The country whose certification movies show, from the movie settings.
+    fn info_language(&self) -> String {
+        self.core.settings().get::<crate::settings::MovieSettings>().info_language
+    }
+
     fn certification_country(&self) -> String {
         self.core.settings().get::<crate::settings::MovieSettings>().certification_country
     }
@@ -249,13 +253,14 @@ impl MovieService {
         // How the film came to the library (upstream's `AddMovieMethod`): by hand, from a
         // list, from a collection or from a folder already on disk.
         title_data["addMethod"] = json!(add_method(&request.options));
+        let (shown_title, shown_overview) = data::shown_in(&movie, &self.info_language());
         let new = NewTitle {
             media_type: MEDIA_TYPE.into(),
             foreign_id: data::foreign_id(&movie).unwrap_or_else(|| format!("tmdb:{tmdb}")),
-            name: movie.title.clone(),
+            name: shown_title,
             sort_name: None,
             year: movie.year,
-            overview: movie.overview.clone(),
+            overview: shown_overview,
             data: title_data,
             items: Vec::new(),
             versions: vec![NewVersion {
@@ -310,6 +315,43 @@ impl MovieService {
         self.core.library().get_title(title_id).await
     }
 
+    /// Sets the names a film also goes by that were given by hand (upstream's alternative
+    /// titles of `SourceType.User`): they count when releases and files are matched to the
+    /// film, and refreshes keep them. Those TMDB gives are left as they are.
+    pub async fn set_user_alternate_titles(&self, title_id: i64, names: Vec<String>) -> Result<Title> {
+        let detail = self.core.library().get_title(title_id).await?;
+        if detail.title.media_type != MEDIA_TYPE {
+            return Err(Error::invalid("that title is not a movie"));
+        }
+        let mut wanted: Vec<String> = Vec::new();
+        for name in names {
+            let name = name.trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            if name.chars().count() > 500 {
+                return Err(Error::invalid("an alternate title is at most 500 characters"));
+            }
+            if !wanted.iter().any(|w| w.eq_ignore_ascii_case(&name)) {
+                wanted.push(name);
+            }
+        }
+        if wanted.len() > 100 {
+            return Err(Error::invalid("a movie takes at most 100 alternate titles given by hand"));
+        }
+        let mut new_data = detail.title.data.clone();
+        data::set_user_alternates(&mut new_data, &wanted);
+        let change = TitleChange {
+            name: None,
+            sort_name: None,
+            year: None,
+            overview: None,
+            data: Some(new_data),
+            links: None,
+        };
+        self.core.library().update_title(title_id, change).await
+    }
+
     /// Reads a film's metadata again (upstream's `RefreshMovie`).
     pub async fn refresh(&self, title_id: i64, trigger: Trigger) -> Result<Title> {
         let detail = self.core.library().get_title(title_id).await?;
@@ -326,6 +368,7 @@ impl MovieService {
         };
         let movie = self.fetch(source, &id, Mode::Refresh).await?;
         let mut new_data = data::title_data(&movie, &self.certification_country());
+        data::keep_own_alternates(&mut new_data, &detail.title.data);
         // Keep what is the library's own and not the provider's.
         if let (Some(object), Some(old)) = (new_data.as_object_mut(), detail.title.data.as_object()) {
             for (key, value) in old {
@@ -334,11 +377,12 @@ impl MovieService {
                 }
             }
         }
+        let (shown_title, shown_overview) = data::shown_in(&movie, &self.info_language());
         let change = TitleChange {
-            name: Some(movie.title.clone()),
+            name: Some(shown_title),
             sort_name: None,
             year: Some(movie.year),
-            overview: Some(movie.overview.clone()),
+            overview: Some(shown_overview),
             data: Some(new_data),
             links: Some(data::links_of(&movie)),
         };

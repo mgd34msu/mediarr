@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { QueryView } from "@/app/QueryView";
-import { apiDelete, apiPost } from "@/lib/api";
+import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import type { MediaFile, MediaHistoryRecord, MediaTypeDescriptor, RenamePreview, ScanResult, Title, TitleDetail } from "@/lib/api-types";
 import { formatBytes, formatDateTime, formatRelative, formatRuntime } from "@/lib/format";
 import {
@@ -118,6 +118,116 @@ export function TitleFacts({ title, type, area }: { title: Title; type: MediaTyp
 }
 
 /** The people of a title, as a row that scrolls sideways. */
+interface AlternateTitle {
+  title: string;
+  sourceType: string;
+  country: string | null;
+  language: string | null;
+}
+
+function alternateTitles(title: Title): AlternateTitle[] {
+  const list = (title.data as Record<string, unknown>).alternateTitles;
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((entry: unknown) => {
+    if (typeof entry === "string") return [{ title: entry, sourceType: "tmdb", country: null, language: null }];
+    if (typeof entry !== "object" || entry === null) return [];
+    const one = entry as Record<string, unknown>;
+    if (typeof one.title !== "string") return [];
+    return [
+      {
+        title: one.title,
+        sourceType: typeof one.sourceType === "string" ? one.sourceType : "tmdb",
+        country: typeof one.country === "string" ? one.country : null,
+        language: typeof one.language === "string" ? one.language : null,
+      },
+    ];
+  });
+}
+
+/** The other names a movie goes by: TMDB's, and those given by hand, which can be changed. */
+export function TitleAlternateTitles({ title, type }: { title: Title; type: MediaTypeDescriptor }) {
+  const [editing, setEditing] = useState(false);
+  if (type.api !== "movie") return null;
+  const all = alternateTitles(title);
+  const own = all.filter((one) => one.sourceType === "user");
+  return (
+    <section aria-labelledby="title-alternates" className="mb-8">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 id="title-alternates" className="text-lg font-semibold">
+          {t("Also known as")}
+        </h2>
+        <Button icon="edit" onClick={() => setEditing(true)}>
+          {t("Edit names given by hand")}
+        </Button>
+      </div>
+      {all.length === 0 ? (
+        <p className="text-sm text-ink-muted">{t("No other names. Names given by hand count when releases and files are matched to the movie.")}</p>
+      ) : (
+        <ul className="flex flex-wrap gap-2">
+          {all.map((one, index) => (
+            <li key={`${one.title}-${index}`} className="flex items-center gap-1.5 rounded-lg border border-line px-2 py-1 text-sm">
+              <span>{one.title}</span>
+              {one.sourceType === "user" ? <Badge tone="accent">{t("By hand")}</Badge> : one.country ? <span className="text-xs text-ink-muted">{one.country}</span> : null}
+            </li>
+          ))}
+        </ul>
+      )}
+      {editing ? <AlternateTitlesDialog titleId={title.id} names={own.map((one) => one.title)} onClose={() => setEditing(false)} /> : null}
+    </section>
+  );
+}
+
+function AlternateTitlesDialog({ titleId, names, onClose }: { titleId: number; names: string[]; onClose: () => void }) {
+  const [text, setText] = useState(names.join("\n"));
+  const save = useAction(
+    () =>
+      apiPut<Title>(`/movie/${titleId}/alternatetitles`, {
+        titles: text
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean),
+      }),
+    {
+      refresh: ["title", "titles"],
+      done: () => t("The names were saved"),
+      failed: t("The names were not saved."),
+      onDone: onClose,
+    },
+  );
+  return (
+    <Dialog
+      open
+      title={t("Names given by hand")}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
+          <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(undefined)}>
+            {t("Save")}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor="alternate-titles" className="text-sm font-medium">
+          {t("One name a line")}
+        </label>
+        <textarea
+          id="alternate-titles"
+          aria-describedby="alternate-titles-help"
+          rows={6}
+          className="min-h-28 w-full rounded-lg border border-line bg-canvas px-3 py-2 text-base text-ink placeholder:text-ink-muted sm:text-sm"
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+        />
+        <p id="alternate-titles-help" className="text-xs text-ink-muted">
+          {t("Names releases and files of this movie go by. Refreshing from TMDB keeps them.")}
+        </p>
+      </div>
+    </Dialog>
+  );
+}
+
 export function TitleCast({ title }: { title: Title }) {
   const cast = dataCredits(title).filter((credit) => credit.kind === "cast");
   if (cast.length === 0) return null;

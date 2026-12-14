@@ -115,13 +115,22 @@ impl MediaModule for Movies {
             settings: vec![mediarr_core::media::SettingsSection {
                 key: <settings::MovieSettings as mediarr_core::settings::Section>::KEY.into(),
                 label: "Movies".into(),
-                fields: vec![SettingField::one_of(
-                    "certificationCountry",
-                    "Certification country",
-                    "The country whose age rating is shown for movies and used in their names.",
-                    settings::CERTIFICATION_COUNTRIES,
-                    "us",
-                )],
+                fields: vec![
+                    SettingField::one_of(
+                        "certificationCountry",
+                        "Certification country",
+                        "The country whose age rating is shown for movies and used in their names.",
+                        settings::CERTIFICATION_COUNTRIES,
+                        "us",
+                    ),
+                    SettingField::one_of(
+                        "infoLanguage",
+                        "Movie information language",
+                        "The language titles and overviews of movies are shown in, when TMDB has them in it; English when not. Names of files and folders keep the English title. Takes effect as movies are refreshed.",
+                        settings::INFO_LANGUAGES,
+                        "en",
+                    ),
+                ],
             }],
             sort_keys: vec![
                 SortKey::new("name", "Name"),
