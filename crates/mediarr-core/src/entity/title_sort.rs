@@ -3,7 +3,6 @@ use mediarr_db::sea_orm::entity::prelude::*;
 
 /// The value of one sortable field of a title's data, in a form whose bytes order the way
 /// the values do. Lists sorted by such a field are ordered by this, the same on every engine.
-#[sea_orm::model]
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "title_sort")]
 pub struct Model {
@@ -14,5 +13,8 @@ pub struct Model {
     /// Null when the title has no value for the field.
     pub value: Option<Vec<u8>>,
 }
+
+#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+pub enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}

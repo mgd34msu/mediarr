@@ -170,6 +170,18 @@ disallowed-methods = [
   { path = "sea_query::raw_sql::RawSqlQueryBuilder::new", reason = "SQL written as text belongs in mediarr-db" },
   { path = "sea_query::raw_sql::seaql::query", reason = "SQL written as text belongs in mediarr-db" },
   { path = "sea_query::raw_sql::seaql::debug", reason = "SQL written as text belongs in mediarr-db" },
+  # Transactions: begun by mediarr_db only, so that every one is retried when it collides.
+  { path = "sea_orm::TransactionTrait::begin", reason = "writes go through mediarr_db::Db::write, which retries a transaction that collided with another" },
+  { path = "sea_orm::TransactionTrait::begin_with_config", reason = "writes go through mediarr_db::Db::write, which retries a transaction that collided with another" },
+  { path = "sea_orm::TransactionTrait::begin_with_options", reason = "writes go through mediarr_db::Db::write, which retries a transaction that collided with another" },
+  { path = "sea_orm::TransactionTrait::transaction", reason = "writes go through mediarr_db::Db::write, which retries a transaction that collided with another" },
+  { path = "sea_orm::TransactionTrait::transaction_with_config", reason = "writes go through mediarr_db::Db::write, which retries a transaction that collided with another" },
+  { path = "sea_orm::DatabaseConnection::transaction_async", reason = "writes go through mediarr_db::Db::write, which retries a transaction that collided with another" },
+  { path = "sea_orm::DatabaseConnection::transaction_with_config_async", reason = "writes go through mediarr_db::Db::write, which retries a transaction that collided with another" },
+  { path = "sea_orm::DatabaseTransaction::transaction_async", reason = "writes go through mediarr_db::Db::write, which retries a transaction that collided with another" },
+  { path = "sea_orm::DatabaseTransaction::transaction_with_config_async", reason = "writes go through mediarr_db::Db::write, which retries a transaction that collided with another" },
+  { path = "sea_orm::DatabaseExecutor::transaction_async", reason = "writes go through mediarr_db::Db::write, which retries a transaction that collided with another" },
+  { path = "sea_orm::DatabaseExecutor::transaction_with_config_async", reason = "writes go through mediarr_db::Db::write, which retries a transaction that collided with another" },
 ]
 disallowed-types = [
   # Raw file handles and open options can change files without passing the gate again.

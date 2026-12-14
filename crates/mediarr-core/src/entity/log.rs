@@ -2,7 +2,6 @@ use mediarr_db::sea_orm;
 use mediarr_db::sea_orm::entity::prelude::*;
 
 /// One log record kept in the database for the log viewer.
-#[sea_orm::model]
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "log")]
 pub struct Model {
@@ -22,5 +21,8 @@ pub struct Model {
     #[sea_orm(column_type = "Text")]
     pub search: String,
 }
+
+#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+pub enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}

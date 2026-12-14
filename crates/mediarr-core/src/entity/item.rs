@@ -2,7 +2,6 @@ use mediarr_db::sea_orm;
 use mediarr_db::sea_orm::entity::prelude::*;
 
 /// A part of a title that can be tracked on its own: a season, an episode, an album, a track.
-#[sea_orm::model]
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "item")]
 pub struct Model {
@@ -26,5 +25,8 @@ pub struct Model {
     pub foreign_key: Option<String>,
     pub data: Json,
 }
+
+#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+pub enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}

@@ -3,7 +3,6 @@ use mediarr_db::sea_orm::entity::prelude::*;
 
 /// A tracked version of a title, for example "1080p" and "4K" of the same movie. Each version
 /// has its own profile, folder and monitored state.
-#[sea_orm::model]
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "title_version")]
 pub struct Model {
@@ -25,5 +24,8 @@ pub struct Model {
     pub data: Json,
     pub added_at: DateTimeUtc,
 }
+
+#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+pub enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}
