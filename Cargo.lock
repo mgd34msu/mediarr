@@ -2392,6 +2392,7 @@ dependencies = [
  "mediarr-fs",
  "mediarr-mediaservers",
  "mediarr-releases",
+ "nix",
  "regex",
  "serde",
  "serde_json",

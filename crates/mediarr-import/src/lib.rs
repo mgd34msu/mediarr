@@ -19,6 +19,7 @@ pub mod scan;
 pub mod specs;
 pub mod transfer;
 pub mod views;
+pub mod watch;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -62,6 +63,7 @@ impl Extension for ImportExtension {
         })?;
         let pipeline = Arc::new(Pipeline::new(core.clone(), releases));
         follow::spawn(pipeline.clone());
+        watch::spawn(pipeline.clone());
         core.health().register(Arc::new(ImportMechanismCheck(core.clone())));
         core.health().register(Arc::new(RecyclingBinCheck(core.clone())));
         core.housekeeping().register(Arc::new(OrphanedSubtitlesJob(core.clone())));

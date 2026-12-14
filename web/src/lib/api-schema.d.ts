@@ -10934,6 +10934,12 @@ export interface components {
              * @default true
              */
             copyUsingHardlinks: boolean;
+            /**
+             * @description Watch the root folders, and scan a title again once files in its folder changed
+             *     (upstream Lidarr's `WatchLibraryForChanges`). Linux only.
+             * @default false
+             */
+            watchLibraryForChanges: boolean;
         };
         /**
          * @description What a release holds: a film, episodes of a series, or music.

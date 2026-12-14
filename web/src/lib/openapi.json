@@ -47595,6 +47595,11 @@
             "type": "boolean",
             "description": "Copy files with hard links when the download is on the same disk.",
             "default": true
+          },
+          "watchLibraryForChanges": {
+            "type": "boolean",
+            "description": "Watch the root folders, and scan a title again once files in its folder changed\n(upstream Lidarr's `WatchLibraryForChanges`). Linux only.",
+            "default": false
           }
         },
         "additionalProperties": false
