@@ -1,3 +1,4 @@
+import { cn } from "@/ui/cn";
 import { moduleOf } from "@/app/media/registry";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -27,7 +28,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge } from "@/ui/feedback";
 import { Switch } from "@/ui/form";
 import { Artwork } from "../MetadataSearch";
-import { t, tn } from "@/lib/i18n";
+import { locale, t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 const REFRESH = ["title", "mediaFile", "history"];
@@ -39,7 +40,7 @@ export function TitleHero({ title, type, actions, children }: { title: Title; ty
   const poster = pickDataImage(images, "poster", "cover", "thumb");
   const logo = pickDataImage(images, "clearlogo", "logo");
   const runtime = dataText(title, "runtime");
-  const facts = [title.year, runtime ? `${runtime} min` : undefined, dataText(title, "certification"), dataText(title, "status")].filter(
+  const facts = [title.year, runtime && Number.isFinite(Number(runtime)) ? new Intl.NumberFormat(locale(), { style: "unit", unit: "minute", unitDisplay: "short" }).format(Number(runtime)) : undefined, dataText(title, "certification"), dataText(title, "status")].filter(
     (fact) => fact !== undefined && fact !== null && fact !== "",
   );
   const ratings = dataRatings(title);
@@ -50,15 +51,16 @@ export function TitleHero({ title, type, actions, children }: { title: Title; ty
       {backdrop ? (
         <>
           <img src={pictureSrc(backdrop.url)} alt="" className="absolute inset-0 size-full object-cover" />
-          <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/85 to-canvas/40" />
+          <div className="absolute inset-0 bg-linear-to-t from-canvas via-canvas/85 to-canvas/40" />
+          <div className="absolute inset-0 bg-linear-to-r from-canvas/80 to-transparent rtl:bg-linear-to-l" />
         </>
       ) : (
-        <div className="absolute inset-0 bg-surface" />
+        <div className="absolute inset-0 bg-linear-to-br from-accent/20 via-surface to-canvas rtl:bg-linear-to-bl" />
       )}
       <div className="relative flex flex-col gap-6 px-4 pt-24 pb-6 sm:flex-row sm:items-end sm:px-6 sm:pt-40">
-        <Artwork src={poster ? pictureSrc(poster.url, 500) : undefined} alt="" icon={type.icon} className="aspect-[2/3] w-36 shrink-0 shadow-xl sm:w-48" />
+        <Artwork src={poster ? pictureSrc(poster.url, 500) : undefined} alt="" icon={type.icon} className={cn(moduleOf(type).artwork === "square" ? "aspect-square w-40 sm:w-56" : "aspect-[2/3] w-36 sm:w-48", "shrink-0 shadow-xl")} />
         <div className="min-w-0 flex-1">
-          {logo ? <img src={pictureSrc(logo.url, 70)} alt="" className="mb-3 h-12 w-auto max-w-full object-contain object-left sm:h-16" /> : null}
+          {logo ? <img src={pictureSrc(logo.url, 70)} alt="" className="mb-3 h-12 w-auto max-w-full object-contain object-left sm:h-16 rtl:object-right" /> : null}
           <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{title.name}</h1>
           {facts.length > 0 ? <p className="mt-2 text-ink-muted">{facts.join(" · ")}</p> : null}
           {tagline ? <p className="mt-2 text-ink-muted italic">{tagline}</p> : null}

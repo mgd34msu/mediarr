@@ -356,7 +356,7 @@ function TitleView({ title }: { title: DiscoverTitle }) {
     <article>
       <header className="relative -mx-4 -mt-6 mb-8 overflow-hidden sm:-mx-6">
         {backdrop ? <img src={backdrop} alt="" className="absolute inset-0 size-full object-cover" /> : <div className="absolute inset-0 bg-surface" />}
-        <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/80 to-canvas/20" />
+        <div className="absolute inset-0 bg-linear-to-t from-canvas via-canvas/80 to-canvas/20" />
         <div className="relative flex flex-col gap-6 px-4 pt-28 pb-6 sm:flex-row sm:items-end sm:px-6 sm:pt-56">
           {poster ? (
             <img src={poster} alt="" className={`w-36 shrink-0 rounded-xl object-cover shadow-2xl ring-1 ring-line sm:w-52 ${title.artist ? "aspect-square" : "aspect-[2/3]"}`} />

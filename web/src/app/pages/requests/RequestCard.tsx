@@ -217,7 +217,7 @@ export function RequestCard({ request, showTitle = true }: { request: MediaReque
       {showTitle && backdrop ? (
         <>
           <img src={backdrop} alt="" loading="lazy" className="absolute inset-0 size-full object-cover opacity-15" />
-          <div className="absolute inset-0 bg-gradient-to-r from-surface via-surface/90 to-surface/60" />
+          <div className="absolute inset-0 bg-linear-to-r from-surface via-surface/90 to-surface/60 rtl:bg-linear-to-l" />
         </>
       ) : null}
       <div className="relative flex flex-col gap-4 p-4 sm:flex-row sm:items-center">

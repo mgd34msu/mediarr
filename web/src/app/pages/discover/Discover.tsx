@@ -50,8 +50,8 @@ function Hero() {
     <section aria-label={t("Trending now")} className="relative -mx-4 -mt-6 mb-8 overflow-hidden sm:-mx-6">
       <div className="relative h-[22rem] sm:h-[30rem]">
         {backdrop ? <img key={backdrop} src={backdrop} alt="" className="absolute inset-0 size-full object-cover" /> : null}
-        <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/60 to-transparent" />
-        <div className="absolute inset-0 bg-gradient-to-r from-canvas/90 via-canvas/30 to-transparent" />
+        <div className="absolute inset-0 bg-linear-to-t from-canvas via-canvas/60 to-transparent" />
+        <div className="absolute inset-0 bg-linear-to-r from-canvas/90 via-canvas/30 to-transparent rtl:bg-linear-to-l" />
         <div className="absolute inset-x-0 bottom-0 flex flex-col gap-3 px-4 pb-8 sm:max-w-2xl sm:px-10">
           <p className="text-xs font-semibold tracking-[0.2em] text-accent uppercase">{entry.media === "series" ? t("Trending series") : t("Trending film")}</p>
           {logo ? <img src={logo} alt={entry.title} className="h-14 w-auto max-w-full object-contain object-left sm:h-20" /> : <h2 className="text-3xl font-bold tracking-tight sm:text-5xl">{entry.title}</h2>}

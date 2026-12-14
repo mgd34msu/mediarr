@@ -70,7 +70,7 @@ export function PosterCard({ entry, className }: { entry: DiscoverEntry; classNa
         )}
         <span className="absolute top-2 start-2 rounded-full bg-black/75 px-2 py-0.5 text-[0.7rem] font-medium tracking-wide text-white uppercase">{MEDIA_LABEL[entry.media] ?? entry.media}</span>
         <StatusMark status={entry.status} />
-        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent p-2 pt-8 opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">
+        <div className="absolute inset-x-0 bottom-0 bg-linear-to-t from-black/90 via-black/60 to-transparent p-2 pt-8 opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">
           {entry.overview ? <p className="line-clamp-4 text-xs text-white/90">{entry.overview}</p> : null}
         </div>
       </div>
@@ -161,7 +161,7 @@ export function PosterGrid({ entries }: { entries: DiscoverEntry[] }) {
 /** A tile with a name on it, for genres, studios and networks. */
 export function NameTile({ name, picture, to }: { name: string; picture?: string | undefined; to: ReactNode }) {
   return (
-    <div className="relative flex h-24 w-44 shrink-0 snap-start items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-accent/40 to-surface-raised ring-1 ring-line sm:h-28 sm:w-52">
+    <div className="relative flex h-24 w-44 shrink-0 snap-start items-center justify-center overflow-hidden rounded-xl bg-linear-to-br from-accent/40 to-surface-raised ring-1 ring-line sm:h-28 sm:w-52">
       {picture ? <img src={picture} alt="" loading="lazy" className="absolute inset-0 size-full object-cover opacity-40" /> : null}
       <span className="relative px-3 text-center text-base font-semibold drop-shadow">{name}</span>
       {to}

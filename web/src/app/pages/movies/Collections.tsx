@@ -109,7 +109,7 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
       {collection.fanart ? (
         <>
           <img src={pictureSrc(collection.fanart, 360)} alt="" className="absolute inset-0 size-full object-cover opacity-25" />
-          <div className="absolute inset-0 bg-gradient-to-r from-surface via-surface/90 to-surface/60" />
+          <div className="absolute inset-0 bg-linear-to-r from-surface via-surface/90 to-surface/60 rtl:bg-linear-to-l" />
         </>
       ) : null}
       <div className="relative flex flex-col gap-4 p-4">

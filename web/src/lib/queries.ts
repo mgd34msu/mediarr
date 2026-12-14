@@ -172,10 +172,10 @@ const ALSO: Record<string, string[]> = {
   downloadClient: ["health", "queue"],
   notification: ["health", "tag"],
   remotePathMapping: ["health", "queue"],
-  // A grab adds to the queue; a failed download adds to the blocklist.
-  grab: ["queue"],
-  downloadFailed: ["queue", "blocklist"],
-  downloadImported: ["queue", "title", "mediaRequest", "discover"],
+  // A grab adds to the queue; a failed download adds to the blocklist. Each is in the history.
+  grab: ["queue", "history"],
+  downloadFailed: ["queue", "blocklist", "history"],
+  downloadImported: ["queue", "title", "mediaRequest", "discover", "history"],
   queue: ["blocklist"],
   // Indexers and proxies carry tags; what a tag is used by counts them.
   indexer: ["tag"],

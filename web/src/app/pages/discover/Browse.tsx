@@ -240,7 +240,7 @@ export function CollectionPage() {
           <article>
             <header className="relative -mx-4 -mt-6 mb-8 overflow-hidden sm:-mx-6">
               {backdrop ? <img src={backdrop} alt="" className="absolute inset-0 size-full object-cover" /> : null}
-              <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/80 to-canvas/30" />
+              <div className="absolute inset-0 bg-linear-to-t from-canvas via-canvas/80 to-canvas/30" />
               <div className="relative px-4 pt-32 pb-6 sm:px-6">
                 <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{detail.name}</h1>
                 <p className="mt-1 text-ink-muted">{t("{length} films", { length: detail.parts.length })}</p>

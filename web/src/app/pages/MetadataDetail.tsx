@@ -49,7 +49,7 @@ function Hero({
       {backdrop ? (
         <>
           <img src={imageSrc(backdrop)} alt="" className="absolute inset-0 size-full object-cover" />
-          <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/85 to-canvas/40" />
+          <div className="absolute inset-0 bg-linear-to-t from-canvas via-canvas/85 to-canvas/40" />
         </>
       ) : (
         <div className="absolute inset-0 bg-surface" />
