@@ -2558,6 +2558,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/localization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The words of the interface in the installation's language (the interface settings'
+         *     language; English when none is set).
+         */
+        get: operations["getLocalization"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/localization/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The languages the interface can be shown in. */
+        get: operations["listLocalizationOptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/localization/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The words of the interface in one language, by its tag (`de`, `pt-BR`); a language there is
+         *     no catalogue of gets its base language's, else English.
+         */
+        get: operations["getLocalizationOf"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/log": {
         parameters: {
             query?: never;
@@ -9976,6 +10033,24 @@ export interface components {
          * @enum {string}
          */
         ListType: "program" | "tmdb" | "trakt" | "plex" | "simkl" | "lastFm" | "spotify" | "other" | "advanced";
+        /** @description A language the interface can be shown in. */
+        LocalizationOption: {
+            /** @description The language tag, as `uiLanguage` takes it. */
+            value: string;
+            name: string;
+        };
+        /** @description The words of the interface in one language. */
+        LocalizationStrings: {
+            /** @description The language the words are in. */
+            language: string;
+            /**
+             * @description Each English text of the interface, and what it is in that language. Words with no
+             *     translation are in English.
+             */
+            strings: {
+                [key: string]: string;
+            };
+        };
         /** @description A log file in the log directory. */
         LogFile: {
             name: string;
@@ -28120,6 +28195,87 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getLocalization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The words */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalizationStrings"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listLocalizationOptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The languages */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalizationOption"][];
+                };
+            };
+        };
+    };
+    getLocalizationOf: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The language tag, for example `de` or `pt-BR` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The words */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalizationStrings"];
                 };
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */

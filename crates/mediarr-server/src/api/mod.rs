@@ -22,6 +22,7 @@ pub mod importlists;
 pub mod indexers;
 pub mod library;
 pub mod library_files;
+pub mod localization;
 pub mod logs;
 pub mod maintenance;
 pub mod mediaservers;
@@ -427,6 +428,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .merge(trash::routes())
         .merge(maintenance::routes())
         .merge(migration::routes())
+        .merge(localization::routes())
 }
 
 pub fn router() -> Router<Core> {

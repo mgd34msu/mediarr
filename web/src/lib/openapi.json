@@ -13937,6 +13937,103 @@
         }
       }
     },
+    "/localization": {
+      "get": {
+        "tags": [
+          "Localization"
+        ],
+        "summary": "The words of the interface in the installation's language (the interface settings'\nlanguage; English when none is set).",
+        "operationId": "getLocalization",
+        "responses": {
+          "200": {
+            "description": "The words",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalizationStrings"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/localization/options": {
+      "get": {
+        "tags": [
+          "Localization"
+        ],
+        "summary": "The languages the interface can be shown in.",
+        "operationId": "listLocalizationOptions",
+        "responses": {
+          "200": {
+            "description": "The languages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LocalizationOption"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/localization/{id}": {
+      "get": {
+        "tags": [
+          "Localization"
+        ],
+        "summary": "The words of the interface in one language, by its tag (`de`, `pt-BR`); a language there is\nno catalogue of gets its base language's, else English.",
+        "operationId": "getLocalizationOf",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The language tag, for example `de` or `pt-BR`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The words",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalizationStrings"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/log": {
       "get": {
         "tags": [
@@ -45376,6 +45473,47 @@
           "other",
           "advanced"
         ]
+      },
+      "LocalizationOption": {
+        "type": "object",
+        "description": "A language the interface can be shown in.",
+        "required": [
+          "value",
+          "name"
+        ],
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "The language tag, as `uiLanguage` takes it."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "LocalizationStrings": {
+        "type": "object",
+        "description": "The words of the interface in one language.",
+        "required": [
+          "language",
+          "strings"
+        ],
+        "properties": {
+          "language": {
+            "type": "string",
+            "description": "The language the words are in."
+          },
+          "strings": {
+            "type": "object",
+            "description": "Each English text of the interface, and what it is in that language. Words with no\ntranslation are in English.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
       },
       "LogFile": {
         "type": "object",

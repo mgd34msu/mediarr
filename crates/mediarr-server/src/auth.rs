@@ -48,6 +48,8 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
     let second = segments.get(1).copied().unwrap_or_default();
     match first {
         "ping" | "openapi.json" => Rule::Open,
+        // The words of the interface are those of the web pages, which anyone may load.
+        "localization" => Rule::Open,
         "auth" => match second {
             "status" | "login" | "setup" | "plex" | "oidc" => Rule::Open,
             _ => Rule::SignedIn,
