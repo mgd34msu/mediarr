@@ -54,30 +54,37 @@ pub const VERSION_NAME_MAX: usize = 100;
 /// The most characters the path of a version can have.
 pub const PATH_MAX: usize = 1500;
 
-/// Stands where the id of a profile will be given once there are profiles. Until then there
-/// is no value to give: only leaving the property out, or null, is accepted, so that no
-/// number is stored now that would later point at nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoProfile {}
+/// What decides which quality profiles a version can have. The release pipeline provides
+/// it; until it is set, versions have no profile and giving one is refused.
+#[async_trait::async_trait]
+pub trait VersionProfiles: std::fmt::Debug + Send + Sync + 'static {
+    /// Refuses a profile that a version of the media type cannot have, as part of the
+    /// transaction that stores the version.
+    async fn check(&self, txn: &DatabaseTransaction, media_type: &str, profile_id: i64) -> Result<()>;
 
-impl<'de> serde::Deserialize<'de> for NoProfile {
-    fn deserialize<D: serde::Deserializer<'de>>(_: D) -> std::result::Result<Self, D::Error> {
-        Err(serde::de::Error::custom("profiles do not exist yet: leave profileId out or give null"))
-    }
+    /// The profile a new version of the media type gets when none is given.
+    async fn default_profile(&self, txn: &DatabaseTransaction, media_type: &str) -> Result<Option<i64>>;
 }
 
-impl serde::Serialize for NoProfile {
-    fn serialize<S: serde::Serializer>(&self, _: S) -> std::result::Result<S::Ok, S::Error> {
-        match *self {}
-    }
-}
+type ProfileHook = std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<dyn VersionProfiles>>>>;
 
-/// Described as what it accepts: null.
-fn no_profile() -> utoipa::openapi::schema::Object {
-    utoipa::openapi::schema::ObjectBuilder::new()
-        .schema_type(utoipa::openapi::schema::Type::Null)
-        .description(Some("Profiles do not exist yet: leave this out, or give null."))
-        .build()
+/// The profile a version is stored with: the one given, checked, or else the default.
+async fn resolve_profile(
+    hook: &ProfileHook,
+    txn: &DatabaseTransaction,
+    media_type: &str,
+    given: Option<i64>,
+) -> Result<Option<i64>> {
+    let profiles = hook.read().unwrap_or_else(|e| e.into_inner()).clone();
+    match (profiles, given) {
+        (Some(profiles), Some(id)) => {
+            profiles.check(txn, media_type, id).await?;
+            Ok(Some(id))
+        }
+        (Some(profiles), None) => profiles.default_profile(txn, media_type).await,
+        (None, Some(_)) => Err(Error::invalid("this media type has no quality profiles: leave profileId out")),
+        (None, None) => Ok(None),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
@@ -139,9 +146,9 @@ pub struct NewVersion {
     /// Folder name inside the root folder. Derived from the title when left out.
     #[serde(default)]
     pub folder: Option<String>,
-    #[schema(schema_with = no_profile)]
+    /// The quality profile of the version. The media type's first profile when left out.
     #[serde(default)]
-    pub profile_id: Option<NoProfile>,
+    pub profile_id: Option<i64>,
     #[serde(default = "yes")]
     pub monitored: bool,
     /// The settings of this version that its media type declares (`versionFields`). Those
@@ -171,9 +178,9 @@ pub struct VersionChange {
     /// contains the path).
     #[serde(default)]
     pub folder: Option<String>,
-    #[schema(schema_with = no_profile)]
+    /// The quality profile the version uses from now on.
     #[serde(default)]
-    pub profile_id: Option<NoProfile>,
+    pub profile_id: Option<i64>,
     #[serde(default)]
     pub monitored: Option<bool>,
     /// Settings to change. Those given replace the stored ones of the same name; the others
@@ -365,6 +372,7 @@ struct CheckedItem {
 struct CheckedVersion {
     name: String,
     root_folder_id: i64,
+    profile_id: Option<i64>,
     folder: Option<String>,
     monitored: bool,
     data: serde_json::Value,
@@ -391,11 +399,17 @@ pub struct Library {
     events: EventBus,
     tags: Tags,
     registry: MediaRegistry,
+    profiles: ProfileHook,
 }
 
 impl Library {
     pub fn new(db: Db, events: EventBus, tags: Tags, registry: MediaRegistry) -> Self {
-        Self { db, events, tags, registry }
+        Self { db, events, tags, registry, profiles: ProfileHook::default() }
+    }
+
+    /// Sets what decides the quality profiles of versions.
+    pub fn set_profiles(&self, profiles: std::sync::Arc<dyn VersionProfiles>) {
+        *self.profiles.write().unwrap_or_else(|e| e.into_inner()) = Some(profiles);
     }
 
     pub fn registry(&self) -> &MediaRegistry {
@@ -454,7 +468,9 @@ impl Library {
         check_foreign_ids(&checked.items, &mut seen)?;
 
         let (descriptor, checked) = (&descriptor, &checked);
-        let id = self.db.write(|txn| async move { store_title(&txn, descriptor, checked).await }).await?;
+        let hook = &self.profiles;
+        let id =
+            self.db.write(|txn| async move { store_title(&txn, hook, descriptor, checked).await }).await?;
         let detail = self.get_title(id).await?;
         self.events.publish("title", Action::Created, Some(id), &detail.title);
         Ok(detail)
@@ -467,7 +483,7 @@ impl Library {
         let title = find_title(self.db.conn(), title_id).await?;
         let descriptor = self.registry.require(&title.media_type)?.clone();
         let checked = check_version(&descriptor, self.module(&descriptor)?, &new)?;
-        let (descriptor, checked) = (&descriptor, &checked);
+        let (descriptor, checked, hook) = (&descriptor, &checked, &self.profiles);
         let row = self
             .db
             .write(|txn| async move {
@@ -479,7 +495,8 @@ impl Library {
                     .await?
                     .map(|v| v.position + 1)
                     .unwrap_or(0);
-                let created = insert_version(&txn, &title, checked, position).await?;
+                let profile = resolve_profile(hook, &txn, &title.media_type, checked.profile_id).await?;
+                let created = insert_version(&txn, &title, checked, position, profile).await?;
                 let items =
                     item::Entity::find().filter(item::Column::TitleId.eq(title_id)).all(&*txn).await?;
                 insert_version_items(&txn, descriptor, &created, &items).await?;
@@ -515,7 +532,7 @@ impl Library {
                 return Err(Error::invalid("settings are given as an object"));
             }
         }
-        let (name, folder, change) = (&name, &folder, &change);
+        let (name, folder, change, hook) = (&name, &folder, &change, &self.profiles);
         let title_id = self
             .db
             .write(|txn| async move {
@@ -535,6 +552,10 @@ impl Library {
                 }
                 if let Some(monitored) = change.monitored {
                     active.monitored = Set(monitored);
+                }
+                if let Some(profile) = change.profile_id {
+                    let profile = resolve_profile(hook, &txn, &title.media_type, Some(profile)).await?;
+                    active.profile_id = Set(profile);
                 }
                 if let Some(given) = &change.data {
                     // What is given replaces the stored setting of the same name; the rest
@@ -1002,6 +1023,7 @@ fn check_version(
     Ok(CheckedVersion {
         name,
         root_folder_id: new.root_folder_id,
+        profile_id: new.profile_id,
         folder,
         monitored: new.monitored,
         data,
@@ -1093,6 +1115,7 @@ fn sort_row(title_id: i64, field: &fields::DataField, data: &serde_json::Value) 
 
 async fn store_title(
     txn: &DatabaseTransaction,
+    hook: &ProfileHook,
     descriptor: &MediaTypeDescriptor,
     new: &CheckedTitle,
 ) -> Result<i64> {
@@ -1127,7 +1150,8 @@ async fn store_title(
     let mut items = Vec::new();
     insert_items(txn, row.id, None, &new.items, &mut items).await?;
     for (position, version) in new.versions.iter().enumerate() {
-        let created = insert_version(txn, &row, version, position as i32).await?;
+        let profile = resolve_profile(hook, txn, &row.media_type, version.profile_id).await?;
+        let created = insert_version(txn, &row, version, position as i32, profile).await?;
         insert_version_items(txn, descriptor, &created, &items).await?;
     }
     settle_exclusive(txn, descriptor, row.id).await?;
@@ -1140,6 +1164,7 @@ async fn insert_version(
     title: &title::Model,
     new: &CheckedVersion,
     position: i32,
+    profile_id: Option<i64>,
 ) -> Result<title_version::Model> {
     let root = find_root(txn, new.root_folder_id, &title.media_type).await?;
     let name = &new.name;
@@ -1169,7 +1194,7 @@ async fn insert_version(
         name: Set(name.clone()),
         name_key: Set(text::id_key(name)),
         position: Set(position),
-        profile_id: Set(None),
+        profile_id: Set(profile_id),
         root_folder_id: Set(Some(root.id)),
         path: Set(path.clone()),
         monitored: Set(new.monitored),

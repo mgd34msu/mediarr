@@ -303,7 +303,7 @@ fn detail(tag: Tag, links: Vec<tag_link::Model>) -> TagDetail {
 }
 
 /// Makes the resource carry exactly these tags, as part of a transaction the caller ends.
-pub(crate) async fn replace_links(
+pub async fn replace_links(
     txn: &DatabaseTransaction,
     kind: &str,
     resource_id: i64,
