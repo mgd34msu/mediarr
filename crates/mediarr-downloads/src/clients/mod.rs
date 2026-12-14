@@ -18,20 +18,27 @@ use crate::fields::{Field, Scope};
 use crate::model::{AddRequest, ClientItem, ClientStatus, Protocol, TestFailure};
 use crate::paths::Remap;
 
+pub mod aria2;
 pub mod deluge;
 pub mod download_station;
+pub mod flood;
 pub mod folder;
 pub mod freebox;
 pub mod hadouken;
+pub mod local_files;
 pub mod nzbget;
 pub mod nzbvortex;
 pub mod pneumatic;
 pub mod qbittorrent;
+pub mod rqbit;
+pub mod rtorrent;
 pub mod sabnzbd;
 pub mod torrent_blackhole;
 pub mod transmission;
 pub mod usenet_blackhole;
+pub mod utorrent;
 pub mod vuze;
+pub mod xmlrpc;
 
 /// What the shared code knows of the client definition a working client was made from.
 #[derive(Debug, Clone)]
@@ -189,23 +196,30 @@ pub fn no_host(_: &Value) -> String {
     String::new()
 }
 
-/// Every kind of download client, torrent clients first.
+/// Every kind of download client, usenet clients first.
 pub fn kinds() -> Vec<ClientKind> {
     vec![
-        qbittorrent::kind(),
-        torrent_blackhole::kind(),
+        // Usenet
         sabnzbd::kind(),
         nzbget::kind(),
         nzbvortex::kind(),
+        download_station::usenet_kind(),
         pneumatic::kind(),
         usenet_blackhole::kind(),
-        download_station::torrent_kind(),
-        freebox::kind(),
-        download_station::usenet_kind(),
+        // Torrents
+        qbittorrent::kind(),
         transmission::kind(),
         deluge::kind(),
+        rtorrent::kind(),
+        utorrent::kind(),
         vuze::kind(),
+        aria2::kind(),
+        flood::kind(),
         hadouken::kind(),
+        download_station::torrent_kind(),
+        freebox::kind(),
+        rqbit::kind(),
+        torrent_blackhole::kind(),
     ]
 }
 
