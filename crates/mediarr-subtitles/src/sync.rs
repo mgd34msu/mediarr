@@ -118,7 +118,7 @@ fn best_shift(prefix: &[f64], lines: &[(f64, f64)], ratio: f64, max_shift: i64) 
         if b > a { prefix[b] - prefix[a] } else { 0.0 }
     };
     let scaled: Vec<(i64, i64)> = lines.iter().map(|(s, e)| ((s * ratio).round() as i64, (e * ratio).round() as i64)).collect();
-    let mut best = (0, f64::MIN);
+    let mut best: (i64, f64) = (0, f64::MIN);
     for shift in -max_shift..=max_shift {
         let score: f64 = scaled.iter().map(|(s, e)| sum(s + shift, e + shift)).sum();
         if score > best.1 || (score == best.1 && shift.abs() < best.0.abs()) {
@@ -134,10 +134,10 @@ fn ratios(fix_framerate: bool) -> Vec<f64> {
         return vec![1.0];
     }
     let rates = [23.976, 24.0, 25.0, 29.97, 30.0];
-    let mut out = vec![1.0];
+    let mut out: Vec<f64> = vec![1.0];
     for a in rates {
         for b in rates {
-            let r = a / b;
+            let r: f64 = a / b;
             if (r - 1.0).abs() > 1e-6 && (r - 1.0).abs() < 0.11 && !out.iter().any(|o: &f64| (o - r).abs() < 1e-6) {
                 out.push(r);
             }
@@ -311,7 +311,7 @@ async fn read_result(job: &Job<'_>, out: &Path, message: Option<String>) -> Resu
     let bytes = job.fs.read(out).await.map_err(|e| format!("the synced subtitle was not written: {e}"))?;
     let _ = job.fs.remove_file(out).await;
     let (text, _) = crate::format::encoding::decode(&bytes, None);
-    let synced = SubDoc::parse(&text, job.doc.fps).ok_or("the synced subtitle could not be read")?;
+    let synced = SubDoc::parse(&text, Some(job.doc.fps)).ok_or("the synced subtitle could not be read")?;
     let (first_a, last_a) = (job.doc.events.first(), job.doc.events.last());
     let (first_b, last_b) = (synced.events.first(), synced.events.last());
     let (ratio, offset_ms) = match (first_a, last_a, first_b, last_b) {
@@ -484,7 +484,7 @@ async fn lapse(job: &Job<'_>) -> Result<Outcome, String> {
             let content = message["subtitle"].as_str().ok_or("lapse sent no subtitle")?;
             let bytes = b64.decode(content).map_err(|e| e.to_string())?;
             let (text, _) = crate::format::encoding::decode(&bytes, None);
-            let doc = SubDoc::parse(&text, job.doc.fps).ok_or("the synced subtitle could not be read")?;
+            let doc = SubDoc::parse(&text, Some(job.doc.fps)).ok_or("the synced subtitle could not be read")?;
             return Ok(Outcome {
                 offset_ms: done["offset_ms"].as_f64().unwrap_or(0.0) as i64,
                 ratio: done["ratio"].as_f64().unwrap_or(1.0),

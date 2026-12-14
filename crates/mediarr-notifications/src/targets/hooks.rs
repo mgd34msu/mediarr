@@ -283,6 +283,23 @@ fn environment(ctx: &Ctx, announcement: &Announcement, usage: &NotificationUse) 
             env.put("Update_PreviousVersion", previous_version);
             env
         }
+        Body::SubtitleDownload { title, items, subtitle } => {
+            let mut env = Env::new(usage, ctx, "SubtitleDownload");
+            env.title(usage, title, true, false, false);
+            env.put("Subtitle_Language", &subtitle.language);
+            env.put("Subtitle_LanguageCode", &subtitle.language_code);
+            env.put("Subtitle_Forced", if subtitle.forced { "True" } else { "False" });
+            env.put("Subtitle_HearingImpaired", if subtitle.hearing_impaired { "True" } else { "False" });
+            env.put("Subtitle_Action", &subtitle.action);
+            env.put("Subtitle_Message", &subtitle.message);
+            env.put("Subtitle_Path", subtitle.path.as_deref().unwrap_or(""));
+            env.put("Subtitle_VideoPath", &subtitle.video_path);
+            env.put(
+                "Subtitle_Items",
+                &items.iter().map(|i| i.name.clone()).collect::<Vec<_>>().join("|"),
+            );
+            env
+        }
         Body::ManualInteractionRequired { title, release, .. } => {
             let mut env = Env::new(usage, ctx, "ManualInteractionRequired");
             if let Some(title) = title {
@@ -542,6 +559,19 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement) -> Value {
             put("message", message.clone().into());
             put("previousVersion", previous_version.clone().into());
             put("newVersion", new_version.clone().into());
+        }
+        Body::SubtitleDownload { title, items, subtitle } => {
+            put("eventType", event("SubtitleDownload"));
+            put(&camel, title_object(title));
+            put(
+                "items",
+                items
+                    .iter()
+                    .map(|i| json!({ "id": i.id, "kind": i.kind, "parentNumber": i.parent_number, "number": i.number, "title": i.name }))
+                    .collect::<Vec<_>>()
+                    .into(),
+            );
+            put("subtitle", serde_json::to_value(subtitle).unwrap_or(Value::Null));
         }
         Body::ManualInteractionRequired { title, release, messages } => {
             put("eventType", event("ManualInteractionRequired"));

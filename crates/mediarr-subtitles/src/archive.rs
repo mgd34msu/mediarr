@@ -68,7 +68,7 @@ fn collect(bytes: &[u8], prefix: &str, depth: u8, out: &mut Vec<Member>) -> Resu
                 if file.is_dir() {
                     continue;
                 }
-                let name = file.name().to_string();
+                let name = file.name().map(|n| n.to_string()).unwrap_or_default();
                 let mut data = Vec::new();
                 if file.take(MEMBER_LIMIT).read_to_end(&mut data).is_ok() {
                     found.push(Member { name, data });

@@ -169,6 +169,7 @@ pub const SLACK: Kind = Kind {
         AnnouncementKind::HealthRestored,
         AnnouncementKind::ApplicationUpdate,
         AnnouncementKind::ManualInteractionRequired,
+        AnnouncementKind::SubtitleDownload,
     ],
     fields: |_| {
         vec![
@@ -310,6 +311,9 @@ impl Target for Slack {
                     vec![attachment(&ctx.app.name, &note.body, Some("warning"))],
                 )
                 .await
+            }
+            Body::SubtitleDownload { .. } => {
+                self.push(ctx, &note.title, vec![attachment(&ctx.app.name, &note.body, Some("good"))]).await
             }
             Body::TitleAdded { .. } => Ok(()),
         }

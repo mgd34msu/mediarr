@@ -43,6 +43,7 @@ const TRIGGERS = [
   { key: "onHealthRestored", announcement: "healthRestored", label: "On Health Restored", help: "When a health issue is resolved" },
   { key: "onApplicationUpdate", announcement: "applicationUpdate", label: "On Application Update", help: "When the application is updated" },
   { key: "onManualInteractionRequired", announcement: "manualInteractionRequired", label: "On Manual Interaction Required", help: "When a download needs a person to look at it" },
+  { key: "onSubtitleDownload", announcement: "subtitleDownload", label: "On Subtitle Download", help: "When a subtitle is downloaded, upgraded, uploaded or translated" },
 ] as const;
 
 type TriggerKey = (typeof TRIGGERS)[number]["key"];

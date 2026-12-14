@@ -211,6 +211,7 @@ impl Target for Twitter {
             Body::HealthRestored { issue } => format!("Health Issue Resolved: {}", issue.message),
             Body::ApplicationUpdate { .. } => format!("Application Updated: {}", note.body),
             Body::ManualInteractionRequired { .. } => format!("Manual Interaction Required: {}", note.body),
+            Body::SubtitleDownload { .. } => format!("[{app}] Subtitles: {}", note.body),
             Body::Rename { .. } => return Ok(()),
         };
         self.tweet(ctx, &text).await

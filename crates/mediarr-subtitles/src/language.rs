@@ -431,10 +431,10 @@ pub fn parse_file_name(video_stem: &str, file_name: &str) -> Option<SubLang> {
             hi = true;
             continue;
         }
-        if language.is_none() {
-            if let Some(found) = custom_suffix(token).or_else(|| Language::parse(token)) {
-                language = Some(found);
-            }
+        if language.is_none()
+            && let Some(found) = custom_suffix(token).or_else(|| Language::parse(token))
+        {
+            language = Some(found);
         }
     }
     language.map(|language| SubLang { language, forced, hi: hi && !forced })

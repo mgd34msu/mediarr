@@ -24,7 +24,7 @@ impl Replacer {
 
     pub fn apply(&self, text: &str) -> String {
         self.pattern
-            .replace_all(text, |c: &fancy_regex::Captures<'_>| {
+            .replace_all(text, |c: &fancy_regex::Captures<'_, str>| {
                 let whole = c.get(0).map(|m| m.as_str()).unwrap_or_default();
                 self.data.get(whole).cloned().unwrap_or_else(|| whole.to_string())
             })

@@ -16,7 +16,7 @@ fn re(pattern: &str) -> Regex {
 /// Override tags around words: `{\i1}`.
 const TAG: &str = r"(?:\s*\{\\[iusb][0-1]\}\s*)*";
 
-type Replace = fn(&Captures<'_>) -> String;
+type Replace = fn(&Captures<'_, str>) -> String;
 
 /// A pattern and what replaces it: fixed text or a function of the match.
 struct Rule {
@@ -63,12 +63,12 @@ impl Rule {
     fn run(&self, text: &str) -> String {
         match self.replace {
             Ok(with) => self.pattern.replace_all(text, with).into_owned(),
-            Err(f) => self.pattern.replace_all(text, |c: &Captures<'_>| f(c)).into_owned(),
+            Err(f) => self.pattern.replace_all(text, |c: &Captures<'_, str>| f(c)).into_owned(),
         }
     }
 }
 
-fn group<'a>(c: &'a Captures<'_>, i: usize) -> &'a str {
+fn group<'a>(c: &'a Captures<'_, str>, i: usize) -> &'a str {
     c.get(i).map(|m| m.as_str()).unwrap_or_default()
 }
 
@@ -246,7 +246,7 @@ pub fn remove_emoji(text: &str) -> String {
     text.chars()
         .filter(|c| {
             let u = *c as u32;
-            !(matches!(u, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0xFE0F | 0x200D | 0x1F1E6..=0x1F1FF | 0x2B00..=0x2BFF | 0xE0020..=0xE007F)
+            !(matches!(u, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0xFE0F | 0x200D | 0x2B00..=0x2BFF | 0xE0020..=0xE007F)
                 && !matches!(u, 0x266A | 0x266B))
         })
         .collect()
@@ -392,11 +392,13 @@ pub fn apply_line_mods(
                     if cleaned.is_empty() {
                         continue;
                     }
-                    if cleaned.len() == 5 && cleaned.starts_with("{\\") && cleaned.ends_with("0}") {
-                        if let Some(previous) = lines.pop() {
-                            lines.push(previous + &cleaned);
-                            continue;
-                        }
+                    if cleaned.len() == 5
+                        && cleaned.starts_with("{\\")
+                        && cleaned.ends_with("0}")
+                        && let Some(previous) = lines.pop()
+                    {
+                        lines.push(previous + &cleaned);
+                        continue;
                     }
                     lines.push(cleaned);
                 }

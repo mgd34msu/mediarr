@@ -210,6 +210,7 @@ fn basic_auth(username: &str, password: &str) -> Option<String> {
 
 /// Tells the external webhook (autopulse, for one) that a subtitle changed, so that a media
 /// server looks at the folder.
+#[allow(clippy::too_many_arguments)]
 pub async fn call_webhook(
     http: &HttpClient,
     settings: &SubtitleSettings,

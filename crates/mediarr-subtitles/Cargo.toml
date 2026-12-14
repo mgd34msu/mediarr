@@ -24,6 +24,8 @@ mediarr-core.workspace = true
 mediarr-db.workspace = true
 mediarr-fs.workspace = true
 mediarr-http.workspace = true
+mediarr-import.workspace = true
+mediarr-mediaservers.workspace = true
 mediarr-releases.workspace = true
 rars = { version = "0.13", default-features = false, features = ["cjk-names"] }
 regex.workspace = true

@@ -349,6 +349,9 @@ pub struct SubtitleSettings {
     pub remove_profile_tags: Vec<String>,
     /// Do not announce what a person did by hand.
     pub dont_notify_manual_actions: bool,
+    /// Search for the missing subtitles of a media file as soon as it is imported (what
+    /// Bazarr does when Sonarr or Radarr call its webhook).
+    pub search_on_import: bool,
     /// Ask the media servers to look at the folder after a subtitle is written.
     pub refresh_media_servers: bool,
     pub post_processing: PostProcessing,
@@ -401,6 +404,7 @@ impl Default for SubtitleSettings {
             default_profiles: BTreeMap::new(),
             remove_profile_tags: Vec::new(),
             dont_notify_manual_actions: false,
+            search_on_import: true,
             refresh_media_servers: true,
             post_processing: PostProcessing::default(),
             external_webhook: ExternalWebhook::default(),

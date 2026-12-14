@@ -199,6 +199,7 @@ pub fn extensions() -> Vec<Arc<dyn mediarr_core::extension::Extension>> {
         mediarr_import::extension(),
         mediarr_metafiles::extension(),
         mediarr_notifications::extension(),
+        mediarr_subtitles::extension(),
         mediarr_importlists::extension(),
         mediarr_movies::extension(),
     ]

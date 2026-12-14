@@ -241,6 +241,7 @@ impl Entry {
 }
 
 /// Everything the missing subtitles are worked out from.
+#[derive(Debug)]
 pub struct Requirements<'a> {
     pub profile: &'a SubtitleProfile,
     /// The languages of the media file's audio tracks.
@@ -320,19 +321,17 @@ impl Requirements<'_> {
             let wanted = Entry { language: language.code2, forced: item.forced, hi: item.hi };
             if item.audio_only_include && !self.matches_audio(item) {
                 continue;
-            } else if item.audio_exclude && self.matches_audio(item) {
-                return true;
-            } else if actual.contains(&wanted) || expanded.contains(&wanted) {
-                return true;
-            } else if wanted.hi == HiMode::Normal
-                && !wanted.forced
-                && !non_hi.contains(wanted.language)
-                && actual.contains(&Entry { language: wanted.language, forced: false, hi: HiMode::Required })
-            {
-                return true;
-            } else if wanted.hi == HiMode::Excluded
-                && actual.contains(&Entry { language: wanted.language, forced: wanted.forced, hi: HiMode::Normal })
-            {
+            }
+            let met = (item.audio_exclude && self.matches_audio(item))
+                || actual.contains(&wanted)
+                || expanded.contains(&wanted)
+                || (wanted.hi == HiMode::Normal
+                    && !wanted.forced
+                    && !non_hi.contains(wanted.language)
+                    && actual.contains(&Entry { language: wanted.language, forced: false, hi: HiMode::Required }))
+                || (wanted.hi == HiMode::Excluded
+                    && actual.contains(&Entry { language: wanted.language, forced: wanted.forced, hi: HiMode::Normal }));
+            if met {
                 return true;
             }
         }

@@ -6,7 +6,7 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Notifications)]
+    vec![Box::new(Notifications), Box::new(SubtitleTrigger)]
 }
 
 #[derive(Debug)]
@@ -67,6 +67,26 @@ impl MigrationTrait for Notifications {
                 .col(timestamp_with_time_zone_null("disabled_till"))
                 .col(text_null("last_error"))
                 .to_owned(),
+        )
+        .await
+    }
+}
+
+/// The trigger for downloaded subtitles.
+#[derive(Debug)]
+pub struct SubtitleTrigger;
+
+impl MigrationName for SubtitleTrigger {
+    fn name(&self) -> &str {
+        "notifications_0002_subtitle_trigger"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for SubtitleTrigger {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter().table("notification").add_column(boolean("on_subtitle_download").default(false)).to_owned(),
         )
         .await
     }

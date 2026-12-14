@@ -254,7 +254,7 @@ pub async fn speech_energy(
         .stdout
         .chunks(FRAME * 2)
         .map(|frame| {
-            let samples = frame.chunks_exact(2).map(|b| f64::from(i16::from_le_bytes([b[0], b[1]])));
+            let samples = frame.as_chunks::<2>().0.iter().map(|b| f64::from(i16::from_le_bytes(*b)));
             let (sum, n) = samples.fold((0.0, 0usize), |(s, n), v| (s + v * v, n + 1));
             let rms = if n == 0 { 0.0 } else { (sum / n as f64).sqrt() };
             (20.0 * (rms.max(1.0) / 32768.0).log10()) as f32

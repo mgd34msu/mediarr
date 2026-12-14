@@ -1,9 +1,9 @@
 //! What the subtitles need from the library's media files, and nothing more.
 //!
 //! Subtitles hang off media files. The library owns those files; this crate asks for them
-//! through [`MediaFiles`], which the application implements over its media files table and
-//! hands to [`crate::Subtitles::set_media_files`]. Until it has, every operation that needs a
-//! media file says that the media files are not available.
+//! through [`MediaFiles`], implemented here over the core's media files table and library by
+//! [`LibraryFiles`]. Media types say whether their files are films or episodes through the
+//! release kind they declare; files of other media types (music) have no subtitles.
 
 use std::path::PathBuf;
 
@@ -131,4 +131,237 @@ pub trait MediaFiles: Send + Sync + std::fmt::Debug {
 
     /// Every media file of the media types that have subtitles.
     async fn all(&self) -> crate::Result<Vec<SubtitleMedia>>;
+}
+
+/// The media files of the core's files table, with what the library knows of their titles.
+#[derive(Clone)]
+pub struct LibraryFiles {
+    core: mediarr_core::Core,
+}
+
+impl std::fmt::Debug for LibraryFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LibraryFiles").finish_non_exhaustive()
+    }
+}
+
+fn link_number(links: &std::collections::BTreeMap<String, String>, key: &str) -> Option<i64> {
+    links.get(key).and_then(|v| v.trim().parse().ok())
+}
+
+fn data_str(data: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|k| data.get(*k))
+        .and_then(|v| match v {
+            serde_json::Value::String(s) => Some(s.clone()),
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn data_int(data: &serde_json::Value, keys: &[&str]) -> Option<i64> {
+    data_str(data, keys).and_then(|s| s.trim().parse().ok())
+}
+
+fn resolution_of(width: Option<i32>, height: Option<i32>) -> Option<String> {
+    let (w, h) = (width.unwrap_or(0), height.unwrap_or(0));
+    let label = match (w, h) {
+        (w, h) if w >= 3200 || h >= 2000 => "2160p",
+        (w, h) if w >= 1800 || h >= 1000 => "1080p",
+        (w, h) if w >= 1200 || h >= 700 => "720p",
+        (w, h) if w >= 900 || h >= 560 => "576p",
+        (w, h) if w > 0 || h > 0 => "480p",
+        _ => return None,
+    };
+    Some(label.to_string())
+}
+
+impl LibraryFiles {
+    pub fn new(core: mediarr_core::Core) -> Self {
+        Self { core }
+    }
+
+    /// Whether a media type's files are films or episodes; none for media types without
+    /// subtitles.
+    pub fn kind_of(&self, media_type: &str) -> Option<MediaKind> {
+        let module = self.core.media_types().module(media_type)?;
+        let used = module.declarations().get::<mediarr_releases::ReleasesUse>()?;
+        match used.kind {
+            mediarr_releases::ReleaseKind::Movie => Some(MediaKind::Movie),
+            mediarr_releases::ReleaseKind::Episode => Some(MediaKind::Episode),
+            _ => None,
+        }
+    }
+
+    /// The media types whose files have subtitles.
+    pub fn media_types(&self) -> Vec<(String, MediaKind)> {
+        self.core
+            .media_types()
+            .descriptors()
+            .into_iter()
+            .filter_map(|d| self.kind_of(&d.id).map(|k| (d.id, k)))
+            .collect()
+    }
+
+    async fn tag_labels(&self) -> std::collections::HashMap<i64, String> {
+        self.core.tags().list().await.map(|tags| tags.into_iter().map(|t| (t.id, t.label)).collect()).unwrap_or_default()
+    }
+
+    fn describe(
+        &self,
+        file: &mediarr_core::files::MediaFile,
+        detail: &mediarr_core::media::library::TitleDetail,
+        kind: MediaKind,
+        labels: &std::collections::HashMap<i64, String>,
+    ) -> SubtitleMedia {
+        let title = &detail.title;
+        let data = &title.data;
+        let version = title.versions.iter().find(|v| v.id == file.version_id);
+        let mut tags: Vec<String> = title
+            .tags
+            .iter()
+            .chain(version.map(|v| v.tags.as_slice()).unwrap_or_default())
+            .filter_map(|t| labels.get(t).cloned())
+            .collect();
+        tags.sort();
+        tags.dedup();
+        let info = file.media_info.as_ref();
+        let alternative_titles = data
+            .get("alternateTitles")
+            .or_else(|| data.get("alternativeTitles"))
+            .and_then(serde_json::Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|t| t.get("title").and_then(serde_json::Value::as_str).or_else(|| t.as_str()))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let genres: Vec<String> = data
+            .get("genres")
+            .and_then(serde_json::Value::as_array)
+            .map(|g| g.iter().filter_map(|v| v.as_str().map(str::to_lowercase)).collect())
+            .unwrap_or_default();
+        let is_anime = data_str(data, &["seriesType"]).is_some_and(|t| t.eq_ignore_ascii_case("anime"))
+            || genres.iter().any(|g| g == "anime");
+        let mut media = SubtitleMedia {
+            file_id: file.id,
+            title_id: title.id,
+            version_id: file.version_id,
+            media_type: title.media_type.clone(),
+            kind,
+            path: PathBuf::from(&file.path),
+            size: file.size.max(0) as u64,
+            title: title.name.clone(),
+            alternative_titles,
+            year: title.year,
+            original_language: data_str(data, &["originalLanguageCode", "originalLanguage"]),
+            monitored: version.is_some_and(|v| v.monitored),
+            tags,
+            item_ids: file.item_ids.clone(),
+            is_anime,
+            scene_name: file.scene_name.clone(),
+            release_group: file.release_group.clone(),
+            edition: file.edition.clone(),
+            audio_languages: info.map(|i| i.audio_languages.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| file.languages.clone()),
+            resolution: info.and_then(|i| resolution_of(i.width, i.height)),
+            video_codec: info.and_then(|i| i.video_codec.clone().or(i.video_format.clone())),
+            audio_codec: info.and_then(|i| i.audio_codec.clone().or(i.audio_format.clone())),
+            fps: info.and_then(|i| i.video_fps).filter(|f| *f > 0.0),
+            duration: info.and_then(|i| i.run_time),
+            ..SubtitleMedia::default()
+        };
+        let links = &title.links;
+        match kind {
+            MediaKind::Movie => {
+                media.imdb_id = links.get("imdb").cloned().or_else(|| data_str(data, &["imdbId"]));
+                media.tmdb_id = link_number(links, "tmdb").or_else(|| data_int(data, &["tmdbId"]));
+            }
+            MediaKind::Episode => {
+                media.series_imdb_id = links.get("imdb").cloned().or_else(|| data_str(data, &["imdbId"]));
+                media.series_tmdb_id = link_number(links, "tmdb").or_else(|| data_int(data, &["tmdbId"]));
+                media.series_tvdb_id = link_number(links, "tvdb").or_else(|| data_int(data, &["tvdbId"]));
+                media.anidb_id = link_number(links, "anidb");
+                media.anilist_id = link_number(links, "anilist");
+                let items: Vec<&mediarr_core::media::library::Item> =
+                    detail.items.iter().filter(|i| file.item_ids.contains(&i.id)).collect();
+                let mut episodes: Vec<i32> = items.iter().filter_map(|i| i.number).collect();
+                episodes.sort_unstable();
+                if let Some(first) = items.iter().min_by_key(|i| i.number.unwrap_or(i32::MAX)) {
+                    media.episode = first.number;
+                    media.episode_title = Some(first.name.clone()).filter(|n| !n.trim().is_empty());
+                    media.season = first
+                        .parent_id
+                        .and_then(|p| detail.items.iter().find(|i| i.id == p))
+                        .and_then(|p| p.number)
+                        .or_else(|| data_int(&first.data, &["seasonNumber", "season"]).map(|n| n as i32));
+                    media.absolute_episode =
+                        data_int(&first.data, &["absoluteEpisodeNumber", "absoluteNumber"]).map(|n| n as i32);
+                    media.imdb_id = data_str(&first.data, &["imdbId"]);
+                    media.tvdb_id = data_int(&first.data, &["tvdbId"])
+                        .or_else(|| first.foreign_id.as_deref().and_then(|f| f.rsplit(':').next()).and_then(|n| n.parse().ok()));
+                    media.tmdb_id = data_int(&first.data, &["tmdbId"]);
+                    media.anidb_episode_id = data_int(&first.data, &["anidbId", "anidbEpisodeId"]);
+                }
+                media.episodes = episodes;
+            }
+        }
+        media
+    }
+
+    async fn of_detail(&self, title_id: i64) -> crate::Result<Option<(mediarr_core::media::library::TitleDetail, MediaKind)>> {
+        let detail = match self.core.library().get_title(title_id).await {
+            Ok(detail) => detail,
+            Err(mediarr_core::Error::NotFound(_)) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        Ok(self.kind_of(&detail.title.media_type).map(|k| (detail, k)))
+    }
+}
+
+#[async_trait::async_trait]
+impl MediaFiles for LibraryFiles {
+    async fn file(&self, file_id: i64) -> crate::Result<Option<SubtitleMedia>> {
+        let file = match self.core.files().get(file_id).await {
+            Ok(file) => file,
+            Err(mediarr_core::Error::NotFound(_)) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let Some((detail, kind)) = self.of_detail(file.title_id).await? else {
+            return Ok(None);
+        };
+        let labels = self.tag_labels().await;
+        Ok(Some(self.describe(&file, &detail, kind, &labels)))
+    }
+
+    async fn of_title(&self, title_id: i64) -> crate::Result<Vec<SubtitleMedia>> {
+        let Some((detail, kind)) = self.of_detail(title_id).await? else {
+            return Ok(Vec::new());
+        };
+        let labels = self.tag_labels().await;
+        let files = self.core.files().of_title(title_id).await?;
+        Ok(files.iter().map(|f| self.describe(f, &detail, kind, &labels)).collect())
+    }
+
+    async fn all(&self) -> crate::Result<Vec<SubtitleMedia>> {
+        let labels = self.tag_labels().await;
+        let mut out = Vec::new();
+        for (media_type, kind) in self.media_types() {
+            let ids = self.core.library().title_ids(&media_type).await?;
+            let files = self.core.files().of_titles(&ids).await?;
+            for (title_id, files) in files {
+                if files.is_empty() {
+                    continue;
+                }
+                let detail = match self.core.library().get_title(title_id).await {
+                    Ok(detail) => detail,
+                    Err(mediarr_core::Error::NotFound(_)) => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                out.extend(files.iter().map(|f| self.describe(f, &detail, kind, &labels)));
+            }
+        }
+        Ok(out)
+    }
 }

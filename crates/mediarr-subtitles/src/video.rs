@@ -405,10 +405,8 @@ pub async fn opensubtitles_hash(fs: &Fs, path: &Path) -> Option<String> {
     for start in [0, size - OS_CHUNK] {
         file.seek(std::io::SeekFrom::Start(start)).await.ok()?;
         file.read_exact(&mut buffer).await.ok()?;
-        for word in buffer.chunks_exact(8) {
-            let mut bytes = [0u8; 8];
-            bytes.copy_from_slice(word);
-            hash = hash.wrapping_add(u64::from_le_bytes(bytes));
+        for word in buffer.as_chunks::<8>().0 {
+            hash = hash.wrapping_add(u64::from_le_bytes(*word));
         }
     }
     Some(format!("{hash:016x}"))

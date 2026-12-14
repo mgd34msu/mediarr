@@ -41,10 +41,12 @@ pub enum AnnouncementKind {
     ApplicationUpdate,
     /// A download finished but cannot be imported without a person deciding.
     ManualInteractionRequired,
+    /// A subtitle was downloaded, upgraded, uploaded or translated.
+    SubtitleDownload,
 }
 
 impl AnnouncementKind {
-    pub const ALL: [AnnouncementKind; 12] = [
+    pub const ALL: [AnnouncementKind; 13] = [
         AnnouncementKind::Grab,
         AnnouncementKind::Download,
         AnnouncementKind::Upgrade,
@@ -57,6 +59,7 @@ impl AnnouncementKind {
         AnnouncementKind::HealthRestored,
         AnnouncementKind::ApplicationUpdate,
         AnnouncementKind::ManualInteractionRequired,
+        AnnouncementKind::SubtitleDownload,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -73,6 +76,7 @@ impl AnnouncementKind {
             AnnouncementKind::HealthRestored => "healthRestored",
             AnnouncementKind::ApplicationUpdate => "applicationUpdate",
             AnnouncementKind::ManualInteractionRequired => "manualInteractionRequired",
+            AnnouncementKind::SubtitleDownload => "subtitleDownload",
         }
     }
 }
@@ -259,6 +263,27 @@ pub struct HealthInfo {
     pub message: String,
 }
 
+/// A subtitle that was written, as an announcement describes it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = AnnouncedSubtitle)]
+pub struct SubtitleInfo {
+    /// The language's name.
+    pub language: String,
+    /// `en`, `en:forced`, `en:hi`.
+    pub language_code: String,
+    pub forced: bool,
+    pub hearing_impaired: bool,
+    /// `downloaded`, `upgraded`, `manual`, `uploaded`, `translated`.
+    pub action: String,
+    /// What happened, in words: `English subtitles downloaded from opensubtitlescom with a
+    /// score of 95.00%.`
+    pub message: String,
+    #[schema(required = true)]
+    pub path: Option<String>,
+    pub video_path: String,
+}
+
 /// What an announcement says, by kind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", tag = "kind")]
@@ -299,6 +324,8 @@ pub enum Body {
         /// Why the download waits.
         messages: Vec<String>,
     },
+    #[serde(rename_all = "camelCase")]
+    SubtitleDownload { title: TitleInfo, items: Vec<ItemInfo>, subtitle: SubtitleInfo },
 }
 
 /// One thing that happened, to be told to whoever listens.
@@ -329,6 +356,7 @@ impl Announcement {
             Body::HealthRestored { .. } => AnnouncementKind::HealthRestored,
             Body::ApplicationUpdate { .. } => AnnouncementKind::ApplicationUpdate,
             Body::ManualInteractionRequired { .. } => AnnouncementKind::ManualInteractionRequired,
+            Body::SubtitleDownload { .. } => AnnouncementKind::SubtitleDownload,
         }
     }
 
@@ -340,7 +368,8 @@ impl Announcement {
             | Body::Rename { title, .. }
             | Body::TitleAdded { title }
             | Body::TitleDelete { title, .. }
-            | Body::FileDelete { title, .. } => Some(title),
+            | Body::FileDelete { title, .. }
+            | Body::SubtitleDownload { title, .. } => Some(title),
             Body::ManualInteractionRequired { title, .. } => title.as_ref(),
             Body::HealthIssue { .. } | Body::HealthRestored { .. } | Body::ApplicationUpdate { .. } => None,
         }

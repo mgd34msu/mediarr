@@ -413,6 +413,16 @@ impl Target for Discord {
                 embed["description"] = note.body.clone().into();
                 embed["color"] = COLOR_SUCCESS.into();
             }
+            Body::SubtitleDownload { title, .. } => {
+                embed["description"] = note.body.clone().into();
+                embed["color"] = COLOR_SUCCESS.into();
+                if let Some(url) = page(title, &usage) {
+                    embed["url"] = url.into();
+                }
+                if let Some(url) = poster(title) {
+                    embed["thumbnail"] = json!({ "url": url });
+                }
+            }
         }
         self.post(ctx, embed).await
     }

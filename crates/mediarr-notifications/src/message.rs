@@ -91,6 +91,25 @@ pub fn size_text(bytes: i64) -> String {
     if unit == 0 { format!("{bytes} B") } else { format!("{value:.1} {}", UNITS[unit]) }
 }
 
+/// `Name (Year) S01E02` (or the title alone): what a subtitle was written for, as Bazarr
+/// words it.
+pub fn subtitle_subject(title: &TitleInfo, items: &[mediarr_core::announce::ItemInfo]) -> String {
+    let mut text = headline(title);
+    let numbered: Vec<String> = items
+        .iter()
+        .filter_map(|i| match (i.parent_number, i.number) {
+            (Some(s), Some(e)) => Some(format!("S{s:02}E{e:02}")),
+            (None, Some(e)) => Some(format!("E{e:02}")),
+            _ => None,
+        })
+        .collect();
+    if !numbered.is_empty() {
+        text.push(' ');
+        text.push_str(&numbered.join("-"));
+    }
+    text
+}
+
 /// What the announcement says for a target that sends text.
 pub fn describe(announcement: &Announcement, usage: &NotificationUse, app: &AppInfo) -> Note {
     let kind = announcement.kind();
@@ -136,6 +155,10 @@ pub fn describe(announcement: &Announcement, usage: &NotificationUse, app: &AppI
                 Some(title) => release_line(title, release.quality.as_deref(), release.quality_version),
                 None => release.title.clone(),
             },
+        ),
+        Body::SubtitleDownload { title, items, subtitle } => (
+            "Subtitle Downloaded".to_string(),
+            format!("{} : {}", subtitle_subject(title, items), subtitle.message),
         ),
     };
     Note { kind, branded: format!("{} - {title}", app.name), title, body }

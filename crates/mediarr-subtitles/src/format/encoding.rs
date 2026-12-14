@@ -68,9 +68,9 @@ pub fn guess(bytes: &[u8], language: Option<&Language>) -> &'static Encoding {
             return encoding;
         }
     }
-    let mut detector = chardetng::EncodingDetector::new();
+    let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Allow);
     detector.feed(bytes, true);
-    detector.guess(None, true)
+    detector.guess(None, chardetng::Utf8Detection::Allow)
 }
 
 /// The text of a subtitle's bytes, and the encoding they were in.
