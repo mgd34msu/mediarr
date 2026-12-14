@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use mediarr_fs::Fs;
+use mediarr_http::ReadAllowlist;
 use serde_json::Value;
 
 use crate::connection::Connection;
@@ -16,6 +17,8 @@ use crate::fields::{Field, Scope};
 use crate::model::{AddRequest, ClientItem, ClientStatus, Protocol, TestFailure};
 use crate::paths::Remap;
 
+pub mod download_station;
+pub mod freebox;
 pub mod qbittorrent;
 pub mod sabnzbd;
 
@@ -129,6 +132,11 @@ pub struct ClientKind {
     pub info_url: &'static str,
     /// The settings, with a value per scope where a field has one.
     pub fields: fn(&[Scope]) -> Vec<Field>,
+    /// The requests that may be sent to it in safe mode: reads, and the sign-in.
+    pub allowlist: fn() -> ReadAllowlist,
+    /// The address it is reached at, from complete settings; none for one that is not
+    /// reached over the network.
+    pub service_url: fn(&Value) -> Option<String>,
     /// The host remote path mappings are looked up by, from complete settings.
     pub host: fn(&Value) -> String,
     /// Makes a working client from complete, checked settings.
@@ -139,6 +147,15 @@ impl std::fmt::Debug for ClientKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClientKind").field("id", &self.id).finish_non_exhaustive()
     }
+}
+
+/// The address of a client from the usual settings: `useSsl`, `host`, `port`, `urlBase`.
+pub fn usual_service_url(settings: &Value) -> Option<String> {
+    let host = settings.get("host")?.as_str()?;
+    let port = u16::try_from(settings.get("port")?.as_i64()?).ok()?;
+    let ssl = settings.get("useSsl").and_then(Value::as_bool).unwrap_or(false);
+    let base = settings.get("urlBase").and_then(Value::as_str).unwrap_or("");
+    Some(crate::connection::base_url(ssl, host, port, base))
 }
 
 /// The host from the usual `host` setting.
@@ -153,7 +170,13 @@ pub fn no_host(_: &Value) -> String {
 
 /// Every kind of download client, torrent clients first.
 pub fn kinds() -> Vec<ClientKind> {
-    vec![qbittorrent::kind(), sabnzbd::kind()]
+    vec![
+        qbittorrent::kind(),
+        download_station::torrent_kind(),
+        freebox::kind(),
+        sabnzbd::kind(),
+        download_station::usenet_kind(),
+    ]
 }
 
 /// The kind with `id`.
