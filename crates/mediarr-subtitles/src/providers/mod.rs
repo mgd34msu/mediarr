@@ -15,6 +15,7 @@ mod animesubinfo;
 mod animetosho;
 mod assrt;
 mod avistaz;
+mod baltic;
 mod betaseries;
 mod bsplayer;
 mod bulgarian;
@@ -669,6 +670,9 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(avistaz::AVISTAZ),
         Arc::new(avistaz::CINEMAZ),
         Arc::new(betaseries::BetaSeries),
+        Arc::new(baltic::Nekur),
+        Arc::new(baltic::Subclub),
+        Arc::new(baltic::SubtitriId),
         Arc::new(bsplayer::BsPlayer),
         Arc::new(bulgarian::Bayflix),
         Arc::new(bulgarian::SubsSabBz),
