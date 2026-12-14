@@ -35,7 +35,12 @@ static INFO: Info = Info {
     name: "TMDB",
     website: "https://www.themoviedb.org",
     kinds: &[Kind::Movie, Kind::Series],
-    hosts: &[Host::api("api.themoviedb.org", "/3"), Host::images("image.tmdb.org")],
+    hosts: &[
+        Host::api("api.themoviedb.org", "/3"),
+        // Version 4 serves the lists of a user's account, read with that user's own token.
+        Host::api("api.themoviedb.org", "/4"),
+        Host::images("image.tmdb.org"),
+    ],
     credentials: &[Credential { name: "apiKey", label: "API key or API read access token", required: true }],
     limit: Limit::new(20, Duration::from_secs(1), "chosen here: TMDB documents a bound of about 50 a second"),
     asks_for_contact: false,
