@@ -42,7 +42,7 @@ pub struct Member {
     pub data: Vec<u8>,
 }
 
-fn is_subtitle_name(name: &str) -> bool {
+pub fn is_subtitle_name(name: &str) -> bool {
     let lower = name.to_lowercase();
     let ext = lower.rsplit('.').next().unwrap_or_default();
     SubFormat::from_extension(ext).is_some() || ext == "sub" || ext == "txt"

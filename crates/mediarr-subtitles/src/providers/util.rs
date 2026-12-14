@@ -343,3 +343,12 @@ pub fn name_overlap(candidate: &str, reference: &str) -> f64 {
     }
     a.intersection(&b).count() as f64 / a.len() as f64
 }
+
+/// The value of a cookie a response sets.
+pub fn set_cookie(response: &mediarr_http::Response, name: &str) -> Option<String> {
+    response.headers().get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()).find_map(|v| {
+        let pair = v.split(';').next()?;
+        let (k, value) = pair.split_once('=')?;
+        (k.trim() == name).then(|| value.trim().to_string())
+    })
+}
