@@ -2,7 +2,7 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, type LinkProps, Outlet, useLocation } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { hasAny, useMe } from "@/lib/auth";
-import { healthQuery, mediaTypesQuery, statusQuery } from "@/lib/queries";
+import { healthQuery, mediaTypesQuery, queueStatusQuery, statusQuery } from "@/lib/queries";
 import { localSrc } from "@/lib/requests";
 import type { ConnectionState } from "@/lib/realtime";
 import type { HealthIssue, MediaTypeDescriptor } from "@/lib/shapes";
@@ -13,6 +13,8 @@ import { Button, IconButton, Spinner } from "@/ui/Button";
 import { cn } from "@/ui/cn";
 import { Dialog } from "@/ui/Dialog";
 import { Icon } from "@/ui/Icon";
+import { useArrowKeys } from "@/ui/keys";
+import { CommandActivity, Shortcuts } from "./ShellExtras";
 import { t } from "@/lib/i18n";
 
 // The phone's bottom bar has room for this many media areas between Home and More.
@@ -97,6 +99,18 @@ interface NavLink {
   label: string;
   icon: string;
   exact?: boolean;
+  /** How many there are of what the place is about, when that is worth a glance: downloads in the queue. */
+  count?: number;
+}
+
+/** The number beside a place in the navigation. */
+function NavCount({ count }: { count: number | undefined }) {
+  if (!count) return null;
+  return (
+    <span className="ms-auto inline-flex min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-xs font-semibold text-on-accent md:absolute md:-top-1 md:-end-2 lg:static">
+      {count > 99 ? "99+" : count}
+    </span>
+  );
 }
 
 /** What the signed-in user may reach: requesting for everyone, the rest by permission. */
@@ -104,6 +118,7 @@ function useNav(): { requesting: NavLink[]; managing: NavLink[]; library: boolea
   const me = useMe();
   const permissions = me.user.permissions;
   const admin = hasAny(permissions, "MANAGE_SETTINGS");
+  const queue = useQuery({ ...queueStatusQuery(), enabled: admin });
   const requesting: NavLink[] = [];
   if (admin) requesting.push({ to: "/", label: t("Home"), icon: "home", exact: true });
   requesting.push({ to: admin ? "/discover" : "/", label: t("Discover"), icon: "compass", exact: true });
@@ -114,7 +129,7 @@ function useNav(): { requesting: NavLink[]; managing: NavLink[]; library: boolea
   if (admin) {
     managing.push({ to: "/calendar", label: t("Calendar"), icon: "history" });
     managing.push({ to: "/wanted", label: t("Wanted"), icon: "search" });
-    managing.push({ to: "/activity", label: t("Activity"), icon: "download" });
+    managing.push({ to: "/activity", label: t("Activity"), icon: "download", ...(queue.data ? { count: queue.data.total } : {}) });
     managing.push({ to: "/indexers", label: t("Indexers"), icon: "indexer" });
   }
   return { requesting, managing, library: hasAny(permissions, "MANAGE_SETTINGS", "MANAGE_REQUESTS"), admin };
@@ -171,8 +186,9 @@ function ShellLoading({ what }: { what: string[] }) {
 function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: Health; version: string | undefined; loading: string[] }) {
   const nav = useNav();
   const types = nav.library ? areas.types : [];
+  const arrows = useArrowKeys("vertical");
   return (
-    <nav aria-label={t("Main")} className="sticky top-0 hidden h-dvh shrink-0 flex-col border-e border-line bg-surface md:flex md:w-24 lg:w-60">
+    <nav ref={arrows} aria-label={t("Main")} className="sticky top-0 hidden h-dvh shrink-0 flex-col border-e border-line bg-surface md:flex md:w-24 lg:w-60">
       <div className="flex h-16 items-center gap-2 px-4 md:justify-center lg:justify-start">
         <Icon name="library" className="size-6 shrink-0 text-accent" />
         <span className="text-lg font-semibold md:hidden lg:inline">{t("Mediarr")}</span>
@@ -195,8 +211,19 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
         {nav.managing.length > 0 || nav.admin ? <div className="my-2 border-t border-line" /> : null}
         {nav.managing.map((link) => (
           <Link key={link.label} to={link.to} className={sideItem}>
-            <Icon name={link.icon} />
+            <span className="relative">
+              <Icon name={link.icon} />
+              <span className="lg:hidden">
+                <NavCount count={link.count} />
+              </span>
+            </span>
             {link.label}
+            {link.count ? (
+              <span className="hidden lg:contents">
+                <NavCount count={link.count} />
+                <span className="sr-only">{t("{count} in the queue", { count: link.count })}</span>
+              </span>
+            ) : null}
           </Link>
         ))}
         {nav.admin ? (
@@ -221,6 +248,11 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
           </>
         ) : null}
       </div>
+      {nav.admin ? (
+        <div className="border-t border-line p-2 empty:hidden">
+          <CommandActivity className="w-full justify-center lg:justify-start" />
+        </div>
+      ) : null}
       <div className="border-t border-line p-2">
         <Me compact />
       </div>
@@ -243,9 +275,11 @@ function BottomBar({ areas, issues }: { areas: Areas; issues: Health }) {
   const shownTypes = types.slice(0, Math.max(0, AREAS_IN_BAR - inBar.length));
   const restTypes = types.slice(shownTypes.length);
   const close = () => setOpen(false);
+  const barArrows = useArrowKeys("horizontal");
+  const sheetArrows = useArrowKeys("vertical");
   return (
     <>
-      <nav aria-label={t("Main")} className="fixed inset-x-0 bottom-0 z-40 flex border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden">
+      <nav ref={barArrows} aria-label={t("Main")} className="fixed inset-x-0 bottom-0 z-40 flex border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden">
         {inBar.map((link) => (
           <Link key={link.label} to={link.to} activeOptions={{ exact: link.exact ?? false }} className={barItem}>
             <Icon name={link.icon} />
@@ -268,7 +302,7 @@ function BottomBar({ areas, issues }: { areas: Areas; issues: Health }) {
         </button>
       </nav>
       <Dialog open={open} title={t("More")} onClose={close}>
-        <nav aria-label={t("More")} className="flex flex-col gap-1">
+        <nav ref={sheetArrows} aria-label={t("More")} className="flex flex-col gap-1">
           {rest.map((link) => (
             <Link key={link.label} to={link.to} className={sheetItem} onClick={close}>
               <Icon name={link.icon} />
@@ -285,6 +319,7 @@ function BottomBar({ areas, issues }: { areas: Areas; issues: Health }) {
             <Link key={link.label} to={link.to} className={sheetItem} onClick={close}>
               <Icon name={link.icon} />
               {link.label}
+              <NavCount count={link.count} />
             </Link>
           ))}
           {nav.admin ? (
@@ -411,6 +446,7 @@ export function Shell() {
             {t("Mediarr")}
           </span>
           <span className="flex items-center">
+            {admin ? <CommandActivity className="px-2" /> : null}
             <ShellLoading what={loading} />
             <ThemeButton />
           </span>
@@ -434,6 +470,7 @@ export function Shell() {
         </main>
       </div>
       <BottomBar areas={areas} issues={issues} />
+      <Shortcuts admin={admin} areas={hasAny(me.user.permissions, "MANAGE_SETTINGS", "MANAGE_REQUESTS") ? areas.types : []} />
     </div>
   );
 }

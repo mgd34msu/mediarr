@@ -10,6 +10,7 @@ import { Banner } from "@/ui/feedback";
 import { TextField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { t } from "@/lib/i18n";
+import { TabList } from "@/ui/Tabs";
 
 type Method = "local" | "plex" | "jellyfin" | "emby";
 
@@ -261,24 +262,19 @@ export function LoginPage({ status }: { status: AuthStatus }) {
   return (
     <Frame title={t("Sign in")}>
       {methods.length > 1 ? (
-        <div role="tablist" aria-label={t("How to sign in")} className="mt-4 mb-5 grid grid-cols-2 gap-1 rounded-xl bg-surface-raised p-1 sm:flex">
-          {methods.map((one) => (
-            <button
-              key={one}
-              type="button"
-              role="tab"
-              aria-selected={one === method}
-              onClick={() => setChosen(one)}
-              className={cn("min-h-11 flex-1 rounded-lg px-3 text-sm font-medium", one === method ? "bg-surface text-ink shadow" : "text-ink-muted hover:text-ink")}
-            >
-              {METHOD_LABEL[one]}
-            </button>
-          ))}
-        </div>
+        <TabList
+          label={t("How to sign in")}
+          className="mt-4 mb-5 grid grid-cols-2 gap-1 rounded-xl bg-surface-raised p-1 sm:flex"
+          panelId="sign-in-method"
+          tabs={methods.map((one) => [one, METHOD_LABEL[one]] as const)}
+          value={method}
+          onChange={setChosen}
+          tabClassName={(selected) => cn("min-h-11 flex-1 rounded-lg px-3 text-sm font-medium", selected ? "bg-surface text-ink shadow" : "text-ink-muted hover:text-ink")}
+        />
       ) : (
         <div className="mt-4" />
       )}
-      <div role="tabpanel">
+      <div id="sign-in-method" role="tabpanel">
         {method === "plex" ? <PlexForm /> : <PasswordForm key={method} method={method} status={status} />}
       </div>
       {status.method === "basic" ? (

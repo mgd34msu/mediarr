@@ -11,6 +11,7 @@ import { Banner, EmptyState, ErrorState, Loading } from "@/ui/feedback";
 import { PageHeader } from "@/ui/PageHeader";
 import { PosterGrid } from "./Cards";
 import { t } from "@/lib/i18n";
+import { TabList } from "@/ui/Tabs";
 
 const MEDIA: readonly string[] = ["movie", "series", "person", "collection", "artist"];
 
@@ -133,6 +134,8 @@ export function DiscoverSearchPage() {
         <input
           id="discover-search-page"
           type="search"
+          data-search-shortcut=""
+          aria-keyshortcuts="/"
           value={textValue}
           onChange={(event) => setTextValue(event.target.value)}
           className="min-h-11 w-full min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 text-base sm:text-sm"
@@ -141,25 +144,19 @@ export function DiscoverSearchPage() {
           {t("Search")}
         </Button>
       </form>
-      <div role="tablist" aria-label={t("What to search")} className="mb-6 flex gap-1 border-b border-line">
-        {(
-          [
-            ["titles", t("Films, series and people")],
-            ["music", t("Music")],
-          ] as const
-        ).map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            role="tab"
-            aria-selected={tab === value}
-            onClick={() => setTab(value)}
-            className={`min-h-11 border-b-2 px-3 text-sm ${tab === value ? "border-accent text-ink" : "border-transparent text-ink-muted hover:text-ink"}`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <TabList
+        label={t("What to search")}
+        className="mb-6 flex gap-1 border-b border-line"
+        panelId="discover-search-results"
+        tabs={[
+          ["titles", t("Films, series and people")],
+          ["music", t("Music")],
+        ]}
+        value={tab}
+        onChange={setTab}
+        tabClassName={(selected) => `min-h-11 border-b-2 px-3 text-sm ${selected ? "border-accent text-ink" : "border-transparent text-ink-muted hover:text-ink"}`}
+      />
+      <div id="discover-search-results" role="tabpanel">
       {q === "" ? (
         <EmptyState icon="search" title={t("Search for something to request")} />
       ) : tab === "titles" ? (
@@ -169,6 +166,7 @@ export function DiscoverSearchPage() {
           {(results) => (results.results.length === 0 ? <EmptyState icon="music" title={t("No artists found")} /> : <PosterGrid entries={results.results} />)}
         </QueryView>
       )}
+      </div>
     </>
   );
 }

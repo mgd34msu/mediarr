@@ -19,6 +19,7 @@ import type { Column } from "@/ui/DataList";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
+import { useArrowKeys } from "@/ui/keys";
 import { PageHeader } from "@/ui/PageHeader";
 import { SearchBox } from "@/ui/SearchBox";
 import { VirtualDataList } from "@/ui/VirtualDataList";
@@ -454,6 +455,7 @@ export function LibraryPage() {
   const byTitle = new Map((stats.data ?? []).map((stat) => [stat.titleId, stat]));
   const [selected, setSelected] = useState<Set<string | number>>(() => new Set());
   const [editing, setEditing] = useState(false);
+  const layoutArrows = useArrowKeys("horizontal");
   usePageTitle(known && !type ? t("Not found") : type?.plural);
 
   if (known && !type) return <NotFound />;
@@ -481,7 +483,7 @@ export function LibraryPage() {
             {total !== undefined ? <span className="ms-2 text-base font-normal text-ink-muted">{formatNumber(total)}</span> : null}
           </h2>
           <div className="flex flex-wrap items-end gap-3">
-            <div role="group" aria-label={t("Show as")} className="flex gap-1 rounded-lg border border-line p-1">
+            <div ref={layoutArrows} role="group" aria-label={t("Show as")} className="flex gap-1 rounded-lg border border-line p-1">
               {LAYOUTS.map(([value, name, icon]) => (
                 <button
                   key={value}

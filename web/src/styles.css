@@ -143,6 +143,16 @@ dialog::backdrop {
   }
 }
 
+/* A bar that says work is going on, without saying how far it has come. */
+@keyframes indeterminate {
+  from {
+    translate: -100% 0;
+  }
+  to {
+    translate: 300% 0;
+  }
+}
+
 .arrives-late {
   animation: arrives-late 0s 300ms both;
 }
