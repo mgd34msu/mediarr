@@ -470,9 +470,19 @@ async fn every_option_has_its_effect_each_way_it_can_be_given() {
                     let file = s.root.join("db").join("library.sqlite");
                     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
                     give(&mut s, way, long, env, key, &file.display().to_string());
+                    // The program records its connections in a record of this case's own:
+                    // it opens SQLite on purpose, also in a run of the other engine, and this
+                    // record is what shows it did.
+                    let record = s.root.join("connections.log");
+                    s.env.push((mediarr_fs::CONNECT_RECORD.to_string(), record.display().to_string()));
                     let ran = run(&s, port, "", || {});
                     assert!(file.exists(), "{what}");
                     assert_eq!(ran.status["databaseEngine"], "sqlite", "{what}");
+                    let recorded = std::fs::read_to_string(&record).unwrap();
+                    assert!(
+                        !recorded.is_empty() && recorded.lines().all(|l| l.starts_with("mediarr\tsqlite\t")),
+                        "{what}: {recorded}"
+                    );
                     assert!(!s.root.join("data").join("mediarr.db").exists(), "{what}");
                 }
                 "log-level" => {

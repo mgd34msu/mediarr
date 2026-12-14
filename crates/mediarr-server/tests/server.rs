@@ -237,7 +237,9 @@ async fn a_backup_holds_the_configuration_file_the_application_was_started_with(
     std::fs::create_dir(&data).unwrap();
     std::fs::write(&file, "workers = 2\n").unwrap();
     std::fs::write(data.join("config.toml"), "workers = 3\n").unwrap();
-    let overrides = Overrides { data_dir: Some(data.clone()), config_file: Some(file), ..Default::default() };
+    let mut overrides =
+        Overrides { data_dir: Some(data.clone()), config_file: Some(file), ..Default::default() };
+    let _database = on_the_engine_under_test(&mut overrides).await;
     let core = mediarr_server::open(&overrides, mediarr_server::media_modules()).await.unwrap();
     assert_eq!(core.config().workers, 2);
     let backup = core.backups().create(mediarr_core::backups::BackupKind::Manual).await.unwrap();
@@ -246,7 +248,8 @@ async fn a_backup_holds_the_configuration_file_the_application_was_started_with(
     core.shutdown(std::time::Duration::from_secs(5)).await;
 
     // Started without one named, the file in the data directory is the one.
-    let overrides = Overrides { data_dir: Some(data), ..Default::default() };
+    let mut overrides = Overrides { data_dir: Some(data), ..Default::default() };
+    let _other = on_the_engine_under_test(&mut overrides).await;
     let core = mediarr_server::open(&overrides, mediarr_server::media_modules()).await.unwrap();
     assert_eq!(core.config().workers, 3);
     let backup = core.backups().create(mediarr_core::backups::BackupKind::Manual).await.unwrap();
@@ -493,4 +496,21 @@ async fn pages_of_other_sites_cannot_change_anything() {
     assert_eq!(read.status, StatusCode::OK);
     assert!(!read.headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
     app.stop().await;
+}
+
+/// Puts `overrides` on the database under test: on PostgreSQL the test's own schema, given as
+/// the environment would give it, so that no run opens a database of the other engine. The
+/// returned database has to be held for as long as it is used.
+async fn on_the_engine_under_test(overrides: &mut Overrides) -> Option<mediarr_testkit::TestDb> {
+    match mediarr_testkit::backend_under_test() {
+        mediarr_db::Backend::Sqlite => None,
+        mediarr_db::Backend::Postgres => {
+            let database = mediarr_testkit::TestDb::empty().await;
+            let mediarr_db::DbConfig::Postgres { url, schema } = database.config().clone() else {
+                panic!("the PostgreSQL test database has a PostgreSQL configuration")
+            };
+            (overrides.postgres_url, overrides.postgres_schema) = (Some(url), schema);
+            Some(database)
+        }
+    }
 }

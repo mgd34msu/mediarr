@@ -15,8 +15,9 @@ async fn server_state_probe() {
     // The server as it starts by default, and in safe mode. Neither was given a policy.
     for flags in [None, Some(true)] {
         let dir = mediarr_testkit::scratch();
-        let overrides =
+        let mut overrides =
             Overrides { data_dir: Some(dir.path().join("data")), safe_mode: flags, ..Default::default() };
+        let _database = on_the_engine_under_test(&mut overrides).await;
         let state = mediarr_server::open(&overrides, mediarr_server::media_modules()).await.unwrap();
         assert!(state.http().policy().protects_live(), "{flags:?}");
         for request in [
@@ -87,4 +88,21 @@ async fn the_servers_client_guards_the_services_of_the_live_environment_file() {
     assert!(records.iter().all(|r| r.guard == "SONARR"), "{log}");
     assert_eq!(records.iter().filter(|r| r.outcome == "rejected" && !r.sent).count(), 4, "{log}");
     assert_eq!(records.iter().filter(|r| r.outcome == "allowed" && r.sent).count(), 2, "{log}");
+}
+
+/// Puts `overrides` on the database under test: on PostgreSQL the test's own schema, given as
+/// the environment would give it, so that no run opens a database of the other engine. The
+/// returned database has to be held for as long as it is used.
+async fn on_the_engine_under_test(overrides: &mut Overrides) -> Option<mediarr_testkit::TestDb> {
+    match mediarr_testkit::backend_under_test() {
+        mediarr_db::Backend::Sqlite => None,
+        mediarr_db::Backend::Postgres => {
+            let database = mediarr_testkit::TestDb::empty().await;
+            let mediarr_db::DbConfig::Postgres { url, schema } = database.config().clone() else {
+                panic!("the PostgreSQL test database has a PostgreSQL configuration")
+            };
+            (overrides.postgres_url, overrides.postgres_schema) = (Some(url), schema);
+            Some(database)
+        }
+    }
 }
