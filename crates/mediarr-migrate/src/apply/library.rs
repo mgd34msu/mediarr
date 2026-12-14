@@ -1,0 +1,1102 @@
+//! The library: titles, their versions, their items with what is monitored, and the files on
+//! disk, adopted where they are.
+//!
+//! A title is matched by its id at TMDB (movies), TVDB (series) or MusicBrainz (artists).
+//! Each install becomes one version of it, with its own root folder, quality profile and
+//! monitored state: two Radarr installs of the same movie give one movie with two versions.
+//! The files are recorded as they are on disk; nothing is moved, renamed or downloaded.
+
+use std::collections::{HashMap, HashSet};
+
+use mediarr_core::files::NewMediaFile;
+use mediarr_core::media::library::{Item, NewItem, NewTitle, NewVersion, TitleDetail, Version, VersionChange};
+use mediarr_core::media_info::MediaInfo;
+use mediarr_core::{Error, Result};
+use mediarr_releases::ReleaseKind;
+use mediarr_releases::language::Language;
+use mediarr_releases::quality::{self, Revision, StoredQuality};
+use serde_json::{Map, Value, json};
+
+use super::basics::{real, tags_of};
+use super::connect::availability;
+use super::quality::quality_id;
+use crate::ctx::Ctx;
+use crate::model::SourceApp;
+use crate::source::SourceData;
+use crate::value as v;
+
+/// How many titles go by between two progress messages.
+const PROGRESS_EVERY: usize = 25;
+
+/// An item read from the source, with what it is called there and whether it is monitored.
+#[derive(Debug, Clone)]
+struct Node {
+    item: NewItem,
+    source: Option<String>,
+    monitored: Option<bool>,
+    children: Vec<Node>,
+}
+
+impl Node {
+    fn new_item(&self) -> NewItem {
+        let mut item = self.item.clone();
+        item.children = self.children.iter().map(Node::new_item).collect();
+        item
+    }
+
+    fn count(&self) -> usize {
+        1 + self.children.iter().map(Node::count).sum::<usize>()
+    }
+}
+
+fn trimmed(path: &str) -> &str {
+    let t = path.trim_end_matches(['/', '\\']);
+    if t.is_empty() { path } else { t }
+}
+
+/// Whether `path` is `root` or inside it.
+fn inside(root: &str, path: &str) -> bool {
+    let (root, path) = (trimmed(root), trimmed(path));
+    path == root || (path.starts_with(root) && path[root.len()..].starts_with(['/', '\\']))
+}
+
+/// `path` relative to `folder`, when it is inside it.
+fn relative(folder: &str, path: &str) -> Option<String> {
+    let folder = trimmed(folder);
+    let rest = path.strip_prefix(folder)?;
+    let rest = rest.strip_prefix(['/', '\\'])?;
+    (!rest.is_empty()).then(|| rest.to_string())
+}
+
+/// What a version is called: the media type's usual name for the default install, the
+/// install's name for another (`4K`, `Anime`).
+fn version_name(src: &SourceData, default: &str) -> String {
+    if src.instance == crate::model::DEFAULT_INSTANCE {
+        return default.to_string();
+    }
+    let words: Vec<String> = src
+        .instance
+        .split('-')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            if w.len() <= 3 {
+                w.to_ascii_uppercase()
+            } else {
+                let mut c = w.chars();
+                c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+            }
+        })
+        .collect();
+    words.join(" ")
+}
+
+fn int_choice(value: Option<&Value>, choices: &[&'static str]) -> Option<&'static str> {
+    match value? {
+        Value::String(s) => choices.iter().find(|c| c.eq_ignore_ascii_case(s)).copied(),
+        other => choices.get(usize::try_from(v::as_i64(other)?).ok()?).copied(),
+    }
+}
+
+/// The title's identifier, the scheme it is linked under and its other links.
+fn identity(app: SourceApp, record: &Value) -> Option<(String, String, Vec<(String, String)>)> {
+    let mut links = Vec::new();
+    let positive = |key: &str| v::i(record, key).filter(|i| *i > 0).map(|i| i.to_string());
+    match app {
+        SourceApp::Radarr => {
+            let tmdb = positive("tmdbId")?;
+            links.push(("tmdb".to_string(), tmdb.clone()));
+            if let Some(imdb) = v::s(record, "imdbId").filter(|s| s.starts_with("tt")) {
+                links.push(("imdb".to_string(), imdb));
+            }
+            Some((format!("tmdb:{tmdb}"), tmdb, links))
+        }
+        SourceApp::Sonarr => {
+            let tvdb = positive("tvdbId")?;
+            links.push(("tvdb".to_string(), tvdb.clone()));
+            if let Some(imdb) = v::s(record, "imdbId").filter(|s| s.starts_with("tt")) {
+                links.push(("imdb".to_string(), imdb));
+            }
+            if let Some(tmdb) = positive("tmdbId") {
+                links.push(("tmdb".to_string(), tmdb));
+            }
+            if let Some(maze) = positive("tvMazeId") {
+                links.push(("tvmaze".to_string(), maze));
+            }
+            Some((format!("tvdb:{tvdb}"), tvdb, links))
+        }
+        SourceApp::Lidarr => {
+            let mbid = v::s(record, "foreignArtistId").filter(|s| !s.trim().is_empty())?;
+            links.push(("musicbrainz".to_string(), mbid.clone()));
+            Some((format!("musicbrainz:{mbid}"), mbid, links))
+        }
+        _ => None,
+    }
+}
+
+fn scheme_of(app: SourceApp) -> &'static str {
+    match app {
+        SourceApp::Radarr => "tmdb",
+        SourceApp::Sonarr => "tvdb",
+        _ => "musicbrainz",
+    }
+}
+
+fn title_data(app: SourceApp, record: &Value) -> Value {
+    let mut data = Map::new();
+    let mut put = |key: &str, value: Option<Value>| {
+        if let Some(value) = value.filter(|v| !v.is_null()) {
+            data.insert(key.to_string(), value);
+        }
+    };
+    match app {
+        SourceApp::Radarr => {
+            put("studio", v::s(record, "studio").map(Value::String));
+            put("runtime", v::i(record, "runtime").filter(|r| *r > 0).map(|r| json!(r)));
+            put("certification", v::s(record, "certification").map(Value::String));
+            put("inCinemas", v::day(record, "inCinemas").map(Value::String));
+            put("digitalRelease", v::day(record, "digitalRelease").map(Value::String));
+            put("physicalRelease", v::day(record, "physicalRelease").map(Value::String));
+        }
+        SourceApp::Sonarr => {
+            put("network", v::s(record, "network").map(Value::String));
+            put(
+                "status",
+                match v::get(record, "status") {
+                    Some(Value::Number(n)) if n.as_i64() == Some(-1) => Some(json!("deleted")),
+                    other => int_choice(other, &["continuing", "ended", "upcoming", "deleted"]).map(|s| json!(s)),
+                },
+            );
+            put("firstAired", v::day(record, "firstAired").map(Value::String));
+            put("runtime", v::i(record, "runtime").filter(|r| *r > 0).map(|r| json!(r)));
+            put("seriesType", int_choice(v::get(record, "seriesType"), &["standard", "daily", "anime"]).map(|s| json!(s)));
+            put("certification", v::s(record, "certification").map(Value::String));
+        }
+        _ => {
+            put("artistType", v::s(record, "artistType").map(Value::String));
+            put("disambiguation", v::s(record, "disambiguation").map(Value::String));
+            put("status", int_choice(v::get(record, "status"), &["continuing", "ended"]).map(|s| json!(s)));
+        }
+    }
+    Value::Object(data)
+}
+
+fn version_data(app: SourceApp, record: &Value) -> Value {
+    match app {
+        SourceApp::Radarr => match v::get(record, "minimumAvailability").and_then(availability) {
+            Some(a) => json!({ "minimumAvailability": a }),
+            None => json!({}),
+        },
+        SourceApp::Sonarr => {
+            let mut data = Map::new();
+            if let Some(folder) = v::b(record, "seasonFolder") {
+                data.insert("seasonFolder".into(), json!(folder));
+            }
+            if let Some(new) = int_choice(v::get(record, "monitorNewItems"), &["all", "none"]) {
+                data.insert("monitorNewItems".into(), json!(new));
+            }
+            Value::Object(data)
+        }
+        _ => match int_choice(v::get(record, "monitorNewItems"), &["all", "none", "new"]) {
+            Some(new) => json!({ "monitorNewItems": new }),
+            None => json!({}),
+        },
+    }
+}
+
+// ----- items ----------------------------------------------------------------------------------
+
+fn series_nodes(series: &Value, episodes: &[&Value]) -> Vec<Node> {
+    let season_monitored: HashMap<i64, bool> = v::arr(series, "seasons")
+        .iter()
+        .filter_map(|s| Some((v::i(s, "seasonNumber")?, v::flag(s, "monitored"))))
+        .collect();
+    let mut numbers: Vec<i64> = season_monitored.keys().copied().collect();
+    numbers.extend(episodes.iter().filter_map(|e| v::i(e, "seasonNumber")));
+    numbers.sort_unstable();
+    numbers.dedup();
+    let mut seen_place = HashSet::new();
+    let mut seen_foreign = HashSet::new();
+    numbers
+        .into_iter()
+        .filter(|n| *n >= 0)
+        .map(|number| {
+            let mut own: Vec<&&Value> =
+                episodes.iter().filter(|e| v::i(e, "seasonNumber") == Some(number)).collect();
+            own.sort_by_key(|e| v::i(e, "episodeNumber").unwrap_or(0));
+            let children = own
+                .into_iter()
+                .filter_map(|e| {
+                    let episode = v::i(e, "episodeNumber").filter(|n| *n >= 0)?;
+                    if !seen_place.insert((number, episode)) {
+                        return None;
+                    }
+                    let foreign = v::i(e, "tvdbId")
+                        .filter(|i| *i > 0)
+                        .map(|i| format!("tvdb:{i}"))
+                        .filter(|f| seen_foreign.insert(f.clone()));
+                    let mut data = Map::new();
+                    if let Some(day) = v::s(e, "airDate").filter(|d| d.len() >= 10).map(|d| d[..10].to_string()) {
+                        data.insert("airDate".into(), json!(day));
+                    }
+                    if let Some(runtime) = v::i(e, "runtime").filter(|r| *r > 0) {
+                        data.insert("runtime".into(), json!(runtime));
+                    }
+                    if let Some(abs) = v::i(e, "absoluteEpisodeNumber").filter(|a| *a > 0) {
+                        data.insert("absoluteNumber".into(), json!(abs));
+                    }
+                    Some(Node {
+                        item: NewItem {
+                            kind: "episode".into(),
+                            number: i32::try_from(episode).ok(),
+                            name: v::s(e, "title").filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "TBA".into()),
+                            foreign_id: foreign,
+                            data: Value::Object(data),
+                            children: Vec::new(),
+                        },
+                        source: v::i(e, "id").map(|id| format!("episode:{id}")),
+                        monitored: v::b(e, "monitored"),
+                        children: Vec::new(),
+                    })
+                })
+                .collect();
+            Node {
+                item: NewItem {
+                    kind: "season".into(),
+                    number: i32::try_from(number).ok(),
+                    name: if number == 0 { "Specials".into() } else { format!("Season {number}") },
+                    foreign_id: None,
+                    data: json!({}),
+                    children: Vec::new(),
+                },
+                source: v::i(series, "id").map(|id| format!("season:{id}:{number}")),
+                monitored: season_monitored.get(&number).copied(),
+                children,
+            }
+        })
+        .collect()
+}
+
+fn track_node(track: &Value, seen: &mut HashSet<String>) -> Node {
+    let number = v::i32_of(track, "absoluteTrackNumber").filter(|n| *n > 0);
+    let duration = v::i(track, "duration").filter(|d| *d > 0).map(|ms| ms / 1000);
+    let mut data = Map::new();
+    if let Some(medium) = v::i(track, "mediumNumber") {
+        data.insert("mediumNumber".into(), json!(medium));
+    }
+    if let Some(n) = v::get(track, "trackNumber").filter(|n| !n.is_null()) {
+        data.insert("trackNumber".into(), json!(n.as_str().map(str::to_string).unwrap_or_else(|| n.to_string())));
+    }
+    if let Some(d) = duration {
+        data.insert("duration".into(), json!(d));
+    }
+    if let Some(number) = number {
+        data.insert("absoluteTrackNumber".into(), json!(number));
+    }
+    if let Some(recording) = v::s(track, "foreignRecordingId") {
+        data.insert("recordingId".into(), json!(recording));
+    }
+    let foreign = v::s(track, "foreignTrackId").filter(|f| !f.is_empty() && seen.insert(f.to_lowercase()));
+    if let Some(f) = &foreign {
+        data.insert("mbId".into(), json!(f));
+    }
+    Node {
+        item: NewItem {
+            kind: "track".into(),
+            number,
+            name: v::s(track, "title")
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| format!("Track {}", number.unwrap_or(0))),
+            foreign_id: foreign,
+            data: Value::Object(data),
+            children: Vec::new(),
+        },
+        source: v::i(track, "id").map(|id| format!("track:{id}")),
+        monitored: None,
+        children: Vec::new(),
+    }
+}
+
+fn artist_nodes(albums: &[&Value], tracks: &[&Value]) -> Vec<Node> {
+    let mut seen = HashSet::new();
+    let mut nodes = Vec::new();
+    for album in albums {
+        let Some(album_id) = v::i(album, "id") else { continue };
+        let Some(album_mbid) = v::s(album, "foreignAlbumId").filter(|f| seen.insert(f.to_lowercase())) else { continue };
+        let own_tracks: Vec<&&Value> = tracks.iter().filter(|t| v::i(t, "albumId") == Some(album_id)).collect();
+        let releases = v::arr(album, "releases");
+        let chosen = releases
+            .iter()
+            .find(|r| v::flag(r, "monitored"))
+            .or_else(|| releases.first())
+            .and_then(|r| v::i(r, "id"));
+        let mut release_nodes = Vec::new();
+        for release in releases {
+            let release_id = v::i(release, "id");
+            let Some(mbid) = v::s(release, "foreignReleaseId").filter(|f| seen.insert(f.to_lowercase())) else { continue };
+            let mut of_release: Vec<&&Value> = own_tracks
+                .iter()
+                .filter(|t| match v::i(t, "albumReleaseId") {
+                    Some(r) => Some(r) == release_id,
+                    None => release_id == chosen,
+                })
+                .copied()
+                .collect();
+            of_release.sort_by_key(|t| v::i(t, "absoluteTrackNumber").unwrap_or(0));
+            let countries = match v::get(release, "country") {
+                Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+                Some(Value::String(s)) => s.clone(),
+                _ => String::new(),
+            };
+            let mut data = Map::new();
+            if !countries.is_empty() {
+                data.insert("country".into(), json!(countries));
+            }
+            if let Some(format) = v::s(release, "format") {
+                data.insert("format".into(), json!(format));
+            }
+            if let Some(count) = v::i(release, "trackCount") {
+                data.insert("trackCount".into(), json!(count));
+            }
+            if let Some(d) = v::s(release, "disambiguation") {
+                data.insert("disambiguation".into(), json!(d));
+            }
+            if let Some(day) = v::day(release, "releaseDate") {
+                data.insert("releaseDate".into(), json!(day));
+            }
+            release_nodes.push(Node {
+                item: NewItem {
+                    kind: "release".into(),
+                    number: None,
+                    name: v::s(release, "title").unwrap_or_else(|| v::text(album, "title")),
+                    foreign_id: Some(mbid),
+                    data: Value::Object(data),
+                    children: Vec::new(),
+                },
+                source: release_id.map(|id| format!("release:{id}")),
+                monitored: Some(v::flag(release, "monitored") || (release_id == chosen && !releases.iter().any(|r| v::flag(r, "monitored")))),
+                children: of_release.into_iter().map(|t| track_node(t, &mut seen)).collect(),
+            });
+        }
+        let mut data = Map::new();
+        if let Some(kind) = v::s(album, "albumType") {
+            data.insert("albumType".into(), json!(kind));
+        }
+        if let Some(day) = v::day(album, "releaseDate") {
+            data.insert("releaseDate".into(), json!(day));
+        }
+        data.insert("anyReleaseOk".into(), json!(v::b(album, "anyReleaseOk").unwrap_or(true)));
+        nodes.push(Node {
+            item: NewItem {
+                kind: "album".into(),
+                number: None,
+                name: v::text(album, "title"),
+                foreign_id: Some(album_mbid),
+                data: Value::Object(data),
+                children: Vec::new(),
+            },
+            source: Some(format!("album:{album_id}")),
+            monitored: v::b(album, "monitored"),
+            children: release_nodes,
+        });
+    }
+    nodes
+}
+
+/// The item of the title the node is, among those below `parent`.
+fn matching<'a>(items: &'a [Item], parent: Option<i64>, node: &NewItem) -> Option<&'a Item> {
+    let below = items.iter().filter(|i| i.parent_id == parent && i.kind == node.kind);
+    let mut by_number = None;
+    for item in below {
+        if let (Some(a), Some(b)) = (&item.foreign_id, &node.foreign_id)
+            && a.eq_ignore_ascii_case(b)
+        {
+            return Some(item);
+        }
+        if by_number.is_none()
+            && node.number.is_some()
+            && item.number == node.number
+            && (node.kind == "season" || node.kind == "episode" || node.kind == "track")
+        {
+            by_number = Some(item);
+        }
+    }
+    by_number
+}
+
+/// What of the source's items the title lacks: the subtrees to add and below what.
+fn missing(items: &[Item], parent: Option<i64>, nodes: &[Node], out: &mut Vec<(Option<i64>, Vec<NewItem>)>, matched: &mut usize) {
+    let mut new_here = Vec::new();
+    for node in nodes {
+        match matching(items, parent, &node.item) {
+            Some(found) => {
+                *matched += 1;
+                missing(items, Some(found.id), &node.children, out, matched);
+            }
+            None => new_here.push(node.new_item()),
+        }
+    }
+    if !new_here.is_empty() {
+        out.push((parent, new_here));
+    }
+}
+
+/// The ids the source's items have in the title, with what is monitored and what is not.
+#[derive(Default)]
+struct Placed {
+    ids: Vec<(String, i64)>,
+    monitored: Vec<i64>,
+    unmonitored: Vec<i64>,
+    chosen_releases: Vec<i64>,
+    /// Albums (whose tracks follow them) monitored or not.
+    albums_on: Vec<i64>,
+    albums_off: Vec<i64>,
+}
+
+fn place(items: &[Item], parent: Option<i64>, nodes: &[Node], out: &mut Placed) {
+    for node in nodes {
+        let Some(found) = matching(items, parent, &node.item) else { continue };
+        if let Some(source) = &node.source {
+            out.ids.push((source.clone(), found.id));
+        }
+        match (node.item.kind.as_str(), node.monitored) {
+            ("release", Some(true)) => out.chosen_releases.push(found.id),
+            ("release", _) => {}
+            ("album", Some(true)) => out.albums_on.push(found.id),
+            ("album", Some(false)) => out.albums_off.push(found.id),
+            (_, Some(true)) => out.monitored.push(found.id),
+            (_, Some(false)) => out.unmonitored.push(found.id),
+            _ => {}
+        }
+        place(items, Some(found.id), &node.children, out);
+    }
+}
+
+// ----- files ----------------------------------------------------------------------------------
+
+fn split_list(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::Array(items)) => items.iter().filter_map(|i| i.as_str().map(str::to_string)).collect(),
+        Some(Value::String(s)) => s.split(['/', ',']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A run time as seconds, from `01:23:45`, `1:23:45.120` or a number of seconds.
+fn seconds(value: Option<&Value>) -> Option<f64> {
+    match value? {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => {
+            let mut total = 0.0;
+            for part in s.split(':') {
+                total = total * 60.0 + part.trim().parse::<f64>().ok()?;
+            }
+            Some(total)
+        }
+        _ => None,
+    }
+}
+
+/// Media info, from the API's summary or the database's full record.
+fn media_info(raw: Option<&Value>) -> Option<MediaInfo> {
+    let m = raw.filter(|m| m.is_object())?;
+    let text = |keys: &[&str]| keys.iter().find_map(|k| v::s(m, k)).filter(|s| !s.is_empty());
+    let int = |keys: &[&str]| keys.iter().find_map(|k| v::i(m, k));
+    let (mut width, mut height) = (int(&["width"]), int(&["height"]));
+    if let Some((w, h)) = v::s(m, "resolution").and_then(|r| r.split_once('x').map(|(w, h)| (w.trim().parse().ok(), h.trim().parse().ok()))) {
+        width = width.or(w);
+        height = height.or(h);
+    }
+    Some(MediaInfo {
+        schema_revision: v::i32_of(m, "schemaRevision").unwrap_or(mediarr_core::media_info::SCHEMA_REVISION),
+        container: text(&["containerFormat", "container"]),
+        video_format: text(&["videoFormat"]),
+        video_codec: text(&["videoCodec", "videoFormat"]),
+        video_codec_id: text(&["videoCodecID", "videoCodecId"]),
+        video_profile: text(&["videoProfile"]),
+        video_bitrate: int(&["videoBitrate"]),
+        video_bit_depth: int(&["videoBitDepth"]).and_then(|d| i32::try_from(d).ok()),
+        video_multi_view_count: int(&["videoMultiViewCount"]).and_then(|d| i32::try_from(d).ok()).unwrap_or(0),
+        video_color_primaries: text(&["videoColourPrimaries", "videoColorPrimaries"]),
+        video_transfer_characteristics: text(&["videoTransferCharacteristics"]),
+        video_dynamic_range: text(&["videoDynamicRange"]),
+        video_dynamic_range_type: text(&["videoDynamicRangeType"]),
+        width: width.and_then(|w| i32::try_from(w).ok()),
+        height: height.and_then(|h| i32::try_from(h).ok()),
+        video_fps: v::f(m, "videoFps"),
+        scan_type: text(&["scanType"]),
+        audio_format: text(&["audioFormat"]),
+        audio_codec: text(&["audioCodec", "audioFormat"]),
+        audio_profile: text(&["audioProfile"]),
+        audio_bitrate: int(&["audioBitrate", "audioBitRate"]),
+        audio_channels: v::f(m, "audioChannels").or_else(|| v::f(m, "audioChannelsContainer")),
+        audio_stream_count: int(&["audioStreamCount"]).and_then(|d| i32::try_from(d).ok()).unwrap_or(0),
+        audio_sample_rate: int(&["audioSampleRate"]).and_then(|d| i32::try_from(d).ok()),
+        audio_bits_per_sample: int(&["audioBitsPerSample", "audioBits"]).and_then(|d| i32::try_from(d).ok()),
+        audio_languages: split_list(v::get(m, "audioLanguages")),
+        subtitles: split_list(v::get(m, "subtitles")),
+        run_time: seconds(v::get(m, "runTime")),
+        title: text(&["title"]),
+    })
+}
+
+/// The names of the languages of a file: `[{ id, name }]` from the API, `[1, 2]` from the
+/// database.
+fn languages(record: &Value) -> Vec<String> {
+    v::arr(record, "languages")
+        .iter()
+        .filter_map(|l| match l {
+            Value::Object(_) => v::s(l, "name").or_else(|| {
+                v::i(l, "id").and_then(|id| Language::find(i32::try_from(id).ok()?)).map(|l| l.name().to_string())
+            }),
+            other => Language::find(i32::try_from(v::as_i64(other)?).ok()?).map(|l| l.name().to_string()),
+        })
+        .collect()
+}
+
+/// The quality of a file as Mediarr stores it, with its name.
+fn file_quality(kind: ReleaseKind, record: &Value) -> (Value, String) {
+    let id = quality_id(record).unwrap_or(0);
+    let rev = v::at(record, &["quality", "revision"]).cloned().unwrap_or(Value::Null);
+    let revision = Revision {
+        version: v::i32_of(&rev, "version").unwrap_or(1),
+        real: v::i32_of(&rev, "real").unwrap_or(0),
+        is_repack: v::flag(&rev, "isRepack"),
+    };
+    let name = quality::find(kind, id)
+        .map(|q| q.name.to_string())
+        .or_else(|| v::at(record, &["quality", "quality", "name"]).and_then(|n| n.as_str().map(str::to_string)))
+        .unwrap_or_else(|| "Unknown".into());
+    let stored = StoredQuality { quality: id, revision };
+    (serde_json::to_value(stored).unwrap_or(Value::Null), name)
+}
+
+// ----- the step --------------------------------------------------------------------------------
+
+/// What one source's library step works from.
+struct Library<'a> {
+    app: SourceApp,
+    media_type: &'static str,
+    kind: ReleaseKind,
+    default_version: String,
+    roots: Vec<(String, i64)>,
+    children: HashMap<i64, Vec<&'a Value>>,
+    tracks: HashMap<i64, Vec<&'a Value>>,
+    files: HashMap<i64, Vec<&'a Value>>,
+    /// The source items each file holds, by file id.
+    file_items: HashMap<i64, Vec<String>>,
+    by_link: HashMap<String, i64>,
+}
+
+fn parent_of(record: &Value, keys: &[&str]) -> Option<i64> {
+    keys.iter().find_map(|k| v::i(record, k)).filter(|i| *i > 0)
+}
+
+pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let Some(app) = src.app.filter(|a| a.media_type().is_some()) else { return Ok(()) };
+    let media_type = app.media_type().unwrap_or_default();
+    let titles = src.list("title");
+    ctx.tally.found(&src.key, "title", titles.len());
+    if titles.is_empty() {
+        return Ok(());
+    }
+    let Some(descriptor) = ctx.core.library().registry().get(media_type).cloned() else {
+        for t in titles {
+            ctx.tally.skipped(&src.key, "title", v::name_of(t), format!("the {media_type} media type is not enabled"));
+        }
+        return Ok(());
+    };
+    let kind = match app {
+        SourceApp::Radarr => ReleaseKind::Movie,
+        SourceApp::Sonarr => ReleaseKind::Episode,
+        _ => ReleaseKind::Music,
+    };
+    let mut roots: Vec<(String, i64)> =
+        ctx.core.root_folders().list(Some(media_type)).await?.into_iter().map(|r| (r.path, r.id)).collect();
+    if ctx.dry_run {
+        // Root folders the dry run would add.
+        for folder in src.list("rootFolder") {
+            if let (Some(id), Some(path)) = (v::source_id(folder), v::s(folder, "path"))
+                && let Some(target) = ctx.mapped(src, "rootFolder", &id)
+                && !roots.iter().any(|(p, _)| trimmed(p) == trimmed(&path))
+            {
+                roots.push((path, target));
+            }
+        }
+    }
+    // The longest root first, so that a title goes to the innermost one.
+    roots.sort_by_key(|(p, _)| std::cmp::Reverse(trimmed(p).len()));
+
+    let mut children: HashMap<i64, Vec<&Value>> = HashMap::new();
+    let mut tracks: HashMap<i64, Vec<&Value>> = HashMap::new();
+    let mut files: HashMap<i64, Vec<&Value>> = HashMap::new();
+    let mut file_items: HashMap<i64, Vec<String>> = HashMap::new();
+    match app {
+        SourceApp::Sonarr => {
+            for e in src.list("episode") {
+                if let Some(series) = parent_of(e, &["seriesId"]) {
+                    children.entry(series).or_default().push(e);
+                }
+                if let (Some(file), Some(id)) = (parent_of(e, &["episodeFileId"]), v::i(e, "id")) {
+                    file_items.entry(file).or_default().push(format!("episode:{id}"));
+                }
+            }
+        }
+        SourceApp::Lidarr => {
+            for a in src.list("album") {
+                if let Some(artist) = parent_of(a, &["artistId"]) {
+                    children.entry(artist).or_default().push(a);
+                }
+            }
+            for t in src.list("track") {
+                if let Some(artist) = parent_of(t, &["artistId"]) {
+                    tracks.entry(artist).or_default().push(t);
+                }
+                if let (Some(file), Some(id)) = (parent_of(t, &["trackFileId"]), v::i(t, "id")) {
+                    file_items.entry(file).or_default().push(format!("track:{id}"));
+                }
+            }
+        }
+        _ => {}
+    }
+    let album_artist: HashMap<i64, i64> = src
+        .list("album")
+        .iter()
+        .filter_map(|a| Some((v::i(a, "id")?, parent_of(a, &["artistId"])?)))
+        .collect();
+    let track_artist: HashMap<i64, i64> = src
+        .list("track")
+        .iter()
+        .filter_map(|t| Some((parent_of(t, &["trackFileId"])?, parent_of(t, &["artistId"])?)))
+        .collect();
+    for f in src.list("mediaFile") {
+        let owner = match app {
+            SourceApp::Radarr => parent_of(f, &["movieId"]),
+            SourceApp::Sonarr => parent_of(f, &["seriesId"]),
+            _ => parent_of(f, &["artistId"])
+                .or_else(|| v::i(f, "id").and_then(|id| track_artist.get(&id).copied()))
+                .or_else(|| parent_of(f, &["albumId"]).and_then(|a| album_artist.get(&a).copied())),
+        };
+        if let Some(owner) = owner {
+            files.entry(owner).or_default().push(f);
+        }
+    }
+    let by_link = ctx.core.library().links_of(media_type, scheme_of(app)).await?;
+    let mut lib = Library {
+        app,
+        media_type,
+        kind,
+        default_version: descriptor.default_version_name.clone(),
+        roots,
+        children,
+        tracks,
+        files,
+        file_items,
+        by_link: by_link.into_iter().map(|(k, id)| (k.to_lowercase(), id)).collect(),
+    };
+    let total = titles.len() as u64;
+    for (n, record) in titles.iter().enumerate() {
+        if n % PROGRESS_EVERY == 0 {
+            ctx.progress("importing", &src.key, "title", n as u64, total);
+        }
+        let name = v::s(record, "title").or_else(|| v::s(record, "artistName")).unwrap_or_else(|| v::name_of(record));
+        if let Err(e) = title(ctx, src, &mut lib, record, &name).await {
+            ctx.tally.failed(&src.key, "title", &name, e.to_string());
+        }
+    }
+    ctx.progress("importing", &src.key, "title", total, total);
+    ctx.flush().await
+}
+
+/// The root folder a path is in, and the folder to give the version.
+fn root_for(lib: &Library<'_>, path: &str) -> Option<(i64, String)> {
+    let (root, id) = lib.roots.iter().find(|(root, _)| inside(root, path) && trimmed(root) != trimmed(path))?;
+    let rest = relative(root, path)?;
+    Some((*id, rest))
+}
+
+async fn title(ctx: &mut Ctx, src: &SourceData, lib: &mut Library<'_>, record: &Value, name: &str) -> Result<()> {
+    let Some(source_id) = v::source_id(record) else { return Ok(()) };
+    let Some((foreign_id, link_value, links)) = identity(lib.app, record) else {
+        let what = match lib.app {
+            SourceApp::Radarr => "TMDB",
+            SourceApp::Sonarr => "TVDB",
+            _ => "MusicBrainz",
+        };
+        ctx.tally.skipped(&src.key, "title", name, format!("it has no {what} id"));
+        return Ok(());
+    };
+    let Some(path) = v::s(record, "path").filter(|p| !p.trim().is_empty()) else {
+        ctx.tally.skipped(&src.key, "title", name, "it has no folder");
+        return Ok(());
+    };
+    let Some((root_id, folder)) = root_for(lib, &path) else {
+        ctx.tally.skipped(
+            &src.key,
+            "title",
+            name,
+            format!("its folder {path} is not inside a root folder of Mediarr; add the root folder first"),
+        );
+        return Ok(());
+    };
+    let source_numeric = v::i(record, "id").unwrap_or(0);
+    let nodes = match lib.app {
+        SourceApp::Sonarr => series_nodes(record, lib.children.get(&source_numeric).map(Vec::as_slice).unwrap_or(&[])),
+        SourceApp::Lidarr => artist_nodes(
+            lib.children.get(&source_numeric).map(Vec::as_slice).unwrap_or(&[]),
+            lib.tracks.get(&source_numeric).map(Vec::as_slice).unwrap_or(&[]),
+        ),
+        _ => Vec::new(),
+    };
+    let item_count: usize = nodes.iter().map(Node::count).sum();
+    let source_files: Vec<&Value> = lib.files.get(&source_numeric).cloned().unwrap_or_default();
+    ctx.tally.found(&src.key, "version", 1);
+    ctx.tally.found(&src.key, "item", item_count);
+    ctx.tally.found(&src.key, "mediaFile", source_files.len());
+
+    let profile = match v::i(record, "qualityProfileId").filter(|p| *p > 0) {
+        Some(p) => match ctx.mapped(src, "qualityProfile", &p.to_string()) {
+            Some(target) => Some(target),
+            None => {
+                ctx.tally.unmapped(
+                    &src.key,
+                    "library",
+                    format!("quality profile #{p}"),
+                    None,
+                    "the quality profile was not imported; its titles use the media type's first profile",
+                );
+                None
+            }
+        },
+        None => None,
+    };
+    let tags = tags_of(ctx, src, record);
+    let monitored = v::b(record, "monitored").unwrap_or(true);
+    let data = version_data(lib.app, record);
+
+    // The title, as imported before or as Mediarr has it already.
+    let known = match ctx.mapped(src, "title", &source_id) {
+        Some(t) if t > 0 => Some(t),
+        Some(t) if ctx.dry_run => Some(t),
+        _ => lib.by_link.get(&link_value.to_lowercase()).copied(),
+    };
+    let detail = match known.filter(|t| *t > 0) {
+        Some(t) => match ctx.core.library().get_title(t).await {
+            Ok(detail) => Some(detail),
+            Err(Error::NotFound(_)) => None,
+            Err(e) => return Err(e),
+        },
+        None => None,
+    };
+
+    if ctx.dry_run {
+        let (title_id, version_found) = match &detail {
+            Some(d) => (d.title.id, d.title.versions.iter().any(|v| trimmed(&v.path) == trimmed(&path))),
+            None => (known.unwrap_or_else(|| ctx.placeholder()), false),
+        };
+        if detail.is_some() || known.is_some() {
+            ctx.tally.merged(&src.key, "title");
+        } else {
+            ctx.tally.imported(&src.key, "title");
+        }
+        if version_found || ctx.mapped(src, "version", &source_id).is_some() {
+            ctx.tally.merged(&src.key, "version");
+        } else {
+            ctx.tally.imported(&src.key, "version");
+        }
+        let mut matched = 0;
+        if let Some(d) = &detail {
+            let mut out = Vec::new();
+            missing(&d.items, None, &nodes, &mut out, &mut matched);
+        }
+        for _ in 0..matched {
+            ctx.tally.merged(&src.key, "item");
+        }
+        for _ in matched..item_count {
+            ctx.tally.imported(&src.key, "item");
+        }
+        for f in &source_files {
+            match v::source_id(f).and_then(|id| ctx.mapped(src, "mediaFile", &id)) {
+                Some(_) => ctx.tally.merged(&src.key, "mediaFile"),
+                None => ctx.tally.imported(&src.key, "mediaFile"),
+            }
+        }
+        ctx.remember(src, "title", &source_id, title_id).await?;
+        lib.by_link.insert(link_value.to_lowercase(), title_id);
+        return Ok(());
+    }
+
+    let single_folder = !folder.contains(['/', '\\']);
+    let version_name_wanted = version_name(src, &lib.default_version);
+    let (detail, version) = match detail {
+        None => {
+            let year = v::i32_of(record, "year").filter(|y| (1..=9999).contains(y));
+            let new = NewTitle {
+                media_type: lib.media_type.to_string(),
+                foreign_id: foreign_id.clone(),
+                name: name.to_string(),
+                sort_name: None,
+                year,
+                overview: v::s(record, "overview").filter(|o| !o.trim().is_empty()),
+                data: {
+                    let mut d = title_data(lib.app, record);
+                    if lib.app == SourceApp::Lidarr
+                        && let Some(p) = v::i(record, "metadataProfileId")
+                            .and_then(|p| ctx.mapped(src, "metadataProfile", &p.to_string()))
+                            .filter(|p| *p > 0)
+                        && let Some(obj) = d.as_object_mut()
+                    {
+                        obj.insert("metadataProfileId".into(), json!(p));
+                    }
+                    d
+                },
+                items: nodes.iter().map(Node::new_item).collect(),
+                versions: vec![NewVersion {
+                    name: version_name_wanted.clone(),
+                    root_folder_id: root_id,
+                    folder: Some(if single_folder {
+                        folder.clone()
+                    } else {
+                        folder.rsplit(['/', '\\']).next().unwrap_or(&folder).to_string()
+                    }),
+                    profile_id: profile.filter(|p| *p > 0),
+                    monitored,
+                    data: data.clone(),
+                    tags: real(tags.clone()),
+                }],
+                tags: Vec::new(),
+                links: links.into_iter().collect(),
+            };
+            let detail = ctx.core.library().add_title(new).await?;
+            ctx.tally.imported(&src.key, "title");
+            ctx.tally.imported(&src.key, "version");
+            for _ in 0..item_count {
+                ctx.tally.imported(&src.key, "item");
+            }
+            let mut version = detail
+                .title
+                .versions
+                .first()
+                .cloned()
+                .ok_or_else(|| Error::Internal("a title was added without its version".into()))?;
+            if !single_folder {
+                version = ctx
+                    .core
+                    .library()
+                    .update_version(version.id, VersionChange { folder: Some(path.clone()), ..Default::default() })
+                    .await?;
+            }
+            (detail, version)
+        }
+        Some(detail) => {
+            ctx.tally.merged(&src.key, "title");
+            let version = existing_version(ctx, src, &detail, &source_id, &path, &version_name_wanted, root_id, profile, monitored, &data, &tags, &folder, single_folder).await?;
+            let mut out = Vec::new();
+            let mut matched = 0;
+            missing(&detail.items, None, &nodes, &mut out, &mut matched);
+            let mut added = 0;
+            for (parent, items) in out {
+                let count: usize = items.iter().map(count_items).sum();
+                match ctx.core.library().add_items(detail.title.id, parent, items).await {
+                    Ok(_) => added += count,
+                    Err(e) => {
+                        for _ in 0..count {
+                            ctx.tally.failed(&src.key, "item", name, e.to_string());
+                        }
+                    }
+                }
+            }
+            for _ in 0..matched {
+                ctx.tally.merged(&src.key, "item");
+            }
+            for _ in 0..added {
+                ctx.tally.imported(&src.key, "item");
+            }
+            let detail = ctx.core.library().get_title(detail.title.id).await?;
+            (detail, version)
+        }
+    };
+    let title_id = detail.title.id;
+    lib.by_link.insert(link_value.to_lowercase(), title_id);
+
+    // Mapping and monitoring of the items in this version.
+    let mut placed = Placed::default();
+    place(&detail.items, None, &nodes, &mut placed);
+    let library = ctx.core.library();
+    if !placed.chosen_releases.is_empty() {
+        library.set_items_monitored(version.id, &placed.chosen_releases, true, false).await?;
+    }
+    if !placed.albums_on.is_empty() {
+        library.set_items_monitored(version.id, &placed.albums_on, true, true).await?;
+    }
+    if !placed.albums_off.is_empty() {
+        library.set_items_monitored(version.id, &placed.albums_off, false, true).await?;
+    }
+    if !placed.monitored.is_empty() {
+        library.set_items_monitored(version.id, &placed.monitored, true, false).await?;
+    }
+    if !placed.unmonitored.is_empty() {
+        library.set_items_monitored(version.id, &placed.unmonitored, false, false).await?;
+    }
+    let item_of: HashMap<String, i64> = placed.ids.iter().cloned().collect();
+    for (source, id) in &placed.ids {
+        ctx.remember(src, "item", source, *id).await?;
+    }
+    ctx.remember(src, "title", &source_id, title_id).await?;
+    ctx.remember(src, "version", &source_id, version.id).await?;
+
+    adopt_files(ctx, src, lib, &detail, &version, &path, &source_files, &item_of).await
+}
+
+fn count_items(item: &NewItem) -> usize {
+    1 + item.children.iter().map(count_items).sum::<usize>()
+}
+
+/// The version of an existing title this install is: the one it became before, the one in
+/// the same folder, or a new one.
+#[allow(clippy::too_many_arguments)]
+async fn existing_version(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    detail: &TitleDetail,
+    source_id: &str,
+    path: &str,
+    wanted_name: &str,
+    root_id: i64,
+    profile: Option<i64>,
+    monitored: bool,
+    data: &Value,
+    tags: &[i64],
+    folder: &str,
+    single_folder: bool,
+) -> Result<Version> {
+    let versions = &detail.title.versions;
+    let found = ctx
+        .mapped(src, "version", source_id)
+        .and_then(|id| versions.iter().find(|v| v.id == id))
+        .or_else(|| versions.iter().find(|v| trimmed(&v.path) == trimmed(path)));
+    let library = ctx.core.library();
+    match found {
+        Some(version) => {
+            ctx.tally.merged(&src.key, "version");
+            let change = VersionChange {
+                profile_id: profile.filter(|p| *p > 0),
+                monitored: Some(monitored),
+                data: Some(data.clone()),
+                tags: Some(real(tags.to_vec())),
+                folder: (trimmed(&version.path) != trimmed(path)).then(|| path.to_string()),
+                ..Default::default()
+            };
+            library.update_version(version.id, change).await
+        }
+        None => {
+            let name = if versions.iter().any(|v| v.name.eq_ignore_ascii_case(wanted_name)) {
+                format!("{wanted_name} ({})", src.key)
+            } else {
+                wanted_name.to_string()
+            };
+            let new = NewVersion {
+                name,
+                root_folder_id: root_id,
+                folder: Some(if single_folder {
+                    folder.to_string()
+                } else {
+                    folder.rsplit(['/', '\\']).next().unwrap_or(folder).to_string()
+                }),
+                profile_id: profile.filter(|p| *p > 0),
+                monitored,
+                data: data.clone(),
+                tags: real(tags.to_vec()),
+            };
+            let mut version = library.add_version(detail.title.id, new).await?;
+            ctx.tally.imported(&src.key, "version");
+            if !single_folder {
+                version = library
+                    .update_version(version.id, VersionChange { folder: Some(path.to_string()), ..Default::default() })
+                    .await?;
+            }
+            Ok(version)
+        }
+    }
+}
+
+/// Records the files of the source as files of the version, where they are.
+#[allow(clippy::too_many_arguments)]
+async fn adopt_files(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    lib: &Library<'_>,
+    detail: &TitleDetail,
+    version: &Version,
+    source_path: &str,
+    source_files: &[&Value],
+    item_of: &HashMap<String, i64>,
+) -> Result<()> {
+    if source_files.is_empty() {
+        return Ok(());
+    }
+    let present = ctx.core.files().of_version(version.id).await?;
+    for file in source_files {
+        let Some(file_id) = v::source_id(file) else { continue };
+        let numeric = v::i(file, "id").unwrap_or(0);
+        let absolute = v::s(file, "path").or_else(|| {
+            v::s(file, "relativePath").map(|r| format!("{}/{}", trimmed(source_path), r.trim_start_matches(['/', '\\'])))
+        });
+        let Some(absolute) = absolute else {
+            ctx.tally.skipped(&src.key, "mediaFile", format!("#{file_id}"), "it has no path");
+            continue;
+        };
+        let Some(relative_path) = relative(&version.path, &absolute) else {
+            ctx.tally.skipped(
+                &src.key,
+                "mediaFile",
+                &absolute,
+                format!("it is not inside the folder of {} ({})", detail.title.name, version.path),
+            );
+            continue;
+        };
+        let item_ids: Vec<i64> = lib
+            .file_items
+            .get(&numeric)
+            .map(|sources| sources.iter().filter_map(|s| item_of.get(s).copied()).collect())
+            .unwrap_or_default();
+        let (quality, quality_name) = file_quality(lib.kind, file);
+        let new = NewMediaFile {
+            title_id: detail.title.id,
+            version_id: version.id,
+            item_ids,
+            relative_path: relative_path.clone(),
+            size: v::i(file, "size").unwrap_or(0),
+            quality,
+            quality_name,
+            languages: languages(file),
+            custom_formats: Vec::new(),
+            custom_format_score: 0,
+            media_info: media_info(v::get(file, "mediaInfo")),
+            release_group: v::s(file, "releaseGroup").filter(|g| !g.is_empty()),
+            edition: v::s(file, "edition").filter(|e| !e.is_empty()),
+            scene_name: v::s(file, "sceneName").filter(|s| !s.is_empty()),
+            original_path: v::s(file, "originalFilePath").filter(|s| !s.is_empty()),
+            indexer_flags: Vec::new(),
+        };
+        let existing = ctx
+            .mapped(src, "mediaFile", &file_id)
+            .and_then(|id| present.iter().find(|f| f.id == id))
+            .or_else(|| present.iter().find(|f| f.relative_path == relative_path));
+        let outcome = match existing {
+            Some(found) => ctx.core.files().update(found.id, new).await.map(|f| (f, false)),
+            None => ctx.core.files().add(new).await.map(|f| (f, true)),
+        };
+        match outcome {
+            Ok((stored, created)) => {
+                if created {
+                    ctx.tally.imported(&src.key, "mediaFile");
+                } else {
+                    ctx.tally.merged(&src.key, "mediaFile");
+                }
+                ctx.remember(src, "mediaFile", &file_id, stored.id).await?;
+            }
+            Err(e) => ctx.tally.failed(&src.key, "mediaFile", &relative_path, e.to_string()),
+        }
+    }
+    Ok(())
+}

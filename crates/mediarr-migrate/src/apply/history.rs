@@ -1,0 +1,349 @@
+//! History and the blocklist, kept with their dates, for the titles that were imported.
+//!
+//! Records are written in batches, each batch with its records in the importer's memory in
+//! the same transaction, so that a run that stops part way never writes one twice.
+
+use std::collections::BTreeMap;
+
+use mediarr_core::entity::history as history_row;
+use mediarr_core::history::HistoryEventType;
+use mediarr_core::{Error, Result};
+use mediarr_db::sea_orm::ActiveModelTrait;
+use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_downloads::entity::blocklist as block_row;
+use mediarr_releases::ReleaseKind;
+use mediarr_releases::quality;
+use serde_json::{Value, json};
+
+use super::quality::quality_id;
+use crate::ctx::{Ctx, MapKey, upsert};
+use crate::model::SourceApp;
+use crate::source::SourceData;
+use crate::value as v;
+
+const BATCH: usize = 500;
+
+fn kind_of(app: SourceApp) -> ReleaseKind {
+    match app {
+        SourceApp::Radarr => ReleaseKind::Movie,
+        SourceApp::Sonarr => ReleaseKind::Episode,
+        _ => ReleaseKind::Music,
+    }
+}
+
+fn event_of(app: SourceApp, value: Option<&Value>) -> (HistoryEventType, Option<String>) {
+    let name = match value {
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => {
+            let n = v::as_i64(other).unwrap_or(0);
+            let names: &[&str] = match app {
+                SourceApp::Radarr => &[
+                    "unknown",
+                    "grabbed",
+                    "seriesFolderImported",
+                    "downloadFolderImported",
+                    "downloadFailed",
+                    "episodeFileDeleted",
+                    "movieFileDeleted",
+                    "movieFolderImported",
+                    "movieFileRenamed",
+                    "downloadIgnored",
+                ],
+                SourceApp::Sonarr => &[
+                    "unknown",
+                    "grabbed",
+                    "seriesFolderImported",
+                    "downloadFolderImported",
+                    "downloadFailed",
+                    "episodeFileDeleted",
+                    "episodeFileRenamed",
+                    "downloadIgnored",
+                ],
+                _ => &[
+                    "unknown",
+                    "grabbed",
+                    "artistFolderImported",
+                    "trackFileImported",
+                    "downloadFailed",
+                    "trackFileDeleted",
+                    "trackFileRenamed",
+                    "albumImportIncomplete",
+                    "downloadImported",
+                    "trackFileRetagged",
+                    "downloadIgnored",
+                ],
+            };
+            usize::try_from(n).ok().and_then(|n| names.get(n)).unwrap_or(&"unknown").to_string()
+        }
+        None => "unknown".into(),
+    };
+    let event = match name.as_str() {
+        "grabbed" => HistoryEventType::Grabbed,
+        "downloadFolderImported" | "trackFileImported" | "downloadImported" => HistoryEventType::DownloadFolderImported,
+        "downloadFailed" => HistoryEventType::DownloadFailed,
+        "movieFileDeleted" | "episodeFileDeleted" | "trackFileDeleted" => HistoryEventType::FileDeleted,
+        "movieFolderImported" | "seriesFolderImported" | "artistFolderImported" => HistoryEventType::FolderImported,
+        "movieFileRenamed" | "episodeFileRenamed" | "trackFileRenamed" => HistoryEventType::FileRenamed,
+        "downloadIgnored" => HistoryEventType::DownloadIgnored,
+        _ => return (HistoryEventType::Unknown, Some(name)),
+    };
+    (event, None)
+}
+
+fn owner_key(app: SourceApp) -> &'static str {
+    match app {
+        SourceApp::Radarr => "movieId",
+        SourceApp::Sonarr => "seriesId",
+        _ => "artistId",
+    }
+}
+
+/// The items of a record: Sonarr's episodes, Lidarr's album and track.
+fn items_of(ctx: &Ctx, src: &SourceData, app: SourceApp, record: &Value) -> Vec<i64> {
+    let mut sources = Vec::new();
+    match app {
+        SourceApp::Sonarr => {
+            let mut ids = v::ids(record, "episodeIds");
+            if let Some(id) = v::i(record, "episodeId").filter(|i| *i > 0) {
+                ids.push(id);
+            }
+            sources.extend(ids.into_iter().map(|id| format!("episode:{id}")));
+        }
+        SourceApp::Lidarr => {
+            let mut albums = v::ids(record, "albumIds");
+            if let Some(id) = v::i(record, "albumId").filter(|i| *i > 0) {
+                albums.push(id);
+            }
+            sources.extend(albums.into_iter().map(|id| format!("album:{id}")));
+            if let Some(id) = v::i(record, "trackId").filter(|i| *i > 0) {
+                sources.push(format!("track:{id}"));
+            }
+        }
+        _ => {}
+    }
+    let mut out: Vec<i64> = sources.iter().filter_map(|s| ctx.mapped(src, "item", s)).filter(|i| *i > 0).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn language_names(record: &Value) -> Vec<String> {
+    v::arr(record, "languages")
+        .iter()
+        .filter_map(|l| match l {
+            Value::Object(_) => v::s(l, "name"),
+            other => mediarr_releases::language::Language::find(i32::try_from(v::as_i64(other)?).ok()?)
+                .map(|l| l.name().to_string()),
+        })
+        .collect()
+}
+
+fn quality_name(kind: ReleaseKind, record: &Value) -> Option<String> {
+    let id = quality_id(record)?;
+    quality::find(kind, id).map(|q| q.name.to_string())
+}
+
+/// The data of a record as text by name.
+fn data_of(record: &Value) -> BTreeMap<String, String> {
+    match v::get(record, "data") {
+        Some(Value::Object(map)) => map
+            .iter()
+            .filter(|(k, _)| !crate::value::is_secret_key(k))
+            .filter_map(|(k, val)| {
+                let text = match val {
+                    Value::Null => return None,
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                Some((k.clone(), text))
+            })
+            .collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
+pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let Some(app) = src.app.filter(|a| a.media_type().is_some()) else { return Ok(()) };
+    let media_type = app.media_type().unwrap_or_default();
+    let records = src.list("history");
+    ctx.tally.found(&src.key, "history", records.len());
+    if records.is_empty() {
+        return Ok(());
+    }
+    let kind = kind_of(app);
+    let total = records.len() as u64;
+    let mut batch: Vec<(MapKey, history_row::ActiveModel)> = Vec::new();
+    for (n, record) in records.iter().enumerate() {
+        if n % 1000 == 0 {
+            ctx.progress("importing", &src.key, "history", n as u64, total);
+        }
+        let Some(id) = v::source_id(record) else { continue };
+        let label = v::text(record, "sourceTitle");
+        if ctx.mapped(src, "history", &id).is_some() {
+            ctx.tally.merged(&src.key, "history");
+            continue;
+        }
+        let Some(owner) = v::i(record, owner_key(app)).filter(|i| *i > 0) else {
+            ctx.tally.skipped(&src.key, "history", &label, "it belongs to no title");
+            continue;
+        };
+        let owner = owner.to_string();
+        let Some(title_id) = ctx.mapped(src, "title", &owner) else {
+            ctx.tally.skipped(&src.key, "history", &label, "its title was not imported");
+            continue;
+        };
+        let version_id = ctx.mapped(src, "version", &owner);
+        ctx.tally.imported(&src.key, "history");
+        if ctx.dry_run {
+            continue;
+        }
+        let (event, other) = event_of(app, v::get(record, "eventType"));
+        let mut data = data_of(record);
+        if let Some(other) = other {
+            data.insert("importedEvent".into(), other);
+        }
+        let date = v::date(record, "date").unwrap_or_else(mediarr_db::now);
+        let quality = v::get(record, "quality").and_then(|_| {
+            let id = quality_id(record)?;
+            Some(json!({ "quality": id, "revision": v::at(record, &["quality", "revision"]).cloned().unwrap_or(json!({ "version": 1, "real": 0, "isRepack": false })) }))
+        });
+        let custom_formats: Vec<String> = v::arr(record, "customFormats")
+            .iter()
+            .filter_map(|c| c.as_str().map(str::to_string).or_else(|| v::s(c, "name")))
+            .collect();
+        let row = history_row::ActiveModel {
+            media_type: Set(media_type.to_string()),
+            title_id: Set(Some(title_id)),
+            version_id: Set(version_id),
+            item_ids: Set(json!(items_of(ctx, src, app, record))),
+            event_type: Set(event.as_str().to_string()),
+            source_title: Set(label.chars().take(2000).collect()),
+            quality: Set(quality),
+            quality_name: Set(quality_name(kind, record)),
+            languages: Set(json!(language_names(record))),
+            custom_formats: Set(json!(custom_formats)),
+            custom_format_score: Set(v::i32_of(record, "customFormatScore").unwrap_or(0)),
+            download_id: Set(v::s(record, "downloadId").filter(|d| !d.is_empty())),
+            data: Set(serde_json::to_value(&data).unwrap_or_else(|_| json!({}))),
+            date: Set(date),
+            ..Default::default()
+        };
+        batch.push((Ctx::key(src, "history", &id), row));
+        if batch.len() >= BATCH {
+            write_history(ctx, std::mem::take(&mut batch)).await?;
+        }
+    }
+    if !batch.is_empty() {
+        write_history(ctx, batch).await?;
+    }
+    ctx.progress("importing", &src.key, "history", total, total);
+    Ok(())
+}
+
+async fn write_history(ctx: &mut Ctx, batch: Vec<(MapKey, history_row::ActiveModel)>) -> Result<()> {
+    let rows = &batch;
+    let written: Vec<(MapKey, i64)> = ctx
+        .core
+        .db()
+        .write(|txn| async move {
+            let mut out = Vec::new();
+            for (key, row) in rows {
+                let stored = row.clone().insert(&*txn).await?;
+                upsert(&txn, key, stored.id).await?;
+                out.push((key.clone(), stored.id));
+            }
+            Ok::<_, Error>(out)
+        })
+        .await?;
+    for (key, id) in written {
+        ctx.note_key(key, id);
+    }
+    Ok(())
+}
+
+fn protocol_of(record: &Value) -> &'static str {
+    match v::get(record, "protocol") {
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("torrent") => "torrent",
+        Some(other) if v::as_i64(other) == Some(2) => "torrent",
+        _ => "usenet",
+    }
+}
+
+pub async fn blocklist(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let Some(app) = src.app.filter(|a| a.media_type().is_some()) else { return Ok(()) };
+    let media_type = app.media_type().unwrap_or_default();
+    let records = src.list("blocklist");
+    ctx.tally.found(&src.key, "blocklist", records.len());
+    if records.is_empty() {
+        return Ok(());
+    }
+    let kind = kind_of(app);
+    let mut batch: Vec<(MapKey, block_row::ActiveModel)> = Vec::new();
+    for record in records {
+        let Some(id) = v::source_id(record) else { continue };
+        let label = v::text(record, "sourceTitle");
+        if ctx.mapped(src, "blocklist", &id).is_some() {
+            ctx.tally.merged(&src.key, "blocklist");
+            continue;
+        }
+        let owner = v::i(record, owner_key(app)).filter(|i| *i > 0).map(|i| i.to_string());
+        let title_id = owner.as_deref().and_then(|o| ctx.mapped(src, "title", o));
+        if owner.is_some() && title_id.is_none() {
+            ctx.tally.skipped(&src.key, "blocklist", &label, "its title was not imported");
+            continue;
+        }
+        let version_id = owner.as_deref().and_then(|o| ctx.mapped(src, "version", o));
+        ctx.tally.imported(&src.key, "blocklist");
+        if ctx.dry_run {
+            continue;
+        }
+        let row = block_row::ActiveModel {
+            media_type: Set(Some(media_type.to_string())),
+            title_id: Set(title_id),
+            version_id: Set(version_id),
+            item_ids: Set(json!(items_of(ctx, src, app, record))),
+            source_title: Set(label),
+            quality: Set(quality_name(kind, record)),
+            languages: Set(json!(language_names(record))),
+            size: Set(v::i(record, "size").filter(|s| *s > 0)),
+            protocol: Set(protocol_of(record).to_string()),
+            indexer: Set(v::s(record, "indexer").filter(|s| !s.is_empty())),
+            indexer_flags: Set(json!([])),
+            published_at: Set(v::date(record, "publishedDate")),
+            blocked_at: Set(v::date(record, "date").unwrap_or_else(mediarr_db::now)),
+            message: Set(v::s(record, "message").filter(|s| !s.is_empty())),
+            torrent_info_hash: Set(v::s(record, "torrentInfoHash").filter(|s| !s.is_empty()).map(|h| h.to_uppercase())),
+            download_client: Set(v::s(record, "downloadClient").or_else(|| v::s(record, "downloadClientName"))),
+            ..Default::default()
+        };
+        batch.push((Ctx::key(src, "blocklist", &id), row));
+        if batch.len() >= BATCH {
+            write_blocks(ctx, std::mem::take(&mut batch)).await?;
+        }
+    }
+    if !batch.is_empty() {
+        write_blocks(ctx, batch).await?;
+    }
+    Ok(())
+}
+
+async fn write_blocks(ctx: &mut Ctx, batch: Vec<(MapKey, block_row::ActiveModel)>) -> Result<()> {
+    let rows = &batch;
+    let written: Vec<(MapKey, i64)> = ctx
+        .core
+        .db()
+        .write(|txn| async move {
+            let mut out = Vec::new();
+            for (key, row) in rows {
+                let stored = row.clone().insert(&*txn).await?;
+                upsert(&txn, key, stored.id).await?;
+                out.push((key.clone(), stored.id));
+            }
+            Ok::<_, Error>(out)
+        })
+        .await?;
+    for (key, id) in written {
+        ctx.note_key(key, id);
+    }
+    Ok(())
+}

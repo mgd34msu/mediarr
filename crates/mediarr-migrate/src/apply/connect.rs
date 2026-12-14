@@ -1,0 +1,431 @@
+//! Notifications, import lists and import list exclusions.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use mediarr_core::{Error, Result};
+use mediarr_importlists::ImportLists;
+use mediarr_importlists::exclusions::ExclusionInput;
+use mediarr_importlists::store::ListInput;
+use mediarr_notifications::Notifications;
+use mediarr_notifications::types::{Input, Triggers};
+use serde_json::{Map, Value, json};
+
+use super::basics::{real, tags_of};
+use super::fields::{described, fill};
+use crate::ctx::Ctx;
+use crate::model::SourceApp;
+use crate::source::SourceData;
+use crate::value as v;
+
+fn notifications(ctx: &Ctx) -> Result<Arc<Notifications>> {
+    ctx.core.service::<Notifications>().ok_or_else(|| Error::Internal("notifications are not running".into()))
+}
+
+fn lists(ctx: &Ctx) -> Result<Arc<ImportLists>> {
+    ctx.core.service::<ImportLists>().ok_or_else(|| Error::Internal("import lists are not running".into()))
+}
+
+/// The first of the switches that is set at the source.
+fn any(record: &Value, keys: &[&str]) -> bool {
+    keys.iter().any(|k| v::flag(record, k))
+}
+
+fn triggers_of(record: &Value) -> Triggers {
+    Triggers {
+        on_grab: any(record, &["onGrab"]),
+        on_download: any(record, &["onDownload", "onReleaseImport"]),
+        on_upgrade: any(record, &["onUpgrade"]),
+        on_rename: any(record, &["onRename"]),
+        on_title_added: any(record, &["onMovieAdded", "onSeriesAdd", "onSeriesAdded", "onArtistAdd", "onArtistAdded"]),
+        on_title_delete: any(record, &["onMovieDelete", "onSeriesDelete", "onArtistDelete"]),
+        on_file_delete: any(record, &["onMovieFileDelete", "onEpisodeFileDelete", "onTrackFileDelete"]),
+        on_file_delete_for_upgrade: any(
+            record,
+            &["onMovieFileDeleteForUpgrade", "onEpisodeFileDeleteForUpgrade", "onTrackFileDeleteForUpgrade"],
+        ),
+        on_health_issue: any(record, &["onHealthIssue"]),
+        include_health_warnings: any(record, &["includeHealthWarnings"]),
+        on_health_restored: any(record, &["onHealthRestored"]),
+        on_application_update: any(record, &["onApplicationUpdate"]),
+        on_manual_interaction_required: any(record, &["onManualInteractionRequired"]),
+        on_import_complete: any(record, &["onImportComplete"]),
+        on_item_delete: any(record, &["onAlbumDelete"]),
+        on_retag: any(record, &["onTrackRetag"]),
+        on_download_failure: any(record, &["onDownloadFailure"]),
+        on_import_failure: any(record, &["onImportFailure"]),
+        ..Triggers::default()
+    }
+}
+
+/// Both sets of switches: what one install had on stays on.
+fn either(a: &Triggers, b: &Triggers) -> Triggers {
+    let a = serde_json::to_value(a).unwrap_or_default();
+    let b = serde_json::to_value(b).unwrap_or_default();
+    let mut out = Map::new();
+    if let (Some(a), Some(b)) = (a.as_object(), b.as_object()) {
+        for (k, x) in a {
+            let on = x.as_bool().unwrap_or(false) || b.get(k).and_then(Value::as_bool).unwrap_or(false);
+            out.insert(k.clone(), json!(on));
+        }
+    }
+    serde_json::from_value(Value::Object(out)).unwrap_or_default()
+}
+
+pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let records = src.list("notification");
+    ctx.tally.found(&src.key, "notification", records.len());
+    if records.is_empty() {
+        return Ok(());
+    }
+    let service = notifications(ctx)?;
+    let kinds = service.kinds();
+    let mut existing = service.list().await?;
+    for record in records {
+        let Some(id) = v::source_id(record) else { continue };
+        let name = v::name_of(record);
+        let implementation = v::text(record, "implementation");
+        let Some(kind) = kinds.iter().find(|k| k.id.eq_ignore_ascii_case(&implementation)) else {
+            ctx.tally.skipped(
+                &src.key,
+                "notification",
+                &name,
+                format!("Mediarr has no notification of the kind {implementation}"),
+            );
+            continue;
+        };
+        let filled = fill(&described(&kind.fields), &v::settings_of(record));
+        for field in &filled.masked {
+            ctx.tally.masked(&src.key, format!("notification: {name}"), field.clone());
+        }
+        for (field, value, why) in &filled.unmapped {
+            ctx.tally.unmapped(&src.key, format!("notification: {name}"), field.clone(), v::shown(field, value), why.clone());
+        }
+        let triggers = triggers_of(record);
+        let tags = real(tags_of(ctx, src, record));
+        let target = ctx
+            .mapped(src, "notification", &id)
+            .filter(|t| existing.iter().any(|n| n.id == *t))
+            .or_else(|| {
+                existing
+                    .iter()
+                    .find(|n| n.implementation.eq_ignore_ascii_case(&kind.id) && n.name.eq_ignore_ascii_case(&name))
+                    .map(|n| n.id)
+            });
+        if ctx.dry_run {
+            let stand_in = match target {
+                Some(t) => {
+                    ctx.tally.merged(&src.key, "notification");
+                    t
+                }
+                None => {
+                    ctx.tally.imported(&src.key, "notification");
+                    ctx.placeholder()
+                }
+            };
+            ctx.remember(src, "notification", &id, stand_in).await?;
+            continue;
+        }
+        let outcome = match target.and_then(|t| existing.iter().find(|n| n.id == t)) {
+            Some(current) => {
+                let mut settings = current.settings.as_object().cloned().unwrap_or_default();
+                settings.extend(filled.settings);
+                let mut all_tags = current.tags.clone();
+                all_tags.extend(tags);
+                all_tags.sort_unstable();
+                all_tags.dedup();
+                let input = Input {
+                    name: current.name.clone(),
+                    implementation: kind.id.clone(),
+                    settings: Value::Object(settings),
+                    triggers: either(&current.triggers, &triggers),
+                    tags: all_tags,
+                };
+                service.update(current.id, input).await.map(|n| (n, false))
+            }
+            None => {
+                let input = Input {
+                    name: name.clone(),
+                    implementation: kind.id.clone(),
+                    settings: Value::Object(filled.settings),
+                    triggers,
+                    tags,
+                };
+                service.create(input).await.map(|n| (n, true))
+            }
+        };
+        match outcome {
+            Ok((view, created)) => {
+                if created {
+                    ctx.tally.imported(&src.key, "notification");
+                } else {
+                    ctx.tally.merged(&src.key, "notification");
+                }
+                existing.retain(|n| n.id != view.id);
+                ctx.remember(src, "notification", &id, view.id).await?;
+                existing.push(view);
+            }
+            Err(e) => ctx.tally.failed(&src.key, "notification", &name, e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn monitor_of(app: SourceApp, record: &Value) -> Option<String> {
+    let raw = v::get(record, "monitor").or_else(|| v::get(record, "shouldMonitor"))?;
+    let text = match (app, raw) {
+        (_, Value::String(s)) => s.clone(),
+        (SourceApp::Radarr, other) => ["movieOnly", "movieAndCollection", "none"].get(usize::try_from(v::as_i64(other)?).ok()?)?.to_string(),
+        (SourceApp::Sonarr, other) => [
+            "unknown",
+            "all",
+            "future",
+            "missing",
+            "existing",
+            "firstSeason",
+            "lastSeason",
+            "latestSeason",
+            "pilot",
+            "recent",
+            "monitorSpecials",
+            "unmonitorSpecials",
+            "none",
+            "skip",
+        ]
+        .get(usize::try_from(v::as_i64(other)?).ok()?)?
+        .to_string(),
+        (SourceApp::Lidarr, other) => {
+            ["none", "specificAlbum", "entireArtist"].get(usize::try_from(v::as_i64(other)?).ok()?)?.to_string()
+        }
+        (_, Value::Bool(true)) => "all".into(),
+        (_, Value::Bool(false)) => "none".into(),
+        _ => return None,
+    };
+    Some(match (app, text.as_str()) {
+        (SourceApp::Lidarr, "entireArtist") => "all".into(),
+        (SourceApp::Sonarr, "latestSeason") => "lastSeason".into(),
+        _ => text,
+    })
+}
+
+pub fn availability(value: &Value) -> Option<&'static str> {
+    match value {
+        Value::String(s) => match s.to_ascii_lowercase().as_str() {
+            "announced" | "tba" => Some("announced"),
+            "incinemas" => Some("inCinemas"),
+            "released" | "predb" => Some("released"),
+            _ => None,
+        },
+        other => match v::as_i64(other)? {
+            0 | 1 => Some("announced"),
+            2 => Some("inCinemas"),
+            _ => Some("released"),
+        },
+    }
+}
+
+pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let (Some(app), Some(media_type)) = (src.app, src.app.and_then(|a| a.media_type())) else { return Ok(()) };
+    let records = src.list("importList");
+    ctx.tally.found(&src.key, "importList", records.len());
+    if records.is_empty() {
+        return Ok(());
+    }
+    let service = lists(ctx)?;
+    let schema = service.schema();
+    let monitor_options: Vec<String> = schema
+        .media_types
+        .iter()
+        .find(|m| m.id == media_type)
+        .map(|m| m.monitor_options.iter().map(|o| o.value.clone()).collect())
+        .unwrap_or_default();
+    let roots = ctx.core.root_folders().list(None).await?;
+    let mut existing = service.lists().await?;
+    for record in records {
+        let Some(id) = v::source_id(record) else { continue };
+        let name = v::name_of(record);
+        let implementation = v::text(record, "implementation");
+        let Some(kind) = schema.kinds.iter().find(|k| k.id.eq_ignore_ascii_case(&implementation)) else {
+            ctx.tally.skipped(&src.key, "importList", &name, format!("Mediarr has no import list of the kind {implementation}"));
+            continue;
+        };
+        if !kind.media_types.iter().any(|m| m == media_type) {
+            ctx.tally.skipped(&src.key, "importList", &name, format!("Mediarr's {} lists do not add {media_type} titles", kind.name));
+            continue;
+        }
+        let filled = fill(&described(&kind.fields), &v::settings_of(record));
+        for field in &filled.masked {
+            ctx.tally.masked(&src.key, format!("import list: {name}"), field.clone());
+        }
+        for (field, value, why) in &filled.unmapped {
+            ctx.tally.unmapped(&src.key, format!("import list: {name}"), field.clone(), v::shown(field, value), why.clone());
+        }
+        let monitor = monitor_of(app, record);
+        let monitor = match monitor {
+            Some(m) if monitor_options.contains(&m) => Some(m),
+            Some(m) => {
+                ctx.tally.unmapped(
+                    &src.key,
+                    format!("import list: {name}"),
+                    "monitor",
+                    Some(m),
+                    "Mediarr has no such way to monitor what a list adds; the default was used",
+                );
+                None
+            }
+            None => None,
+        };
+        let root_path = v::s(record, "rootFolderPath").unwrap_or_default();
+        let root = roots
+            .iter()
+            .find(|r| r.media_type == media_type && r.path.trim_end_matches(['/', '\\']) == root_path.trim_end_matches(['/', '\\']))
+            .map(|r| r.id);
+        if root.is_none() && !root_path.is_empty() {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("import list: {name}"),
+                "rootFolderPath",
+                Some(root_path.clone()),
+                "the root folder was not imported; the media type's first is used",
+            );
+        }
+        let profile = v::i(record, "qualityProfileId")
+            .or_else(|| v::i(record, "profileId"))
+            .and_then(|p| ctx.mapped(src, "qualityProfile", &p.to_string()))
+            .filter(|p| *p > 0);
+        let mut version_data = Map::new();
+        if let Some(a) = v::get(record, "minimumAvailability").and_then(availability) {
+            version_data.insert("minimumAvailability".into(), json!(a));
+        }
+        if let Some(season_folder) = v::b(record, "seasonFolder") {
+            version_data.insert("seasonFolder".into(), json!(season_folder));
+        }
+        if let Some(series_type) = v::s(record, "seriesType").filter(|t| t != "standard") {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("import list: {name}"),
+                "seriesType",
+                Some(series_type),
+                "series a list adds take their type from their metadata in Mediarr",
+            );
+        }
+        let input = ListInput {
+            name: name.clone(),
+            implementation: kind.id.clone(),
+            media_type: media_type.to_string(),
+            enabled: v::b(record, "enabled").or_else(|| v::b(record, "enable")).unwrap_or(true),
+            enable_auto: v::b(record, "enableAutomaticAdd").or_else(|| v::b(record, "enableAuto")).unwrap_or(true),
+            monitor,
+            search_on_add: v::flag(record, "searchOnAdd")
+                || v::flag(record, "searchForMissingEpisodes")
+                || v::flag(record, "shouldSearch"),
+            root_folder_id: root,
+            profile_id: profile,
+            version_data: Value::Object(version_data),
+            settings: Value::Object(filled.settings),
+            tags: real(tags_of(ctx, src, record)),
+        };
+        let target = ctx.mapped(src, "importList", &id).filter(|t| existing.iter().any(|l| l.id == *t)).or_else(|| {
+            existing
+                .iter()
+                .find(|l| l.media_type == media_type && l.implementation == kind.id && l.name.eq_ignore_ascii_case(&name))
+                .map(|l| l.id)
+        });
+        if ctx.dry_run {
+            let stand_in = match target {
+                Some(t) => {
+                    ctx.tally.merged(&src.key, "importList");
+                    t
+                }
+                None => {
+                    ctx.tally.imported(&src.key, "importList");
+                    ctx.placeholder()
+                }
+            };
+            ctx.remember(src, "importList", &id, stand_in).await?;
+            continue;
+        }
+        let outcome = match target {
+            Some(t) => service.update(t, input).await.map(|l| (l, false)),
+            None => service.create(input).await.map(|l| (l, true)),
+        };
+        match outcome {
+            Ok((view, created)) => {
+                if created {
+                    ctx.tally.imported(&src.key, "importList");
+                    existing.push(view.clone());
+                } else {
+                    ctx.tally.merged(&src.key, "importList");
+                }
+                ctx.remember(src, "importList", &id, view.id).await?;
+            }
+            Err(e) => ctx.tally.failed(&src.key, "importList", &name, e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+pub async fn exclusions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let (Some(app), Some(media_type)) = (src.app, src.app.and_then(|a| a.media_type())) else { return Ok(()) };
+    let records = src.list("importListExclusion");
+    ctx.tally.found(&src.key, "importListExclusion", records.len());
+    if records.is_empty() {
+        return Ok(());
+    }
+    let service = lists(ctx)?;
+    for (n, record) in records.iter().enumerate() {
+        let id = v::source_id(record).unwrap_or_else(|| format!("n{n}"));
+        let mut links = BTreeMap::new();
+        let title = match app {
+            SourceApp::Radarr => {
+                if let Some(tmdb) = v::i(record, "tmdbId").filter(|i| *i > 0) {
+                    links.insert("tmdb".to_string(), tmdb.to_string());
+                }
+                v::s(record, "movieTitle").or_else(|| v::s(record, "title"))
+            }
+            SourceApp::Sonarr => {
+                if let Some(tvdb) = v::i(record, "tvdbId").filter(|i| *i > 0) {
+                    links.insert("tvdb".to_string(), tvdb.to_string());
+                }
+                v::s(record, "title")
+            }
+            _ => {
+                if let Some(mbid) = v::s(record, "foreignId").filter(|s| !s.is_empty()) {
+                    links.insert("musicbrainz".to_string(), mbid);
+                }
+                v::s(record, "artistName").or_else(|| v::s(record, "name"))
+            }
+        }
+        .unwrap_or_default();
+        if links.is_empty() {
+            ctx.tally.skipped(&src.key, "importListExclusion", &title, "it has no identifier Mediarr knows titles by");
+            continue;
+        }
+        if let Some(target) = ctx.mapped(src, "importListExclusion", &id) {
+            ctx.tally.merged(&src.key, "importListExclusion");
+            ctx.remember(src, "importListExclusion", &id, target).await?;
+            continue;
+        }
+        if ctx.dry_run {
+            let excluded = service.is_excluded(media_type, &links).await.unwrap_or(false);
+            if excluded {
+                ctx.tally.merged(&src.key, "importListExclusion");
+            } else {
+                ctx.tally.imported(&src.key, "importListExclusion");
+            }
+            let stand_in = ctx.placeholder();
+            ctx.remember(src, "importListExclusion", &id, stand_in).await?;
+            continue;
+        }
+        let year = v::i32_of(record, "movieYear").or_else(|| v::i32_of(record, "year")).filter(|y| *y > 0);
+        let input = ExclusionInput { media_type: media_type.to_string(), links, title: title.clone(), year };
+        match service.exclusions().add(input).await {
+            Ok(view) => {
+                ctx.tally.imported(&src.key, "importListExclusion");
+                ctx.remember(src, "importListExclusion", &id, view.id).await?;
+            }
+            Err(e) => ctx.tally.failed(&src.key, "importListExclusion", &title, e.to_string()),
+        }
+    }
+    Ok(())
+}

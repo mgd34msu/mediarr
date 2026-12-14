@@ -113,6 +113,11 @@ impl Ctx {
         self.maps.insert(Self::key(src, kind, source_id), target);
     }
 
+    /// Notes in memory what a record became, by its key.
+    pub fn note_key(&mut self, key: MapKey, target: i64) {
+        self.maps.insert(key, target);
+    }
+
     /// Writes what was remembered and not written yet.
     pub async fn flush(&mut self) -> Result<()> {
         if self.pending.is_empty() {
