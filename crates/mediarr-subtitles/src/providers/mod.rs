@@ -41,6 +41,7 @@ mod subtis;
 mod subtitulamostv;
 mod subx;
 mod titlovi;
+mod titulky;
 mod tsukihime;
 mod whisperai;
 
@@ -712,6 +713,7 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(subtitulamostv::SubtitulamosTv),
         Arc::new(subx::Subx),
         Arc::new(titlovi::Titlovi),
+        Arc::new(titulky::Titulky),
         Arc::new(tsukihime::TsukiHime),
         Arc::new(whisperai::WhisperAi),
     ];
