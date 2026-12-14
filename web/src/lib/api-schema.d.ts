@@ -2165,7 +2165,7 @@ export interface components {
          * @description The parameters an indexer takes for one kind of search.
          * @enum {string}
          */
-        SearchParam: "q" | "season" | "ep" | "imdbId" | "tvdbId" | "tmdbId" | "rId" | "tvMazeId" | "traktId" | "doubanId" | "year" | "genre" | "album" | "artist" | "label" | "track" | "title" | "author" | "publisher";
+        SearchParam: "q" | "season" | "ep" | "imdbId" | "tvdbId" | "tmdbId" | "rId" | "tvMazeId" | "traktId" | "doubanId" | "year" | "genre" | "album" | "artist" | "label" | "track" | "title" | "author" | "publisher" | "imdbTitle" | "imdbYear";
         /** @description A search, as Newznab clients and the search page ask for one. */
         SearchQuery: {
             kind?: components["schemas"]["SearchType"];

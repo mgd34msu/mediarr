@@ -8687,7 +8687,9 @@
           "track",
           "title",
           "author",
-          "publisher"
+          "publisher",
+          "imdbTitle",
+          "imdbYear"
         ]
       },
       "SearchQuery": {
