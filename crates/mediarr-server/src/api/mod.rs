@@ -26,13 +26,13 @@ pub mod mediaservers;
 pub mod metadata;
 pub mod metafiles;
 pub mod movies;
-pub mod tv;
 pub mod notifications;
 pub mod releases;
 pub mod resources;
 pub mod subtitles;
 pub mod system;
 pub mod trash;
+pub mod tv;
 pub mod users;
 
 use std::sync::LazyLock;

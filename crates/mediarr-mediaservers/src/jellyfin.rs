@@ -397,7 +397,8 @@ impl ServerApi for Jellyfin {
 
     async fn remove_from_collections(&self, _key: &str, external_id: &str) -> Result<Vec<String>> {
         let admin = self.admin().await?;
-        let query: Vec<(&str, String)> = vec![("Recursive", "true".into()), ("IncludeItemTypes", "BoxSet".into())];
+        let query: Vec<(&str, String)> =
+            vec![("Recursive", "true".into()), ("IncludeItemTypes", "BoxSet".into())];
         let collections = self.paged(&format!("/Users/{admin}/Items"), &query).await?;
         let mut removed = Vec::new();
         for collection in &collections {
@@ -407,7 +408,10 @@ impl ServerApi for Jellyfin {
                 continue;
             }
             let request = self
-                .with_auth(self.http.request("DELETE", &format!("/Collections/{id}/Items"))?, Some(&self.token))?
+                .with_auth(
+                    self.http.request("DELETE", &format!("/Collections/{id}/Items"))?,
+                    Some(&self.token),
+                )?
                 .query(&[("Ids", external_id)]);
             self.http.change("taking an item out of a collection", request).await?;
             removed.push(text(collection, "Name").unwrap_or(id));

@@ -958,9 +958,9 @@ impl Downloads {
             .await
             .find(queue_id)
             .ok_or_else(|| Error::not_found(format!("queue entry {queue_id}")))?;
-        tracked
-            .grab
-            .ok_or_else(|| Error::invalid("Mediarr did not grab this download, so it does not know what it was for"))
+        tracked.grab.ok_or_else(|| {
+            Error::invalid("Mediarr did not grab this download, so it does not know what it was for")
+        })
     }
 
     /// Searches for another release of what a grab was for, whatever the setting to search

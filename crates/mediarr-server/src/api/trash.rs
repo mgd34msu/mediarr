@@ -10,8 +10,8 @@ use mediarr_core::Core;
 use mediarr_core::paging::{Page, Paging};
 use mediarr_trash::Trash;
 use mediarr_trash::model::{
-    TrashApplyRequest, TrashCatalog, TrashMediaSelection, TrashMediaSelectionView, TrashOverride, TrashOverrideInput,
-    TrashSettings, TrashSettingsInput, TrashSettingsView, TrashSyncPlan, TrashSyncRecord,
+    TrashApplyRequest, TrashCatalog, TrashMediaSelection, TrashMediaSelectionView, TrashOverride,
+    TrashOverrideInput, TrashSettings, TrashSettingsInput, TrashSettingsView, TrashSyncPlan, TrashSyncRecord,
 };
 use utoipa::OpenApi as _;
 use utoipa_axum::router::OpenApiRouter;
@@ -105,7 +105,10 @@ pub async fn set_settings(
     params(RefreshQuery),
     responses((status = 200, description = "The guide, per media type", body = Vec<TrashCatalog>), answers::Invalid,
         answers::Internal))]
-pub async fn catalog(State(core): State<Core>, Query(query): Query<RefreshQuery>) -> ApiResult<Vec<TrashCatalog>> {
+pub async fn catalog(
+    State(core): State<Core>,
+    Query(query): Query<RefreshQuery>,
+) -> ApiResult<Vec<TrashCatalog>> {
     let trash = service(&core)?;
     if query.refresh {
         trash.guide(true).await?;
@@ -181,7 +184,10 @@ pub async fn last_preview(State(core): State<Core>) -> ApiResult<TrashSyncPlan> 
     params(RefreshQuery),
     responses((status = 200, description = "The preview", body = TrashSyncPlan), answers::Invalid,
         answers::OtherSite, answers::Internal))]
-pub async fn preview(State(core): State<Core>, Query(query): Query<RefreshQuery>) -> ApiResult<TrashSyncPlan> {
+pub async fn preview(
+    State(core): State<Core>,
+    Query(query): Query<RefreshQuery>,
+) -> ApiResult<TrashSyncPlan> {
     Ok(Json(service(&core)?.preview(query.refresh, "manual").await?))
 }
 
@@ -192,7 +198,10 @@ pub async fn preview(State(core): State<Core>, Query(query): Query<RefreshQuery>
     responses((status = 200, description = "What was applied", body = TrashSyncRecord), answers::Invalid,
         answers::OtherSite, answers::Conflict, answers::BodyTooLarge, answers::BodyNotJson,
         answers::BodyOfWrongShape, answers::Internal))]
-pub async fn apply(State(core): State<Core>, Body(request): Body<TrashApplyRequest>) -> ApiResult<TrashSyncRecord> {
+pub async fn apply(
+    State(core): State<Core>,
+    Body(request): Body<TrashApplyRequest>,
+) -> ApiResult<TrashSyncRecord> {
     Ok(Json(service(&core)?.apply(request, "manual").await?))
 }
 
@@ -201,7 +210,10 @@ pub async fn apply(State(core): State<Core>, Body(request): Body<TrashApplyReque
     params(HistoryQuery),
     responses((status = 200, description = "One page of the history", body = TrashHistoryPage), answers::Invalid,
         answers::Internal))]
-pub async fn history(State(core): State<Core>, Query(query): Query<HistoryQuery>) -> ApiResult<TrashHistoryPage> {
+pub async fn history(
+    State(core): State<Core>,
+    Query(query): Query<HistoryQuery>,
+) -> ApiResult<TrashHistoryPage> {
     let paging = Paging::new(query.page, query.page_size)?;
     Ok(Json(service(&core)?.history(paging).await?))
 }

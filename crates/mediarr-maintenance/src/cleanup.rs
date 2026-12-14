@@ -110,17 +110,18 @@ pub fn matches(
         checks.push((age > days).then(|| format!("added {age} days ago")));
     }
     if let Some(by) = conditions.watched_by {
-        let check = facts.watches.as_ref().filter(|w| w.watch_known && !w.accounts.is_empty()).and_then(|w| {
-            let done: Vec<&str> =
-                w.accounts.iter().filter(|a| a.complete).map(|a| a.account_name.as_str()).collect();
-            match by {
-                WatchedBy::All if done.len() == w.accounts.len() => {
-                    Some(format!("watched by all {} users of the media servers", done.len()))
+        let check =
+            facts.watches.as_ref().filter(|w| w.watch_known && !w.accounts.is_empty()).and_then(|w| {
+                let done: Vec<&str> =
+                    w.accounts.iter().filter(|a| a.complete).map(|a| a.account_name.as_str()).collect();
+                match by {
+                    WatchedBy::All if done.len() == w.accounts.len() => {
+                        Some(format!("watched by all {} users of the media servers", done.len()))
+                    }
+                    WatchedBy::Any if !done.is_empty() => Some(format!("watched by {}", done.join(", "))),
+                    _ => None,
                 }
-                WatchedBy::Any if !done.is_empty() => Some(format!("watched by {}", done.join(", "))),
-                _ => None,
-            }
-        });
+            });
         checks.push(check);
     }
     if let Some(days) = conditions.unwatched_days {
@@ -164,7 +165,9 @@ pub fn matches(
     }
     if !conditions.tags.is_empty() {
         let tags = facts.tags();
-        checks.push(conditions.tags.iter().any(|t| tags.contains(t)).then(|| "carries a chosen tag".to_string()));
+        checks.push(
+            conditions.tags.iter().any(|t| tags.contains(t)).then(|| "carries a chosen tag".to_string()),
+        );
     }
     if checks.is_empty() {
         return None;

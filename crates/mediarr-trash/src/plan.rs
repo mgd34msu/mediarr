@@ -31,20 +31,43 @@ pub const FORMAT_LINK: &str = "customFormat";
 pub const PROFILE_LINK: &str = "qualityProfile";
 
 /// The fields of a profile that can be pinned besides the scores.
-pub const PROFILE_FIELDS: [&str; 7] =
-    ["upgradeAllowed", "cutoff", "minFormatScore", "cutoffFormatScore", "minUpgradeFormatScore", "language", "qualities"];
+pub const PROFILE_FIELDS: [&str; 7] = [
+    "upgradeAllowed",
+    "cutoff",
+    "minFormatScore",
+    "cutoffFormatScore",
+    "minUpgradeFormatScore",
+    "language",
+    "qualities",
+];
 
 /// What applying an item does, worked out in full.
 #[derive(Debug, Clone)]
 pub enum Work {
     /// Creates (without an id) or changes a custom format.
-    Format { trash_id: String, id: Option<i64>, input: CustomFormatInput, snapshot: Value },
+    Format {
+        trash_id: String,
+        id: Option<i64>,
+        input: CustomFormatInput,
+        snapshot: Value,
+    },
     /// Deletes a custom format the sync created.
-    DeleteFormat { trash_id: String, id: Option<i64> },
+    DeleteFormat {
+        trash_id: String,
+        id: Option<i64>,
+    },
     /// Creates (without an id) or changes a quality profile.
-    Profile { trash_id: String, id: Option<i64>, target: ProfileTarget },
-    Sizes { changes: Vec<QualityDefinitionInput> },
-    Naming { config: NamingConfig },
+    Profile {
+        trash_id: String,
+        id: Option<i64>,
+        target: ProfileTarget,
+    },
+    Sizes {
+        changes: Vec<QualityDefinitionInput>,
+    },
+    Naming {
+        config: NamingConfig,
+    },
     /// Nothing to write.
     Nothing,
 }
@@ -127,7 +150,12 @@ pub fn naming_slot(slot: &str) -> Option<(&'static str, NamingField)> {
     })
 }
 
-fn change(field: impl Into<String>, label: impl Into<String>, before: Option<String>, after: Option<String>) -> TrashFieldChange {
+fn change(
+    field: impl Into<String>,
+    label: impl Into<String>,
+    before: Option<String>,
+    after: Option<String>,
+) -> TrashFieldChange {
     TrashFieldChange { field: field.into(), label: label.into(), before, after }
 }
 
@@ -179,7 +207,8 @@ fn decide(
         return Decision {
             target: pinned.clone(),
             change: (local != Some(pinned)).then(|| change(field, label, before.clone(), Some(show(pinned)))),
-            kept: (guide != pinned).then(|| kept(field, label, Some(show(pinned)), Some(show(guide)), KeptReason::Pinned)),
+            kept: (guide != pinned)
+                .then(|| kept(field, label, Some(show(pinned)), Some(show(guide)), KeptReason::Pinned)),
             written: pinned.clone(),
         };
     }
@@ -254,7 +283,13 @@ fn items_text(kind: ReleaseKind, items: &[ProfileItem]) -> String {
             (name, None) => format!(
                 "{} ({})",
                 name.clone().unwrap_or_default(),
-                item.items.iter().rev().filter_map(|i| i.quality).map(|id| quality_name(kind, id)).collect::<Vec<_>>().join(", ")
+                item.items
+                    .iter()
+                    .rev()
+                    .filter_map(|i| i.quality)
+                    .map(|id| quality_name(kind, id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         })
         .collect();
@@ -357,8 +392,13 @@ fn items_of_value(value: &Value) -> Option<Vec<ProfileItem>> {
     let mut next_group = FIRST_GROUP_ID;
     let mut out = Vec::new();
     for entry in entries {
-        let qualities: Vec<i32> =
-            entry.get("qualities")?.as_array()?.iter().filter_map(|q| q.as_i64()).filter_map(|q| i32::try_from(q).ok()).collect();
+        let qualities: Vec<i32> = entry
+            .get("qualities")?
+            .as_array()?
+            .iter()
+            .filter_map(|q| q.as_i64())
+            .filter_map(|q| i32::try_from(q).ok())
+            .collect();
         let allowed = entry.get("allowed")?.as_bool()?;
         match entry.get("name").and_then(Value::as_str) {
             Some(name) => {
@@ -439,7 +479,13 @@ pub fn plan(cx: &Context<'_>, problems: &mut Vec<String>) -> Vec<Planned> {
     // ----- quality profiles -------------------------------------------------------------------
     for selection in &cx.selection.profiles {
         let Some(guide_profile) = cx.guide.profile(&selection.trash_id) else { continue };
-        match plan_profile(cx, selection, guide_profile, link_of(PROFILE_LINK, &guide_profile.trash_id), &format_ids) {
+        match plan_profile(
+            cx,
+            selection,
+            guide_profile,
+            link_of(PROFILE_LINK, &guide_profile.trash_id),
+            &format_ids,
+        ) {
             Ok(planned) => out.push(planned),
             Err(error) => problems.push(format!("{}: {}: {error}", cx.media_type, guide_profile.name)),
         }
@@ -449,7 +495,9 @@ pub fn plan(cx: &Context<'_>, problems: &mut Vec<String>) -> Vec<Planned> {
     if let Some(sizes_id) = &cx.selection.quality_sizes {
         match cx.guide.sizes(sizes_id) {
             Some(_) => out.push(plan_sizes(cx, sizes_id)),
-            None => problems.push(format!("{}: the guide has no quality size preset {sizes_id}", cx.media_type)),
+            None => {
+                problems.push(format!("{}: the guide has no quality size preset {sizes_id}", cx.media_type))
+            }
         }
     }
 
@@ -466,7 +514,8 @@ fn plan_format(
     link: Option<&link::Model>,
     linked_ids: &BTreeSet<i64>,
 ) -> Result<Planned, String> {
-    let draft = import_json(&guide_format.document)?.into_iter().next().ok_or("the guide's format is empty")?;
+    let draft =
+        import_json(&guide_format.document)?.into_iter().next().ok_or("the guide's format is empty")?;
     let linked_local = link.and_then(|l| cx.formats.iter().find(|f| f.id == l.local_id));
     let local = linked_local.or_else(|| {
         cx.formats.iter().find(|f| f.name.eq_ignore_ascii_case(&draft.name) && !linked_ids.contains(&f.id))
@@ -489,7 +538,12 @@ fn plan_format(
     let Some(local) = local else {
         item.action = PlanAction::Create;
         item.changes.push(change("name", "Name", None, Some(draft.name.clone())));
-        item.changes.push(change("conditions", "Conditions", None, Some(conditions_text(&draft.specifications))));
+        item.changes.push(change(
+            "conditions",
+            "Conditions",
+            None,
+            Some(conditions_text(&draft.specifications)),
+        ));
         item.changes.push(change(
             "includeCustomFormatWhenRenaming",
             "Include in renaming",
@@ -519,13 +573,17 @@ fn plan_format(
     let keep = cx.settings.keep_local_edits;
 
     // A format renamed in Mediarr keeps its name and stays linked.
-    let renamed = snapshot
-        .and_then(|s| s.get("name"))
-        .and_then(Value::as_str)
-        .is_some_and(|name| name != local.name);
+    let renamed =
+        snapshot.and_then(|s| s.get("name")).and_then(Value::as_str).is_some_and(|name| name != local.name);
     let name = if renamed {
         if local.name != draft.name {
-            item.kept.push(kept("name", "Name", Some(local.name.clone()), Some(draft.name.clone()), KeptReason::Renamed));
+            item.kept.push(kept(
+                "name",
+                "Name",
+                Some(local.name.clone()),
+                Some(draft.name.clone()),
+                KeptReason::Renamed,
+            ));
         }
         local.name.clone()
     } else {
@@ -603,7 +661,8 @@ fn plan_profile(
 ) -> Result<Planned, String> {
     let kind = cx.kind;
     let linked_local = link.and_then(|l| cx.profiles.iter().find(|p| p.id == l.local_id));
-    let guide_name = selection.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| guide.name.clone());
+    let guide_name =
+        selection.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| guide.name.clone());
     let local = linked_local.or_else(|| {
         let linked: BTreeSet<i64> =
             cx.links.iter().filter(|l| l.kind == PROFILE_LINK).map(|l| l.local_id).collect();
@@ -637,7 +696,13 @@ fn plan_profile(
             let renamed = snap("name").and_then(Value::as_str).is_some_and(|n| n != local.name);
             if renamed || local.name == guide_name {
                 if renamed && local.name != guide_name {
-                    item.kept.push(kept("name", "Name", Some(local.name.clone()), Some(guide_name.clone()), KeptReason::Renamed));
+                    item.kept.push(kept(
+                        "name",
+                        "Name",
+                        Some(local.name.clone()),
+                        Some(guide_name.clone()),
+                        KeptReason::Renamed,
+                    ));
                 }
                 local.name.clone()
             } else {
@@ -718,8 +783,10 @@ fn plan_profile(
             Some(cutoff_target.clone()),
             KeptReason::NotApplicable,
         ));
-        cutoff_change = (local_cutoff.as_ref().and_then(Value::as_str) != Some(fallback.as_str()))
-            .then(|| change("cutoff", "Upgrade until", local_cutoff.as_ref().map(shown), Some(fallback.clone())));
+        cutoff_change =
+            (local_cutoff.as_ref().and_then(Value::as_str) != Some(fallback.as_str())).then(|| {
+                change("cutoff", "Upgrade until", local_cutoff.as_ref().map(shown), Some(fallback.clone()))
+            });
         cutoff_written = json!(fallback);
         cutoff_target = fallback;
     }
@@ -747,15 +814,22 @@ fn plan_profile(
     let upgrade_allowed = number("upgradeAllowed", "Upgrades allowed", json!(guide.upgrade_allowed))
         .as_bool()
         .unwrap_or(guide.upgrade_allowed);
-    let as_i32 = |value: Value, fallback: i32| value.as_i64().and_then(|n| i32::try_from(n).ok()).unwrap_or(fallback);
-    let min_format_score =
-        as_i32(number("minFormatScore", "Minimum format score", json!(guide.min_format_score)), guide.min_format_score);
+    let as_i32 =
+        |value: Value, fallback: i32| value.as_i64().and_then(|n| i32::try_from(n).ok()).unwrap_or(fallback);
+    let min_format_score = as_i32(
+        number("minFormatScore", "Minimum format score", json!(guide.min_format_score)),
+        guide.min_format_score,
+    );
     let cutoff_format_score = as_i32(
         number("cutoffFormatScore", "Upgrade until format score", json!(guide.cutoff_format_score)),
         guide.cutoff_format_score,
     );
     let min_upgrade_format_score = as_i32(
-        number("minUpgradeFormatScore", "Minimum format score increment", json!(guide.min_upgrade_format_score)),
+        number(
+            "minUpgradeFormatScore",
+            "Minimum format score increment",
+            json!(guide.min_upgrade_format_score),
+        ),
         guide.min_upgrade_format_score,
     );
     let mut unknown_language = None;
@@ -846,12 +920,23 @@ fn plan_profile(
             let now = local_score(trash_id).unwrap_or(0);
             if keep && Some(i64::from(now)) != before.as_i64() {
                 if now != 0 {
-                    item.kept.push(kept(format!("score:{trash_id}"), label, Some(now.to_string()), Some("0".into()), KeptReason::EditedLocally));
+                    item.kept.push(kept(
+                        format!("score:{trash_id}"),
+                        label,
+                        Some(now.to_string()),
+                        Some("0".into()),
+                        KeptReason::EditedLocally,
+                    ));
                 }
                 continue;
             }
             if now != 0 {
-                item.changes.push(change(format!("score:{trash_id}"), label, Some(now.to_string()), Some("0".into())));
+                item.changes.push(change(
+                    format!("score:{trash_id}"),
+                    label,
+                    Some(now.to_string()),
+                    Some("0".into()),
+                ));
             }
             removed.push(trash_id.clone());
         }
@@ -923,7 +1008,9 @@ fn plan_sizes(cx: &Context<'_>, sizes_id: &str) -> Planned {
     if let Some(sizes) = cx.guide.sizes(sizes_id) {
         item.name = format!("Quality sizes: {}", sizes.name);
         for size in &sizes.qualities {
-            let Some(local) = cx.definitions.iter().find(|d| d.quality_name.eq_ignore_ascii_case(&size.quality)) else {
+            let Some(local) =
+                cx.definitions.iter().find(|d| d.quality_name.eq_ignore_ascii_case(&size.quality))
+            else {
                 item.kept.push(kept(
                     format!("size:{}", size.quality),
                     size.quality.clone(),
@@ -951,7 +1038,9 @@ fn plan_sizes(cx: &Context<'_>, sizes_id: &str) -> Planned {
             {
                 preferred = Some(m);
             }
-            if same_size(local.min_size, min) && same_size(local.max_size, max) && same_size(local.preferred_size, preferred)
+            if same_size(local.min_size, min)
+                && same_size(local.max_size, max)
+                && same_size(local.preferred_size, preferred)
             {
                 continue;
             }
@@ -993,21 +1082,34 @@ fn plan_naming(cx: &Context<'_>, problems: &mut Vec<String>) -> Planned {
     if let Some(rename) = cx.selection.rename
         && config.rename != rename
     {
-        item.changes.push(change("rename", "Rename files", Some(shown(&json!(config.rename))), Some(shown(&json!(rename)))));
+        item.changes.push(change(
+            "rename",
+            "Rename files",
+            Some(shown(&json!(config.rename))),
+            Some(shown(&json!(rename))),
+        ));
         config.rename = rename;
     }
     for (slot, preset) in &cx.selection.naming {
         let Some((label, field)) = naming_slot(slot) else {
-            problems.push(format!("{}: Mediarr has no naming setting for the guide's {slot:?}", cx.media_type));
+            problems
+                .push(format!("{}: Mediarr has no naming setting for the guide's {slot:?}", cx.media_type));
             continue;
         };
-        let Some(format) = cx.guide.naming.iter().find(|s| &s.slot == slot).and_then(|s| s.options.get(preset)) else {
+        let Some(format) =
+            cx.guide.naming.iter().find(|s| &s.slot == slot).and_then(|s| s.options.get(preset))
+        else {
             problems.push(format!("{}: the guide has no {slot} naming preset {preset:?}", cx.media_type));
             continue;
         };
         let target = field(&mut config);
         if target.as_deref() != Some(format.as_str()) {
-            item.changes.push(change(format!("naming:{slot}"), format!("{label} ({preset})"), target.clone(), Some(format.clone())));
+            item.changes.push(change(
+                format!("naming:{slot}"),
+                format!("{label} ({preset})"),
+                target.clone(),
+                Some(format.clone()),
+            ));
             *target = Some(format.clone());
         }
     }

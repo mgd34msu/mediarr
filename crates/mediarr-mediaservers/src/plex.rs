@@ -259,8 +259,10 @@ impl ServerApi for Plex {
             })
             .collect();
         // Everything every account watched, newest first, in pages.
-        let mut seen: std::collections::BTreeMap<(String, String), (UserWatch, std::collections::BTreeSet<String>)> =
-            std::collections::BTreeMap::new();
+        let mut seen: std::collections::BTreeMap<
+            (String, String),
+            (UserWatch, std::collections::BTreeSet<String>),
+        > = std::collections::BTreeMap::new();
         let mut start = 0usize;
         loop {
             let request = self.get("/status/sessions/history/all")?.query(&[
@@ -276,7 +278,8 @@ impl ServerApi for Plex {
                     Some("movie") => (text(entry, "ratingKey"), None),
                     Some("episode") => (
                         text(entry, "grandparentRatingKey").or_else(|| {
-                            text(entry, "grandparentKey").and_then(|k| k.rsplit('/').next().map(str::to_string))
+                            text(entry, "grandparentKey")
+                                .and_then(|k| k.rsplit('/').next().map(str::to_string))
                         }),
                         text(entry, "ratingKey"),
                     ),
@@ -319,8 +322,11 @@ impl ServerApi for Plex {
         let mut removed = Vec::new();
         for collection in each(&collections, "Metadata") {
             let Some(collection_key) = text(collection, "ratingKey") else { continue };
-            let children = self.container(self.get(&format!("/library/collections/{collection_key}/children"))?).await?;
-            if !each(&children, "Metadata").any(|child| text(child, "ratingKey").as_deref() == Some(external_id)) {
+            let children =
+                self.container(self.get(&format!("/library/collections/{collection_key}/children"))?).await?;
+            if !each(&children, "Metadata")
+                .any(|child| text(child, "ratingKey").as_deref() == Some(external_id))
+            {
                 continue;
             }
             let request = self

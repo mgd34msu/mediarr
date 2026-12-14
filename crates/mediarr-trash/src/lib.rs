@@ -39,7 +39,8 @@ pub fn hosts() -> std::result::Result<Policy, GuardError> {
         "TRaSH Guides commits",
         WebContent::host("api.github.com").under(&format!("/repos{repo}/commits")),
     )?;
-    policy.allow_web_content("TRaSH Guides tarballs", WebContent::host("codeload.github.com").under(&repo))?;
+    policy
+        .allow_web_content("TRaSH Guides tarballs", WebContent::host("codeload.github.com").under(&repo))?;
     Ok(policy)
 }
 
@@ -64,7 +65,9 @@ impl Extension for TrashExtension {
 
     async fn attach(&self, core: &mediarr_core::Core) -> mediarr_core::Result<()> {
         let releases = core.service::<mediarr_releases::service::Releases>().ok_or_else(|| {
-            mediarr_core::Error::Internal("the release pipeline must be attached before the guide sync".into())
+            mediarr_core::Error::Internal(
+                "the release pipeline must be attached before the guide sync".into(),
+            )
         })?;
         core.settings().register::<model::TrashSettings>();
         let trash = Trash::new(service::Parts {

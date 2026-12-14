@@ -65,13 +65,12 @@ struct Env {
 
 impl Env {
     fn new(usage: &NotificationUse, ctx: &Ctx, event: &str) -> Self {
-        let mut env =
-            Self {
-                list: Vec::new(),
-                prefix: usage.env_prefix.into(),
-                title: usage.env_title.into(),
-                file: usage.items.map(|i| i.file).unwrap_or(usage.env_title).into(),
-            };
+        let mut env = Self {
+            list: Vec::new(),
+            prefix: usage.env_prefix.into(),
+            title: usage.env_title.into(),
+            file: usage.items.map(|i| i.file).unwrap_or(usage.env_title).into(),
+        };
         env.put("EventType", event);
         env.put("InstanceName", &ctx.app.name);
         env.put("ApplicationUrl", &ctx.app.application_url);
@@ -224,7 +223,8 @@ fn environment(ctx: &Ctx, announcement: &Announcement, usage: &NotificationUse) 
                     env.put("Release_Title", "");
                 }
             }
-            let folder_of = |path: &str| Path::new(path).parent().and_then(Path::to_str).unwrap_or("").to_string();
+            let folder_of =
+                |path: &str| Path::new(path).parent().and_then(Path::to_str).unwrap_or("").to_string();
             env.put("SourcePath", source_path);
             env.put("SourceFolder", &folder_of(source_path));
             env.put("DestinationPath", destination_path);
@@ -385,10 +385,7 @@ fn environment(ctx: &Ctx, announcement: &Announcement, usage: &NotificationUse) 
             env.put("Subtitle_Message", &subtitle.message);
             env.put("Subtitle_Path", subtitle.path.as_deref().unwrap_or(""));
             env.put("Subtitle_VideoPath", &subtitle.video_path);
-            env.put(
-                "Subtitle_Items",
-                &items.iter().map(|i| i.name.clone()).collect::<Vec<_>>().join("|"),
-            );
+            env.put("Subtitle_Items", &items.iter().map(|i| i.name.clone()).collect::<Vec<_>>().join("|"));
             env
         }
         Body::ManualInteractionRequired { title, release, .. } => {
@@ -608,7 +605,10 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement) -> Value {
             if let Some(names) = usage.items {
                 put(names.list, item_list(title, items));
             }
-            put(&format!("{}Files", usage.file_camel()), files.iter().map(file_object).collect::<Vec<_>>().into());
+            put(
+                &format!("{}Files", usage.file_camel()),
+                files.iter().map(file_object).collect::<Vec<_>>().into(),
+            );
             put("release", grabbed_release(release.as_ref()));
             put("downloadClient", release.as_ref().and_then(|r| r.download_client.clone()).into());
             put("downloadClientType", release.as_ref().and_then(|r| r.download_client_type.clone()).into());

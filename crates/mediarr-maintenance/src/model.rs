@@ -92,7 +92,10 @@ impl Action {
     pub fn deletes(self) -> bool {
         matches!(
             self,
-            Action::RemoveFromClient | Action::DeleteFiles | Action::DeleteTitle | Action::RemoveFromCollections
+            Action::RemoveFromClient
+                | Action::DeleteFiles
+                | Action::DeleteTitle
+                | Action::RemoveFromCollections
         )
     }
 
@@ -253,7 +256,12 @@ pub struct Exclusions {
 
 impl Default for Exclusions {
     fn default() -> Self {
-        Self { title_ids: Vec::new(), tag_ids: Vec::new(), active_requests: true, requested_within_days: None }
+        Self {
+            title_ids: Vec::new(),
+            tag_ids: Vec::new(),
+            active_requests: true,
+            requested_within_days: None,
+        }
     }
 }
 

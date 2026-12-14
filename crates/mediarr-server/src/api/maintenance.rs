@@ -95,7 +95,10 @@ pub async fn list(State(core): State<Core>) -> ApiResult<Vec<Rule>> {
     request_body = RuleInput,
     responses((status = 201, description = "The rule", body = Rule), answers::Invalid, answers::OtherSite,
         answers::Conflict, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
-pub async fn create(State(core): State<Core>, Body(input): Body<RuleInput>) -> Result<(StatusCode, Json<Rule>), ApiError> {
+pub async fn create(
+    State(core): State<Core>,
+    Body(input): Body<RuleInput>,
+) -> Result<(StatusCode, Json<Rule>), ApiError> {
     Ok((StatusCode::CREATED, Json(service(&core)?.create(input).await?)))
 }
 
@@ -113,7 +116,11 @@ pub async fn get(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<Rul
     responses((status = 200, description = "The rule", body = Rule), answers::Invalid, answers::OtherSite,
         answers::NotFound, answers::Conflict, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape,
         answers::Internal))]
-pub async fn update(State(core): State<Core>, Path(id): Path<i64>, Body(input): Body<RuleInput>) -> ApiResult<Rule> {
+pub async fn update(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+    Body(input): Body<RuleInput>,
+) -> ApiResult<Rule> {
     Ok(Json(service(&core)?.update(id, input).await?))
 }
 
@@ -133,7 +140,11 @@ pub async fn delete(State(core): State<Core>, Path(id): Path<i64>) -> Result<Sta
     responses((status = 200, description = "The run", body = RunDetail), answers::Invalid, answers::OtherSite,
         answers::NotFound, answers::Conflict, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape,
         answers::Internal))]
-pub async fn run(State(core): State<Core>, Path(id): Path<i64>, Body(request): Body<RunRequest>) -> ApiResult<RunDetail> {
+pub async fn run(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+    Body(request): Body<RunRequest>,
+) -> ApiResult<RunDetail> {
     Ok(Json(service(&core)?.run_now(id, request).await?))
 }
 
@@ -151,7 +162,10 @@ pub async fn runs(State(core): State<Core>, Query(query): Query<RunQuery>) -> Ap
 #[utoipa::path(delete, path = "/maintenance/run", operation_id = "clearMaintenanceRuns", tag = "Maintenance rules",
     params(ClearQuery),
     responses((status = 204, description = "The runs are gone"), answers::OtherSite, answers::Internal))]
-pub async fn clear_runs(State(core): State<Core>, Query(query): Query<ClearQuery>) -> Result<StatusCode, ApiError> {
+pub async fn clear_runs(
+    State(core): State<Core>,
+    Query(query): Query<ClearQuery>,
+) -> Result<StatusCode, ApiError> {
     service(&core)?.clear_runs(query.rule_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

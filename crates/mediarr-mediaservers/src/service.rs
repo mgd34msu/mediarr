@@ -13,8 +13,8 @@ use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_http::HttpClient;
 
-use crate::client::{Http, ServerApi, SyncedItem, base_url};
 use crate::client::UserWatch;
+use crate::client::{Http, ServerApi, SyncedItem, base_url};
 use crate::entity::{account, item, library, server, watch};
 use crate::error::{Error, Result};
 use crate::jellyfin::Jellyfin;
@@ -720,7 +720,9 @@ impl MediaServers {
         if row.sync_watch_status && since.is_none() {
             match api.watches().await {
                 Ok((accounts, watches)) => self.store_watches(row.id, &accounts, &watches).await?,
-                Err(error) => result.failures.push(format!("{}: watch status of its users: {error}", row.name)),
+                Err(error) => {
+                    result.failures.push(format!("{}: watch status of its users: {error}", row.name))
+                }
             }
         }
         Ok(())
@@ -737,8 +739,14 @@ impl MediaServers {
         self.inner
             .db
             .write(|txn| async move {
-                account::Entity::delete_many().filter(account::Column::ServerId.eq(server_id)).exec(&*txn).await?;
-                watch::Entity::delete_many().filter(watch::Column::ServerId.eq(server_id)).exec(&*txn).await?;
+                account::Entity::delete_many()
+                    .filter(account::Column::ServerId.eq(server_id))
+                    .exec(&*txn)
+                    .await?;
+                watch::Entity::delete_many()
+                    .filter(watch::Column::ServerId.eq(server_id))
+                    .exec(&*txn)
+                    .await?;
                 for chunk in accounts.chunks(CHUNK) {
                     let rows = chunk.iter().map(|found| account::ActiveModel {
                         server_id: Set(server_id),
@@ -767,7 +775,11 @@ impl MediaServers {
     }
 
     /// The film or series on each enabled server, as last synced.
-    async fn items_of(&self, ids: &TitleIds, kind: MediaServerLibraryKind) -> Result<Vec<(server::Model, item::Model)>> {
+    async fn items_of(
+        &self,
+        ids: &TitleIds,
+        kind: MediaServerLibraryKind,
+    ) -> Result<Vec<(server::Model, item::Model)>> {
         let top = match kind {
             MediaServerLibraryKind::Movie => "movie",
             MediaServerLibraryKind::Show => "show",

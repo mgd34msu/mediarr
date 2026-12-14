@@ -1,7 +1,9 @@
 //! The words of a notification, said once for every target that sends text: its title, its
 //! line of text and the pages it links to.
 
-use mediarr_core::announce::{Announcement, AnnouncementKind, Body, DeleteReason, Image, ItemInfo, TitleInfo};
+use mediarr_core::announce::{
+    Announcement, AnnouncementKind, Body, DeleteReason, Image, ItemInfo, TitleInfo,
+};
 
 use crate::model::AppInfo;
 use crate::usage::NotificationUse;
@@ -77,7 +79,12 @@ pub fn items_text(items: &[ItemInfo]) -> String {
 
 /// The line of text of a release of some items of a title: `Name - 1x01 - Pilot [HDTV-720p]`;
 /// of a whole title, the [`release_line`].
-pub fn items_release_line(title: &TitleInfo, items: &[ItemInfo], quality: Option<&str>, version: i32) -> String {
+pub fn items_release_line(
+    title: &TitleInfo,
+    items: &[ItemInfo],
+    quality: Option<&str>,
+    version: i32,
+) -> String {
     if items.is_empty() {
         return release_line(title, quality, version);
     }
@@ -191,7 +198,9 @@ pub fn describe(announcement: &Announcement, usage: &NotificationUse, app: &AppI
         Body::ApplicationUpdate { message, .. } => ("Application Updated".to_string(), message.clone()),
         Body::ImportComplete { title, items, files, release, .. } => {
             let (quality, version) = match (release, files.first()) {
-                (Some(release), _) if release.quality.is_some() => (release.quality.as_deref(), release.quality_version),
+                (Some(release), _) if release.quality.is_some() => {
+                    (release.quality.as_deref(), release.quality_version)
+                }
                 (_, Some(file)) => (file.quality.as_deref(), file.quality_version),
                 _ => (None, 1),
             };

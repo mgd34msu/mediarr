@@ -39,7 +39,12 @@ impl MigrationTrait for Tables {
         )
         .await?;
         m.create_index(
-            Index::create().name("ux_maintenance_rule_name").table("maintenance_rule").col("name").unique().to_owned(),
+            Index::create()
+                .name("ux_maintenance_rule_name")
+                .table("maintenance_rule")
+                .col("name")
+                .unique()
+                .to_owned(),
         )
         .await?;
         m.create_table(
@@ -73,7 +78,11 @@ impl MigrationTrait for Tables {
         )
         .await?;
         m.create_index(
-            Index::create().name("ix_maintenance_run_started").table("maintenance_run").col("started_at").to_owned(),
+            Index::create()
+                .name("ix_maintenance_run_started")
+                .table("maintenance_run")
+                .col("started_at")
+                .to_owned(),
         )
         .await?;
         m.create_table(
@@ -93,7 +102,11 @@ impl MigrationTrait for Tables {
         )
         .await?;
         m.create_index(
-            Index::create().name("ix_maintenance_run_item_run").table("maintenance_run_item").col("run_id").to_owned(),
+            Index::create()
+                .name("ix_maintenance_run_item_run")
+                .table("maintenance_run_item")
+                .col("run_id")
+                .to_owned(),
         )
         .await?;
         m.create_table(

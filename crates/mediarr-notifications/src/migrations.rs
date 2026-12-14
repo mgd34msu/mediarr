@@ -6,7 +6,12 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Notifications), Box::new(ImportComplete), Box::new(SubtitleTrigger), Box::new(MaintenanceTrigger)]
+    vec![
+        Box::new(Notifications),
+        Box::new(ImportComplete),
+        Box::new(SubtitleTrigger),
+        Box::new(MaintenanceTrigger),
+    ]
 }
 
 /// The setting to be told when every file of a download was imported.
@@ -23,7 +28,10 @@ impl MigrationName for ImportComplete {
 impl MigrationTrait for ImportComplete {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
         m.alter_table(
-            Table::alter().table("notification").add_column(boolean("on_import_complete").default(false)).to_owned(),
+            Table::alter()
+                .table("notification")
+                .add_column(boolean("on_import_complete").default(false))
+                .to_owned(),
         )
         .await
     }
@@ -106,7 +114,10 @@ impl MigrationName for SubtitleTrigger {
 impl MigrationTrait for SubtitleTrigger {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
         m.alter_table(
-            Table::alter().table("notification").add_column(boolean("on_subtitle_download").default(false)).to_owned(),
+            Table::alter()
+                .table("notification")
+                .add_column(boolean("on_subtitle_download").default(false))
+                .to_owned(),
         )
         .await
     }
@@ -126,7 +137,10 @@ impl MigrationName for MaintenanceTrigger {
 impl MigrationTrait for MaintenanceTrigger {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
         m.alter_table(
-            Table::alter().table("notification").add_column(boolean("on_maintenance").default(false)).to_owned(),
+            Table::alter()
+                .table("notification")
+                .add_column(boolean("on_maintenance").default(false))
+                .to_owned(),
         )
         .await
     }

@@ -29,9 +29,12 @@ pub fn key_of(item: &QueueItem) -> String {
     format!("{}:{}", item.download_client_id, item.download_id)
 }
 
-/// Whether the download is being downloaded right now, as opposed to waiting, paused or done.
+/// Whether the download is meant to be downloading right now, as opposed to waiting in the
+/// client's queue, paused or done. A client's warning (qBittorrent's stalled state, a tracker
+/// error) still counts: that is what the rules are for.
 pub fn active(item: &QueueItem) -> bool {
-    item.status == ItemStatus::Downloading && item.tracked_state == TrackedState::Downloading
+    matches!(item.status, ItemStatus::Downloading | ItemStatus::Warning)
+        && item.tracked_state == TrackedState::Downloading
 }
 
 /// The samples after one more look: a download that is not active starts over, since a
@@ -101,7 +104,8 @@ pub fn matches(
                 return None;
             }
             let speed = (first.left - last.left).max(0) as f64 / seconds as f64 / 1024.0;
-            (speed < kib as f64).then(|| format!("{speed:.1} KiB/s over {minutes} minutes, below {kib} KiB/s"))
+            (speed < kib as f64)
+                .then(|| format!("{speed:.1} KiB/s over {minutes} minutes, below {kib} KiB/s"))
         }));
     }
     if conditions.failed_import {

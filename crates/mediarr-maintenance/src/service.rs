@@ -177,7 +177,11 @@ fn ids_of(title: &Title) -> TitleIds {
 }
 
 fn server_kind(media_type: &str) -> MediaServerLibraryKind {
-    if media_type == mediarr_tv::MEDIA_TYPE { MediaServerLibraryKind::Show } else { MediaServerLibraryKind::Movie }
+    if media_type == mediarr_tv::MEDIA_TYPE {
+        MediaServerLibraryKind::Show
+    } else {
+        MediaServerLibraryKind::Movie
+    }
 }
 
 fn named(title: &Title) -> String {
@@ -356,7 +360,8 @@ impl Maintenance {
                         return Err(Error::invalid("a size is a number of GiB, 0 or more"));
                     }
                 }
-                c.qualities = c.qualities.iter().map(|q| q.trim().to_string()).filter(|q| !q.is_empty()).collect();
+                c.qualities =
+                    c.qualities.iter().map(|q| q.trim().to_string()).filter(|q| !q.is_empty()).collect();
                 if let Some(rating) = &mut c.rating {
                     rating.source = rating.source.trim().to_lowercase();
                     if rating.source.is_empty() || (rating.below.is_none() && rating.above.is_none()) {
@@ -434,7 +439,12 @@ impl Maintenance {
     // ----- runs ----------------------------------------------------------------------------
 
     /// Runs newest first: of one rule or of all, only dry runs or only real ones or both.
-    pub async fn runs(&self, paging: Paging, rule_id: Option<i64>, dry_run: Option<bool>) -> Result<Page<RunSummary>> {
+    pub async fn runs(
+        &self,
+        paging: Paging,
+        rule_id: Option<i64>,
+        dry_run: Option<bool>,
+    ) -> Result<Page<RunSummary>> {
         let mut select = run::Entity::find();
         if let Some(rule_id) = rule_id {
             select = select.filter(run::Column::RuleId.eq(rule_id));
@@ -482,7 +492,10 @@ impl Maintenance {
                         .filter(run_item::Column::RunId.is_in(chunk.to_vec()))
                         .exec(&*txn)
                         .await?;
-                    run::Entity::delete_many().filter(run::Column::Id.is_in(chunk.to_vec())).exec(&*txn).await?;
+                    run::Entity::delete_many()
+                        .filter(run::Column::Id.is_in(chunk.to_vec()))
+                        .exec(&*txn)
+                        .await?;
                 }
                 Ok::<_, Error>(())
             })
@@ -538,14 +551,15 @@ impl Maintenance {
         let input = input_of(&row);
         let dry_run = dry_run.unwrap_or(input.dry_run);
         let started = mediarr_db::now();
-        let refused =
-            !dry_run && input.actions.iter().any(|a| a.deletes()) && self.core().fs().safe_mode();
+        let refused = !dry_run && input.actions.iter().any(|a| a.deletes()) && self.core().fs().safe_mode();
         let found = match input.kind {
             RuleKind::Stalled => self.stalled_found(&input, started).await,
             RuleKind::Cleanup => self.cleanup_found(&input, started).await,
         };
         let (status, done, message) = match found {
-            Err(error) => (RunStatus::Failed, Vec::new(), format!("The rule could not look at everything: {error}")),
+            Err(error) => {
+                (RunStatus::Failed, Vec::new(), format!("The rule could not look at everything: {error}"))
+            }
             Ok(found) => {
                 let waiting = self.grace(row.id, &input, &found, started).await?;
                 let mut done = Vec::with_capacity(found.len());
@@ -656,7 +670,8 @@ impl Maintenance {
     }
 
     fn notify(&self, input: &RuleInput, done: &[Done]) {
-        let acted: Vec<&Done> = done.iter().filter(|d| matches!(d.outcome, Outcome::Acted | Outcome::Failed)).collect();
+        let acted: Vec<&Done> =
+            done.iter().filter(|d| matches!(d.outcome, Outcome::Acted | Outcome::Failed)).collect();
         if acted.is_empty() {
             return;
         }
@@ -697,21 +712,29 @@ impl Maintenance {
         found: &[Found],
         now: DateTime<Utc>,
     ) -> Result<HashMap<String, DateTime<Utc>>> {
-        let matched: Vec<String> = found.iter().filter(|f| f.excluded.is_none()).map(|f| f.key.clone()).collect();
+        let matched: Vec<String> =
+            found.iter().filter(|f| f.excluded.is_none()).map(|f| f.key.clone()).collect();
         let matched = &matched;
         let firsts: HashMap<String, DateTime<Utc>> = self
             .core()
             .db()
             .write(|txn| async move {
-                let known = candidate::Entity::find().filter(candidate::Column::RuleId.eq(rule_id)).all(&*txn).await?;
+                let known = candidate::Entity::find()
+                    .filter(candidate::Column::RuleId.eq(rule_id))
+                    .all(&*txn)
+                    .await?;
                 let wanted: HashSet<&String> = matched.iter().collect();
                 let gone: Vec<i64> =
                     known.iter().filter(|c| !wanted.contains(&c.subject_key)).map(|c| c.id).collect();
                 for chunk in gone.chunks(500) {
-                    candidate::Entity::delete_many().filter(candidate::Column::Id.is_in(chunk.to_vec())).exec(&*txn).await?;
+                    candidate::Entity::delete_many()
+                        .filter(candidate::Column::Id.is_in(chunk.to_vec()))
+                        .exec(&*txn)
+                        .await?;
                 }
                 let mut firsts = HashMap::new();
-                let known: HashMap<&String, &candidate::Model> = known.iter().map(|c| (&c.subject_key, c)).collect();
+                let known: HashMap<&String, &candidate::Model> =
+                    known.iter().map(|c| (&c.subject_key, c)).collect();
                 for key in matched {
                     match known.get(key) {
                         Some(row) => {
@@ -738,7 +761,11 @@ impl Maintenance {
             })
             .await?;
         let grace = Duration::hours(input.grace_hours);
-        Ok(firsts.into_iter().filter(|(_, first)| now - *first < grace).map(|(key, first)| (key, first + grace)).collect())
+        Ok(firsts
+            .into_iter()
+            .filter(|(_, first)| now - *first < grace)
+            .map(|(key, first)| (key, first + grace))
+            .collect())
     }
 
     async fn decide(
@@ -756,11 +783,8 @@ impl Maintenance {
             let note = format!("in its grace period until {}", until.format("%Y-%m-%d %H:%M UTC"));
             return Done { found, outcome: Outcome::Waiting, actions: Vec::new(), note: Some(note) };
         }
-        let planned: Vec<ActionResult> = input
-            .actions
-            .iter()
-            .map(|a| ActionResult { action: *a, ok: true, message: None })
-            .collect();
+        let planned: Vec<ActionResult> =
+            input.actions.iter().map(|a| ActionResult { action: *a, ok: true, message: None }).collect();
         if refused {
             let note = "safe mode is on, so nothing was done".to_string();
             return Done { found, outcome: Outcome::Refused, actions: planned, note: Some(note) };
@@ -784,7 +808,8 @@ impl Maintenance {
         let mut page = 1;
         loop {
             let paging = Paging::new(page, mediarr_core::paging::MAX_PAGE_SIZE)?;
-            let found = downloads.queue(paging, None, false).await.map_err(|e| Error::Internal(e.to_string()))?;
+            let found =
+                downloads.queue(paging, None, false).await.map_err(|e| Error::Internal(e.to_string()))?;
             let got = found.records.len();
             out.extend(found.records);
             if got == 0 || out.len() as u64 >= found.total {
@@ -817,7 +842,8 @@ impl Maintenance {
                     let key = stalled::key_of(item);
                     match by_key.remove(&key) {
                         Some(row) => {
-                            let samples = stalled::next_samples(stalled::parse_samples(&row.samples), item, now);
+                            let samples =
+                                stalled::next_samples(stalled::parse_samples(&row.samples), item, now);
                             let restarted = samples.len() <= 1;
                             let mut active: download_watch::ActiveModel = row.into();
                             active.samples = Set(serde_json::to_value(&samples).unwrap_or(Value::Null));
@@ -854,7 +880,9 @@ impl Maintenance {
             .all(self.core().db().conn())
             .await?
             .into_iter()
-            .map(|row| (format!("{}:{}", row.client_id, row.download_id), stalled::parse_samples(&row.samples)))
+            .map(|row| {
+                (format!("{}:{}", row.client_id, row.download_id), stalled::parse_samples(&row.samples))
+            })
             .collect();
         let title_ids: Vec<i64> = items.iter().filter_map(|i| i.title_id).collect();
         let titles: HashMap<i64, Title> =
@@ -870,7 +898,9 @@ impl Maintenance {
             {
                 continue;
             }
-            if !filters.download_clients.is_empty() && !filters.download_clients.contains(&item.download_client_id) {
+            if !filters.download_clients.is_empty()
+                && !filters.download_clients.contains(&item.download_client_id)
+            {
                 continue;
             }
             let title = item.title_id.and_then(|id| titles.get(&id));
@@ -883,14 +913,17 @@ impl Maintenance {
                 || filters.monitored.is_some();
             if title_filters {
                 let Some(title) = title else { continue };
-                let facts = TitleFacts { title, files: &empty_files, requests: title_requests, watches: None };
+                let facts =
+                    TitleFacts { title, files: &empty_files, requests: title_requests, watches: None };
                 if !cleanup::passes(filters, &facts) {
                     continue;
                 }
             }
             let key = stalled::key_of(item);
             let seen = samples.get(&key).map(Vec::as_slice).unwrap_or(&[]);
-            let Some(reasons) = stalled::matches(&input.stalled, input.combine, item, seen, now) else { continue };
+            let Some(reasons) = stalled::matches(&input.stalled, input.combine, item, seen, now) else {
+                continue;
+            };
             let excluded = match (item.title_id, title) {
                 (Some(id), Some(title)) => {
                     let mut tags = title.tags.clone();
@@ -1000,7 +1033,10 @@ impl Maintenance {
                 let Some(title_id) = row.title_id else { continue };
                 out.entry(title_id).or_default().push(RequestFact {
                     user_id: row.requested_by,
-                    user_name: users.get(&row.requested_by).cloned().unwrap_or_else(|| format!("user {}", row.requested_by)),
+                    user_name: users
+                        .get(&row.requested_by)
+                        .cloned()
+                        .unwrap_or_else(|| format!("user {}", row.requested_by)),
                     status: row.status,
                     created_at: row.created_at,
                 });
@@ -1047,9 +1083,17 @@ impl Maintenance {
                         .map_err(|e| Error::Internal(e.to_string()))
                         .map(Some)?;
                 }
-                let Some(reasons) = cleanup::matches(conditions, input.combine, &facts, now) else { continue };
-                let excluded =
-                    cleanup::excluded(&input.exclusions, title.id, &facts.tags(), facts.requests, &tag_names, now);
+                let Some(reasons) = cleanup::matches(conditions, input.combine, &facts, now) else {
+                    continue;
+                };
+                let excluded = cleanup::excluded(
+                    &input.exclusions,
+                    title.id,
+                    &facts.tags(),
+                    facts.requests,
+                    &tag_names,
+                    now,
+                );
                 out.push(Found {
                     subject: "title",
                     key: format!("title:{}", title.id),
@@ -1085,8 +1129,12 @@ impl Maintenance {
                 None => Err("no media servers are set up".to_string()),
             };
             match result {
-                Ok(names) if names.is_empty() => out.push(ok(Action::RemoveFromCollections, "in no collection")),
-                Ok(names) => out.push(ok(Action::RemoveFromCollections, format!("taken out of {}", names.join(", ")))),
+                Ok(names) if names.is_empty() => {
+                    out.push(ok(Action::RemoveFromCollections, "in no collection"))
+                }
+                Ok(names) => {
+                    out.push(ok(Action::RemoveFromCollections, format!("taken out of {}", names.join(", "))))
+                }
                 Err(error) => {
                     out.push(failed(Action::RemoveFromCollections, error));
                     return out;
@@ -1117,7 +1165,9 @@ impl Maintenance {
         if deletes_files && !has(Action::DeleteTitle) {
             let result = self.delete_files(title).await;
             match result {
-                Ok(count) => out.push(ok(Action::DeleteFiles, format!("{count} file(s) moved to the recycle bin"))),
+                Ok(count) => {
+                    out.push(ok(Action::DeleteFiles, format!("{count} file(s) moved to the recycle bin")))
+                }
                 Err(error) => {
                     out.push(failed(Action::DeleteFiles, error));
                     return out;
@@ -1153,12 +1203,20 @@ impl Maintenance {
         let files = self.core().files().of_title(title.id).await?;
         let count = files.len();
         for file in files {
-            pipeline.delete_file(file.id, DeleteReason::Manual).await.map_err(|e| Error::Internal(e.to_string()))?;
+            pipeline
+                .delete_file(file.id, DeleteReason::Manual)
+                .await
+                .map_err(|e| Error::Internal(e.to_string()))?;
         }
         Ok(count)
     }
 
-    async fn delete_title(&self, title: &Title, delete_files: bool, add_import_exclusion: bool) -> Result<()> {
+    async fn delete_title(
+        &self,
+        title: &Title,
+        delete_files: bool,
+        add_import_exclusion: bool,
+    ) -> Result<()> {
         if title.media_type == mediarr_movies::MEDIA_TYPE {
             let movies = self
                 .core()

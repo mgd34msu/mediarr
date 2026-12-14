@@ -72,7 +72,11 @@ fn json_error(error: serde_json::Error) -> Error {
     Error::Internal(format!("guide data could not be read: {error}"))
 }
 
-fn state_of(guide: &Guide, fetched_at: Option<chrono::DateTime<Utc>>, checked_at: Option<chrono::DateTime<Utc>>) -> TrashGuideState {
+fn state_of(
+    guide: &Guide,
+    fetched_at: Option<chrono::DateTime<Utc>>,
+    checked_at: Option<chrono::DateTime<Utc>>,
+) -> TrashGuideState {
     TrashGuideState {
         origin: guide.origin,
         commit: guide.commit.clone(),
@@ -126,6 +130,7 @@ impl Trash {
     }
 
     pub async fn set_settings(&self, input: TrashSettingsInput) -> Result<TrashSettingsView> {
+        self.inner.parts.events.allow_change()?;
         let mut settings = input.settings;
         settings.reference = settings.reference.trim().to_string();
         let interval = input
@@ -168,10 +173,7 @@ impl Trash {
     }
 
     async fn cached(&self, reference: &str) -> Result<Option<cache::Model>> {
-        Ok(cache::Entity::find()
-            .filter(cache::Column::Reference.eq(reference))
-            .one(self.db().conn())
-            .await?)
+        Ok(cache::Entity::find().filter(cache::Column::Reference.eq(reference)).one(self.db().conn()).await?)
     }
 
     fn from_cache(row: &cache::Model) -> Option<Guide> {
@@ -201,7 +203,9 @@ impl Trash {
                     let state = state_of(&guide, Some(row.fetched_at), Some(row.checked_at));
                     (Arc::new(guide), state)
                 }
-                _ => self.fallback("the guide has not been read from GitHub yet; check for updates to read it".into()),
+                _ => self.fallback(
+                    "the guide has not been read from GitHub yet; check for updates to read it".into(),
+                ),
             });
         }
         let http = &self.inner.parts.http;
@@ -244,7 +248,11 @@ impl Trash {
             return Ok((Arc::new(guide), state));
         }
         let Some(sha) = sha else {
-            return Ok(self.unreachable(cached, cached_guide, "GitHub said nothing changed, but no guide is kept".into()));
+            return Ok(self.unreachable(
+                cached,
+                cached_guide,
+                "GitHub said nothing changed, but no guide is kept".into(),
+            ));
         };
         let guide = match source::download(http, &sha).await {
             Ok(guide) => guide,
@@ -258,7 +266,8 @@ impl Trash {
         let commit = guide.commit.clone();
         self.db()
             .write(|txn| {
-                let (text, reference, commit, etag) = (text.clone(), reference.clone(), commit.clone(), new_etag.clone());
+                let (text, reference, commit, etag) =
+                    (text.clone(), reference.clone(), commit.clone(), new_etag.clone());
                 async move {
                     let existing = cache::Entity::find()
                         .filter(cache::Column::Reference.eq(reference.clone()))
@@ -294,7 +303,8 @@ impl Trash {
         match (cached, cached_guide) {
             (Some(row), Some(guide)) => {
                 let mut state = state_of(&guide, Some(row.fetched_at), Some(row.checked_at));
-                state.fallback_reason = Some(format!("GitHub could not be read, so the guide read before is used: {error}"));
+                state.fallback_reason =
+                    Some(format!("GitHub could not be read, so the guide read before is used: {error}"));
                 (Arc::new(guide), state)
             }
             _ => self.fallback(format!("GitHub could not be read, so the bundled guide is used: {error}")),
@@ -331,7 +341,10 @@ impl Trash {
 
     // ----- selections -------------------------------------------------------------------------
 
-    async fn selection_of(&self, media_type: &str) -> Result<(TrashMediaSelection, Option<chrono::DateTime<Utc>>)> {
+    async fn selection_of(
+        &self,
+        media_type: &str,
+    ) -> Result<(TrashMediaSelection, Option<chrono::DateTime<Utc>>)> {
         let row = selection::Entity::find_by_id(media_type.to_string()).one(self.db().conn()).await?;
         Ok(match row {
             Some(row) => (serde_json::from_value(row.selection).unwrap_or_default(), Some(row.updated_at)),
@@ -348,11 +361,17 @@ impl Trash {
         Ok(out)
     }
 
-    pub async fn set_selection(&self, media_type: &str, mut selection: TrashMediaSelection) -> Result<TrashMediaSelectionView> {
+    pub async fn set_selection(
+        &self,
+        media_type: &str,
+        mut selection: TrashMediaSelection,
+    ) -> Result<TrashMediaSelectionView> {
         self.inner.parts.events.allow_change()?;
         let (_, app) = self.media(media_type)?;
         let (guide, _) = self.guide(false).await?;
-        let half = guide.app(app).ok_or_else(|| Error::conflict("the guide in use has nothing for this media type"))?;
+        let half = guide
+            .app(app)
+            .ok_or_else(|| Error::conflict("the guide in use has nothing for this media type"))?;
         let mut seen = std::collections::BTreeSet::new();
         for profile in &mut selection.profiles {
             profile.trash_id = profile.trash_id.trim().to_ascii_lowercase();
@@ -388,7 +407,13 @@ impl Trash {
         let names: Vec<String> = selection
             .profiles
             .iter()
-            .map(|p| p.name.clone().or_else(|| half.profile(&p.trash_id).map(|g| g.name.clone())).unwrap_or_default().to_lowercase())
+            .map(|p| {
+                p.name
+                    .clone()
+                    .or_else(|| half.profile(&p.trash_id).map(|g| g.name.clone()))
+                    .unwrap_or_default()
+                    .to_lowercase()
+            })
             .collect();
         if names.iter().enumerate().any(|(i, n)| names[..i].contains(n)) {
             return Err(Error::invalid("two picked profiles would have the same name"));
@@ -421,16 +446,21 @@ impl Trash {
                             active.update(&*txn).await?;
                         }
                         None => {
-                            selection::ActiveModel { media_type: Set(key), selection: Set(value), updated_at: Set(now) }
-                                .insert(&*txn)
-                                .await?;
+                            selection::ActiveModel {
+                                media_type: Set(key),
+                                selection: Set(value),
+                                updated_at: Set(now),
+                            }
+                            .insert(&*txn)
+                            .await?;
                         }
                     }
                     Ok::<_, Error>(())
                 }
             })
             .await?;
-        let view = TrashMediaSelectionView { media_type: media_type.to_string(), selection, updated_at: Some(now) };
+        let view =
+            TrashMediaSelectionView { media_type: media_type.to_string(), selection, updated_at: Some(now) };
         self.inner.parts.events.publish("trashSelection", Action::Updated, None, &view);
         Ok(view)
     }
@@ -493,7 +523,8 @@ impl Trash {
         let id = self
             .db()
             .write(|txn| {
-                let (media_type, profile, field, value) = (media_type.clone(), profile.clone(), field.clone(), value.clone());
+                let (media_type, profile, field, value) =
+                    (media_type.clone(), profile.clone(), field.clone(), value.clone());
                 async move {
                     let existing = pin::Entity::find()
                         .filter(pin::Column::MediaType.eq(media_type.clone()))
@@ -549,17 +580,22 @@ impl Trash {
             .iter()
             .find(|l| l.kind == PROFILE_LINK && l.trash_id == profile)
             .map(|l| l.local_id)
-            .ok_or_else(|| Error::invalid("that profile has not been synced yet, so give the value to keep"))?;
+            .ok_or_else(|| {
+                Error::invalid("that profile has not been synced yet, so give the value to keep")
+            })?;
         let local = self.releases().quality_profile(profile_id).await?;
         if let Some(trash_id) = score_of {
             let format = links
                 .iter()
                 .find(|l| l.kind == FORMAT_LINK && l.trash_id == trash_id)
                 .map(|l| l.local_id)
-                .ok_or_else(|| Error::invalid("that custom format has not been synced yet, so give the score to keep"))?;
+                .ok_or_else(|| {
+                    Error::invalid("that custom format has not been synced yet, so give the score to keep")
+                })?;
             return Ok(json!(local.format_items.iter().find(|f| f.format == format).map_or(0, |f| f.score)));
         }
-        plan::profile_value(media.kind, &local, field).ok_or_else(|| Error::invalid(format!("{field:?} is not a value of a profile")))
+        plan::profile_value(media.kind, &local, field)
+            .ok_or_else(|| Error::invalid(format!("{field:?} is not a value of a profile")))
     }
 
     pub async fn delete_override(&self, id: i64) -> Result<()> {
@@ -687,7 +723,9 @@ impl Trash {
         let by_key: HashMap<&str, &Planned> = planned.iter().map(|p| (p.item.key.as_str(), p)).collect();
         let mut chosen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         if request.keys.is_empty() {
-            chosen.extend(planned.iter().filter(|p| p.item.action != PlanAction::Unchanged).map(|p| p.item.key.clone()));
+            chosen.extend(
+                planned.iter().filter(|p| p.item.action != PlanAction::Unchanged).map(|p| p.item.key.clone()),
+            );
         } else {
             let mut queue: Vec<String> = request.keys.clone();
             while let Some(key) = queue.pop() {
@@ -762,7 +800,8 @@ impl Trash {
         let id = self
             .db()
             .write(|txn| {
-                let (items, trigger, commit, summary) = (items.clone(), trigger.clone(), commit.clone(), summary.clone());
+                let (items, trigger, commit, summary) =
+                    (items.clone(), trigger.clone(), commit.clone(), summary.clone());
                 async move {
                     let row = history::ActiveModel {
                         started_at: Set(started_at),
@@ -811,7 +850,8 @@ impl Trash {
                     .filter(link::Column::Kind.eq(FORMAT_LINK))
                     .all(self.db().conn())
                     .await?;
-                let format_id: HashMap<&str, i64> = links.iter().map(|l| (l.trash_id.as_str(), l.local_id)).collect();
+                let format_id: HashMap<&str, i64> =
+                    links.iter().map(|l| (l.trash_id.as_str(), l.local_id)).collect();
                 let existing = match id {
                     Some(id) => Some(releases.quality_profile(*id).await?),
                     None => None,
@@ -846,7 +886,10 @@ impl Trash {
                     min_format_score: target.min_format_score,
                     cutoff_format_score: target.cutoff_format_score,
                     min_upgrade_format_score: target.min_upgrade_format_score,
-                    format_items: scores.into_iter().map(|(format, score)| FormatScoreInput { format, score }).collect(),
+                    format_items: scores
+                        .into_iter()
+                        .map(|(format, score)| FormatScoreInput { format, score })
+                        .collect(),
                     language: target.language.or(existing.as_ref().and_then(|p| p.language)),
                 };
                 let profile = match id {
@@ -866,12 +909,20 @@ impl Trash {
         }
     }
 
-    async fn link(&self, media_type: &str, kind: &str, trash_id: &str, local_id: i64, snapshot: Value) -> Result<()> {
+    async fn link(
+        &self,
+        media_type: &str,
+        kind: &str,
+        trash_id: &str,
+        local_id: i64,
+        snapshot: Value,
+    ) -> Result<()> {
         let now = mediarr_db::now();
         let (media_type, kind, trash_id) = (media_type.to_string(), kind.to_string(), trash_id.to_string());
         self.db()
             .write(|txn| {
-                let (media_type, kind, trash_id, snapshot) = (media_type.clone(), kind.clone(), trash_id.clone(), snapshot.clone());
+                let (media_type, kind, trash_id, snapshot) =
+                    (media_type.clone(), kind.clone(), trash_id.clone(), snapshot.clone());
                 async move {
                     // A local format or profile is linked to one entry of the guide at most.
                     link::Entity::delete_many()
@@ -967,6 +1018,7 @@ impl Trash {
     /// auto-apply is on. A notification tells about what is waiting or what was done.
     pub async fn scheduled(&self) -> Result<String> {
         let settings = self.settings();
+        let before = self.last_preview().await?.map(|plan| waiting(&plan));
         let plan = self.preview(true, "scheduled").await?;
         if plan.pending == 0 {
             return Ok(format!("Nothing to change ({})", guide_label(&plan.guide)));
@@ -981,7 +1033,7 @@ impl Trash {
                         .items
                         .iter()
                         .map(|i| match &i.error {
-                            None => format!("{}: {:?} {}", i.media_type, i.action, i.name),
+                            None => format!("{}: {} {}", i.media_type, action_word(i.action), i.name),
                             Some(error) => format!("{}: {} failed: {error}", i.media_type, i.name),
                         })
                         .collect(),
@@ -989,7 +1041,8 @@ impl Trash {
             }
             return Ok(record.summary);
         }
-        if settings.notify {
+        // The same changes still waiting were told about already.
+        if settings.notify && before.as_ref() != Some(&waiting(&plan)) {
             self.inner.parts.events.announce(Body::Maintenance {
                 source: "TRaSH Guides".into(),
                 subject: format!("TRaSH guide sync: {} changes waiting for review", plan.pending),
@@ -997,11 +1050,37 @@ impl Trash {
                     .items
                     .iter()
                     .filter(|i| i.action != PlanAction::Unchanged)
-                    .map(|i| format!("{}: {:?} {} ({} changes)", i.media_type, i.action, i.name, i.changes.len()))
+                    .map(|i| {
+                        format!(
+                            "{}: {} {} ({} changes)",
+                            i.media_type,
+                            action_word(i.action),
+                            i.name,
+                            i.changes.len()
+                        )
+                    })
                     .collect(),
             });
         }
         Ok(format!("{} changes waiting for review ({})", plan.pending, guide_label(&plan.guide)))
+    }
+}
+
+/// What a preview has waiting, to tell one preview from the next.
+fn waiting(plan: &TrashSyncPlan) -> Vec<(String, Vec<TrashFieldChange>)> {
+    plan.items
+        .iter()
+        .filter(|i| i.action != PlanAction::Unchanged)
+        .map(|i| (i.key.clone(), i.changes.clone()))
+        .collect()
+}
+
+fn action_word(action: PlanAction) -> &'static str {
+    match action {
+        PlanAction::Create => "create",
+        PlanAction::Update => "change",
+        PlanAction::Delete => "delete",
+        PlanAction::Unchanged => "keep",
     }
 }
 
@@ -1017,10 +1096,13 @@ fn summary_of(results: &[TrashAppliedItem]) -> String {
     if results.is_empty() {
         return "Nothing to apply".into();
     }
-    let count = |action: PlanAction| results.iter().filter(|r| r.error.is_none() && r.action == action).count();
+    let count =
+        |action: PlanAction| results.iter().filter(|r| r.error.is_none() && r.action == action).count();
     let failed = results.iter().filter(|r| r.error.is_some()).count();
     let mut parts = Vec::new();
-    for (action, word) in [(PlanAction::Create, "created"), (PlanAction::Update, "changed"), (PlanAction::Delete, "deleted")] {
+    for (action, word) in
+        [(PlanAction::Create, "created"), (PlanAction::Update, "changed"), (PlanAction::Delete, "deleted")]
+    {
         let n = count(action);
         if n > 0 {
             parts.push(format!("{n} {word}"));
@@ -1038,8 +1120,13 @@ fn naming_label(slot: &str) -> String {
 
 /// The guide's offer for one media type.
 fn catalog(media: &ReleaseMediaType, app: App, half: &crate::guide::AppGuide) -> TrashCatalog {
-    let mut score_sets: Vec<String> =
-        half.formats.values().flat_map(|f| f.scores.keys().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let mut score_sets: Vec<String> = half
+        .formats
+        .values()
+        .flat_map(|f| f.scores.keys().cloned())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
     score_sets.sort();
     TrashCatalog {
         media_type: media.media_type.clone(),
@@ -1048,7 +1135,10 @@ fn catalog(media: &ReleaseMediaType, app: App, half: &crate::guide::AppGuide) ->
         profile_groups: half
             .profile_groups
             .iter()
-            .map(|(name, profiles)| TrashCatalogProfileGroup { name: name.clone(), profiles: profiles.clone() })
+            .map(|(name, profiles)| TrashCatalogProfileGroup {
+                name: name.clone(),
+                profiles: profiles.clone(),
+            })
             .collect(),
         profiles: half
             .profiles
@@ -1106,13 +1196,21 @@ fn catalog(media: &ReleaseMediaType, app: App, half: &crate::guide::AppGuide) ->
         quality_sizes: half
             .sizes
             .iter()
-            .map(|s| TrashCatalogSizes { trash_id: s.trash_id.clone(), name: s.name.clone(), qualities: s.qualities.clone() })
+            .map(|s| TrashCatalogSizes {
+                trash_id: s.trash_id.clone(),
+                name: s.name.clone(),
+                qualities: s.qualities.clone(),
+            })
             .collect(),
         naming: half
             .naming
             .iter()
             .filter(|s| plan::naming_slot(&s.slot).is_some())
-            .map(|s| TrashCatalogNamingSlot { slot: s.slot.clone(), label: naming_label(&s.slot), options: s.options.clone() })
+            .map(|s| TrashCatalogNamingSlot {
+                slot: s.slot.clone(),
+                label: naming_label(&s.slot),
+                options: s.options.clone(),
+            })
             .collect(),
         conflicts: half.conflicts.clone(),
         score_sets,

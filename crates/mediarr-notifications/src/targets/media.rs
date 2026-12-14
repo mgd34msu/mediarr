@@ -362,7 +362,11 @@ impl Target for Discord {
             Body::ImportComplete { title, files, release, .. } => {
                 embed["description"] = headline(title).into();
                 embed["color"] = COLOR_SUCCESS.into();
-                fill(&mut embed, "importFields", &Detail { title, release: release.as_ref(), file: files.first() });
+                fill(
+                    &mut embed,
+                    "importFields",
+                    &Detail { title, release: release.as_ref(), file: files.first() },
+                );
             }
             Body::ManualInteractionRequired { title, release, messages } => {
                 embed["description"] = format!(

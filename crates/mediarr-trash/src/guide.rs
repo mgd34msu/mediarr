@@ -247,7 +247,9 @@ impl Guide {
                     }),
                     "cf-groups" => group_of(&value).map(|g| half.groups.push(g)),
                     "quality-profiles" => profile_of(&value).map(|p| half.profiles.push(p)),
-                    "quality-profile-groups" => profile_groups_of(&value).map(|g| half.profile_groups.extend(g)),
+                    "quality-profile-groups" => {
+                        profile_groups_of(&value).map(|g| half.profile_groups.extend(g))
+                    }
                     "quality-size" => sizes_of(&value, rest).map(|s| half.sizes.push(s)),
                     "naming" => {
                         half.naming.extend(naming_of(&value));
@@ -447,7 +449,11 @@ fn sizes_of(value: &Value, path: &str) -> Result<GuideSizes, String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok(GuideSizes { trash_id: trash_id(value)?, name: text(value, "type").unwrap_or_else(|| file.to_string()), qualities })
+    Ok(GuideSizes {
+        trash_id: trash_id(value)?,
+        name: text(value, "type").unwrap_or_else(|| file.to_string()),
+        qualities,
+    })
 }
 
 /// Every object of strings in the naming document is a slot; nested objects name their slot

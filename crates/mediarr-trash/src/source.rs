@@ -147,14 +147,19 @@ fn json_files(compressed: &[u8]) -> Result<Unpacked> {
         let size = tar_number(&header[124..136]).ok_or_else(|| broken("an entry has no size"))?;
         let size = usize::try_from(size).map_err(|_| broken("an entry is too large"))?;
         let start = at + 512;
-        let end = start.checked_add(size).filter(|end| *end <= tar.len()).ok_or_else(|| broken("an entry is cut off"))?;
+        let end = start
+            .checked_add(size)
+            .filter(|end| *end <= tar.len())
+            .ok_or_else(|| broken("an entry is cut off"))?;
         let data = &tar[start..end];
         let kind = header[156];
         match kind {
             b'g' | b'x' => {
                 for (key, value) in pax_records(data) {
                     match (kind, key.as_str()) {
-                        (b'g', "comment") if is_commit(value.trim()) => commit = Some(value.trim().to_ascii_lowercase()),
+                        (b'g', "comment") if is_commit(value.trim()) => {
+                            commit = Some(value.trim().to_ascii_lowercase())
+                        }
                         (b'x', "path") => long_name = Some(value),
                         _ => {}
                     }
@@ -219,7 +224,8 @@ fn pax_records(data: &[u8]) -> Vec<(String, String)> {
     let mut at = 0usize;
     while at < data.len() {
         let Some(space) = data[at..].iter().position(|b| *b == b' ') else { break };
-        let Some(length) = std::str::from_utf8(&data[at..at + space]).ok().and_then(|n| n.parse::<usize>().ok())
+        let Some(length) =
+            std::str::from_utf8(&data[at..at + space]).ok().and_then(|n| n.parse::<usize>().ok())
         else {
             break;
         };
