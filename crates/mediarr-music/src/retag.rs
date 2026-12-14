@@ -87,6 +87,46 @@ pub fn values_for(detail: &TitleDetail, file: &MediaFile) -> Option<TagValues> {
     })
 }
 
+/// Where the cover of a file's album is, when the settings say to embed it.
+fn cover_url(settings: &MusicSettings, detail: &TitleDetail, file: &MediaFile) -> Option<String> {
+    if !settings.embed_cover_art {
+        return None;
+    }
+    let album = album_of_file(detail, file)?;
+    let album = detail.items.iter().find(|i| i.id == album)?;
+    album
+        .data
+        .get("images")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|i| i.get("kind").and_then(Value::as_str) == Some("cover"))
+        .and_then(|i| i.get("url"))
+        .and_then(Value::as_str)
+        .filter(|u| !u.is_empty())
+        .map(str::to_string)
+}
+
+/// The change embedding the cover makes in a file that has none.
+fn cover_change(url: Option<&String>, current: &tags::FileTags) -> Option<TagDifference> {
+    (url.is_some() && !current.has_cover).then(|| TagDifference {
+        field: "Cover Art".to_string(),
+        old: String::new(),
+        new: "Album cover".to_string(),
+    })
+}
+
+/// The cover picture, through the metadata gateway's picture store.
+async fn cover_bytes(core: &Core, url: &str) -> Option<Vec<u8>> {
+    let gateway = core.service::<mediarr_metadata::Gateway>()?;
+    match gateway.image(url, None).await {
+        Ok(picture) => Some(picture.bytes),
+        Err(error) => {
+            tracing::debug!(%url, %error, "the album cover could not be had");
+            None
+        }
+    }
+}
+
 fn album_of_file(detail: &TitleDetail, file: &MediaFile) -> Option<i64> {
     detail
         .items
@@ -102,6 +142,7 @@ pub async fn preview(core: &Core, title_id: i64, album_id: Option<i64>) -> Resul
     if detail.title.media_type != crate::MEDIA_TYPE {
         return Err(Error::invalid(format!("title {title_id} is not an artist")));
     }
+    let settings = core.settings().get::<MusicSettings>();
     let mut out = Vec::new();
     for file in core.files().of_title(title_id).await? {
         let album = album_of_file(&detail, &file);
@@ -116,7 +157,8 @@ pub async fn preview(core: &Core, title_id: i64, album_id: Option<i64>) -> Resul
                 continue;
             }
         };
-        let changes = tags::differences(&current, &wanted);
+        let mut changes = tags::differences(&current, &wanted);
+        changes.extend(cover_change(cover_url(&settings, &detail, &file).as_ref(), &current));
         if changes.is_empty() {
             continue;
         }
@@ -146,12 +188,18 @@ pub async fn write_file(core: &Core, detail: &TitleDetail, file: &MediaFile) -> 
     let Some(wanted) = values_for(detail, file) else { return Ok(false) };
     let path = Path::new(&file.path);
     let current = tags::read(core, path).await?;
-    let changes = tags::differences(&current, &wanted);
+    let settings = core.settings().get::<MusicSettings>();
+    let url = cover_url(&settings, detail, file);
+    let mut changes = tags::differences(&current, &wanted);
+    changes.extend(cover_change(url.as_ref(), &current));
     if changes.is_empty() {
         return Ok(false);
     }
-    let settings = core.settings().get::<MusicSettings>();
-    tags::write(core, path, &wanted, settings.scrub_audio_tags).await?;
+    let cover = match &url {
+        Some(url) => cover_bytes(core, url).await,
+        None => None,
+    };
+    tags::write(core, path, &wanted, settings.scrub_audio_tags, cover).await?;
     // The file changed on disk: its size with it.
     if let Ok(meta) = core.fs().metadata(path).await {
         let mut new = mediarr_core::files::MediaFiles::as_new(file);

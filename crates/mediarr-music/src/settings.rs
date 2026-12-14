@@ -1,5 +1,5 @@
 //! The settings only music has (upstream Lidarr's media management `WriteAudioTags`,
-//! `ScrubAudioTags` and `AllowFingerprinting`).
+//! `ScrubAudioTags`, `EmbedCoverArt` and `AllowFingerprinting`).
 
 use mediarr_core::settings::Section;
 use serde::{Deserialize, Serialize};
@@ -34,15 +34,29 @@ pub enum AllowFingerprinting {
 }
 
 /// How music files are handled.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MusicSettings {
     pub write_audio_tags: WriteAudioTags,
     /// Take out tags the library does not write when writing tags.
     pub scrub_audio_tags: bool,
+    /// Put the album's cover into the files when their tags are written.
+    pub embed_cover_art: bool,
     pub allow_fingerprinting: AllowFingerprinting,
     /// The `fpcalc` program of Chromaprint; looked for on the path when empty.
     pub fpcalc_path: String,
+}
+
+impl Default for MusicSettings {
+    fn default() -> Self {
+        Self {
+            write_audio_tags: WriteAudioTags::default(),
+            scrub_audio_tags: false,
+            embed_cover_art: true,
+            allow_fingerprinting: AllowFingerprinting::default(),
+            fpcalc_path: String::new(),
+        }
+    }
 }
 
 impl Section for MusicSettings {

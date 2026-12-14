@@ -151,6 +151,12 @@ impl MediaModule for Music {
                         "no",
                     ),
                     SettingField::boolean(
+                        "embedCoverArt",
+                        "Embed cover art",
+                        "Put the album's cover into the audio files when their tags are written.",
+                        true,
+                    ),
+                    SettingField::boolean(
                         "scrubAudioTags",
                         "Scrub existing tags",
                         "Take out tags the library does not write when it writes tags.",

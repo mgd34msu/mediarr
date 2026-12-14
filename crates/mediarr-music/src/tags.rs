@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 
 use lofty::config::{ParseOptions, WriteOptions};
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
+use lofty::picture::{Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
 use mediarr_core::media_info::MediaInfo;
@@ -63,6 +64,8 @@ pub struct FileTags {
     pub file_type: String,
     /// Kinds of tag the file carries: `ID3v2`, `VorbisComments`...
     pub tag_types: Vec<String>,
+    /// The file carries a front cover picture.
+    pub has_cover: bool,
 }
 
 static FEATURING: LazyLock<Regex> = LazyLock::new(|| {
@@ -205,6 +208,10 @@ fn tags_of(tagged: &TaggedFile) -> FileTags {
         codec: codec_of(tagged.file_type(), bit_depth).to_string(),
         file_type: format!("{:?}", tagged.file_type()),
         tag_types: tagged.tags().iter().map(|t| format!("{:?}", t.tag_type())).collect(),
+        has_cover: tagged
+            .tags()
+            .iter()
+            .any(|t| t.pictures().iter().any(|p| matches!(p.pic_type(), PictureType::CoverFront | PictureType::Other))),
         ..FileTags::default()
     };
     let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else { return out };
@@ -324,8 +331,14 @@ fn set_text(tag: &mut Tag, key: ItemKey, value: &str) {
 }
 
 /// The file in memory with `wanted` written into its tags; with `scrub`, the tags it
-/// carried before are dropped first (upstream's `ScrubAudioTags`).
-pub fn write_bytes(bytes: Vec<u8>, wanted: &TagValues, scrub: bool) -> std::result::Result<Vec<u8>, String> {
+/// carried before are dropped first (upstream's `ScrubAudioTags`); with `cover`, that
+/// picture becomes its front cover (upstream's `EmbedCoverArt`).
+pub fn write_bytes(
+    bytes: Vec<u8>,
+    wanted: &TagValues,
+    scrub: bool,
+    cover: Option<Vec<u8>>,
+) -> std::result::Result<Vec<u8>, String> {
     let probe = Probe::new(Cursor::new(bytes.clone()))
         .options(ParseOptions::new())
         .guess_file_type()
@@ -373,6 +386,16 @@ pub fn write_bytes(bytes: Vec<u8>, wanted: &TagValues, scrub: bool) -> std::resu
     set_text(&mut tag, ItemKey::MusicBrainzArtistId, &wanted.artist_mbid);
     set_text(&mut tag, ItemKey::MusicBrainzReleaseArtistId, &wanted.album_artist_mbid);
     set_text(&mut tag, ItemKey::MusicBrainzReleaseType, &wanted.release_type);
+    if let Some(cover) = cover {
+        match Picture::from_reader(&mut Cursor::new(cover)) {
+            Ok(mut picture) => {
+                picture.set_pic_type(PictureType::CoverFront);
+                tag.remove_picture_type(PictureType::CoverFront);
+                tag.push_picture(picture);
+            }
+            Err(error) => tracing::debug!(%error, "the cover is not a picture a tag can hold"),
+        }
+    }
     cursor.set_position(0);
     tag.save_to(&mut cursor, WriteOptions::default()).map_err(|e| format!("the tags could not be written: {e}"))?;
     Ok(cursor.into_inner())
@@ -380,11 +403,11 @@ pub fn write_bytes(bytes: Vec<u8>, wanted: &TagValues, scrub: bool) -> std::resu
 
 /// Writes tags into a file through the filesystem gate: the new file is built in memory and
 /// put in place at once.
-pub async fn write(core: &Core, path: &Path, wanted: &TagValues, scrub: bool) -> Result<()> {
+pub async fn write(core: &Core, path: &Path, wanted: &TagValues, scrub: bool, cover: Option<Vec<u8>>) -> Result<()> {
     core.events().allow_change()?;
     let bytes = core.fs().read(path).await?;
     let wanted = wanted.clone();
-    let written = tokio::task::spawn_blocking(move || write_bytes(bytes, &wanted, scrub))
+    let written = tokio::task::spawn_blocking(move || write_bytes(bytes, &wanted, scrub, cover))
         .await
         .map_err(|e| Error::Internal(format!("the tags could not be written: {e}")))?
         .map_err(Error::invalid)?;

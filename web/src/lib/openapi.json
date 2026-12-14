@@ -330,7 +330,7 @@
             }
           },
           {
-            "name": "addImportListExclusion",
+            "name": "addImportExclusion",
             "in": "query",
             "description": "Keep import lists from adding the artist (or the album) again.",
             "required": false,
@@ -1279,7 +1279,7 @@
             }
           },
           {
-            "name": "addImportListExclusion",
+            "name": "addImportExclusion",
             "in": "query",
             "description": "Keep import lists from adding the artist (or the album) again.",
             "required": false,
@@ -28905,7 +28905,7 @@
           "deleteFiles": {
             "type": "boolean"
           },
-          "addImportListExclusion": {
+          "addImportExclusion": {
             "type": "boolean"
           }
         },
@@ -28961,6 +28961,13 @@
             "type": "string",
             "description": "The folder's name inside the root folder."
           },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The provider the id is of; only `musicbrainz`."
+          },
           "id": {
             "type": "string",
             "description": "MusicBrainz id of the artist."
@@ -28998,6 +29005,10 @@
           "search": {
             "type": "boolean",
             "description": "Look for missing albums right after."
+          },
+          "searchForMissingAlbums": {
+            "type": "boolean",
+            "description": "The same as `search`, as the add options name it."
           }
         },
         "additionalProperties": false
@@ -29525,6 +29536,7 @@
         "enum": [
           "GenreSpecification",
           "KeywordSpecification",
+          "MetadataProfileSpecification",
           "MonitoredSpecification",
           "OriginalLanguageSpecification",
           "QualityProfileSpecification",
@@ -33358,7 +33370,8 @@
           "channels",
           "codec",
           "fileType",
-          "tagTypes"
+          "tagTypes",
+          "hasCover"
         ],
         "properties": {
           "title": {
@@ -33483,6 +33496,10 @@
               "type": "string"
             },
             "description": "Kinds of tag the file carries: `ID3v2`, `VorbisComments`..."
+          },
+          "hasCover": {
+            "type": "boolean",
+            "description": "The file carries a front cover picture."
           }
         }
       },

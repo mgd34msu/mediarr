@@ -5460,7 +5460,7 @@ export interface components {
         ArtistEditorDelete: {
             titleIds: number[];
             deleteFiles?: boolean;
-            addImportListExclusion?: boolean;
+            addImportExclusion?: boolean;
         };
         /** @description A folder of a root folder that no artist uses, with what MusicBrainz thinks it is. */
         ArtistImportCandidate: {
@@ -5480,6 +5480,8 @@ export interface components {
             rootFolderId: number;
             /** @description The folder's name inside the root folder. */
             folder: string;
+            /** @description The provider the id is of; only `musicbrainz`. */
+            source?: string | null;
             /** @description MusicBrainz id of the artist. */
             id: string;
             /** Format: int64 */
@@ -5492,6 +5494,8 @@ export interface components {
             tags?: number[];
             /** @description Look for missing albums right after. */
             search?: boolean;
+            /** @description The same as `search`, as the add options name it. */
+            searchForMissingAlbums?: boolean;
         };
         ArtistMonitorChange: {
             /**
@@ -5700,7 +5704,7 @@ export interface components {
          * @description What a condition looks at.
          * @enum {string}
          */
-        AutoTagCondition: "GenreSpecification" | "KeywordSpecification" | "MonitoredSpecification" | "OriginalLanguageSpecification" | "QualityProfileSpecification" | "RootFolderSpecification" | "RuntimeSpecification" | "SeriesTypeSpecification" | "StatusSpecification" | "StudioSpecification" | "TagSpecification" | "YearSpecification";
+        AutoTagCondition: "GenreSpecification" | "KeywordSpecification" | "MetadataProfileSpecification" | "MonitoredSpecification" | "OriginalLanguageSpecification" | "QualityProfileSpecification" | "RootFolderSpecification" | "RuntimeSpecification" | "SeriesTypeSpecification" | "StatusSpecification" | "StudioSpecification" | "TagSpecification" | "YearSpecification";
         /** @description A kind of condition, for the form that edits rules. */
         AutoTagConditionSchema: {
             implementation: components["schemas"]["AutoTagCondition"];
@@ -7082,6 +7086,8 @@ export interface components {
             fileType: string;
             /** @description Kinds of tag the file carries: `ID3v2`, `VorbisComments`... */
             tagTypes: string[];
+            /** @description The file carries a front cover picture. */
+            hasCover: boolean;
         };
         /** @description One condition of a filter. */
         FilterCondition: {
@@ -12152,7 +12158,7 @@ export interface operations {
                  */
                 deleteFiles?: boolean;
                 /** @description Keep import lists from adding the artist (or the album) again. */
-                addImportListExclusion?: boolean;
+                addImportExclusion?: boolean;
             };
             header?: never;
             path: {
@@ -13006,7 +13012,7 @@ export interface operations {
                  */
                 deleteFiles?: boolean;
                 /** @description Keep import lists from adding the artist (or the album) again. */
-                addImportListExclusion?: boolean;
+                addImportExclusion?: boolean;
             };
             header?: never;
             path: {
