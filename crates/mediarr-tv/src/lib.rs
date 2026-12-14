@@ -78,6 +78,7 @@ impl MediaModule for Tv {
                 SortKey::new("data.network", "Network"),
                 SortKey::new("data.firstAired", "First aired"),
             ],
+            calendar: vec![mediarr_core::media::CalendarDate::of_item("episode", "airDate", "Airs")],
         }
     }
 

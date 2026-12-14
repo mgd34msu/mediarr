@@ -1,0 +1,372 @@
+//! A file about to be imported, with everything known about it gathered from its name, the
+//! name of its folder, the release it was grabbed as and what is in it (upstream's
+//! `LocalMovie` and its aggregators).
+
+use std::path::{Path, PathBuf};
+
+use mediarr_core::media_info::MediaInfo;
+use mediarr_releases::ReleaseKind;
+use mediarr_releases::custom_formats::{CustomFormat, FormatInput, matching};
+use mediarr_releases::language::Language;
+use mediarr_releases::parser::{self, model::ParsedRelease};
+use mediarr_releases::quality::{self, DetectionSource, QualityModel, QualitySource};
+use serde::Serialize;
+use utoipa::ToSchema;
+
+/// Extensions of video files.
+pub const VIDEO_EXTENSIONS: &[&str] = &[
+    "mkv", "mp4", "m4v", "avi", "mov", "wmv", "mpg", "mpeg", "m2ts", "ts", "vob", "webm", "flv", "ogv",
+    "divx", "xvid", "3gp", "iso", "img", "rmvb", "strm", "m2t", "mts", "asf", "dvr-ms", "wtv", "f4v", "mk3d",
+    "bdmv",
+];
+
+/// Extensions of audio files.
+pub const AUDIO_EXTENSIONS: &[&str] = &[
+    "flac", "mp3", "m4a", "m4b", "aac", "ogg", "oga", "opus", "wav", "wv", "ape", "alac", "aiff", "aif",
+    "dsf", "dff", "wma", "mka",
+];
+
+/// Extensions of subtitle files.
+pub const SUBTITLE_EXTENSIONS: &[&str] =
+    &["srt", "ass", "ssa", "sub", "idx", "sup", "vtt", "smi", "utf", "utf8", "utf-8", "txt"];
+
+fn extension(path: &Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// Whether a file is one the media type keeps as its media.
+pub fn is_media(kind: ReleaseKind, path: &Path) -> bool {
+    let ext = extension(path);
+    match kind {
+        ReleaseKind::Music => AUDIO_EXTENSIONS.contains(&ext.as_str()),
+        _ => VIDEO_EXTENSIONS.contains(&ext.as_str()),
+    }
+}
+
+pub fn is_subtitle(path: &Path) -> bool {
+    let ext = extension(path);
+    ext != "txt" && SUBTITLE_EXTENSIONS.contains(&ext.as_str())
+}
+
+/// What the release a download was grabbed as says.
+#[derive(Debug, Clone, Default)]
+pub struct GrabInfo {
+    pub grab_id: Option<i64>,
+    pub title: String,
+    pub download_id: Option<String>,
+    pub client: Option<String>,
+    pub indexer: Option<String>,
+    pub protocol: Option<String>,
+    pub quality: Option<String>,
+    pub languages: Vec<String>,
+    pub indexer_flags: Vec<String>,
+    pub size: Option<i64>,
+    pub title_id: Option<i64>,
+    pub item_ids: Vec<i64>,
+}
+
+/// A file being imported.
+#[derive(Debug, Clone)]
+pub struct LocalFile {
+    pub path: PathBuf,
+    pub size: i64,
+    /// The name of the folder it came in, when that is the release's folder.
+    pub folder_name: Option<String>,
+    pub file_info: ParsedRelease,
+    pub folder_info: Option<ParsedRelease>,
+    pub grab: Option<GrabInfo>,
+    pub grab_info: Option<ParsedRelease>,
+    pub media_info: Option<MediaInfo>,
+    pub quality: QualityModel,
+    pub languages: Vec<Language>,
+    pub release_group: Option<String>,
+    pub edition: Option<String>,
+    pub scene_name: Option<String>,
+    pub custom_formats: Vec<i64>,
+    pub custom_format_names: Vec<String>,
+    pub custom_format_score: i32,
+    /// Already in the title's folder: being added to the library, not moved into it.
+    pub existing_file: bool,
+}
+
+/// A rejection of a file, with whether trying again later could change it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = ImportRejection)]
+pub struct Rejection {
+    /// Upstream's `ImportRejectionReason`.
+    pub reason: String,
+    pub message: String,
+    /// `permanent` or `temporary`.
+    pub kind: String,
+}
+
+impl Rejection {
+    pub fn permanent(reason: &str, message: impl Into<String>) -> Self {
+        Self { reason: reason.into(), message: message.into(), kind: "permanent".into() }
+    }
+
+    pub fn temporary(reason: &str, message: impl Into<String>) -> Self {
+        Self { reason: reason.into(), message: message.into(), kind: "temporary".into() }
+    }
+}
+
+fn parsed_quality_known(parsed: &ParsedRelease) -> bool {
+    parsed.quality.quality.id != 0 && parsed.quality.source_detection == DetectionSource::Name
+}
+
+/// Upstream's `AggregateQuality`: the most confident of the file name, the folder name and
+/// the grabbed release, with the revision of whichever says more; what is in the file decides
+/// the resolution when no name does.
+fn aggregate_quality(kind: ReleaseKind, local: &LocalFile) -> QualityModel {
+    let names: Vec<&ParsedRelease> = std::iter::once(&local.file_info)
+        .chain(local.folder_info.iter())
+        .chain(local.grab_info.iter())
+        .collect();
+    let mut chosen =
+        names.iter().find(|p| parsed_quality_known(p)).map(|p| p.quality).unwrap_or(local.file_info.quality);
+    for parsed in &names {
+        if parsed.quality.quality.id == chosen.quality.id
+            && parsed.quality.revision.compare(&chosen.revision) == std::cmp::Ordering::Greater
+        {
+            chosen.revision = parsed.quality.revision;
+        }
+    }
+    if let Some(info) = &local.media_info {
+        let height = info.height.unwrap_or(0);
+        let width = info.width.unwrap_or(0);
+        let resolution = match (width, height) {
+            (w, h) if w >= 3200 || h > 1800 => 2160,
+            (w, h) if w >= 1800 || h > 1000 => 1080,
+            (w, h) if w >= 1200 || h > 700 => 720,
+            (w, h) if w >= 1000 || h > 560 => 576,
+            (w, h) if w > 0 || h > 0 => 480,
+            _ => 0,
+        };
+        if resolution > 0 && kind != ReleaseKind::Music {
+            let current = chosen.quality;
+            if current.id == 0 || chosen.resolution_detection != DetectionSource::Name {
+                let source = if current.source == QualitySource::Unknown {
+                    QualitySource::Unknown
+                } else {
+                    current.source
+                };
+                let found =
+                    quality::find_by_source_and_resolution(kind, source, resolution, current.modifier);
+                if found.id != 0 {
+                    chosen.quality = found;
+                    chosen.resolution_detection = DetectionSource::MediaInfo;
+                }
+            }
+        }
+    }
+    chosen
+}
+
+/// Upstream's `AggregateLanguage`: the file name, else the folder, else the grabbed release,
+/// else the audio of the file.
+fn aggregate_languages(local: &LocalFile) -> Vec<Language> {
+    let known = |langs: &[Language]| langs.iter().any(|l| *l != Language::UNKNOWN);
+    if known(&local.file_info.languages) {
+        return local.file_info.languages.clone();
+    }
+    if let Some(folder) = local.folder_info.as_ref().filter(|f| known(&f.languages)) {
+        return folder.languages.clone();
+    }
+    if let Some(grab) = &local.grab {
+        let from_grab: Vec<Language> = grab.languages.iter().filter_map(|l| Language::by_name(l)).collect();
+        if known(&from_grab) {
+            return from_grab;
+        }
+    }
+    if let Some(grab) = local.grab_info.as_ref().filter(|g| known(&g.languages)) {
+        return grab.languages.clone();
+    }
+    if let Some(info) = &local.media_info {
+        let from_audio: Vec<Language> =
+            info.audio_languages.iter().filter_map(|code| language_of_code(code)).collect();
+        if known(&from_audio) {
+            return from_audio;
+        }
+    }
+    vec![Language::UNKNOWN]
+}
+
+/// The language of an ISO 639-2 code, as media analysis reports audio streams.
+pub fn language_of_code(code: &str) -> Option<Language> {
+    let name = match code.to_ascii_lowercase().as_str() {
+        "eng" | "en" => "English",
+        "fre" | "fra" | "fr" => "French",
+        "spa" | "es" => "Spanish",
+        "ger" | "deu" | "de" => "German",
+        "ita" | "it" => "Italian",
+        "dan" | "da" => "Danish",
+        "dut" | "nld" | "nl" => "Dutch",
+        "jpn" | "ja" => "Japanese",
+        "ice" | "isl" | "is" => "Icelandic",
+        "chi" | "zho" | "zh" => "Chinese",
+        "rus" | "ru" => "Russian",
+        "pol" | "pl" => "Polish",
+        "vie" | "vi" => "Vietnamese",
+        "swe" | "sv" => "Swedish",
+        "nor" | "nob" | "nno" | "no" => "Norwegian",
+        "fin" | "fi" => "Finnish",
+        "tur" | "tr" => "Turkish",
+        "por" | "pt" => "Portuguese",
+        "gre" | "ell" | "el" => "Greek",
+        "kor" | "ko" => "Korean",
+        "hun" | "hu" => "Hungarian",
+        "heb" | "he" => "Hebrew",
+        "lit" | "lt" => "Lithuanian",
+        "cze" | "ces" | "cs" => "Czech",
+        "hin" | "hi" => "Hindi",
+        "rum" | "ron" | "ro" => "Romanian",
+        "tha" | "th" => "Thai",
+        "bul" | "bg" => "Bulgarian",
+        "ara" | "ar" => "Arabic",
+        "ukr" | "uk" => "Ukrainian",
+        "per" | "fas" | "fa" => "Persian",
+        "ben" | "bn" => "Bengali",
+        "slo" | "slk" | "sk" => "Slovak",
+        "lav" | "lv" => "Latvian",
+        "ind" | "id" => "Indonesian",
+        "cat" | "ca" => "Catalan",
+        "hrv" | "hr" => "Croatian",
+        "srp" | "sr" => "Serbian",
+        "slv" | "sl" => "Slovenian",
+        "est" | "et" => "Estonian",
+        "tam" | "ta" => "Tamil",
+        "tel" | "te" => "Telugu",
+        "mal" | "ml" => "Malayalam",
+        "kan" | "kn" => "Kannada",
+        "may" | "msa" | "ms" => "Malay",
+        "alb" | "sqi" | "sq" => "Albanian",
+        "afr" | "af" => "Afrikaans",
+        "mac" | "mkd" | "mk" => "Macedonian",
+        "geo" | "kat" | "ka" => "Georgian",
+        "tgl" | "fil" | "tl" => "Tagalog",
+        "urd" | "ur" => "Urdu",
+        "mar" | "mr" => "Marathi",
+        "aze" | "az" => "Azerbaijani",
+        "uzb" | "uz" => "Uzbek",
+        "mon" | "mn" => "Mongolian",
+        "baq" | "eus" | "eu" => "Basque",
+        "wel" | "cym" | "cy" => "Welsh",
+        "gle" | "ga" => "Irish",
+        _ => return None,
+    };
+    Language::by_name(name)
+}
+
+fn first_some<T: Clone>(values: [Option<&T>; 3]) -> Option<T> {
+    values.into_iter().flatten().next().cloned()
+}
+
+impl LocalFile {
+    /// What is known of a file from its name, its folder and the grabbed release; the media
+    /// info, title, formats and score are filled in by [`LocalFile::aggregate`].
+    pub fn new(
+        kind: ReleaseKind,
+        path: PathBuf,
+        size: i64,
+        folder_name: Option<String>,
+        grab: Option<GrabInfo>,
+        existing_file: bool,
+    ) -> Self {
+        let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let file_info = parser::parse(kind, &file_name);
+        let folder_info = folder_name.as_deref().map(|f| parser::parse(kind, f));
+        let grab_info = grab.as_ref().filter(|g| !g.title.is_empty()).map(|g| parser::parse(kind, &g.title));
+        Self {
+            path,
+            size,
+            folder_name,
+            quality: file_info.quality,
+            languages: file_info.languages.clone(),
+            release_group: None,
+            edition: None,
+            scene_name: None,
+            file_info,
+            folder_info,
+            grab,
+            grab_info,
+            media_info: None,
+            custom_formats: Vec::new(),
+            custom_format_names: Vec::new(),
+            custom_format_score: 0,
+            existing_file,
+        }
+    }
+
+    pub fn file_name(&self) -> String {
+        self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// The parsed name that says most about the release: the file's when it parses as a
+    /// release, else the folder's, else the grabbed release's.
+    pub fn best_info(&self) -> &ParsedRelease {
+        let mapped = |p: &ParsedRelease| p.movie.is_some() || p.episode.is_some() || p.album.is_some();
+        if mapped(&self.file_info) {
+            return &self.file_info;
+        }
+        if let Some(folder) = self.folder_info.as_ref().filter(|f| mapped(f)) {
+            return folder;
+        }
+        if let Some(grab) = self.grab_info.as_ref().filter(|g| mapped(g)) {
+            return grab;
+        }
+        &self.file_info
+    }
+
+    /// Upstream's aggregation: quality, languages, release group, edition and scene name.
+    pub fn aggregate(&mut self, kind: ReleaseKind) {
+        self.quality = aggregate_quality(kind, self);
+        self.languages = aggregate_languages(self);
+        self.release_group = first_some([
+            self.file_info.release_group.as_ref(),
+            self.folder_info.as_ref().and_then(|f| f.release_group.as_ref()),
+            self.grab_info.as_ref().and_then(|g| g.release_group.as_ref()),
+        ]);
+        let edition = |p: &ParsedRelease| p.movie.as_ref().and_then(|m| m.edition.clone());
+        self.edition = edition(&self.file_info)
+            .or_else(|| self.folder_info.as_ref().and_then(edition))
+            .or_else(|| self.grab_info.as_ref().and_then(edition));
+        // Upstream's SceneNameCalculator: the grabbed release, else a folder or file name
+        // that looks like a release.
+        self.scene_name = self
+            .grab
+            .as_ref()
+            .map(|g| g.title.clone())
+            .filter(|t| !t.is_empty())
+            .or_else(|| self.folder_name.clone().filter(|f| parser::is_scene_title(kind, f)))
+            .or_else(|| {
+                let stem =
+                    self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                parser::is_scene_title(kind, &stem).then_some(stem)
+            });
+    }
+
+    /// The custom formats the file matches and their score in the profile.
+    pub fn score(
+        &mut self,
+        kind: ReleaseKind,
+        formats: &[CustomFormat],
+        profile: Option<&mediarr_releases::profiles::QualityProfile>,
+        original_language: Option<Language>,
+        year: Option<i32>,
+    ) {
+        let mut parsed = self.best_info().clone();
+        parsed.quality = self.quality;
+        parsed.release_group = self.release_group.clone();
+        if let Some(movie) = parsed.movie.as_mut() {
+            movie.edition = self.edition.clone();
+        }
+        let input =
+            FormatInput::from_release(&parsed, self.size, 0, &self.languages, original_language, year)
+                .with_filename(self.file_name());
+        let found = matching(formats, &input, kind);
+        self.custom_formats = found.iter().map(|f| f.id).collect();
+        self.custom_format_names = found.iter().map(|f| f.name.clone()).collect();
+        self.custom_format_score = profile.map(|p| p.format_score(&self.custom_formats)).unwrap_or(0);
+    }
+}

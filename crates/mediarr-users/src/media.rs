@@ -306,6 +306,18 @@ pub fn new_title(
         items,
         versions: vec![version],
         tags,
+        links: summary
+            .ids
+            .iter()
+            .filter(|(scheme, id)| {
+                !id.is_empty()
+                    && matches!(
+                        scheme.as_str(),
+                        "tmdb" | "imdb" | "tvdb" | "musicbrainz" | "trakt" | "wikidata"
+                    )
+            })
+            .map(|(scheme, id)| (scheme.clone(), id.clone()))
+            .collect(),
     })
 }
 

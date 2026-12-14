@@ -1,0 +1,73 @@
+//! Schema of the notification tables, for both database engines. A migration is never edited
+//! once released, only followed by a new one.
+
+use mediarr_db::sea_orm::DbErr;
+use mediarr_db::sea_orm_migration::prelude::*;
+use mediarr_db::sea_orm_migration::schema::*;
+
+pub fn all() -> Vec<Box<dyn MigrationTrait>> {
+    vec![Box::new(Notifications)]
+}
+
+#[derive(Debug)]
+pub struct Notifications;
+
+impl MigrationName for Notifications {
+    fn name(&self) -> &str {
+        "notifications_0001_notifications"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Notifications {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(
+            Table::create()
+                .table("notification")
+                .col(big_pk_auto("id"))
+                .col(string_len("name", 200))
+                .col(string_len("name_key", 200))
+                .col(string_len("implementation", 60))
+                .col(json_binary("settings"))
+                .col(boolean("on_grab"))
+                .col(boolean("on_download"))
+                .col(boolean("on_upgrade"))
+                .col(boolean("on_rename"))
+                .col(boolean("on_title_added"))
+                .col(boolean("on_title_delete"))
+                .col(boolean("on_file_delete"))
+                .col(boolean("on_file_delete_for_upgrade"))
+                .col(boolean("on_health_issue"))
+                .col(boolean("include_health_warnings"))
+                .col(boolean("on_health_restored"))
+                .col(boolean("on_application_update"))
+                .col(boolean("on_manual_interaction_required"))
+                .col(json_binary("tags"))
+                .col(timestamp_with_time_zone("created_at"))
+                .col(timestamp_with_time_zone("updated_at"))
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .name("ux_notification_name_key")
+                .table("notification")
+                .col("name_key")
+                .unique()
+                .to_owned(),
+        )
+        .await?;
+        m.create_table(
+            Table::create()
+                .table("notification_status")
+                .col(big_integer("notification_id").primary_key())
+                .col(timestamp_with_time_zone_null("initial_failure"))
+                .col(timestamp_with_time_zone_null("most_recent_failure"))
+                .col(integer("escalation_level"))
+                .col(timestamp_with_time_zone_null("disabled_till"))
+                .col(text_null("last_error"))
+                .to_owned(),
+        )
+        .await
+    }
+}

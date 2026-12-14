@@ -8,9 +8,19 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait.workspace = true
+chrono.workspace = true
 mediarr-core.workspace = true
+mediarr-db.workspace = true
+mediarr-import.workspace = true
+serde.workspace = true
+tracing.workspace = true
+utoipa.workspace = true
 mediarr-metadata.workspace = true
+mediarr-metafiles.workspace = true
 mediarr-indexers.workspace = true
+mediarr-notifications.workspace = true
+mediarr-importlists.workspace = true
 mediarr-releases.workspace = true
 serde_json.workspace = true
 

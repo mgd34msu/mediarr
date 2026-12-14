@@ -9,6 +9,9 @@ import type {
   BlocklistItem,
   DownloadClientKind,
   DownloadClientView,
+  ImportListExclusionResource,
+  ImportListResource,
+  ImportListSchema,
   QueueItem,
   QueueSummary,
   RemotePathMapping,
@@ -18,6 +21,7 @@ import type {
   LogFile,
   LogLevel,
   LogRecord,
+  MediaHistoryRecord,
   MediaTypeDescriptor,
   Page,
   PendingRestore,
@@ -125,6 +129,28 @@ export const downloadClientKindsQuery = () =>
 export const downloadClientsQuery = () =>
   queryOptions({ queryKey: ["downloadClient", "list"], queryFn: ({ signal }) => apiGet<DownloadClientView[]>("/downloadclient", signal) });
 
+export const importListSchemaQuery = () =>
+  queryOptions({
+    queryKey: ["importList", "schema"],
+    queryFn: ({ signal }) => apiGet<ImportListSchema>("/importlist/schema", signal),
+    // The kinds are fixed for as long as the server runs.
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+
+export const importListsQuery = () => queryOptions({ queryKey: ["importList", "list"], queryFn: ({ signal }) => apiGet<ImportListResource[]>("/importlist", signal) });
+
+export interface ExclusionView {
+  page: number;
+  search: string;
+}
+
+export const importListExclusionsQuery = (view: ExclusionView) =>
+  queryOptions({
+    queryKey: ["importListExclusion", view],
+    queryFn: ({ signal }) => apiGet<Page<ImportListExclusionResource>>(withQuery("/exclusions", { page: view.page, pageSize: PAGE_SIZE, search: view.search }), signal),
+    placeholderData: keepPreviousData,
+  });
+
 export const remotePathMappingsQuery = () =>
   queryOptions({ queryKey: ["remotePathMapping"], queryFn: ({ signal }) => apiGet<RemotePathMapping[]>("/remotepathmapping", signal) });
 
@@ -148,13 +174,26 @@ export const blocklistQuery = (view: QueueView) =>
     placeholderData: keepPreviousData,
   });
 
+export interface HistoryView {
+  page: number;
+  eventType: string;
+}
+
+export const historyQuery = (view: HistoryView) =>
+  queryOptions({
+    queryKey: ["history", "media", view],
+    queryFn: ({ signal }) =>
+      apiGet<Page<MediaHistoryRecord>>(withQuery("/media-history", { page: view.page, pageSize: PAGE_SIZE, eventType: view.eventType }), signal),
+    placeholderData: keepPreviousData,
+  });
+
 // Resources whose change also changes what another resource's reads return.
 const ALSO: Record<string, string[]> = {
   // A finished command is how tasks, backups and health checks get done.
   command: ["task", "backup", "metadataCache", "queue"],
   // Titles carry tags and live in root folders; their counts are part of both.
   title: ["tag", "rootFolder", "discover"],
-  tag: ["title"],
+  tag: ["title", "autoTag"],
   // A provider's state is part of the health of the application and of each media type's order.
   metadataProvider: ["health", "metadataSettings"],
   metadataSettings: ["metadataProvider"],
@@ -163,6 +202,7 @@ const ALSO: Record<string, string[]> = {
   metadataCache: ["metadataSearch", "metadataTitle", "metadataAlbum", "metadataCredits", "metadataMappings"],
   // A client's state and the mappings are part of the health, and of what the queue shows.
   downloadClient: ["health", "queue"],
+  notification: ["health", "tag"],
   remotePathMapping: ["health", "queue"],
   // A grab adds to the queue; a failed download adds to the blocklist.
   grab: ["queue"],
@@ -171,6 +211,9 @@ const ALSO: Record<string, string[]> = {
   queue: ["blocklist"],
   // Indexers and proxies carry tags; what a tag is used by counts them.
   indexer: ["tag"],
+  // Lists carry tags, and the health says when they fail or have lost their root folder.
+  importList: ["tag", "health"],
+  rootFolder: ["importList"],
   indexerProxy: ["tag"],
   // Requests, the blocklist and what the media servers hold are the marks on Discover.
   mediaRequest: ["discover", "issue"],

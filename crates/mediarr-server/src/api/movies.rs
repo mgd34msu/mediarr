@@ -1,0 +1,298 @@
+//! What movies have besides what every title has: refreshing from TMDB, deleting with their
+//! files, the movie editor, taking in folders already on disk, and collections.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use mediarr_core::Core;
+use mediarr_core::commands::Trigger;
+use mediarr_core::media::library::{Title, TitleDetail};
+use mediarr_movies::collections::{Collection, CollectionBulkChange, CollectionChange};
+use mediarr_movies::service::{DeleteOptions, EditorChange, ImportCandidate, ImportExisting, MovieService};
+
+use super::{ApiError, ApiResult, Body, Path, Query, answers};
+
+fn movies(core: &Core) -> Result<Arc<MovieService>, ApiError> {
+    core.service::<MovieService>()
+        .ok_or_else(|| ApiError::not_found("movies are not part of this installation"))
+}
+
+/// Reads a movie from TMDB again, and rescans its folder when the media management settings
+/// say so.
+#[utoipa::path(
+    post,
+    path = "/movie/{id}/refresh",
+    operation_id = "refreshMovie",
+    tag = "Movies",
+    params(("id", description = "Id of the movie's title")),
+    responses(
+        (status = 200, description = "The movie as it is now", body = Title),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::Conflict,
+        answers::Internal
+    )
+)]
+pub async fn refresh(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<Title> {
+    Ok(Json(movies(&core)?.refresh(id, Trigger::Manual).await?))
+}
+
+/// Deletes a movie from the library, with its folders if asked, and keeps lists from adding it
+/// again if asked.
+#[utoipa::path(
+    delete,
+    path = "/movie/{id}",
+    operation_id = "deleteMovie",
+    tag = "Movies",
+    params(("id", description = "Id of the movie's title"), DeleteOptions),
+    responses(
+        (status = 204, description = "The movie is gone"),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::Internal
+    )
+)]
+pub async fn delete(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+    Query(options): Query<DeleteOptions>,
+) -> Result<StatusCode, ApiError> {
+    movies(&core)?.delete(id, &options).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schema(as = MovieEditorDelete)]
+pub struct EditorDelete {
+    pub title_ids: Vec<i64>,
+    #[serde(default)]
+    pub delete_files: bool,
+    #[serde(default)]
+    pub add_import_exclusion: bool,
+}
+
+/// Changes many movies at once: monitoring, profile, minimum availability, root folder, tags.
+#[utoipa::path(
+    put,
+    path = "/movie/editor",
+    operation_id = "editMovies",
+    tag = "Movies",
+    request_body = EditorChange,
+    responses(
+        (status = 200, description = "The movies as they are now", body = Vec<Title>),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn edit(State(core): State<Core>, Body(change): Body<EditorChange>) -> ApiResult<Vec<Title>> {
+    Ok(Json(movies(&core)?.edit(change).await?))
+}
+
+/// Deletes many movies at once.
+#[utoipa::path(
+    delete,
+    path = "/movie/editor",
+    operation_id = "deleteMovies",
+    tag = "Movies",
+    request_body = EditorDelete,
+    responses(
+        (status = 204, description = "The movies are gone"),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn delete_many(
+    State(core): State<Core>,
+    Body(input): Body<EditorDelete>,
+) -> Result<StatusCode, ApiError> {
+    let service = movies(&core)?;
+    let options =
+        DeleteOptions { delete_files: input.delete_files, add_import_exclusion: input.add_import_exclusion };
+    for id in input.title_ids {
+        service.delete(id, &options).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The folders of a root folder that no movie uses, each with the films its name fits.
+#[utoipa::path(
+    get,
+    path = "/movie/import/{rootFolderId}",
+    operation_id = "movieImportCandidates",
+    tag = "Movies",
+    params(("rootFolderId", description = "Id of the root folder")),
+    responses(
+        (status = 200, description = "The folders", body = Vec<ImportCandidate>),
+        answers::Invalid,
+        answers::NotFound,
+        answers::Internal
+    )
+)]
+pub async fn import_candidates(
+    State(core): State<Core>,
+    Path(root): Path<i64>,
+) -> ApiResult<Vec<ImportCandidate>> {
+    Ok(Json(movies(&core)?.import_candidates(root).await?))
+}
+
+/// Takes in folders already on disk as movies of the library.
+#[utoipa::path(
+    post,
+    path = "/movie/import",
+    operation_id = "importExistingMovies",
+    tag = "Movies",
+    request_body = Vec<ImportExisting>,
+    responses(
+        (status = 201, description = "The movies added", body = Vec<TitleDetail>),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::Conflict,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn import_existing(
+    State(core): State<Core>,
+    Body(folders): Body<Vec<ImportExisting>>,
+) -> Result<(StatusCode, Json<Vec<TitleDetail>>), ApiError> {
+    Ok((StatusCode::CREATED, Json(movies(&core)?.import_existing(folders).await?)))
+}
+
+/// Every collection the movies of the library belong to.
+#[utoipa::path(
+    get,
+    path = "/collection",
+    operation_id = "listCollections",
+    tag = "Movies",
+    responses(
+        (status = 200, description = "The collections", body = Vec<Collection>),
+        answers::NotFound,
+        answers::Internal
+    )
+)]
+pub async fn collections(State(core): State<Core>) -> ApiResult<Vec<Collection>> {
+    Ok(Json(movies(&core)?.collections.list().await?))
+}
+
+/// Changes several collections at once.
+#[utoipa::path(
+    put,
+    path = "/collection",
+    operation_id = "editCollections",
+    tag = "Movies",
+    request_body = CollectionBulkChange,
+    responses(
+        (status = 200, description = "The collections as they are now", body = Vec<Collection>),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn edit_collections(
+    State(core): State<Core>,
+    Body(change): Body<CollectionBulkChange>,
+) -> ApiResult<Vec<Collection>> {
+    Ok(Json(movies(&core)?.collections.update_many(change).await?))
+}
+
+/// One collection.
+#[utoipa::path(
+    get,
+    path = "/collection/{id}",
+    operation_id = "getCollection",
+    tag = "Movies",
+    params(("id", description = "Id of the collection")),
+    responses(
+        (status = 200, description = "The collection", body = Collection),
+        answers::NotFound,
+        answers::Internal
+    )
+)]
+pub async fn collection(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<Collection> {
+    Ok(Json(movies(&core)?.collections.get(id).await?))
+}
+
+/// Changes a collection. Monitoring one adds its films that are not in the library yet.
+#[utoipa::path(
+    put,
+    path = "/collection/{id}",
+    operation_id = "updateCollection",
+    tag = "Movies",
+    params(("id", description = "Id of the collection")),
+    request_body = CollectionChange,
+    responses(
+        (status = 200, description = "The collection as it is now", body = Collection),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn update_collection(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+    Body(change): Body<CollectionChange>,
+) -> ApiResult<Collection> {
+    Ok(Json(movies(&core)?.collections.update(id, change).await?))
+}
+
+/// Forgets a collection. It comes back when a movie of it is refreshed.
+#[utoipa::path(
+    delete,
+    path = "/collection/{id}",
+    operation_id = "deleteCollection",
+    tag = "Movies",
+    params(("id", description = "Id of the collection")),
+    responses(
+        (status = 204, description = "The collection is gone"),
+        answers::OtherSite,
+        answers::NotFound,
+        answers::Internal
+    )
+)]
+pub async fn delete_collection(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    movies(&core)?.collections.delete(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Reads a collection from TMDB again.
+#[utoipa::path(
+    post,
+    path = "/collection/{id}/refresh",
+    operation_id = "refreshCollection",
+    tag = "Movies",
+    params(("id", description = "Id of the collection")),
+    responses(
+        (status = 200, description = "The collection as it is now", body = Collection),
+        answers::OtherSite,
+        answers::NotFound,
+        answers::Conflict,
+        answers::Internal
+    )
+)]
+pub async fn refresh_collection(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<Collection> {
+    Ok(Json(movies(&core)?.collections.refresh(id).await?))
+}

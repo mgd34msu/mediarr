@@ -31,6 +31,8 @@ const SETTINGS: SectionTab[] = [
   { to: "/settings/custom-formats", label: "Custom formats", icon: "edit" },
   { to: "/settings/root-folders", label: "Root folders", icon: "folder" },
   { to: "/settings/download-clients", label: "Download clients", icon: "download" },
+  { to: "/settings/connect", label: "Connect", icon: "indexer" },
+  { to: "/settings/import-lists", label: "Import lists", icon: "library" },
   { to: "/settings/remote-path-mappings", label: "Remote path mappings", icon: "folder" },
   { to: "/settings/tags", label: "Tags", icon: "tag" },
   { to: "/settings/metadata", label: "Metadata", icon: "library" },
@@ -40,7 +42,14 @@ const SETTINGS: SectionTab[] = [
 
 const ACTIVITY: SectionTab[] = [
   { to: "/activity/queue", label: "Queue", icon: "download" },
+  { to: "/activity/history", label: "History", icon: "history" },
   { to: "/activity/blocklist", label: "Blocklist", icon: "shield" },
+];
+
+const WANTED: SectionTab[] = [
+  { to: "/wanted/missing", label: "Missing", icon: "search" },
+  { to: "/wanted/cutoff", label: "Cutoff unmet", icon: "stats" },
+  { to: "/wanted/manual-import", label: "Manual import", icon: "folder" },
 ];
 
 function Section({ title, tabs }: { title: string; tabs: SectionTab[] }) {
@@ -60,3 +69,4 @@ export const SystemSection = () => <Section title="System" tabs={SYSTEM} />;
 export const IndexersSection = () => <Section title="Indexers" tabs={INDEXERS} />;
 export const SettingsSection = () => <Section title="Settings" tabs={SETTINGS} />;
 export const ActivitySection = () => <Section title="Activity" tabs={ACTIVITY} />;
+export const WantedSection = () => <Section title="Wanted" tabs={WANTED} />;

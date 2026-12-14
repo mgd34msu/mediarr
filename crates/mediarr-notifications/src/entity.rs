@@ -1,0 +1,67 @@
+//! Tables of the notifications and how each has been doing.
+
+/// One notification the user set up.
+pub mod notification {
+    use mediarr_db::sea_orm;
+    use mediarr_db::sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "notification")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        pub name: String,
+        /// Lower-cased name, for the uniqueness rule.
+        pub name_key: String,
+        /// The kind of target.
+        pub implementation: String,
+        /// Complete settings, secrets included. Never given out as they are.
+        pub settings: Json,
+        pub on_grab: bool,
+        pub on_download: bool,
+        pub on_upgrade: bool,
+        pub on_rename: bool,
+        pub on_title_added: bool,
+        pub on_title_delete: bool,
+        pub on_file_delete: bool,
+        pub on_file_delete_for_upgrade: bool,
+        pub on_health_issue: bool,
+        pub include_health_warnings: bool,
+        pub on_health_restored: bool,
+        pub on_application_update: bool,
+        pub on_manual_interaction_required: bool,
+        /// Ids of the tags that limit the titles it is told about.
+        pub tags: Json,
+        pub created_at: DateTimeUtc,
+        pub updated_at: DateTimeUtc,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// How a notification has been failing, for backing off from it.
+pub mod status {
+    use mediarr_db::sea_orm;
+    use mediarr_db::sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "notification_status")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub notification_id: i64,
+        pub initial_failure: Option<DateTimeUtc>,
+        pub most_recent_failure: Option<DateTimeUtc>,
+        pub escalation_level: i32,
+        pub disabled_till: Option<DateTimeUtc>,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub last_error: Option<String>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}

@@ -1,0 +1,264 @@
+//! What a movie keeps of its metadata: the title's data, its identifiers and how names are
+//! built from it (upstream's `MovieMetadata`).
+
+use std::collections::BTreeMap;
+
+use chrono::{NaiveDate, Utc};
+use mediarr_core::media::library::{Title, TitleDetail};
+use mediarr_metadata::model::{CreditKind, ImageKind, Movie};
+use mediarr_releases::naming::{NamingTitle, NamingTranslation};
+use serde_json::{Value, json};
+
+/// Most cast and crew members kept with a movie.
+const CREDITS_KEPT: usize = 40;
+
+fn image_kind(kind: ImageKind) -> &'static str {
+    match kind {
+        ImageKind::Poster => "poster",
+        ImageKind::Fanart => "fanart",
+        ImageKind::Banner => "banner",
+        ImageKind::Logo => "clearlogo",
+        ImageKind::Clearart => "clearart",
+        ImageKind::Thumb => "thumb",
+        ImageKind::Disc => "disc",
+        ImageKind::Headshot => "headshot",
+        ImageKind::Screenshot => "screenshot",
+        ImageKind::Cover => "cover",
+        ImageKind::Other => "other",
+    }
+}
+
+fn day(date: Option<NaiveDate>) -> Value {
+    date.map(|d| Value::String(d.format("%Y-%m-%d").to_string())).unwrap_or(Value::Null)
+}
+
+/// Upstream's `MovieStatusType`, from what the provider says and the dates.
+pub fn status_of(movie: &Movie) -> &'static str {
+    let today = Utc::now().date_naive();
+    let provider = movie.status.as_deref().unwrap_or("").to_ascii_lowercase();
+    if provider == "canceled" {
+        return "deleted";
+    }
+    let out = [movie.digital_release, movie.physical_release].into_iter().flatten().any(|d| d <= today);
+    if out
+        || (provider == "released"
+            && movie.in_cinemas.is_some_and(|d| d + chrono::Duration::days(90) <= today))
+    {
+        return "released";
+    }
+    if movie.in_cinemas.is_some_and(|d| d <= today) {
+        return "inCinemas";
+    }
+    if provider == "rumored"
+        || provider == "planned"
+        || (movie.in_cinemas.is_none() && movie.digital_release.is_none())
+    {
+        return "tba";
+    }
+    "announced"
+}
+
+/// The certification of the film in the country names use (the United States, as upstream).
+pub fn certification_of(movie: &Movie) -> Option<String> {
+    movie
+        .certifications
+        .iter()
+        .find(|c| c.country.eq_ignore_ascii_case("US"))
+        .or_else(|| movie.certifications.first())
+        .map(|c| c.rating.clone())
+        .filter(|r| !r.is_empty())
+}
+
+/// The language name the library keeps for an ISO 639-1 code (`en` is `English`).
+pub fn language_name(code: &str) -> Option<String> {
+    mediarr_import::local::language_of_code(code).map(|l| l.name().to_string())
+}
+
+/// The title data of a movie, every field the descriptor declares and what the rest of the
+/// application reads (images, ratings, collection, credits).
+pub fn title_data(movie: &Movie) -> Value {
+    let tmdb = movie.ids.get("tmdb").and_then(|v| v.parse::<i64>().ok());
+    let ratings: serde_json::Map<String, Value> = movie
+        .ratings
+        .iter()
+        .map(|r| (r.source.clone(), json!({ "value": r.value, "votes": r.votes })))
+        .collect();
+    let images: Vec<Value> = movie
+        .images
+        .iter()
+        .filter(|i| i.season.is_none())
+        .map(
+            |i| json!({ "kind": image_kind(i.kind), "url": i.url, "local": i.local, "language": i.language }),
+        )
+        .collect();
+    let mut credits: Vec<Value> = movie
+        .credits
+        .iter()
+        .filter(|c| c.kind == CreditKind::Cast)
+        .take(CREDITS_KEPT)
+        .map(|c| {
+            json!({
+                "kind": "cast",
+                "name": c.name,
+                "character": c.character,
+                "order": c.order,
+                "tmdbId": c.ids.get("tmdb"),
+                "image": c.images.iter().find(|i| i.kind == ImageKind::Headshot).map(|i| i.url.clone()),
+            })
+        })
+        .collect();
+    credits.extend(
+        movie
+            .credits
+            .iter()
+            .filter(|c| c.kind == CreditKind::Crew)
+            .filter(|c| {
+                matches!(
+                    c.job.as_deref(),
+                    Some(
+                        "Director"
+                            | "Screenplay"
+                            | "Writer"
+                            | "Producer"
+                            | "Original Music Composer"
+                            | "Director of Photography"
+                    )
+                )
+            })
+            .take(CREDITS_KEPT)
+            .map(|c| {
+                json!({
+                    "kind": "crew",
+                    "name": c.name,
+                    "job": c.job,
+                    "department": c.department,
+                    "tmdbId": c.ids.get("tmdb"),
+                    "image": c.images.iter().find(|i| i.kind == ImageKind::Headshot).map(|i| i.url.clone()),
+                })
+            }),
+    );
+    json!({
+        "tmdbId": tmdb,
+        "imdbId": movie.ids.get("imdb"),
+        "originalTitle": movie.original_title,
+        "originalLanguage": movie.original_language.as_deref().and_then(language_name),
+        "originalLanguageCode": movie.original_language,
+        "tagline": movie.tagline,
+        "status": status_of(movie),
+        "runtime": movie.runtime.unwrap_or(0),
+        "certification": certification_of(movie),
+        "inCinemas": day(movie.in_cinemas),
+        "digitalRelease": day(movie.digital_release),
+        "physicalRelease": day(movie.physical_release),
+        "genres": movie.genres,
+        "keywords": movie.keywords,
+        "studio": movie.studios.first().map(|s| s.name.clone()),
+        "studios": movie.studios.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+        "ratings": ratings,
+        "popularity": movie.popularity,
+        "website": movie.website,
+        "youTubeTrailerId": movie.trailer,
+        "images": images,
+        "collection": movie.collection.as_ref().map(|c| json!({
+            "tmdbId": c.ids.get("tmdb").and_then(|v| v.parse::<i64>().ok()),
+            "title": c.title,
+            "images": c.images.iter().map(|i| json!({ "kind": image_kind(i.kind), "url": i.url })).collect::<Vec<_>>(),
+        })),
+        "alternateTitles": movie.alternate_titles.iter().map(|a| json!({ "title": a.title, "country": a.country, "language": a.language })).collect::<Vec<_>>(),
+        "translations": movie.translations.iter().filter(|t| t.title.is_some()).map(|t| json!({ "language": t.language, "title": t.title })).collect::<Vec<_>>(),
+        "credits": credits,
+        "recommendations": movie.recommendations.iter().filter_map(|r| r.get("tmdb").and_then(|v| v.parse::<i64>().ok())).collect::<Vec<_>>(),
+        "sources": movie.sources,
+    })
+}
+
+/// The identifiers a movie is linked to its providers by.
+pub fn links_of(movie: &Movie) -> BTreeMap<String, String> {
+    movie
+        .ids
+        .iter()
+        .filter(|(k, v)| {
+            !v.is_empty() && matches!(k.as_str(), "tmdb" | "imdb" | "tvdb" | "trakt" | "wikidata")
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// The foreign id a movie is stored under: its TMDB id, as upstream keys movies.
+pub fn foreign_id(movie: &Movie) -> Option<String> {
+    movie.ids.get("tmdb").map(|id| format!("tmdb:{id}"))
+}
+
+fn text(data: &Value, key: &str) -> Option<String> {
+    data.get(key).and_then(Value::as_str).map(str::to_string).filter(|s| !s.is_empty())
+}
+
+/// The movie as names are built from it.
+pub fn naming_title(title: &Title) -> NamingTitle {
+    let data = &title.data;
+    NamingTitle {
+        title: title.name.clone(),
+        year: title.year.unwrap_or(0),
+        original_title: text(data, "originalTitle"),
+        translations: data
+            .get("translations")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|t| {
+                        Some(NamingTranslation {
+                            language: t.get("language")?.as_str()?.to_string(),
+                            title: t.get("title")?.as_str()?.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        certification: text(data, "certification"),
+        collection: data
+            .get("collection")
+            .and_then(|c| c.get("title"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        imdb_id: title.links.get("imdb").cloned().or_else(|| text(data, "imdbId")),
+        tmdb_id: title
+            .links
+            .get("tmdb")
+            .and_then(|v| v.parse().ok())
+            .or_else(|| data.get("tmdbId").and_then(Value::as_i64).and_then(|v| i32::try_from(v).ok()))
+            .unwrap_or(0),
+        genres: data
+            .get("genres")
+            .and_then(Value::as_array)
+            .map(|g| g.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+/// The names a movie goes by, for telling which movie a file or release is of.
+pub fn names_of(title: &Title) -> Vec<String> {
+    let mut names = vec![title.name.clone()];
+    names.extend(text(&title.data, "originalTitle"));
+    if let Some(list) = title.data.get("alternateTitles").and_then(Value::as_array) {
+        names.extend(list.iter().filter_map(|a| {
+            a.as_str()
+                .map(str::to_string)
+                .or_else(|| a.get("title").and_then(Value::as_str).map(str::to_string))
+        }));
+    }
+    if let Some(list) = title.data.get("translations").and_then(Value::as_array) {
+        names.extend(list.iter().filter_map(|t| t.get("title").and_then(Value::as_str).map(str::to_string)));
+    }
+    names
+}
+
+/// The TMDB id of a movie in the library.
+pub fn tmdb_id(detail: &TitleDetail) -> Option<i64> {
+    detail
+        .title
+        .links
+        .get("tmdb")
+        .and_then(|v| v.parse().ok())
+        .or_else(|| detail.title.data.get("tmdbId").and_then(Value::as_i64))
+}

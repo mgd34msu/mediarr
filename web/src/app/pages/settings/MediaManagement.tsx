@@ -5,6 +5,7 @@ import { releaseMediaTypesQuery, ReleaseMediaTypeSelect } from "@/app/pages/rele
 import { apiGet, apiPost, apiPut } from "@/lib/api";
 import type { DecisionSettings, MediaReleaseKind, NamingColonReplacement, NamingConfig, NamingExamples, NamingMultiEpisodeStyle, NamingToken, ReleaseMediaType } from "@/lib/api-types";
 import { settingsQuery } from "@/lib/queries";
+import { FileManagement } from "./FileManagement";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { cn } from "@/ui/cn";
@@ -530,6 +531,7 @@ export function MediaManagementPage() {
           );
         }}
       </QueryView>
+      <FileManagement />
       <ReleaseSettings />
     </div>
   );

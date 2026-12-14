@@ -7,7 +7,9 @@ import { formatDateTime } from "@/lib/format";
 import { duration, imageSrc, metadataAlbumQuery, metadataMediaTypesQuery, metadataTitleQuery, pickImage, primaryId, staleNote } from "@/lib/metadata";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Badge, Banner, EmptyState } from "@/ui/feedback";
+import { Button } from "@/ui/Button";
 import { Icon } from "@/ui/Icon";
+import { AddToLibraryDialog } from "./AddToLibrary";
 import { AreaUnknown, useArea } from "./Library";
 import { Artwork } from "./MetadataSearch";
 import { NotFound } from "./NotFound";
@@ -454,6 +456,7 @@ export function MetadataTitlePage() {
   const { type, known, types, metadataKnown, sources } = useMetadataType(area);
   const answer = useQuery({ ...metadataTitleQuery(type?.id ?? "", source, id), enabled: sources !== undefined });
   const data = answer.data;
+  const [adding, setAdding] = useState(false);
   usePageTitle(known && !type ? "Not found" : (data?.movie?.title ?? data?.series?.title ?? data?.artist?.name ?? type?.titleLabel));
 
   if (known && !type) return <NotFound />;
@@ -462,7 +465,17 @@ export function MetadataTitlePage() {
 
   return (
     <>
-      <BackLink type={type} />
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <BackLink type={type} />
+        {data ? (
+          <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
+            Add to the library
+          </Button>
+        ) : null}
+      </div>
+      {adding && data ? (
+        <AddToLibraryDialog type={type} source={source} id={id} name={data.movie?.title ?? data.series?.title ?? data.artist?.name ?? type.titleLabel} onClose={() => setAdding(false)} />
+      ) : null}
       <QueryView query={answer} loading={`Asking the providers about this ${type.titleLabel.toLowerCase()}`} failure={`The ${type.titleLabel.toLowerCase()} could not be loaded.`}>
         {(title) =>
           title.movie ? (

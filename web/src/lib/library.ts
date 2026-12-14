@@ -1,0 +1,192 @@
+// What the library knows about titles besides the titles themselves: their files, their
+// history, what is wanted, what comes out when, and for movies their collections.
+
+import { keepPreviousData, queryOptions } from "@tanstack/react-query";
+import { apiGet, urlBase } from "./api";
+import type {
+  CalendarEntry,
+  ManualImportCandidate,
+  MediaFile,
+  MediaHistoryRecord,
+  MovieCollection,
+  MovieImportCandidate,
+  Page,
+  RenamePreview,
+  Title,
+  TitleStats,
+  WantedEntry,
+} from "./api-types";
+
+function withQuery(path: string, values: Record<string, string | number | boolean | undefined>): string {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(values)) {
+    if (value !== undefined && value !== "") query.set(name, String(value));
+  }
+  const text = query.toString();
+  return text ? `${path}?${text}` : path;
+}
+
+export const titleFilesQuery = (titleId: number) =>
+  queryOptions({ queryKey: ["mediaFile", "title", titleId], queryFn: ({ signal }) => apiGet<MediaFile[]>(`/title/${titleId}/files`, signal) });
+
+export const titleHistoryQuery = (titleId: number) =>
+  queryOptions({
+    queryKey: ["history", "title", titleId],
+    queryFn: ({ signal }) => apiGet<Page<MediaHistoryRecord>>(withQuery("/media-history", { titleId, page: 1, pageSize: 50 }), signal),
+  });
+
+export const renamePreviewQuery = (titleId: number) =>
+  queryOptions({ queryKey: ["mediaFile", "rename", titleId], queryFn: ({ signal }) => apiGet<RenamePreview[]>(`/title/${titleId}/rename`, signal) });
+
+export const statsQuery = (mediaType: string) =>
+  queryOptions({ queryKey: ["mediaFile", "stats", mediaType], queryFn: ({ signal }) => apiGet<TitleStats[]>(`/stats/${encodeURIComponent(mediaType)}`, signal) });
+
+export interface WantedView {
+  mediaType: string;
+  page: number;
+  monitored: boolean;
+  sortKey: string;
+  ascending: boolean;
+}
+
+export const WANTED_PAGE_SIZE = 50;
+
+export const wantedQuery = (kind: "missing" | "cutoff", view: WantedView) =>
+  queryOptions({
+    queryKey: ["title", "wanted", kind, view],
+    queryFn: ({ signal }) =>
+      apiGet<Page<WantedEntry>>(withQuery(`/wanted/${kind}`, { ...view, pageSize: WANTED_PAGE_SIZE }), signal),
+    placeholderData: keepPreviousData,
+  });
+
+export interface CalendarView {
+  start: string;
+  end: string;
+  unmonitored: boolean;
+}
+
+export const calendarQuery = (view: CalendarView) =>
+  queryOptions({
+    queryKey: ["title", "calendar", view],
+    queryFn: ({ signal }) => apiGet<CalendarEntry[]>(withQuery("/calendar", { ...view, unmonitored: view.unmonitored || undefined }), signal),
+    placeholderData: keepPreviousData,
+  });
+
+/** The address of the calendar feed, for calendar applications. */
+export function calendarFeedUrl(unmonitored: boolean): string {
+  const path = withQuery("/calendar/feed.ics", { unmonitored: unmonitored || undefined });
+  return `${window.location.origin}${urlBase()}/api/v1${path}`;
+}
+
+export interface ManualImportView {
+  folder: string;
+  downloadId: string;
+  titleId?: number;
+  filterExistingFiles: boolean;
+}
+
+export const manualImportQuery = (view: ManualImportView) =>
+  queryOptions({
+    queryKey: ["mediaFile", "manual", view],
+    queryFn: ({ signal }) =>
+      apiGet<ManualImportCandidate[]>(
+        withQuery("/manualimport", { folder: view.folder, downloadId: view.downloadId, titleId: view.titleId, filterExistingFiles: view.filterExistingFiles }),
+        signal,
+      ),
+    enabled: view.folder !== "" || view.downloadId !== "",
+  });
+
+export const collectionsQuery = () => queryOptions({ queryKey: ["collection", "list"], queryFn: ({ signal }) => apiGet<MovieCollection[]>("/collection", signal) });
+
+export const movieImportQuery = (rootFolderId: number) =>
+  queryOptions({
+    queryKey: ["rootFolder", "movieImport", rootFolderId],
+    queryFn: ({ signal }) => apiGet<MovieImportCandidate[]>(`/movie/import/${rootFolderId}`, signal),
+    staleTime: 60_000,
+  });
+
+// ----- what titles carry in their data --------------------------------------------------------
+
+export interface DataImage {
+  kind: string;
+  url: string;
+  local?: string | null;
+}
+
+export interface DataCredit {
+  kind: "cast" | "crew";
+  name: string;
+  character?: string | null;
+  job?: string | null;
+  image?: string | null;
+}
+
+function record(title: Title): Record<string, unknown> {
+  const data = title.data;
+  return data !== null && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : {};
+}
+
+/** A text value of a title's data, when there is one. */
+export function dataText(title: Title, key: string): string | undefined {
+  const value = record(title)[key];
+  return typeof value === "string" && value !== "" ? value : typeof value === "number" ? String(value) : undefined;
+}
+
+export function dataList(title: Title, key: string): string[] {
+  const value = record(title)[key];
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+}
+
+export function dataImages(title: Title): DataImage[] {
+  const value = record(title).images;
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is DataImage => typeof entry === "object" && entry !== null && typeof (entry as DataImage).url === "string");
+}
+
+export function dataCredits(title: Title): DataCredit[] {
+  const value = record(title).credits;
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is DataCredit => typeof entry === "object" && entry !== null && typeof (entry as DataCredit).name === "string");
+}
+
+export function dataRatings(title: Title): [string, number][] {
+  const value = record(title).ratings;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return [];
+  return Object.entries(value as Record<string, unknown>).flatMap(([source, rating]) => {
+    const number = typeof rating === "number" ? rating : typeof rating === "object" && rating !== null ? (rating as { value?: unknown }).value : undefined;
+    return typeof number === "number" ? [[source, number] as [string, number]] : [];
+  });
+}
+
+export function dataCollection(title: Title): { tmdbId: number; title: string } | undefined {
+  const value = record(title).collection;
+  if (value === null || typeof value !== "object") return undefined;
+  const entry = value as { tmdbId?: unknown; title?: unknown };
+  return typeof entry.tmdbId === "number" && typeof entry.title === "string" ? { tmdbId: entry.tmdbId, title: entry.title } : undefined;
+}
+
+/** The address Mediarr serves a provider's picture at: the browser never asks the provider. */
+export function pictureSrc(url: string, height?: 70 | 180 | 250 | 360 | 500): string {
+  const query = new URLSearchParams({ url });
+  if (height !== undefined) query.set("height", String(height));
+  return `${urlBase()}/api/v1/metadata/image?${query.toString()}`;
+}
+
+export function pickDataImage(images: DataImage[], ...kinds: string[]): DataImage | undefined {
+  for (const kind of kinds) {
+    const found = images.find((image) => image.kind === kind);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+export const EVENT_LABEL: Record<string, string> = {
+  unknown: "Unknown",
+  grabbed: "Grabbed",
+  downloadFolderImported: "Imported",
+  downloadFailed: "Download failed",
+  fileDeleted: "Deleted",
+  folderImported: "Folder imported",
+  fileRenamed: "Renamed",
+  downloadIgnored: "Ignored",
+};
