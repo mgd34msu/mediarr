@@ -20,6 +20,7 @@ mod betaseries;
 mod bsplayer;
 mod bulgarian;
 mod embedded;
+mod french;
 mod greek;
 mod hdbits;
 mod hebrew;
@@ -683,6 +684,8 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(bulgarian::VladoonMooo),
         Arc::new(bulgarian::YavkaNet),
         Arc::new(embedded::Embedded),
+        Arc::new(french::SousTitresEu),
+        Arc::new(french::Subsynchro),
         Arc::new(greek::GreekSubs),
         Arc::new(greek::GreekSubtitles),
         Arc::new(greek::XSubs),
