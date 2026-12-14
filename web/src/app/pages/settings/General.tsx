@@ -20,6 +20,8 @@ interface FieldSpec {
   whole?: boolean;
   /** What the stored number counts, when that is not what is shown: "bytes". */
   storedIn?: string;
+  /** A password: shown as dots. */
+  secret?: boolean;
 }
 
 export interface SectionSpec {
@@ -51,6 +53,37 @@ export const SECTIONS: Record<string, SectionSpec> = {
   history: {
     title: "History",
     fields: { commandHistoryDays: { label: "Days finished commands are kept", whole: true } },
+  },
+  indexers: {
+    title: "Indexers",
+    fields: {
+      searchTimeoutSecs: { label: "Seconds a search waits for an indexer", help: "An indexer that has not answered by then is left out of that search's results.", whole: true },
+      historyRetentionDays: { label: "Days the history of searches and grabs is kept", help: "0 keeps it for ever.", whole: true },
+    },
+  },
+  proxy: {
+    title: "Proxy",
+    about: "The proxy indexers are reached through. An indexer that shares a tag with one of the proxies under Indexers, Proxies goes through that one instead.",
+    fields: {
+      enabled: { label: "Use a proxy" },
+      kind: {
+        label: "Kind",
+        options: [
+          ["http", "HTTP(S)"],
+          ["socks4", "SOCKS4"],
+          ["socks5", "SOCKS5"],
+        ],
+      },
+      hostname: { label: "Host name" },
+      port: { label: "Port", whole: true },
+      username: { label: "User name", help: "Left empty when the proxy asks for none." },
+      password: { label: "Password", secret: true },
+      bypassFilter: {
+        label: "Hosts reached directly",
+        help: "Separated by commas: names (*.example.org for every subdomain), addresses or networks.",
+      },
+      bypassLocalAddresses: { label: "Reach this machine and private networks directly" },
+    },
   },
   logs: {
     title: "Logging",
@@ -90,7 +123,17 @@ function Field({ value, numeric, spec, error, onChange }: { value: unknown; nume
   if (numeric) {
     return <TextField label={spec.label} help={spec.help} error={error} inputMode="decimal" value={String(value)} onChange={(event) => onChange(event.target.value)} />;
   }
-  return <TextField label={spec.label} help={spec.help} error={error} value={typeof value === "string" ? value : JSON.stringify(value)} onChange={(event) => onChange(event.target.value)} autoComplete="off" />;
+  return (
+    <TextField
+      label={spec.label}
+      help={spec.help}
+      error={error}
+      type={spec.secret ? "password" : "text"}
+      value={typeof value === "string" ? value : value === null || value === undefined ? "" : JSON.stringify(value)}
+      onChange={(event) => onChange(event.target.value)}
+      autoComplete={spec.secret ? "new-password" : "off"}
+    />
+  );
 }
 
 /**
@@ -179,7 +222,8 @@ function Section({ name, stored }: { name: string; stored: Document }) {
   );
 }
 
-function LoadedSection({ name }: { name: string }) {
+/** One section of settings, loaded by itself: for pages that show a section of their own. */
+export function LoadedSection({ name }: { name: string }) {
   const settings = useQuery(settingsQuery<Document>(name));
   const title = SECTIONS[name]?.title ?? wordsOf(name);
   return (

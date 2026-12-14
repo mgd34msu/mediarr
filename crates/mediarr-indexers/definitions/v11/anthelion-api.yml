@@ -1,0 +1,139 @@
+---
+id: anthelion-api
+replaces:
+  - tehconnectionme
+  - anthelion
+name: Anthelion (API)
+description: "Anthelion (ANT) is a Private Torrent Tracker for MOVIES"
+language: en-US
+type: private
+encoding: UTF-8
+# Status: https://status.anthelion.me/
+links:
+  - https://anthelion.me/
+
+caps:
+  categorymappings:
+    - {id: 2000, cat: Movies}
+    - {id: 2030, cat: Movies/SD}
+    - {id: 2040, cat: Movies/HD}
+    - {id: 2045, cat: Movies/UHD}
+    - {id: 2050, cat: Movies/BluRay}
+    - {id: 2080, cat: Movies/WEB-DL}
+    - {id: 8000, cat: Other}
+
+  modes:
+    search: [q]
+    movie-search: [q, imdbid, tmdbid]
+
+settings:
+  - name: apikey
+    type: text
+    label: API Key
+  - name: info_key
+    type: info
+    label: About your API key
+    default: "Find or Generate a new API Key by accessing your <a href=\"https://anthelion.me/\" target=\"_blank\">Anthelion</a> account <i>Settings</i> page and scrolling down to the <b>API Key</b> section.<br>Tick the <b>Search</b> and <b>Download</b> checkboxes and click the <b>save profile</b> button to generate the key."
+  - name: freeleech
+    type: checkbox
+    label: Search freeleech only
+    default: false
+  - name: info_activity
+    type: info
+    label: Account Inactivity
+    default: "Activity is defined as actually using your account, including the snatch/grab/seeding of torrents. You are also required to sign-in to the web frontend of Anthelion at least once per 3mo (90 days) (Note, using autodl/ARR does not satisfy this)."
+
+login:
+  path: api.php
+  method: get
+  error:
+    - selector: ":root:contains(\"Unrecognized key\")"
+      message:
+        text: "The API key was not accepted by {{ .Config.sitelink }}."
+    - selector: ":root:contains(\"No API_KEY provided\")"
+      message:
+        text: "You did not enter an API key."
+    - selector: ":root:contains(\"not have MFA\")"
+      message:
+        text: "User does not have MFA enabled on the account."
+
+search:
+  paths:
+    # docs: https://anthelion.me/forums.php?action=viewthread&threadid=1026
+    - path: api.php
+      response:
+        type: json
+
+  inputs:
+    t: "{{ if .Query.Type }}{{ .Query.Type }}{{ else }}search{{ end }}"
+    o: json
+    q: "{{ .Keywords }}"
+    tmdb: "{{ .Query.TMDBID }}"
+    imdb: "{{ .Query.IMDBIDShort }}"
+    # category filtering is disabled since it seems to rely on the AND operator that prevents some releases to show on search.
+    # cat: "{{ join .Categories \",\" }}"
+    limit: 100
+    offset: 0
+    # freetorrent: 0 normal, 1 freeleech, 2 neutral leech
+    freetorrent: "{{ if .Config.freeleech }}1{{ else }}{{ end }}"
+
+  headers:
+    X-API-KEY: ["{{ .Config.apikey }}"]
+
+  rows:
+    selector: item
+    count:
+      selector: response.total
+
+  fields:
+    category:
+      selector: category
+      filters:
+        - name: split
+          args: [",", -1]
+        - name: re_replace
+          args: ["1\\d{5}", "2000"]
+    title:
+      selector: releaseName
+    details:
+      selector: guid
+    download:
+      selector: link
+      filters:
+        - name: htmldecode
+    infohash:
+      selector: infohash
+    imdbid:
+      selector: imdb
+    tmdbid:
+      selector: tmdb
+    genre:
+      selector: tags
+      filters:
+        - name: replace
+          args: [".", "_"]
+    description:
+      text: "{{ .Result.genre }}"
+    files:
+      selector: fileCount
+    seeders:
+      selector: seeders
+    leechers:
+      selector: leechers
+    grabs:
+      selector: grabs
+    date:
+      # 2022-08-07T20:56:06+0200
+      selector: pubDate
+    size:
+      selector: size
+    downloadvolumefactor:
+      selector: downloadvolumefactor
+    uploadvolumefactor:
+      selector: uploadvolumefactor
+    minimumratio:
+      text: 1.0
+    minimumseedtime:
+      # 3 day (as seconds = 3 x 24 x 60 x 60)
+      text: 259200
+# torznab json

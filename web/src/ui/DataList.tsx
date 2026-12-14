@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 import { cn } from "./cn";
 
 export interface Column<Row> {
@@ -21,6 +21,55 @@ export interface DataListProps<Row> {
   rowKey: (row: Row) => string | number;
   /** Buttons for one row. */
   actions?: (row: Row) => ReactNode;
+  /** Rows can be chosen, to act on several at once. */
+  selection?: Selection<Row>;
+}
+
+export interface Selection<Row> {
+  /** Keys of the rows chosen. */
+  selected: ReadonlySet<string | number>;
+  onChange: (selected: Set<string | number>) => void;
+  /** What the box of one row says to a screen reader: "Select Nyaa". */
+  label: (row: Row) => string;
+}
+
+const box = "size-5 shrink-0 cursor-pointer accent-(--color-accent)";
+
+/** The box that chooses every row, or none; it shows a dash while some are chosen. */
+function SelectAll<Row>({ id, rows, rowKey, selection }: { id?: string; rows: Row[]; rowKey: (row: Row) => string | number; selection: Selection<Row> }) {
+  const keys = rows.map(rowKey);
+  const chosen = keys.filter((key) => selection.selected.has(key)).length;
+  return (
+    <input
+      id={id}
+      type="checkbox"
+      className={box}
+      aria-label="Select all"
+      checked={keys.length > 0 && chosen === keys.length}
+      ref={(element) => {
+        if (element) element.indeterminate = chosen > 0 && chosen < keys.length;
+      }}
+      onChange={(event) => selection.onChange(event.target.checked ? new Set(keys) : new Set())}
+    />
+  );
+}
+
+function SelectRow<Row>({ row, rowKey, selection }: { row: Row; rowKey: (row: Row) => string | number; selection: Selection<Row> }) {
+  const key = rowKey(row);
+  return (
+    <input
+      type="checkbox"
+      className={box}
+      aria-label={selection.label(row)}
+      checked={selection.selected.has(key)}
+      onChange={(event) => {
+        const next = new Set(selection.selected);
+        if (event.target.checked) next.add(key);
+        else next.delete(key);
+        selection.onChange(next);
+      }}
+    />
+  );
 }
 
 /**
@@ -31,7 +80,8 @@ export interface DataListProps<Row> {
  * A name of any length fits: in the table the column that names the row gives way and breaks
  * its text wherever it must, while the other columns keep their words whole.
  */
-export function DataList<Row>({ label, columns, rows, rowKey, actions }: DataListProps<Row>) {
+export function DataList<Row>({ label, columns, rows, rowKey, actions, selection }: DataListProps<Row>) {
+  const allId = useId();
   const primary = columns.find((column) => column.primary) ?? columns[0];
   const details = columns.filter((column) => column !== primary && column.wideOnly !== true);
 
@@ -41,6 +91,11 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions }: DataLis
         <table className="w-full text-left text-sm wrap-break-word" aria-label={label}>
           <thead className="border-b border-line text-ink-muted">
             <tr>
+              {selection ? (
+                <th scope="col" className="w-11 py-3 pr-0 pl-4">
+                  <SelectAll rows={rows} rowKey={rowKey} selection={selection} />
+                </th>
+              ) : null}
               {columns.map((column) => (
                 <th key={column.id} scope="col" className={cn("px-4 py-3 font-medium", column.align === "end" && "text-right")}>
                   {column.header}
@@ -56,6 +111,11 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions }: DataLis
           <tbody>
             {rows.map((row) => (
               <tr key={rowKey(row)} className="border-b border-line last:border-b-0">
+                {selection ? (
+                  <td className="py-2.5 pr-0 pl-4 align-middle">
+                    <SelectRow row={row} rowKey={rowKey} selection={selection} />
+                  </td>
+                ) : null}
                 {columns.map((column) => (
                   <td key={column.id} className={cn("px-4 py-2.5 align-middle", column.align === "end" && "text-right", column === primary && "font-medium wrap-anywhere")}>
                     {column.cell(row)}
@@ -72,10 +132,23 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions }: DataLis
         </table>
       </div>
 
+      {selection && rows.length > 0 ? (
+        <div className="mb-2 flex min-h-11 items-center gap-3 px-4 text-sm md:hidden">
+          <SelectAll id={`${allId}-cards`} rows={rows} rowKey={rowKey} selection={selection} />
+          <label htmlFor={`${allId}-cards`} aria-hidden="true" className="cursor-pointer">
+            Select all
+          </label>
+        </div>
+      ) : null}
       <ul className="flex flex-col gap-2 md:hidden" aria-label={label}>
         {rows.map((row) => (
           <li key={rowKey(row)} className="rounded-xl border border-line bg-surface p-4">
             <div className="flex items-start justify-between gap-2">
+              {selection ? (
+                <span className="-my-2.5 -ml-1 flex size-11 shrink-0 items-center justify-center">
+                  <SelectRow row={row} rowKey={rowKey} selection={selection} />
+                </span>
+              ) : null}
               <div className="min-w-0 flex-1 font-medium">{primary ? primary.cell(row) : null}</div>
               {actions ? <div className="-my-2 -mr-2 flex shrink-0 gap-1">{actions(row)}</div> : null}
             </div>

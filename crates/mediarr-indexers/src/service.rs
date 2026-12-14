@@ -1,0 +1,3100 @@
+//! The indexer service: the indexers a user added, their schema, tests, searches across them,
+//! downloads through them, and what they did (history, statistics, status).
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use mediarr_core::error::{Error, Result};
+use mediarr_core::events::{Action, EventBus};
+use mediarr_core::settings::{Section, SettingsStore};
+use mediarr_core::tags::Tags;
+use mediarr_core::text;
+use mediarr_db::Db;
+use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+use sha1::Digest;
+use utoipa::ToSchema;
+
+use crate::cardigann::definition::Definition;
+use crate::cardigann::engine::{Cardigann, CardigannSettings, SettingValue, definition_info};
+use crate::cardigann::{self, Entry};
+use crate::categories::{self, Category};
+use crate::http::{FlareSolverr, HttpRequest, IndexerHttp};
+use crate::indexer::{self, FetchResult, Indexer, IndexerError, IndexerInfo, Session};
+use crate::model::{Capabilities, Privacy, Protocol, Release, SearchParam};
+use crate::native::{self, NativeSettings};
+use crate::newznab::{self, Newznab, NewznabSettings};
+use crate::search::{SearchQuery, SearchType};
+use crate::store::{
+    BackOff, app_profile, indexer as indexer_row, indexer_history, indexer_proxy, indexer_status,
+};
+use mediarr_http::{OutboundProxy, ProxyKind};
+
+/// The kind of resource indexers are, for tags and events.
+pub const RESOURCE: &str = "indexer";
+
+/// The generic implementations an indexer can have; the native ones are in [`native::all`].
+pub const IMPLEMENTATIONS: &[&str] = &["Cardigann", "Newznab", "Torznab"];
+
+/// Whether an implementation name is one an indexer can have.
+pub fn is_implementation(name: &str) -> bool {
+    IMPLEMENTATIONS.contains(&name) || native::find(name).is_some()
+}
+
+/// Settings of the indexer service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct IndexerSettings {
+    /// How long a search waits for an indexer, in seconds.
+    pub search_timeout_secs: u32,
+    /// How long the history of searches and grabs is kept, in days; 0 keeps it for ever.
+    pub history_retention_days: u32,
+}
+
+impl Default for IndexerSettings {
+    fn default() -> Self {
+        Self { search_timeout_secs: 100, history_retention_days: 30 }
+    }
+}
+
+impl Section for IndexerSettings {
+    const KEY: &'static str = "indexers";
+
+    fn validate(&self) -> std::result::Result<(), String> {
+        if !(5..=600).contains(&self.search_timeout_secs) {
+            return Err("the search timeout is 5 to 600 seconds".into());
+        }
+        if self.history_retention_days > 3650 {
+            return Err("history is kept for at most 3650 days".into());
+        }
+        Ok(())
+    }
+}
+
+/// A media type's use of the indexers: the categories its searches ask for. A media type puts
+/// one into its declarations; the indexers it can use are those with any of these categories.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexerUse {
+    pub categories: Vec<u32>,
+}
+
+// ----- resources ----------------------------------------------------------------------------
+
+/// One setting of an indexer, by name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FieldValue {
+    pub name: String,
+    #[schema(value_type = serde_json::Value)]
+    pub value: Json,
+}
+
+/// An option of a select field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldOption {
+    pub value: String,
+    pub name: String,
+}
+
+/// A setting an indexer asks for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaField {
+    pub name: String,
+    pub label: String,
+    /// `textbox`, `password`, `number`, `checkbox`, `select`, `multiselect` (its value a list of
+    /// option values) or `info`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[schema(value_type = serde_json::Value)]
+    pub value: Json,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<FieldOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help_text: Option<String>,
+    pub advanced: bool,
+    /// A secret, shown as dots and left out of logs.
+    pub secret: bool,
+}
+
+impl SchemaField {
+    pub fn new(name: &str, label: &str, kind: &str, value: Json) -> Self {
+        Self {
+            name: name.into(),
+            label: label.into(),
+            kind: kind.into(),
+            value,
+            options: Vec::new(),
+            help_text: None,
+            advanced: false,
+            secret: false,
+        }
+    }
+
+    pub fn help(mut self, text: &str) -> Self {
+        self.help_text = Some(text.into());
+        self
+    }
+
+    pub fn advanced(mut self) -> Self {
+        self.advanced = true;
+        self
+    }
+
+    pub fn secret(mut self) -> Self {
+        self.secret = true;
+        self
+    }
+
+    pub fn options(mut self, options: Vec<FieldOption>) -> Self {
+        self.options = options;
+        self
+    }
+}
+
+/// What an indexer can search for, as the interface shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilitiesResource {
+    pub limits_max: Option<u32>,
+    pub limits_default: Option<u32>,
+    pub supports_raw_search: bool,
+    pub search_params: Vec<SearchParam>,
+    pub tv_search_params: Vec<SearchParam>,
+    pub movie_search_params: Vec<SearchParam>,
+    pub music_search_params: Vec<SearchParam>,
+    pub book_search_params: Vec<SearchParam>,
+    pub categories: Vec<Category>,
+}
+
+impl From<&Capabilities> for CapabilitiesResource {
+    fn from(c: &Capabilities) -> Self {
+        Self {
+            limits_max: c.limits_max,
+            limits_default: c.limits_default,
+            supports_raw_search: c.supports_raw_search,
+            search_params: c.search.clone(),
+            tv_search_params: c.tv_search.clone(),
+            movie_search_params: c.movie_search.clone(),
+            music_search_params: c.music_search.clone(),
+            book_search_params: c.book_search.clone(),
+            categories: c.categories.clone(),
+        }
+    }
+}
+
+/// An indexer that can be added: a definition, or a Newznab or Torznab preset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexerSchema {
+    pub implementation: String,
+    pub definition: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub language: String,
+    pub protocol: Protocol,
+    pub privacy: Privacy,
+    pub links: Vec<String>,
+    pub supports_rss: bool,
+    pub supports_search: bool,
+    pub supports_redirect: bool,
+    pub supports_pagination: bool,
+    pub capabilities: CapabilitiesResource,
+    pub fields: Vec<SchemaField>,
+    /// Where the definition comes from: `bundled`, `custom`, or `preset`.
+    pub source: String,
+}
+
+/// How an indexer has been doing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexerStatus {
+    pub indexer_id: i64,
+    pub initial_failure: Option<DateTime<Utc>>,
+    pub most_recent_failure: Option<DateTime<Utc>>,
+    pub escalation_level: i32,
+    pub disabled_till: Option<DateTime<Utc>>,
+    pub message: Option<String>,
+}
+
+/// An indexer a user added.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexerResource {
+    pub id: i64,
+    pub name: String,
+    pub implementation: String,
+    pub definition: Option<String>,
+    pub enable: bool,
+    pub redirect: bool,
+    pub priority: i32,
+    pub app_profile_id: i64,
+    pub protocol: Protocol,
+    pub privacy: Privacy,
+    pub language: String,
+    pub description: String,
+    pub site_link: String,
+    pub links: Vec<String>,
+    pub supports_rss: bool,
+    pub supports_search: bool,
+    pub supports_redirect: bool,
+    pub supports_pagination: bool,
+    pub capabilities: CapabilitiesResource,
+    pub fields: Vec<SchemaField>,
+    pub tags: Vec<i64>,
+    pub added: DateTime<Utc>,
+    pub status: Option<IndexerStatus>,
+    /// Set when the definition the indexer was added from is no longer available.
+    pub definition_missing: bool,
+}
+
+/// What is sent to add or change an indexer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IndexerInput {
+    pub name: String,
+    pub implementation: String,
+    #[serde(default)]
+    pub definition: Option<String>,
+    #[serde(default = "yes")]
+    pub enable: bool,
+    #[serde(default)]
+    pub redirect: bool,
+    #[serde(default = "default_priority")]
+    pub priority: i32,
+    #[serde(default)]
+    pub app_profile_id: Option<i64>,
+    #[serde(default)]
+    pub fields: Vec<FieldValue>,
+    #[serde(default)]
+    pub tags: Vec<i64>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn default_priority() -> i32 {
+    25
+}
+
+/// The outcome of a test.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = IndexerTestResult)]
+pub struct TestResult {
+    pub ok: bool,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<FieldProblem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldProblem {
+    pub field: String,
+    pub message: String,
+}
+
+/// A release found by a search, with the indexer that found it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseResource {
+    #[serde(flatten)]
+    pub release: Release,
+    pub indexer_id: i64,
+    pub indexer: String,
+    pub protocol: Protocol,
+    pub privacy: Privacy,
+    pub indexer_priority: i32,
+    pub age: i64,
+    pub age_hours: f64,
+    pub leechers: Option<i32>,
+    /// The address the file is fetched through Mediarr, for the search page and feed clients.
+    pub proxied_download_url: Option<String>,
+    pub file_name: String,
+}
+
+/// How a search went on one indexer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexerOutcome {
+    pub indexer_id: i64,
+    pub indexer: String,
+    pub releases: usize,
+    pub elapsed_ms: i64,
+    pub error: Option<String>,
+    /// Why the indexer was not asked at all.
+    pub skipped: Option<String>,
+}
+
+/// The releases of a search across indexers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResults {
+    pub releases: Vec<ReleaseResource>,
+    pub indexers: Vec<IndexerOutcome>,
+}
+
+/// Why a search is made: it decides which indexers take part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchMode {
+    /// A person searching.
+    Interactive,
+    /// A media type looking for something it wants.
+    Automatic,
+    /// A media type reading the newest releases.
+    Rss,
+}
+
+/// A search across indexers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchRequest {
+    pub query: SearchQuery,
+    /// The indexers to ask; empty asks every enabled one.
+    #[serde(default)]
+    pub indexer_ids: Vec<i64>,
+    #[serde(default = "interactive")]
+    pub mode: SearchMode,
+}
+
+fn interactive() -> SearchMode {
+    SearchMode::Interactive
+}
+
+/// A file fetched through an indexer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Download {
+    Magnet(String),
+    File { data: Vec<u8>, content_type: String, file_name: String },
+}
+
+/// An entry of the history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryRecord {
+    pub id: i64,
+    pub indexer_id: i64,
+    pub date: DateTime<Utc>,
+    /// `query`, `rss`, `grab` or `auth`.
+    pub event_type: String,
+    pub successful: bool,
+    pub source: String,
+    pub query: Option<String>,
+    pub query_type: Option<String>,
+    pub categories: Option<String>,
+    pub results: Option<i32>,
+    pub elapsed_ms: Option<i64>,
+    pub title: Option<String>,
+    pub message: Option<String>,
+}
+
+impl From<indexer_history::Model> for HistoryRecord {
+    fn from(m: indexer_history::Model) -> Self {
+        Self {
+            id: m.id,
+            indexer_id: m.indexer_id,
+            date: m.date,
+            event_type: m.event_type,
+            successful: m.successful,
+            source: m.source,
+            query: m.query,
+            query_type: m.query_type,
+            categories: m.categories,
+            results: m.results,
+            elapsed_ms: m.elapsed_ms,
+            title: m.title,
+            message: m.message,
+        }
+    }
+}
+
+/// A page of the history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPage {
+    pub page: u64,
+    pub page_size: u64,
+    pub total_records: u64,
+    pub records: Vec<HistoryRecord>,
+}
+
+/// What one indexer did in a period.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexerStats {
+    pub indexer_id: i64,
+    pub indexer_name: String,
+    pub average_response_time: i64,
+    pub average_grab_response_time: i64,
+    pub number_of_queries: i64,
+    pub number_of_grabs: i64,
+    pub number_of_rss_queries: i64,
+    pub number_of_auth_queries: i64,
+    pub number_of_failed_queries: i64,
+    pub number_of_failed_grabs: i64,
+    pub number_of_failed_rss_queries: i64,
+    pub number_of_failed_auth_queries: i64,
+}
+
+/// Queries and grabs by where they came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceStats {
+    pub source: String,
+    pub number_of_queries: i64,
+    pub number_of_grabs: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Stats {
+    pub indexers: Vec<IndexerStats>,
+    pub sources: Vec<SourceStats>,
+}
+
+/// Which kinds of search an indexer takes part in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AppProfile {
+    pub id: i64,
+    pub name: String,
+    pub enable_rss: bool,
+    pub enable_automatic_search: bool,
+    pub enable_interactive_search: bool,
+    pub minimum_seeders: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppProfileInput {
+    pub name: String,
+    #[serde(default = "yes")]
+    pub enable_rss: bool,
+    #[serde(default = "yes")]
+    pub enable_automatic_search: bool,
+    #[serde(default = "yes")]
+    pub enable_interactive_search: bool,
+    #[serde(default = "one")]
+    pub minimum_seeders: i32,
+}
+
+fn one() -> i32 {
+    1
+}
+
+impl From<app_profile::Model> for AppProfile {
+    fn from(m: app_profile::Model) -> Self {
+        Self {
+            id: m.id,
+            name: m.name,
+            enable_rss: m.enable_rss,
+            enable_automatic_search: m.enable_automatic_search,
+            enable_interactive_search: m.enable_interactive_search,
+            minimum_seeders: m.minimum_seeders,
+        }
+    }
+}
+
+/// A proxy indexer requests go through.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyResource {
+    pub id: i64,
+    pub name: String,
+    pub implementation: String,
+    pub fields: Vec<SchemaField>,
+    pub tags: Vec<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProxyInput {
+    pub name: String,
+    pub implementation: String,
+    #[serde(default)]
+    pub fields: Vec<FieldValue>,
+    #[serde(default)]
+    pub tags: Vec<i64>,
+}
+
+// ----- fields -------------------------------------------------------------------------------
+
+fn info_text(kind: &str, name: &str) -> (String, String) {
+    match kind {
+        "info_cookie" => (
+            "How to get the cookie".into(),
+            "Log in to the site in your browser (tick Remember me if it has one), open the search page, open the browser's developer tools (F12), \
+             reload the page, select the first request in the Network tab and copy the whole value of the cookie request header here."
+                .into(),
+        ),
+        "info_useragent" => (
+            "How to get the user agent".into(),
+            "In the same request the cookie was copied from, copy the whole value of the user-agent request header here.".into(),
+        ),
+        "info_flaresolverr" => (
+            "Cloudflare".into(),
+            "This site may be behind Cloudflare's DDoS protection. If searches fail with a challenge, add a FlareSolverr indexer proxy and give it a tag this indexer has too."
+                .into(),
+        ),
+        "info_category_8000" => (
+            format!("About {name} categories"),
+            format!("{name} does not give categories with its results; they are all filed under Other (8000)."),
+        ),
+        _ => ("Information".into(), String::new()),
+    }
+}
+
+fn common_fields(protocol: Protocol) -> Vec<SchemaField> {
+    let mut out = vec![
+        SchemaField::new("queryLimit", "Query limit", "number", Json::Null)
+            .help("The most searches sent to the indexer in one limits period; empty for no limit")
+            .advanced(),
+        SchemaField::new("grabLimit", "Grab limit", "number", Json::Null)
+            .help("The most grabs from the indexer in one limits period; empty for no limit")
+            .advanced(),
+        SchemaField::new("limitsUnit", "Limits period", "select", json!("day"))
+            .options(vec![
+                FieldOption { value: "day".into(), name: "Day".into() },
+                FieldOption { value: "hour".into(), name: "Hour".into() },
+            ])
+            .advanced(),
+    ];
+    if protocol == Protocol::Torrent {
+        out.extend([
+            SchemaField::new("minimumSeeders", "Minimum seeders", "number", Json::Null)
+                .help("Releases with fewer seeders are left out of automatic searches; empty uses the app profile's")
+                .advanced(),
+            SchemaField::new("seedRatio", "Seed ratio", "number", Json::Null).help("The ratio a torrent should reach before it is stopped; empty uses the download client's").advanced(),
+            SchemaField::new("seedTime", "Seed time", "number", Json::Null).help("Minutes a torrent should be seeded before it is stopped; empty uses the download client's").advanced(),
+            SchemaField::new("packSeedTime", "Season pack seed time", "number", Json::Null).help("Minutes a season pack should be seeded; empty uses the seed time").advanced(),
+            SchemaField::new("preferMagnetUrl", "Prefer magnet links", "checkbox", json!(false)).help("Grab the magnet link where a release has both").advanced(),
+        ]);
+    }
+    out
+}
+
+/// The fields of a Cardigann definition.
+pub fn cardigann_fields(def: &Definition) -> Vec<SchemaField> {
+    let mut out = Vec::new();
+    let links: Vec<FieldOption> =
+        def.links.iter().map(|l| FieldOption { value: l.clone(), name: l.clone() }).collect();
+    out.push(
+        SchemaField::new(
+            "baseUrl",
+            "Base URL",
+            "select",
+            json!(def.links.first().cloned().unwrap_or_default()),
+        )
+        .options(links)
+        .help("The address of the site to use"),
+    );
+    for s in &def.settings {
+        let label = s.label.clone().unwrap_or_else(|| s.name.clone());
+        let field = match s.kind.as_str() {
+            "text" => {
+                let mut f = SchemaField::new(
+                    &s.name,
+                    &label,
+                    "textbox",
+                    json!(s.default.clone().unwrap_or_default()),
+                );
+                if matches!(
+                    s.name.as_str(),
+                    "cookie" | "apikey" | "passkey" | "pid" | "rsskey" | "authkey" | "token"
+                ) {
+                    f = f.secret();
+                }
+                f
+            }
+            "password" => SchemaField::new(&s.name, &label, "password", json!("")).secret(),
+            "checkbox" => SchemaField::new(
+                &s.name,
+                &label,
+                "checkbox",
+                json!(s.default.as_deref().is_some_and(|d| d.eq_ignore_ascii_case("true"))),
+            ),
+            "select" => {
+                let options: Vec<FieldOption> = s
+                    .options
+                    .iter()
+                    .map(|(k, v)| FieldOption { value: k.clone(), name: v.clone() })
+                    .collect();
+                let default = s
+                    .default
+                    .as_ref()
+                    .and_then(|d| {
+                        s.options
+                            .iter()
+                            .find(|(k, _)| k == d)
+                            .or_else(|| s.options.iter().find(|(k, _)| k.eq_ignore_ascii_case(d)))
+                    })
+                    .or(s.options.first())
+                    .map(|(k, _)| k.clone())
+                    .unwrap_or_default();
+                SchemaField::new(&s.name, &label, "select", json!(default)).options(options)
+            }
+            "info" => SchemaField::new(&s.name, &label, "info", json!(s.default.clone().unwrap_or_default())),
+            kind if kind.starts_with("info_") => {
+                let (l, v) = info_text(kind, &def.name);
+                SchemaField::new(&s.name, &l, "info", json!(v))
+            }
+            _ => continue,
+        };
+        out.push(field);
+    }
+    out.extend(common_fields(Protocol::Torrent));
+    out
+}
+
+/// The fields of a Newznab or Torznab indexer.
+pub fn newznab_fields(protocol: Protocol, base_url: &str, api_path: &str) -> Vec<SchemaField> {
+    let mut out = vec![
+        SchemaField::new("baseUrl", "URL", "textbox", json!(base_url)),
+        SchemaField::new("apiPath", "API path", "textbox", json!(api_path))
+            .help("Where the API is below the URL, usually /api")
+            .advanced(),
+        SchemaField::new("apiKey", "API key", "textbox", json!("")).secret(),
+        SchemaField::new("additionalParameters", "Additional parameters", "textbox", json!(""))
+            .help("Added to every request, written as &name=value")
+            .advanced(),
+        SchemaField::new("vipExpiration", "VIP expiration", "textbox", json!(""))
+            .help("The date (yyyy-mm-dd) the account's VIP status ends, to be warned before it does"),
+    ];
+    out.extend(common_fields(protocol));
+    out
+}
+
+/// Newznab and Torznab indexers that can be added with their address filled in.
+pub const NEWZNAB_PRESETS: &[(&str, &str, &str, &[u32])] = &[
+    ("abNZB", "https://abnzb.com", "/api", &[2000, 3000, 4000, 5000, 6000, 7000, 8000]),
+    ("altHUB", "https://api.althub.co.za", "/api", &[2000, 3000, 4000, 5000, 7000]),
+    ("AnimeTosho (Usenet)", "https://feed.animetosho.org", "/api", &[2020, 5070]),
+    ("DOGnzb", "https://api.dognzb.cr", "/api", &[1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000]),
+    ("DrunkenSlug", "https://drunkenslug.com", "/api", &[1000, 2000, 3000, 4000, 5000, 6000, 7000]),
+    ("GingaDADDY", "https://www.gingadaddy.com", "/api", &[]),
+    ("Miatrix", "https://www.miatrix.com", "/api", &[1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000]),
+    ("Newz69", "https://newz69.keagaming.com", "/api", &[1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000]),
+    ("NinjaCentral", "https://ninjacentral.co.za", "/api", &[1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000]),
+    ("Nzb.life", "https://api.nzb.life", "/api", &[1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000]),
+    ("NZBCat", "https://nzb.cat", "/api", &[1000, 2000, 3000, 4000, 5000, 6000, 7000]),
+    ("NZBFinder", "https://nzbfinder.ws", "/api", &[2000, 3000, 5000, 6000, 7000]),
+    ("NZBgeek", "https://api.nzbgeek.info", "/api", &[1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000]),
+    ("NzbNoob", "https://www.nzbnoob.com", "/api", &[2000, 3000, 4000, 5000, 6000, 7000, 8000]),
+    ("NZBNDX", "https://www.nzbndx.com", "/api", &[1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000]),
+    ("NzbPlanet", "https://api.nzbplanet.net", "/api", &[1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000]),
+    ("NZBStars", "https://nzbstars.com", "/api", &[1000, 2000, 3000, 4000, 5000, 6000, 7000]),
+    ("Tabula Rasa", "https://www.tabula-rasa.pw", "/api/v1/api", &[1000, 2000, 3000, 4000, 5000, 6000, 7000]),
+];
+
+fn preset_caps(cats: &[u32]) -> Capabilities {
+    let mut map = categories::CategoryMap::new();
+    for c in cats {
+        if let Some(cat) = categories::standard(*c) {
+            map.add(&c.to_string(), cat, None);
+        }
+    }
+    Capabilities { search: vec![SearchParam::Q], categories: map.tree(false), ..Capabilities::default() }
+}
+
+fn field_text(fields: &[FieldValue], name: &str) -> Option<String> {
+    fields.iter().find(|f| f.name == name).and_then(|f| match &f.value {
+        Json::String(s) => Some(s.clone()),
+        Json::Number(n) => Some(n.to_string()),
+        Json::Bool(b) => Some(b.to_string()),
+        _ => None,
+    })
+}
+
+fn fields_from_json(settings: &Json) -> Vec<FieldValue> {
+    settings
+        .as_object()
+        .map(|o| o.iter().map(|(k, v)| FieldValue { name: k.clone(), value: v.clone() }).collect())
+        .unwrap_or_default()
+}
+
+/// Puts stored values into a schema's fields; secrets are not sent back.
+fn fill(mut schema: Vec<SchemaField>, values: &[FieldValue]) -> Vec<SchemaField> {
+    for f in &mut schema {
+        if let Some(v) = values.iter().find(|v| v.name == f.name)
+            && f.kind != "info"
+        {
+            f.value = if f.secret && v.value.as_str().is_some_and(|s| !s.is_empty()) {
+                json!(SECRET_MASK)
+            } else {
+                v.value.clone()
+            };
+        }
+    }
+    schema
+}
+
+/// Sent in place of a stored secret, and taken to mean "keep the stored one".
+pub const SECRET_MASK: &str = "********";
+
+// ----- the service --------------------------------------------------------------------------
+
+/// The definitions that can be used: the bundled ones and those the user put in the custom
+/// definitions folder.
+#[derive(Debug, Clone, Default)]
+pub struct Catalog {
+    entries: BTreeMap<String, Entry>,
+}
+
+impl Catalog {
+    pub fn new(custom: Vec<(String, String)>) -> Self {
+        Self { entries: cardigann::with_custom(custom) }
+    }
+
+    pub fn get(&self, id: &str) -> Option<Arc<Definition>> {
+        self.entries.get(id).and_then(|e| e.definition.as_ref().ok().cloned())
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.values()
+    }
+}
+
+/// A built indexer with the row it was built from.
+type LiveIndexer = (indexer_row::Model, Arc<dyn Indexer>);
+
+#[derive(Clone)]
+pub struct Indexers {
+    db: Db,
+    events: EventBus,
+    tags: Tags,
+    settings: SettingsStore,
+    http: IndexerHttp,
+    catalog: Arc<RwLock<Catalog>>,
+    started: DateTime<Utc>,
+    /// Built indexers, kept for what they learn while running (capabilities, login pages).
+    live: Arc<Mutex<HashMap<i64, LiveIndexer>>>,
+    secret: Arc<Mutex<Option<String>>>,
+    /// Indexer clients that send through an HTTP or SOCKS proxy, by proxy.
+    proxied: Arc<Mutex<Vec<(OutboundProxy, IndexerHttp)>>>,
+    /// What each media type declared about its use of the indexers, by media type id.
+    uses: Arc<RwLock<Vec<(String, IndexerUse)>>>,
+}
+
+impl std::fmt::Debug for Indexers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Indexers").finish_non_exhaustive()
+    }
+}
+
+fn not_found(id: i64) -> Error {
+    Error::not_found(format!("indexer {id}"))
+}
+
+fn protocol_of(implementation: &str) -> Protocol {
+    match native::find(implementation) {
+        Some(n) => (n.info)().protocol,
+        None if implementation == "Newznab" => Protocol::Usenet,
+        None => Protocol::Torrent,
+    }
+}
+
+/// The fields of a native indexer: the site address chosen from its links, its own settings,
+/// and those every indexer has.
+pub fn native_fields(n: &native::NativeDefinition) -> Vec<SchemaField> {
+    let info = (n.info)();
+    let mut out = Vec::new();
+    if !info.links.is_empty() {
+        let links: Vec<FieldOption> =
+            info.links.iter().map(|l| FieldOption { value: l.clone(), name: l.clone() }).collect();
+        out.push(
+            SchemaField::new(
+                "baseUrl",
+                "Base URL",
+                "select",
+                json!(info.links.first().cloned().unwrap_or_default()),
+            )
+            .options(links)
+            .help("The address of the site to use"),
+        );
+    }
+    out.extend((n.fields)());
+    out.extend(common_fields(info.protocol));
+    out
+}
+
+fn indexer_error(e: &IndexerError) -> String {
+    e.to_string()
+}
+
+impl Indexers {
+    pub fn new(
+        db: Db,
+        events: EventBus,
+        tags: Tags,
+        settings: SettingsStore,
+        http: IndexerHttp,
+        catalog: Catalog,
+    ) -> Self {
+        Self {
+            db,
+            events,
+            tags,
+            settings,
+            http,
+            catalog: Arc::new(RwLock::new(catalog)),
+            started: Utc::now(),
+            live: Arc::new(Mutex::new(HashMap::new())),
+            secret: Arc::new(Mutex::new(None)),
+            proxied: Arc::new(Mutex::new(Vec::new())),
+            uses: Arc::new(RwLock::new(Vec::new())),
+        }
+    }
+
+    pub fn catalog(&self) -> Catalog {
+        self.catalog.read().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    /// Replaces the definitions, after the custom folder changed.
+    /// Forgets what built indexers learned while running (capabilities, login pages), so the
+    /// next search builds them again from their records.
+    pub fn clear_cache(&self) -> usize {
+        match self.live.lock() {
+            Ok(mut live) => {
+                let n = live.len();
+                live.clear();
+                n
+            }
+            Err(_) => 0,
+        }
+    }
+
+    pub fn set_catalog(&self, catalog: Catalog) {
+        if let Ok(mut c) = self.catalog.write() {
+            *c = catalog;
+        }
+        if let Ok(mut live) = self.live.lock() {
+            live.clear();
+        }
+    }
+
+    pub fn settings(&self) -> IndexerSettings {
+        self.settings.get::<IndexerSettings>()
+    }
+
+    // ----- schema --------------------------------------------------------------------------
+
+    /// Everything that can be added.
+    pub fn schema(&self) -> Vec<IndexerSchema> {
+        let mut out = Vec::new();
+        for (name, url, path, cats) in NEWZNAB_PRESETS {
+            out.push(self.newznab_schema(Protocol::Usenet, name, url, path, &preset_caps(cats)));
+        }
+        out.push(self.newznab_schema(Protocol::Usenet, "Generic Newznab", "", "/api", &preset_caps(&[])));
+        out.push(self.newznab_schema(Protocol::Torrent, "Generic Torznab", "", "/api", &preset_caps(&[])));
+        for n in native::all().iter().filter(|n| !native::is_obsolete(n.implementation)) {
+            out.push(Self::native_schema(n));
+        }
+        for entry in self.catalog().entries() {
+            let Ok(def) = &entry.definition else { continue };
+            if !entry.custom && cardigann::BLOCKLIST.contains(&entry.file.as_str()) {
+                continue;
+            }
+            out.push(Self::cardigann_schema(def, if entry.custom { "custom" } else { "bundled" }));
+        }
+        out
+    }
+
+    fn native_schema(n: &native::NativeDefinition) -> IndexerSchema {
+        let info = (n.info)();
+        IndexerSchema {
+            implementation: n.implementation.into(),
+            definition: None,
+            name: info.name.clone(),
+            description: info.description.clone(),
+            language: info.language.clone(),
+            protocol: info.protocol,
+            privacy: info.privacy,
+            links: info.links.clone(),
+            supports_rss: info.supports_rss,
+            supports_search: info.supports_search,
+            supports_redirect: info.supports_redirect,
+            supports_pagination: info.supports_pagination,
+            capabilities: CapabilitiesResource::from(&info.capabilities),
+            fields: native_fields(n),
+            source: "native".into(),
+        }
+    }
+
+    fn newznab_schema(
+        &self,
+        protocol: Protocol,
+        name: &str,
+        url: &str,
+        path: &str,
+        caps: &Capabilities,
+    ) -> IndexerSchema {
+        IndexerSchema {
+            implementation: if protocol == Protocol::Usenet { "Newznab".into() } else { "Torznab".into() },
+            definition: None,
+            name: name.into(),
+            description: if protocol == Protocol::Usenet {
+                "Newznab is an API search specification for Usenet".into()
+            } else {
+                "Torznab is a Newznab-like API for torrent trackers".into()
+            },
+            language: "en-US".into(),
+            protocol,
+            privacy: Privacy::Private,
+            links: if url.is_empty() { Vec::new() } else { vec![url.to_string()] },
+            supports_rss: true,
+            supports_search: true,
+            supports_redirect: true,
+            supports_pagination: true,
+            capabilities: CapabilitiesResource::from(caps),
+            fields: newznab_fields(protocol, url, path),
+            source: "preset".into(),
+        }
+    }
+
+    fn cardigann_schema(def: &Definition, source: &str) -> IndexerSchema {
+        let info = definition_info(def);
+        IndexerSchema {
+            implementation: "Cardigann".into(),
+            definition: Some(def.id.clone()),
+            name: def.name.clone(),
+            description: def.description.clone(),
+            language: def.language.clone(),
+            protocol: Protocol::Torrent,
+            privacy: def.privacy(),
+            links: def.links.clone(),
+            supports_rss: info.supports_rss,
+            supports_search: info.supports_search,
+            supports_redirect: info.supports_redirect,
+            supports_pagination: info.supports_pagination,
+            capabilities: CapabilitiesResource::from(&info.capabilities),
+            fields: cardigann_fields(def),
+            source: source.into(),
+        }
+    }
+
+    // ----- building ------------------------------------------------------------------------
+
+    /// Builds an indexer from its record.
+    fn build(&self, row: &indexer_row::Model) -> Result<Arc<dyn Indexer>> {
+        let fields = fields_from_json(&row.settings);
+        match row.implementation.as_str() {
+            "Cardigann" => {
+                let id = row.definition.clone().unwrap_or_default();
+                let def = self
+                    .catalog()
+                    .get(&id)
+                    .ok_or_else(|| Error::invalid(format!("the definition {id:?} is not available")))?;
+                Ok(Arc::new(Cardigann::new(def, cardigann_settings(&fields))))
+            }
+            "Newznab" | "Torznab" => {
+                let protocol = protocol_of(&row.implementation);
+                let settings = newznab_settings(&fields);
+                let known = row
+                    .capabilities
+                    .as_ref()
+                    .and_then(|c| c.get("xml"))
+                    .and_then(Json::as_str)
+                    .and_then(|xml| newznab::parse_caps(xml, "").ok());
+                Ok(Arc::new(Newznab::new(protocol, settings, known)))
+            }
+            other => match native::find(other) {
+                Some(n) => {
+                    let info = (n.info)();
+                    (n.build)(NativeSettings::new(&fields, &info.links))
+                        .map_err(|e| Error::invalid(e.to_string()))
+                }
+                None => Err(Error::invalid(format!("{other:?} is not an indexer implementation"))),
+            },
+        }
+    }
+
+    /// The built indexer of a record, kept while the record does not change.
+    fn live(&self, row: &indexer_row::Model) -> Result<Arc<dyn Indexer>> {
+        if let Ok(live) = self.live.lock()
+            && let Some((kept, built)) = live.get(&row.id)
+            && kept == row
+        {
+            return Ok(built.clone());
+        }
+        let built = self.build(row)?;
+        if let Ok(mut live) = self.live.lock() {
+            live.insert(row.id, (row.clone(), built.clone()));
+        }
+        Ok(built)
+    }
+
+    /// The proxy an indexer's requests go through: the first proxy that shares a tag with it.
+    async fn proxy_for(&self, indexer_id: i64) -> Result<Option<ProxyChoice>> {
+        let tags = self.tags.of(RESOURCE, indexer_id).await?;
+        if tags.is_empty() {
+            return Ok(None);
+        }
+        for proxy in
+            indexer_proxy::Entity::find().order_by_asc(indexer_proxy::Column::Id).all(self.db.conn()).await?
+        {
+            let proxy_tags = self.tags.of(PROXY_RESOURCE, proxy.id).await?;
+            if proxy_tags.iter().any(|t| tags.contains(t))
+                && let Some(choice) = proxy_choice(&proxy.implementation, &fields_from_json(&proxy.settings))
+            {
+                return Ok(Some(choice));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The indexer client sending through a proxy, built once per proxy setting.
+    fn via(&self, proxy: &OutboundProxy) -> Result<IndexerHttp> {
+        if let Ok(cache) = self.proxied.lock()
+            && let Some((_, http)) = cache.iter().find(|(p, _)| p == proxy)
+        {
+            return Ok(http.clone());
+        }
+        let client = self.http.client().via_proxy(proxy).map_err(|e| Error::invalid(e.to_string()))?;
+        let http = self.http.with_client(client);
+        if let Ok(mut cache) = self.proxied.lock() {
+            cache.retain(|(p, _)| p.host != proxy.host || p.port != proxy.port || p.kind != proxy.kind);
+            cache.push((proxy.clone(), http.clone()));
+        }
+        Ok(http)
+    }
+
+    async fn session(&self, row: &indexer_row::Model) -> Result<Session> {
+        let status = indexer_status::Entity::find_by_id(row.id).one(self.db.conn()).await?;
+        let now = Utc::now();
+        let cookies = status.and_then(|s| s.cookies.filter(|_| s.cookies_expire.is_none_or(|e| e > now)));
+        let http = match self.proxy_for(row.id).await? {
+            Some(ProxyChoice::FlareSolverr(proxy)) => self.http.with_flaresolverr(proxy),
+            Some(ProxyChoice::Outbound(proxy)) => self.via(&proxy)?,
+            None => match self.settings.get::<mediarr_core::proxy::ProxySettings>().outbound() {
+                Some(global) => self.via(&global)?,
+                None => self.http.clone(),
+            },
+        };
+        Ok(Session {
+            http,
+            now,
+            cookies,
+            timeout: Duration::from_secs(u64::from(self.settings().search_timeout_secs)),
+        })
+    }
+
+    // ----- records -------------------------------------------------------------------------
+
+    async fn row(&self, id: i64) -> Result<indexer_row::Model> {
+        indexer_row::Entity::find_by_id(id).one(self.db.conn()).await?.ok_or_else(|| not_found(id))
+    }
+
+    async fn resource(
+        &self,
+        row: &indexer_row::Model,
+        status: Option<indexer_status::Model>,
+        tags: Vec<i64>,
+    ) -> IndexerResource {
+        let fields = fields_from_json(&row.settings);
+        let protocol = protocol_of(&row.implementation);
+        let (info, schema_fields, missing): (Option<IndexerInfo>, Vec<SchemaField>, bool) = match row
+            .implementation
+            .as_str()
+        {
+            "Cardigann" => match row.definition.as_deref().and_then(|d| self.catalog().get(d)) {
+                Some(def) => (
+                    Some(self.live(row).map(|i| i.info().clone()).unwrap_or_else(|_| definition_info(&def))),
+                    cardigann_fields(&def),
+                    false,
+                ),
+                None => (None, Vec::new(), true),
+            },
+            "Newznab" | "Torznab" => {
+                let s = newznab_settings(&fields);
+                (
+                    self.live(row).ok().map(|i| i.info().clone()),
+                    newznab_fields(protocol, &s.base_url, &s.api_path),
+                    false,
+                )
+            }
+            other => match native::find(other) {
+                Some(n) => (
+                    Some(self.live(row).map(|i| i.info().clone()).unwrap_or_else(|_| (n.info)())),
+                    native_fields(n),
+                    false,
+                ),
+                None => (None, Vec::new(), true),
+            },
+        };
+        let info = info.unwrap_or_else(|| IndexerInfo {
+            name: row.name.clone(),
+            description: String::new(),
+            language: String::new(),
+            protocol,
+            privacy: Privacy::Private,
+            links: Vec::new(),
+            legacy_links: Vec::new(),
+            capabilities: Capabilities::default(),
+            categories: categories::CategoryMap::new(),
+            supports_rss: false,
+            supports_search: false,
+            supports_pagination: false,
+            supports_redirect: false,
+        });
+        let site_link = field_text(&fields, "baseUrl")
+            .filter(|u| !u.trim().is_empty())
+            .or_else(|| info.links.first().cloned())
+            .unwrap_or_default();
+        IndexerResource {
+            id: row.id,
+            name: row.name.clone(),
+            implementation: row.implementation.clone(),
+            definition: row.definition.clone(),
+            enable: row.enable,
+            redirect: row.redirect,
+            priority: row.priority,
+            app_profile_id: row.app_profile_id,
+            protocol,
+            privacy: info.privacy,
+            language: info.language.clone(),
+            description: info.description.clone(),
+            site_link,
+            links: info.links.clone(),
+            supports_rss: info.supports_rss,
+            supports_search: info.supports_search,
+            supports_redirect: info.supports_redirect,
+            supports_pagination: info.supports_pagination,
+            capabilities: CapabilitiesResource::from(&info.capabilities),
+            fields: fill(schema_fields, &fields),
+            tags,
+            added: row.added_at,
+            status: status
+                .filter(|s| s.escalation_level > 0 || s.disabled_till.is_some())
+                .map(status_resource),
+            definition_missing: missing,
+        }
+    }
+
+    pub async fn list(&self) -> Result<Vec<IndexerResource>> {
+        let rows =
+            indexer_row::Entity::find().order_by_asc(indexer_row::Column::Name).all(self.db.conn()).await?;
+        let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+        let mut tags = self.tags.of_many(RESOURCE, &ids).await?;
+        let statuses: HashMap<i64, indexer_status::Model> = indexer_status::Entity::find()
+            .all(self.db.conn())
+            .await?
+            .into_iter()
+            .map(|s| (s.indexer_id, s))
+            .collect();
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            out.push(
+                self.resource(row, statuses.get(&row.id).cloned(), tags.remove(&row.id).unwrap_or_default())
+                    .await,
+            );
+        }
+        out.sort_by_cached_key(|r| (text::order_key(&r.name), r.id));
+        Ok(out)
+    }
+
+    pub async fn get(&self, id: i64) -> Result<IndexerResource> {
+        let row = self.row(id).await?;
+        let status = indexer_status::Entity::find_by_id(id).one(self.db.conn()).await?;
+        let tags = self.tags.of(RESOURCE, id).await?;
+        Ok(self.resource(&row, status, tags).await)
+    }
+
+    /// Checks an input and turns it into the values to store.
+    async fn checked(
+        &self,
+        input: &IndexerInput,
+        existing: Option<&indexer_row::Model>,
+    ) -> Result<(String, Json, i64)> {
+        let name = text::required("the name of an indexer", &input.name, 190)?;
+        if !is_implementation(&input.implementation) {
+            return Err(Error::invalid(format!(
+                "{:?} is not an indexer implementation",
+                input.implementation
+            )));
+        }
+        if input.implementation == "Cardigann" {
+            let id = input
+                .definition
+                .as_deref()
+                .ok_or_else(|| Error::invalid("a Cardigann indexer needs a definition"))?;
+            if self.catalog().get(id).is_none() {
+                return Err(Error::invalid(format!("the definition {id:?} is not available")));
+            }
+        }
+        if !(1..=50).contains(&input.priority) {
+            return Err(Error::invalid("the priority is 1 to 50"));
+        }
+        let mut stored = existing.map(|e| e.settings.clone()).unwrap_or_else(|| json!({}));
+        let map = stored
+            .as_object_mut()
+            .ok_or_else(|| Error::Internal("stored settings are not an object".into()))?;
+        for f in &input.fields {
+            text::check("a field name", &f.name, 100)?;
+            match &f.value {
+                Json::String(s) if s == SECRET_MASK && map.contains_key(&f.name) => continue,
+                Json::String(s) => {
+                    let value = text::line(&format!("the field {}", f.name), s, 4000)?;
+                    map.insert(f.name.clone(), Json::String(value));
+                }
+                Json::Bool(_) | Json::Number(_) | Json::Null => {
+                    map.insert(f.name.clone(), f.value.clone());
+                }
+                Json::Array(items)
+                    if items.len() <= 500
+                        && items
+                            .iter()
+                            .all(|v| v.is_number() || v.as_str().is_some_and(|s| s.len() <= 200)) =>
+                {
+                    map.insert(f.name.clone(), f.value.clone());
+                }
+                _ => {
+                    return Err(Error::invalid(format!(
+                        "the field {} must be text, a number or true/false",
+                        f.name
+                    )));
+                }
+            }
+        }
+        text::check_json("the settings of an indexer", &stored)?;
+        let fields = fields_from_json(&stored);
+        let problems = self.validate_fields(input, &fields);
+        if let Some(p) = problems.first() {
+            return Err(Error::invalid(format!("{}: {}", p.field, p.message)));
+        }
+        let profile = match input.app_profile_id {
+            Some(id) => {
+                app_profile::Entity::find_by_id(id)
+                    .one(self.db.conn())
+                    .await?
+                    .ok_or_else(|| Error::invalid(format!("there is no app profile {id}")))?
+                    .id
+            }
+            None => self.default_profile().await?.id,
+        };
+        Ok((name, stored, profile))
+    }
+
+    fn validate_fields(&self, input: &IndexerInput, fields: &[FieldValue]) -> Vec<FieldProblem> {
+        let mut out = Vec::new();
+        let problem =
+            |field: &str, message: &str| FieldProblem { field: field.into(), message: message.into() };
+        match input.implementation.as_str() {
+            "Cardigann" => {
+                if let Some(def) = input.definition.as_deref().and_then(|d| self.catalog().get(d)) {
+                    if let Some(url) = field_text(fields, "baseUrl").filter(|u| !u.trim().is_empty()) {
+                        match url::Url::parse(&url) {
+                            Ok(u)
+                                if matches!(u.scheme(), "http" | "https")
+                                    && u.host_str().is_some()
+                                    && url.ends_with('/') => {}
+                            _ => out.push(problem("baseUrl", "must be an http or https address ending in /")),
+                        }
+                    }
+                    for s in &def.settings {
+                        if s.kind == "select"
+                            && let Some(v) = field_text(fields, &s.name)
+                            && !s.options.iter().any(|(k, _)| *k == v)
+                        {
+                            out.push(problem(&s.name, "is not one of the options"));
+                        }
+                    }
+                }
+            }
+            other if native::find(other).is_some() => {
+                if let Some(n) = native::find(other) {
+                    let info = (n.info)();
+                    if let Some(url) = field_text(fields, "baseUrl").filter(|u| !u.trim().is_empty())
+                        && !info.links.is_empty()
+                    {
+                        match url::Url::parse(&url) {
+                            Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => {}
+                            _ => out.push(problem("baseUrl", "must be an http or https address")),
+                        }
+                    }
+                    for (field, message) in (n.validate)(&NativeSettings::new(fields, &info.links)) {
+                        out.push(FieldProblem { field, message });
+                    }
+                }
+            }
+            _ => {
+                for (field, message) in newznab_settings(fields).validate() {
+                    out.push(FieldProblem { field, message });
+                }
+                if let Some(vip) = field_text(fields, "vipExpiration").filter(|v| !v.trim().is_empty())
+                    && chrono::NaiveDate::parse_from_str(vip.trim(), "%Y-%m-%d").is_err()
+                {
+                    out.push(problem("vipExpiration", "must be a date written yyyy-mm-dd"));
+                }
+            }
+        }
+        for name in ["queryLimit", "grabLimit", "minimumSeeders", "seedTime", "packSeedTime"] {
+            if let Some(f) = fields.iter().find(|f| f.name == name)
+                && !f.value.is_null()
+                && !f.value.as_str().is_some_and(str::is_empty)
+                && f.value
+                    .as_i64()
+                    .or_else(|| f.value.as_str().and_then(|s| s.parse().ok()))
+                    .is_none_or(|n| n < 0)
+            {
+                out.push(problem(name, "must be a whole number of at least 0"));
+            }
+        }
+        if let Some(f) = fields.iter().find(|f| f.name == "seedRatio")
+            && !f.value.is_null()
+            && !f.value.as_str().is_some_and(str::is_empty)
+            && f.value
+                .as_f64()
+                .or_else(|| f.value.as_str().and_then(|s| s.parse().ok()))
+                .is_none_or(|n| n < 0.0)
+        {
+            out.push(problem("seedRatio", "must be a number of at least 0"));
+        }
+        out
+    }
+
+    pub async fn create(&self, input: IndexerInput) -> Result<IndexerResource> {
+        self.events.allow_change()?;
+        let (name, settings, profile) = self.checked(&input, None).await?;
+        for t in &input.tags {
+            self.tags.get(*t).await?;
+        }
+        let row = indexer_row::ActiveModel {
+            name: Set(name.clone()),
+            implementation: Set(input.implementation.clone()),
+            definition: Set(if input.implementation == "Cardigann" {
+                input.definition.clone()
+            } else {
+                None
+            }),
+            settings: Set(settings),
+            enable: Set(input.enable),
+            redirect: Set(input.redirect),
+            priority: Set(input.priority),
+            app_profile_id: Set(profile),
+            added_at: Set(mediarr_db::now()),
+            capabilities: Set(None),
+            ..Default::default()
+        }
+        .insert(self.db.conn())
+        .await
+        .map_err(|e| conflict(e, &name))?;
+        self.tags.set_for(RESOURCE, row.id, &input.tags).await?;
+        let resource = self.get(row.id).await?;
+        self.events.publish(RESOURCE, Action::Created, Some(row.id), &resource);
+        Ok(resource)
+    }
+
+    pub async fn update(&self, id: i64, input: IndexerInput) -> Result<IndexerResource> {
+        self.events.allow_change()?;
+        let existing = self.row(id).await?;
+        if existing.implementation != input.implementation {
+            return Err(Error::invalid("the implementation of an indexer cannot change"));
+        }
+        let (name, settings, profile) = self.checked(&input, Some(&existing)).await?;
+        for t in &input.tags {
+            self.tags.get(*t).await?;
+        }
+        let keep_caps = existing.settings == settings;
+        let mut active: indexer_row::ActiveModel = existing.clone().into();
+        active.name = Set(name.clone());
+        active.settings = Set(settings);
+        active.enable = Set(input.enable);
+        active.redirect = Set(input.redirect);
+        active.priority = Set(input.priority);
+        active.app_profile_id = Set(profile);
+        if input.implementation == "Cardigann" {
+            active.definition = Set(input.definition.clone());
+        }
+        if !keep_caps {
+            active.capabilities = Set(None);
+        }
+        active.update(self.db.conn()).await.map_err(|e| conflict(e, &name))?;
+        self.tags.set_for(RESOURCE, id, &input.tags).await?;
+        let resource = self.get(id).await?;
+        self.events.publish(RESOURCE, Action::Updated, Some(id), &resource);
+        Ok(resource)
+    }
+
+    pub async fn delete(&self, id: i64) -> Result<()> {
+        self.events.allow_change()?;
+        let row = self.row(id).await?;
+        self.tags.clear_for(RESOURCE, id).await?;
+        indexer_row::Entity::delete_by_id(row.id).exec(self.db.conn()).await?;
+        if let Ok(mut live) = self.live.lock() {
+            live.remove(&id);
+        }
+        self.events.deleted(RESOURCE, id);
+        Ok(())
+    }
+
+    /// Changes several indexers at once: enabled, priority, app profile, tags.
+    pub async fn bulk_update(&self, change: BulkChange) -> Result<Vec<IndexerResource>> {
+        self.events.allow_change()?;
+        if let Some(p) = change.priority
+            && !(1..=50).contains(&p)
+        {
+            return Err(Error::invalid("the priority is 1 to 50"));
+        }
+        if let Some(profile) = change.app_profile_id {
+            app_profile::Entity::find_by_id(profile)
+                .one(self.db.conn())
+                .await?
+                .ok_or_else(|| Error::invalid(format!("there is no app profile {profile}")))?;
+        }
+        let mut out = Vec::new();
+        for id in &change.ids {
+            let row = self.row(*id).await?;
+            let mut active: indexer_row::ActiveModel = row.into();
+            if let Some(e) = change.enable {
+                active.enable = Set(e);
+            }
+            if let Some(p) = change.priority {
+                active.priority = Set(p);
+            }
+            if let Some(p) = change.app_profile_id {
+                active.app_profile_id = Set(p);
+            }
+            active.update(self.db.conn()).await?;
+            if let Some(tags) = &change.tags {
+                let mut current = self.tags.of(RESOURCE, *id).await?;
+                match change.apply_tags {
+                    TagChange::Add => {
+                        for t in tags {
+                            if !current.contains(t) {
+                                current.push(*t);
+                            }
+                        }
+                    }
+                    TagChange::Remove => current.retain(|t| !tags.contains(t)),
+                    TagChange::Replace => current = tags.clone(),
+                }
+                self.tags.set_for(RESOURCE, *id, &current).await?;
+            }
+            let resource = self.get(*id).await?;
+            self.events.publish(RESOURCE, Action::Updated, Some(*id), &resource);
+            out.push(resource);
+        }
+        Ok(out)
+    }
+
+    pub async fn bulk_delete(&self, ids: &[i64]) -> Result<()> {
+        for id in ids {
+            self.delete(*id).await?;
+        }
+        Ok(())
+    }
+
+    // ----- tests ---------------------------------------------------------------------------
+
+    /// Tests settings before they are saved: a search the indexer must answer.
+    pub async fn test(&self, input: IndexerInput) -> Result<TestResult> {
+        let existing = match indexer_row::Entity::find()
+            .filter(indexer_row::Column::Name.eq(input.name.trim()))
+            .one(self.db.conn())
+            .await?
+        {
+            Some(row) if row.implementation == input.implementation => Some(row),
+            _ => None,
+        };
+        let (_, settings, profile) = match self.checked(&input, existing.as_ref()).await {
+            Ok(v) => v,
+            Err(Error::Invalid(message)) => {
+                return Ok(TestResult { ok: false, message: message.clone(), problems: Vec::new() });
+            }
+            Err(e) => return Err(e),
+        };
+        let row = indexer_row::Model {
+            id: existing.as_ref().map_or(0, |e| e.id),
+            name: input.name.clone(),
+            implementation: input.implementation.clone(),
+            definition: input.definition.clone(),
+            settings,
+            enable: input.enable,
+            redirect: input.redirect,
+            priority: input.priority,
+            app_profile_id: profile,
+            added_at: Utc::now(),
+            capabilities: None,
+        };
+        let built = self.build(&row)?;
+        let mut session = if row.id > 0 { self.session(&row).await? } else { self.blank_session() };
+        let outcome = test_indexer(built.as_ref(), &mut session).await;
+        if row.id > 0 {
+            self.keep_session(row.id, &session, &outcome).await?;
+        }
+        Ok(outcome)
+    }
+
+    /// An action an indexer's settings form asks for: `checkCaptcha` fetches the captcha of a
+    /// Cardigann login for a person to read; `getUrls` lists the addresses the site can be
+    /// reached at. Other names answer nothing, as upstream does.
+    pub async fn action(&self, name: &str, input: IndexerInput) -> Result<Json> {
+        match name {
+            "getUrls" => {
+                let links: Vec<String> = match input.implementation.as_str() {
+                    "Cardigann" => input
+                        .definition
+                        .as_deref()
+                        .and_then(|d| self.catalog().get(d))
+                        .map(|d| d.links.clone())
+                        .unwrap_or_default(),
+                    other => native::find(other).map(|n| (n.info)().links).unwrap_or_default(),
+                };
+                Ok(
+                    json!({ "options": links.iter().map(|l| json!({ "value": l, "name": l })).collect::<Vec<_>>() }),
+                )
+            }
+            "checkCaptcha" if input.implementation == "Cardigann" => {
+                let id = input
+                    .definition
+                    .as_deref()
+                    .ok_or_else(|| Error::invalid("a Cardigann indexer needs a definition"))?;
+                let def = self
+                    .catalog()
+                    .get(id)
+                    .ok_or_else(|| Error::invalid(format!("the definition {id:?} is not available")))?;
+                let existing = indexer_row::Entity::find()
+                    .filter(indexer_row::Column::Name.eq(input.name.trim()))
+                    .one(self.db.conn())
+                    .await?;
+                let mut stored = existing
+                    .as_ref()
+                    .filter(|r| r.implementation == "Cardigann")
+                    .map(|r| r.settings.clone())
+                    .unwrap_or_else(|| json!({}));
+                if let Some(map) = stored.as_object_mut() {
+                    for f in &input.fields {
+                        if f.value.as_str() != Some(SECRET_MASK) {
+                            map.insert(f.name.clone(), f.value.clone());
+                        }
+                    }
+                }
+                let built = Cardigann::new(def, cardigann_settings(&fields_from_json(&stored)));
+                let session = match &existing {
+                    Some(row) => self.session(row).await?,
+                    None => self.blank_session(),
+                };
+                match built.captcha(&session).await {
+                    Ok(Some((content_type, image))) => {
+                        use base64::Engine as _;
+                        Ok(
+                            json!({ "captchaRequest": { "type": "image", "contentType": content_type, "imageData": base64::engine::general_purpose::STANDARD.encode(image) } }),
+                        )
+                    }
+                    Ok(None) => Ok(json!({ "captchaRequest": null })),
+                    Err(e) => Err(Error::invalid(e.to_string())),
+                }
+            }
+            _ => Ok(Json::Null),
+        }
+    }
+
+    /// Tests every saved indexer proxy.
+    pub async fn test_all_proxies(&self) -> Result<Vec<(i64, TestResult)>> {
+        let mut out = Vec::new();
+        for row in
+            indexer_proxy::Entity::find().order_by_asc(indexer_proxy::Column::Id).all(self.db.conn()).await?
+        {
+            out.push((row.id, self.test_saved_proxy(row.id).await?));
+        }
+        Ok(out)
+    }
+
+    fn blank_session(&self) -> Session {
+        Session {
+            http: self.http.clone(),
+            now: Utc::now(),
+            cookies: None,
+            timeout: Duration::from_secs(u64::from(self.settings().search_timeout_secs)),
+        }
+    }
+
+    async fn keep_session(&self, id: i64, session: &Session, outcome: &TestResult) -> Result<()> {
+        if outcome.ok {
+            self.record_success(id).await?;
+        }
+        self.store_cookies(id, session.cookies.clone()).await
+    }
+
+    /// Tests a saved indexer.
+    pub async fn test_saved(&self, id: i64) -> Result<TestResult> {
+        let row = self.row(id).await?;
+        let built = match self.live(&row) {
+            Ok(b) => b,
+            Err(e) => return Ok(TestResult { ok: false, message: e.to_string(), problems: Vec::new() }),
+        };
+        let mut session = self.session(&row).await?;
+        let outcome = test_indexer(built.as_ref(), &mut session).await;
+        if outcome.ok {
+            self.record_success(id).await?;
+        } else {
+            self.record_failure(id, &outcome.message, chrono::Duration::zero(), true).await?;
+        }
+        self.store_cookies(id, session.cookies.clone()).await?;
+        if let Some(caps) = known_caps(built.as_ref()) {
+            self.store_caps(&row, &caps).await?;
+        }
+        Ok(outcome)
+    }
+
+    /// Tests every enabled indexer.
+    pub async fn test_all(&self) -> Result<Vec<(i64, TestResult)>> {
+        let rows = indexer_row::Entity::find()
+            .filter(indexer_row::Column::Enable.eq(true))
+            .all(self.db.conn())
+            .await?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push((row.id, self.test_saved(row.id).await?));
+        }
+        Ok(out)
+    }
+
+    // ----- status ----------------------------------------------------------------------------
+
+    async fn status_row(&self, id: i64) -> Result<indexer_status::Model> {
+        Ok(indexer_status::Entity::find_by_id(id).one(self.db.conn()).await?.unwrap_or(
+            indexer_status::Model {
+                indexer_id: id,
+                initial_failure: None,
+                most_recent_failure: None,
+                escalation_level: 0,
+                disabled_till: None,
+                last_failure_message: None,
+                cookies: None,
+                cookies_expire: None,
+            },
+        ))
+    }
+
+    async fn save_status(&self, status: indexer_status::Model) -> Result<()> {
+        let id = status.indexer_id;
+        let exists = indexer_status::Entity::find_by_id(id).one(self.db.conn()).await?.is_some();
+        let active = indexer_status::ActiveModel {
+            indexer_id: Set(id),
+            initial_failure: Set(status.initial_failure),
+            most_recent_failure: Set(status.most_recent_failure),
+            escalation_level: Set(status.escalation_level),
+            disabled_till: Set(status.disabled_till),
+            last_failure_message: Set(status.last_failure_message.clone()),
+            cookies: Set(status.cookies.clone()),
+            cookies_expire: Set(status.cookies_expire),
+        };
+        if exists {
+            active.update(self.db.conn()).await?;
+        } else {
+            active.insert(self.db.conn()).await?;
+        }
+        self.events.publish("indexerStatus", Action::Updated, Some(id), &status_resource(status));
+        Ok(())
+    }
+
+    pub async fn record_success(&self, id: i64) -> Result<()> {
+        let mut status = self.status_row(id).await?;
+        let mut b = backoff(&status);
+        if b.success() {
+            apply_backoff(&mut status, &b);
+            self.save_status(status).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn record_failure(
+        &self,
+        id: i64,
+        message: &str,
+        minimum: chrono::Duration,
+        escalate: bool,
+    ) -> Result<()> {
+        let mut status = self.status_row(id).await?;
+        let mut b = backoff(&status);
+        b.failure(Utc::now(), self.started, minimum, escalate);
+        apply_backoff(&mut status, &b);
+        status.last_failure_message = Some(text::fitted(message, 2000));
+        self.save_status(status).await
+    }
+
+    async fn store_cookies(&self, id: i64, cookies: Option<String>) -> Result<()> {
+        let mut status = self.status_row(id).await?;
+        if status.cookies == cookies {
+            return Ok(());
+        }
+        status.cookies_expire = cookies.as_ref().map(|_| Utc::now() + chrono::Duration::days(30));
+        status.cookies = cookies;
+        self.save_status(status).await
+    }
+
+    async fn store_caps(&self, row: &indexer_row::Model, xml: &str) -> Result<()> {
+        let value = json!({ "xml": xml });
+        if row.capabilities.as_ref() == Some(&value) {
+            return Ok(());
+        }
+        let mut active: indexer_row::ActiveModel = row.clone().into();
+        active.capabilities = Set(Some(value));
+        active.update(self.db.conn()).await?;
+        Ok(())
+    }
+
+    pub async fn statuses(&self) -> Result<Vec<IndexerStatus>> {
+        Ok(indexer_status::Entity::find()
+            .all(self.db.conn())
+            .await?
+            .into_iter()
+            .filter(|s| s.escalation_level > 0 || s.disabled_till.is_some())
+            .map(status_resource)
+            .collect())
+    }
+
+    // ----- searching -----------------------------------------------------------------------
+
+    async fn limit_reached(&self, row: &indexer_row::Model, grab: bool) -> Result<bool> {
+        let fields = fields_from_json(&row.settings);
+        let name = if grab { "grabLimit" } else { "queryLimit" };
+        let Some(limit) = fields
+            .iter()
+            .find(|f| f.name == name)
+            .and_then(|f| f.value.as_i64().or_else(|| f.value.as_str().and_then(|s| s.parse().ok())))
+        else {
+            return Ok(false);
+        };
+        let period = if field_text(&fields, "limitsUnit").as_deref() == Some("hour") {
+            chrono::Duration::hours(1)
+        } else {
+            chrono::Duration::days(1)
+        };
+        let since = Utc::now() - period;
+        let types: &[&str] = if grab { &["grab"] } else { &["query", "rss"] };
+        let count = indexer_history::Entity::find()
+            .filter(indexer_history::Column::IndexerId.eq(row.id))
+            .filter(indexer_history::Column::Date.gte(since))
+            .filter(indexer_history::Column::EventType.is_in(types.iter().copied()))
+            .count(self.db.conn())
+            .await?;
+        Ok(count as i64 >= limit)
+    }
+
+    /// The indexers a search goes to, with the reason each other one is left out.
+    async fn candidates(
+        &self,
+        request: &SearchRequest,
+    ) -> Result<(Vec<indexer_row::Model>, Vec<IndexerOutcome>)> {
+        let profiles: HashMap<i64, app_profile::Model> =
+            app_profile::Entity::find().all(self.db.conn()).await?.into_iter().map(|p| (p.id, p)).collect();
+        let statuses: HashMap<i64, indexer_status::Model> = indexer_status::Entity::find()
+            .all(self.db.conn())
+            .await?
+            .into_iter()
+            .map(|s| (s.indexer_id, s))
+            .collect();
+        let now = Utc::now();
+        let mut rows = indexer_row::Entity::find()
+            .order_by_asc(indexer_row::Column::Priority)
+            .order_by_asc(indexer_row::Column::Id)
+            .all(self.db.conn())
+            .await?;
+        if !request.indexer_ids.is_empty() {
+            rows.retain(|r| request.indexer_ids.contains(&r.id));
+        }
+        let mut go = Vec::new();
+        let mut skipped = Vec::new();
+        for row in rows {
+            let skip = |why: &str| IndexerOutcome {
+                indexer_id: row.id,
+                indexer: row.name.clone(),
+                releases: 0,
+                elapsed_ms: 0,
+                error: None,
+                skipped: Some(why.into()),
+            };
+            if !row.enable {
+                if !request.indexer_ids.is_empty() {
+                    skipped.push(skip("disabled"));
+                }
+                continue;
+            }
+            if let Some(p) = profiles.get(&row.app_profile_id) {
+                let allowed = match request.mode {
+                    SearchMode::Interactive => p.enable_interactive_search,
+                    SearchMode::Automatic => p.enable_automatic_search,
+                    SearchMode::Rss => p.enable_rss,
+                };
+                if !allowed {
+                    skipped.push(skip("its app profile leaves it out of this kind of search"));
+                    continue;
+                }
+            }
+            if statuses.get(&row.id).is_some_and(|s| s.disabled_till.is_some_and(|d| d > now)) {
+                skipped.push(skip("disabled for a while after failing"));
+                continue;
+            }
+            if self.limit_reached(&row, false).await? {
+                skipped.push(skip("its query limit is reached"));
+                continue;
+            }
+            go.push(row);
+        }
+        Ok((go, skipped))
+    }
+
+    /// The fewest seeders a torrent release of an automatic or RSS search may have: the
+    /// indexer's own setting, or its app profile's.
+    async fn minimum_seeders(&self, row: &indexer_row::Model) -> Result<Option<i64>> {
+        let fields = fields_from_json(&row.settings);
+        if let Some(own) = field_text(&fields, "minimumSeeders").and_then(|v| v.trim().parse::<i64>().ok()) {
+            return Ok(Some(own));
+        }
+        Ok(app_profile::Entity::find_by_id(row.app_profile_id)
+            .one(self.db.conn())
+            .await?
+            .map(|p| i64::from(p.minimum_seeders)))
+    }
+
+    /// Searches indexers in parallel.
+    pub async fn search(&self, request: SearchRequest, source: &str) -> Result<SearchResults> {
+        let source = text::fitted(source, 100);
+        let (rows, mut outcomes) = self.candidates(&request).await?;
+        let mut tasks = Vec::new();
+        for row in rows {
+            let query = request.query.clone();
+            let built = match self.live(&row) {
+                Ok(b) => b,
+                Err(e) => {
+                    outcomes.push(IndexerOutcome {
+                        indexer_id: row.id,
+                        indexer: row.name.clone(),
+                        releases: 0,
+                        elapsed_ms: 0,
+                        error: Some(e.to_string()),
+                        skipped: None,
+                    });
+                    continue;
+                }
+            };
+            let session = self.session(&row).await?;
+            let timeout = Duration::from_secs(u64::from(self.settings().search_timeout_secs));
+            tasks.push(tokio::spawn(async move {
+                let mut session = session;
+                let started = std::time::Instant::now();
+                let fetched =
+                    match tokio::time::timeout(timeout, indexer::fetch(built.as_ref(), &mut session, &query))
+                        .await
+                    {
+                        Ok(f) => f,
+                        Err(_) => FetchResult {
+                            error: Some(IndexerError::Http(crate::http::HttpError::Timeout(
+                                "the search took too long".into(),
+                            ))),
+                            ..FetchResult::default()
+                        },
+                    };
+                (row, built, session, fetched, started.elapsed())
+            }));
+        }
+        let mut releases = Vec::new();
+        for task in tasks {
+            let Ok((row, built, session, fetched, elapsed)) = task.await else { continue };
+            let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
+            let error = fetched.error.as_ref().map(indexer_error);
+            self.after_fetch(&row, built.as_ref(), &session, &fetched, &request, &source, elapsed_ms).await?;
+            outcomes.push(IndexerOutcome {
+                indexer_id: row.id,
+                indexer: row.name.clone(),
+                releases: fetched.releases.len(),
+                elapsed_ms,
+                error,
+                skipped: None,
+            });
+            let info = built.info();
+            let minimum_seeders =
+                if request.mode == SearchMode::Interactive || info.protocol != Protocol::Torrent {
+                    None
+                } else {
+                    self.minimum_seeders(&row).await?
+                };
+            for r in fetched.releases {
+                if minimum_seeders.is_some_and(|min| r.seeders.is_some_and(|s| i64::from(s) < min)) {
+                    continue;
+                }
+                releases.push(self.release_resource(&row, info, r));
+            }
+        }
+        releases.sort_by(|a, b| {
+            b.release
+                .publish_date
+                .cmp(&a.release.publish_date)
+                .then(a.indexer_priority.cmp(&b.indexer_priority))
+        });
+        outcomes.sort_by_key(|o| o.indexer_id);
+        Ok(SearchResults { releases, indexers: outcomes })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn after_fetch(
+        &self,
+        row: &indexer_row::Model,
+        built: &dyn Indexer,
+        session: &Session,
+        fetched: &FetchResult,
+        request: &SearchRequest,
+        source: &str,
+        elapsed_ms: i64,
+    ) -> Result<()> {
+        if let Some(cookies) = &fetched.session.cookies {
+            self.store_cookies(row.id, cookies.clone()).await?;
+        } else if session.cookies.is_some() {
+            self.store_cookies(row.id, session.cookies.clone()).await?;
+        }
+        if let Some(caps) = known_caps(built) {
+            self.store_caps(row, &caps).await?;
+        }
+        match &fetched.error {
+            None => self.record_success(row.id).await?,
+            Some(IndexerError::TooManyRequests { retry_after }) => {
+                let minimum =
+                    chrono::Duration::from_std(*retry_after).unwrap_or_else(|_| chrono::Duration::hours(1));
+                self.record_failure(
+                    row.id,
+                    &indexer_error(fetched.error.as_ref().unwrap_or(&IndexerError::Config(String::new()))),
+                    minimum,
+                    true,
+                )
+                .await?;
+            }
+            Some(e @ IndexerError::RequestLimit(_)) => {
+                self.record_failure(row.id, &e.to_string(), chrono::Duration::hours(1), true).await?
+            }
+            Some(e @ IndexerError::Http(h)) if h.is_connection() => {
+                self.record_failure(row.id, &e.to_string(), chrono::Duration::zero(), false).await?
+            }
+            Some(e) => self.record_failure(row.id, &e.to_string(), chrono::Duration::zero(), true).await?,
+        }
+        let q = &request.query;
+        let event_type = if q.is_rss() { "rss" } else { "query" };
+        let auth_failed = matches!(fetched.error, Some(IndexerError::Auth(_)));
+        self.add_history(indexer_history::ActiveModel {
+            indexer_id: Set(row.id),
+            date: Set(mediarr_db::now()),
+            event_type: Set(if auth_failed { "auth".into() } else { event_type.into() }),
+            successful: Set(fetched.error.is_none()),
+            source: Set(source.to_string()),
+            query: Set(Some(text::fitted(&describe_query(q), 2000))),
+            query_type: Set(Some(q.kind.as_str().into())),
+            categories: Set(Some(q.categories.iter().map(u32::to_string).collect::<Vec<_>>().join(","))),
+            results: Set(Some(i32::try_from(fetched.releases.len()).unwrap_or(i32::MAX))),
+            elapsed_ms: Set(Some(elapsed_ms)),
+            title: Set(None),
+            message: Set(fetched.error.as_ref().map(|e| text::fitted(&e.to_string(), 2000))),
+            ..Default::default()
+        })
+        .await
+    }
+
+    async fn add_history(&self, row: indexer_history::ActiveModel) -> Result<()> {
+        let saved = row.insert(self.db.conn()).await?;
+        self.events.publish("indexerHistory", Action::Created, Some(saved.id), &HistoryRecord::from(saved));
+        Ok(())
+    }
+
+    fn release_resource(
+        &self,
+        row: &indexer_row::Model,
+        info: &IndexerInfo,
+        release: Release,
+    ) -> ReleaseResource {
+        let now = Utc::now();
+        let age_minutes = release.publish_date.map_or(0, |d| (now - d).num_minutes());
+        let link = release.download_url.clone().or_else(|| release.magnet_url.clone());
+        let proxied = link
+            .as_deref()
+            .map(|l| self.proxied_link(row.id, l, release.title.as_deref().unwrap_or("release")));
+        let leechers = match (release.peers, release.seeders) {
+            (Some(p), Some(s)) => Some((p - s).max(0)),
+            _ => None,
+        };
+        let file_name = format!(
+            "{}.{}",
+            crate::cardigann::filters::valid_file_name(release.title.as_deref().unwrap_or("release")),
+            if info.protocol == Protocol::Usenet { "nzb" } else { "torrent" }
+        );
+        ReleaseResource {
+            indexer_id: row.id,
+            indexer: row.name.clone(),
+            protocol: info.protocol,
+            privacy: info.privacy,
+            indexer_priority: row.priority,
+            age: age_minutes / (60 * 24),
+            age_hours: age_minutes as f64 / 60.0,
+            leechers,
+            proxied_download_url: proxied,
+            file_name,
+            release,
+        }
+    }
+
+    // ----- downloads -----------------------------------------------------------------------
+
+    fn secret(&self) -> String {
+        if let Ok(mut slot) = self.secret.lock() {
+            if let Some(s) = slot.as_ref() {
+                return s.clone();
+            }
+            let stored = self.settings.get_raw(SECRET_KEY).and_then(|v| v.as_str().map(str::to_string));
+            let secret = stored.unwrap_or_else(random_secret);
+            *slot = Some(secret.clone());
+            return secret;
+        }
+        random_secret()
+    }
+
+    /// Keeps the link secret across restarts.
+    pub async fn ensure_secret(&self) -> Result<()> {
+        if self.settings.get_raw(SECRET_KEY).is_none() {
+            let secret = self.secret();
+            self.settings.set_raw(SECRET_KEY, Json::String(secret)).await?;
+        }
+        Ok(())
+    }
+
+    fn signature(&self, indexer_id: i64, link: &str) -> String {
+        let mut h = sha1::Sha1::new();
+        h.update(self.secret().as_bytes());
+        h.update(b"\n");
+        h.update(indexer_id.to_string().as_bytes());
+        h.update(b"\n");
+        h.update(link.as_bytes());
+        h.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The address below the API a release's file is fetched from through Mediarr.
+    pub fn proxied_link(&self, indexer_id: i64, link: &str, title: &str) -> String {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(link.as_bytes());
+        format!(
+            "indexer/{indexer_id}/download?link={encoded}&sig={}&file={}",
+            self.signature(indexer_id, link),
+            crate::cardigann::template::url_encode(title)
+        )
+    }
+
+    /// Reads a link made by [`Self::proxied_link`]; a link that was not made here is refused.
+    pub fn open_link(&self, indexer_id: i64, encoded: &str, sig: &str) -> Result<String> {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(encoded.trim_end_matches('='))
+            .map_err(|_| Error::invalid("the link is not valid"))?;
+        let link = String::from_utf8(bytes).map_err(|_| Error::invalid("the link is not valid"))?;
+        if self.signature(indexer_id, &link) != sig {
+            return Err(Error::invalid("the link was not made by this server"));
+        }
+        Ok(link)
+    }
+
+    /// Fetches a release's file through its indexer.
+    pub async fn download(&self, indexer_id: i64, link: &str, source: &str) -> Result<Download> {
+        let row = self.row(indexer_id).await?;
+        if !row.enable {
+            return Err(Error::conflict(format!("indexer {} is disabled", row.name)));
+        }
+        if self.limit_reached(&row, true).await? {
+            return Err(Error::conflict(format!("the grab limit of {} is reached", row.name)));
+        }
+        let built = self.live(&row)?;
+        let mut session = self.session(&row).await?;
+        let started = std::time::Instant::now();
+        let outcome = fetch_file(built.as_ref(), &mut session, link).await;
+        let elapsed_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        let title = crate::parse_util::query_argument(link, "dn");
+        self.add_history(indexer_history::ActiveModel {
+            indexer_id: Set(row.id),
+            date: Set(mediarr_db::now()),
+            event_type: Set("grab".into()),
+            successful: Set(outcome.is_ok()),
+            source: Set(text::fitted(source, 100)),
+            query: Set(None),
+            query_type: Set(None),
+            categories: Set(None),
+            results: Set(None),
+            elapsed_ms: Set(Some(elapsed_ms)),
+            title: Set(title.map(|t| text::fitted(&t, 500))),
+            message: Set(outcome.as_ref().err().map(|e| text::fitted(&e.to_string(), 2000))),
+            ..Default::default()
+        })
+        .await?;
+        match outcome {
+            Ok(d) => {
+                self.record_success(row.id).await?;
+                self.store_cookies(row.id, session.cookies.clone()).await?;
+                Ok(d)
+            }
+            Err(e) => {
+                let minimum = match &e {
+                    IndexerError::TooManyRequests { retry_after } => chrono::Duration::from_std(*retry_after)
+                        .unwrap_or_else(|_| chrono::Duration::hours(1)),
+                    _ => chrono::Duration::zero(),
+                };
+                if !matches!(e, IndexerError::ReleaseUnavailable) {
+                    self.record_failure(row.id, &e.to_string(), minimum, true).await?;
+                }
+                Err(match e {
+                    IndexerError::ReleaseUnavailable => Error::not_found("the release on the indexer"),
+                    other => Error::conflict(format!("the download from {} failed: {other}", row.name)),
+                })
+            }
+        }
+    }
+
+    // ----- history and statistics ----------------------------------------------------------
+
+    pub async fn history(
+        &self,
+        paging: mediarr_core::paging::Paging,
+        indexer_ids: &[i64],
+        event_type: Option<&str>,
+        successful: Option<bool>,
+    ) -> Result<HistoryPage> {
+        let mut q = indexer_history::Entity::find();
+        if !indexer_ids.is_empty() {
+            q = q.filter(indexer_history::Column::IndexerId.is_in(indexer_ids.iter().copied()));
+        }
+        if let Some(t) = event_type {
+            q = q.filter(indexer_history::Column::EventType.eq(t));
+        }
+        if let Some(s) = successful {
+            q = q.filter(indexer_history::Column::Successful.eq(s));
+        }
+        let total = q.clone().count(self.db.conn()).await?;
+        let records = q
+            .order_by_desc(indexer_history::Column::Date)
+            .order_by_desc(indexer_history::Column::Id)
+            .offset(paging.offset())
+            .limit(paging.page_size())
+            .all(self.db.conn())
+            .await?
+            .into_iter()
+            .map(HistoryRecord::from)
+            .collect();
+        Ok(HistoryPage { page: paging.page(), page_size: paging.page_size(), total_records: total, records })
+    }
+
+    pub async fn history_since(
+        &self,
+        since: DateTime<Utc>,
+        event_type: Option<&str>,
+    ) -> Result<Vec<HistoryRecord>> {
+        let mut q = indexer_history::Entity::find().filter(indexer_history::Column::Date.gte(since));
+        if let Some(t) = event_type {
+            q = q.filter(indexer_history::Column::EventType.eq(t));
+        }
+        Ok(q.order_by_desc(indexer_history::Column::Date)
+            .limit(10_000)
+            .all(self.db.conn())
+            .await?
+            .into_iter()
+            .map(HistoryRecord::from)
+            .collect())
+    }
+
+    pub async fn clear_history(&self) -> Result<u64> {
+        self.events.allow_change()?;
+        Ok(indexer_history::Entity::delete_many().exec(self.db.conn()).await?.rows_affected)
+    }
+
+    /// Removes history older than the retention period.
+    pub async fn clean_history(&self) -> Result<u64> {
+        let days = self.settings().history_retention_days;
+        if days == 0 {
+            return Ok(0);
+        }
+        let before = Utc::now() - chrono::Duration::days(i64::from(days));
+        Ok(indexer_history::Entity::delete_many()
+            .filter(indexer_history::Column::Date.lt(before))
+            .exec(self.db.conn())
+            .await?
+            .rows_affected)
+    }
+
+    /// Removes the status and history of indexers that no longer exist.
+    pub async fn clean_orphans(&self) -> Result<(u64, u64)> {
+        let ids: Vec<i64> =
+            indexer_row::Entity::find().all(self.db.conn()).await?.into_iter().map(|r| r.id).collect();
+        let statuses = indexer_status::Entity::delete_many()
+            .filter(indexer_status::Column::IndexerId.is_not_in(ids.clone()))
+            .exec(self.db.conn())
+            .await?
+            .rows_affected;
+        let history = indexer_history::Entity::delete_many()
+            .filter(indexer_history::Column::IndexerId.is_not_in(ids))
+            .exec(self.db.conn())
+            .await?
+            .rows_affected;
+        Ok((statuses, history))
+    }
+
+    /// Indexers whose implementation upstream retired: obsolete native ones and those on a
+    /// blocklisted definition.
+    pub async fn outdated(&self) -> Result<Vec<String>> {
+        let rows =
+            indexer_row::Entity::find().order_by_asc(indexer_row::Column::Name).all(self.db.conn()).await?;
+        Ok(rows
+            .into_iter()
+            .filter(|r| {
+                native::is_obsolete(&r.implementation)
+                    || (r.implementation == "Cardigann"
+                        && r.definition.as_deref().is_some_and(|d| {
+                            cardigann::BLOCKLIST.contains(&d)
+                                && self.catalog().entries().any(|e| e.file == d && !e.custom)
+                        }))
+            })
+            .map(|r| r.name)
+            .collect())
+    }
+
+    pub async fn stats(
+        &self,
+        start: Option<DateTime<Utc>>,
+        end: Option<DateTime<Utc>>,
+        indexer_ids: &[i64],
+    ) -> Result<Stats> {
+        let mut q = indexer_history::Entity::find();
+        if let Some(s) = start {
+            q = q.filter(indexer_history::Column::Date.gte(s));
+        }
+        if let Some(e) = end {
+            q = q.filter(indexer_history::Column::Date.lte(e));
+        }
+        if !indexer_ids.is_empty() {
+            q = q.filter(indexer_history::Column::IndexerId.is_in(indexer_ids.iter().copied()));
+        }
+        let rows = q.all(self.db.conn()).await?;
+        let names: HashMap<i64, String> = indexer_row::Entity::find()
+            .all(self.db.conn())
+            .await?
+            .into_iter()
+            .map(|r| (r.id, r.name))
+            .collect();
+        Ok(aggregate(&rows, &names))
+    }
+
+    // ----- app profiles ----------------------------------------------------------------------
+
+    pub async fn default_profile(&self) -> Result<app_profile::Model> {
+        if let Some(p) =
+            app_profile::Entity::find().order_by_asc(app_profile::Column::Id).one(self.db.conn()).await?
+        {
+            return Ok(p);
+        }
+        Ok(app_profile::ActiveModel {
+            name: Set("Standard".into()),
+            enable_rss: Set(true),
+            enable_automatic_search: Set(true),
+            enable_interactive_search: Set(true),
+            minimum_seeders: Set(1),
+            ..Default::default()
+        }
+        .insert(self.db.conn())
+        .await?)
+    }
+
+    pub async fn profiles(&self) -> Result<Vec<AppProfile>> {
+        self.default_profile().await?;
+        Ok(app_profile::Entity::find()
+            .order_by_asc(app_profile::Column::Name)
+            .all(self.db.conn())
+            .await?
+            .into_iter()
+            .map(AppProfile::from)
+            .collect())
+    }
+
+    pub async fn profile(&self, id: i64) -> Result<AppProfile> {
+        app_profile::Entity::find_by_id(id)
+            .one(self.db.conn())
+            .await?
+            .map(AppProfile::from)
+            .ok_or_else(|| Error::not_found(format!("app profile {id}")))
+    }
+
+    fn checked_profile(input: &AppProfileInput) -> Result<String> {
+        let name = text::required("the name of an app profile", &input.name, 190)?;
+        if !(0..=10_000).contains(&input.minimum_seeders) {
+            return Err(Error::invalid("the minimum seeders are 0 to 10000"));
+        }
+        Ok(name)
+    }
+
+    pub async fn create_profile(&self, input: AppProfileInput) -> Result<AppProfile> {
+        self.events.allow_change()?;
+        let name = Self::checked_profile(&input)?;
+        let row = app_profile::ActiveModel {
+            name: Set(name.clone()),
+            enable_rss: Set(input.enable_rss),
+            enable_automatic_search: Set(input.enable_automatic_search),
+            enable_interactive_search: Set(input.enable_interactive_search),
+            minimum_seeders: Set(input.minimum_seeders),
+            ..Default::default()
+        }
+        .insert(self.db.conn())
+        .await
+        .map_err(|e| conflict(e, &name))?;
+        let p = AppProfile::from(row);
+        self.events.publish("appProfile", Action::Created, Some(p.id), &p);
+        Ok(p)
+    }
+
+    pub async fn update_profile(&self, id: i64, input: AppProfileInput) -> Result<AppProfile> {
+        self.events.allow_change()?;
+        let name = Self::checked_profile(&input)?;
+        let row = app_profile::Entity::find_by_id(id)
+            .one(self.db.conn())
+            .await?
+            .ok_or_else(|| Error::not_found(format!("app profile {id}")))?;
+        let mut active: app_profile::ActiveModel = row.into();
+        active.name = Set(name.clone());
+        active.enable_rss = Set(input.enable_rss);
+        active.enable_automatic_search = Set(input.enable_automatic_search);
+        active.enable_interactive_search = Set(input.enable_interactive_search);
+        active.minimum_seeders = Set(input.minimum_seeders);
+        let p = AppProfile::from(active.update(self.db.conn()).await.map_err(|e| conflict(e, &name))?);
+        self.events.publish("appProfile", Action::Updated, Some(id), &p);
+        Ok(p)
+    }
+
+    pub async fn delete_profile(&self, id: i64) -> Result<()> {
+        self.events.allow_change()?;
+        self.profile(id).await?;
+        let users = indexer_row::Entity::find()
+            .filter(indexer_row::Column::AppProfileId.eq(id))
+            .count(self.db.conn())
+            .await?;
+        if users > 0 {
+            return Err(Error::conflict(format!("the app profile is used by {users} indexers")));
+        }
+        if app_profile::Entity::find().count(self.db.conn()).await? <= 1 {
+            return Err(Error::conflict("the last app profile cannot be deleted"));
+        }
+        app_profile::Entity::delete_by_id(id).exec(self.db.conn()).await?;
+        self.events.deleted("appProfile", id);
+        Ok(())
+    }
+
+    // ----- proxies ---------------------------------------------------------------------------
+
+    pub fn proxy_schema() -> Vec<ProxyResource> {
+        PROXY_IMPLEMENTATIONS
+            .iter()
+            .map(|(implementation, name)| ProxyResource {
+                id: 0,
+                name: (*name).into(),
+                implementation: (*implementation).into(),
+                fields: proxy_fields(implementation),
+                tags: Vec::new(),
+            })
+            .collect()
+    }
+
+    async fn proxy_resource(&self, row: indexer_proxy::Model) -> Result<ProxyResource> {
+        let tags = self.tags.of(PROXY_RESOURCE, row.id).await?;
+        let fields = fill(proxy_fields(&row.implementation), &fields_from_json(&row.settings));
+        Ok(ProxyResource { id: row.id, name: row.name, implementation: row.implementation, fields, tags })
+    }
+
+    pub async fn proxies(&self) -> Result<Vec<ProxyResource>> {
+        let mut out = Vec::new();
+        for row in indexer_proxy::Entity::find()
+            .order_by_asc(indexer_proxy::Column::Name)
+            .all(self.db.conn())
+            .await?
+        {
+            out.push(self.proxy_resource(row).await?);
+        }
+        Ok(out)
+    }
+
+    pub async fn proxy(&self, id: i64) -> Result<ProxyResource> {
+        let row = indexer_proxy::Entity::find_by_id(id)
+            .one(self.db.conn())
+            .await?
+            .ok_or_else(|| Error::not_found(format!("indexer proxy {id}")))?;
+        self.proxy_resource(row).await
+    }
+
+    /// Checks a proxy's input; a secret sent back masked keeps the stored one.
+    fn checked_proxy(input: &ProxyInput, stored: Option<&Json>) -> Result<(String, Json)> {
+        let name = text::required("the name of an indexer proxy", &input.name, 190)?;
+        if !PROXY_IMPLEMENTATIONS.iter().any(|(i, _)| *i == input.implementation) {
+            return Err(Error::invalid(format!(
+                "{:?} is not an indexer proxy; use FlareSolverr, Http, Socks4 or Socks5",
+                input.implementation
+            )));
+        }
+        let mut map = stored.and_then(Json::as_object).cloned().unwrap_or_default();
+        for f in &input.fields {
+            text::check("a field name", &f.name, 100)?;
+            let value = match &f.value {
+                Json::String(s) if s == SECRET_MASK && map.contains_key(&f.name) => continue,
+                Json::String(s) => Json::String(text::line(&format!("the field {}", f.name), s, 2000)?),
+                Json::Number(_) | Json::Null | Json::Bool(_) => f.value.clone(),
+                _ => return Err(Error::invalid(format!("the field {} must be text or a number", f.name))),
+            };
+            map.insert(f.name.clone(), value);
+        }
+        let settings = Json::Object(map);
+        let fields = fields_from_json(&settings);
+        if input.implementation == "FlareSolverr" {
+            let host = field_text(&fields, "host").unwrap_or_default();
+            match url::Url::parse(host.trim()) {
+                Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => {}
+                _ => {
+                    return Err(Error::invalid(
+                        "host: must be the http address of FlareSolverr, for example http://localhost:8191/",
+                    ));
+                }
+            }
+            if field_text(&fields, "requestTimeout")
+                .and_then(|t| t.parse::<u64>().ok())
+                .is_none_or(|t| !(1..=180).contains(&t))
+            {
+                return Err(Error::invalid("requestTimeout: must be 1 to 180 seconds"));
+            }
+        } else {
+            let host = field_text(&fields, "host").unwrap_or_default();
+            let host = host.trim();
+            if host.is_empty()
+                || host.contains("://")
+                || host.contains('/')
+                || host.chars().any(char::is_whitespace)
+            {
+                return Err(Error::invalid(
+                    "host: must be the proxy's host name or address, without a scheme or path",
+                ));
+            }
+            if field_text(&fields, "port").and_then(|p| p.parse::<u16>().ok()).is_none_or(|p| p == 0) {
+                return Err(Error::invalid("port: must be 1 to 65535"));
+            }
+        }
+        Ok((name, settings))
+    }
+
+    pub async fn create_proxy(&self, input: ProxyInput) -> Result<ProxyResource> {
+        self.events.allow_change()?;
+        let (name, settings) = Self::checked_proxy(&input, None)?;
+        let row = indexer_proxy::ActiveModel {
+            name: Set(name.clone()),
+            implementation: Set(input.implementation.clone()),
+            settings: Set(settings),
+            ..Default::default()
+        }
+        .insert(self.db.conn())
+        .await
+        .map_err(|e| conflict(e, &name))?;
+        self.tags.set_for(PROXY_RESOURCE, row.id, &input.tags).await?;
+        let p = self.proxy(row.id).await?;
+        self.events.publish(PROXY_RESOURCE, Action::Created, Some(p.id), &p);
+        Ok(p)
+    }
+
+    pub async fn update_proxy(&self, id: i64, input: ProxyInput) -> Result<ProxyResource> {
+        self.events.allow_change()?;
+        let row = indexer_proxy::Entity::find_by_id(id)
+            .one(self.db.conn())
+            .await?
+            .ok_or_else(|| Error::not_found(format!("indexer proxy {id}")))?;
+        if row.implementation != input.implementation {
+            return Err(Error::invalid("the implementation of an indexer proxy cannot change"));
+        }
+        let (name, settings) = Self::checked_proxy(&input, Some(&row.settings))?;
+        let mut active: indexer_proxy::ActiveModel = row.into();
+        active.name = Set(name.clone());
+        active.settings = Set(settings);
+        active.update(self.db.conn()).await.map_err(|e| conflict(e, &name))?;
+        self.tags.set_for(PROXY_RESOURCE, id, &input.tags).await?;
+        let p = self.proxy(id).await?;
+        self.events.publish(PROXY_RESOURCE, Action::Updated, Some(id), &p);
+        Ok(p)
+    }
+
+    pub async fn delete_proxy(&self, id: i64) -> Result<()> {
+        self.events.allow_change()?;
+        self.proxy(id).await?;
+        self.tags.clear_for(PROXY_RESOURCE, id).await?;
+        indexer_proxy::Entity::delete_by_id(id).exec(self.db.conn()).await?;
+        self.events.deleted(PROXY_RESOURCE, id);
+        Ok(())
+    }
+
+    /// Tests a proxy: FlareSolverr must answer as itself; an HTTP or SOCKS proxy must carry a
+    /// request to the site of an indexer (one that shares a tag with it, or any enabled one).
+    pub async fn test_proxy(&self, input: ProxyInput) -> Result<TestResult> {
+        self.test_proxy_with(input, None).await
+    }
+
+    /// Tests a saved proxy with its stored settings.
+    pub async fn test_saved_proxy(&self, id: i64) -> Result<TestResult> {
+        let row = indexer_proxy::Entity::find_by_id(id)
+            .one(self.db.conn())
+            .await?
+            .ok_or_else(|| Error::not_found(format!("indexer proxy {id}")))?;
+        let tags = self.tags.of(PROXY_RESOURCE, id).await?;
+        let input = ProxyInput {
+            name: row.name.clone(),
+            implementation: row.implementation.clone(),
+            fields: Vec::new(),
+            tags,
+        };
+        self.test_proxy_with(input, Some(&row.settings)).await
+    }
+
+    /// Tests a proxy given as input, over stored settings when it has them.
+    pub async fn test_proxy_with(&self, input: ProxyInput, stored: Option<&Json>) -> Result<TestResult> {
+        let (_, settings) = match Self::checked_proxy(&input, stored) {
+            Ok(v) => v,
+            Err(Error::Invalid(m)) => return Ok(TestResult { ok: false, message: m, problems: Vec::new() }),
+            Err(e) => return Err(e),
+        };
+        let fields = fields_from_json(&settings);
+        let fail = |message: String| TestResult { ok: false, message, problems: Vec::new() };
+        match proxy_choice(&input.implementation, &fields) {
+            Some(ProxyChoice::FlareSolverr(proxy)) => {
+                let mut req = HttpRequest::get(proxy.host.trim());
+                req.timeout = Some(Duration::from_secs(15));
+                Ok(match self.http.send(&req).await {
+                    Ok(r) if r.is_success() && String::from_utf8_lossy(&r.body).contains("FlareSolverr") => {
+                        TestResult { ok: true, message: "FlareSolverr answered".into(), problems: Vec::new() }
+                    }
+                    Ok(r) => {
+                        fail(format!("the address answered with status {}, not as FlareSolverr", r.status))
+                    }
+                    Err(e) => fail(e.to_string()),
+                })
+            }
+            Some(ProxyChoice::Outbound(proxy)) => self.test_outbound_against(&proxy, &input.tags).await,
+            None => Ok(fail("the proxy's settings are incomplete".into())),
+        }
+    }
+
+    /// Tests an HTTP or SOCKS proxy against the site of any enabled indexer.
+    pub async fn test_outbound(&self, proxy: &OutboundProxy) -> Result<TestResult> {
+        self.test_outbound_against(proxy, &[]).await
+    }
+
+    async fn test_outbound_against(&self, proxy: &OutboundProxy, tags: &[i64]) -> Result<TestResult> {
+        let fail = |message: String| TestResult { ok: false, message, problems: Vec::new() };
+        let Some(site) = self.proxy_test_site(tags).await? else {
+            return Ok(fail("there is no indexer to test the proxy against; add one first".into()));
+        };
+        let http = match self.http.client().via_proxy(proxy) {
+            Ok(c) => self.http.with_client(c),
+            Err(e) => return Ok(fail(e.to_string())),
+        };
+        let mut req = HttpRequest::get(site.clone());
+        req.timeout = Some(Duration::from_secs(20));
+        Ok(match http.send(&req).await {
+            Ok(r) if r.status == 407 => fail("the proxy refused the username and password".into()),
+            Ok(r) => TestResult {
+                ok: true,
+                message: format!("{site} answered through the proxy with status {}", r.status),
+                problems: Vec::new(),
+            },
+            Err(e) => fail(format!("{site} could not be reached through the proxy: {e}")),
+        })
+    }
+
+    /// The site of an indexer to test a proxy against: one sharing a tag with it first.
+    async fn proxy_test_site(&self, proxy_tags: &[i64]) -> Result<Option<String>> {
+        let list = self.list().await?;
+        let tagged = list.iter().filter(|i| i.enable && i.tags.iter().any(|t| proxy_tags.contains(t)));
+        let any = list.iter().filter(|i| i.enable);
+        Ok(tagged
+            .chain(any)
+            .map(|i| i.site_link.clone())
+            .find(|s| s.starts_with("http://") || s.starts_with("https://")))
+    }
+
+    // ----- media types -----------------------------------------------------------------------
+
+    /// Takes what the media types declared about their use of the indexers.
+    pub fn set_uses(&self, uses: Vec<(String, IndexerUse)>) {
+        if let Ok(mut slot) = self.uses.write() {
+            *slot = uses;
+        }
+    }
+
+    /// What a media type declared about its use of the indexers.
+    pub fn use_of(&self, media_type: &str) -> Option<IndexerUse> {
+        self.uses.read().ok().and_then(|u| u.iter().find(|(id, _)| id == media_type).map(|(_, u)| u.clone()))
+    }
+
+    /// The enabled indexers a media type can use: those with a category it searches in. A
+    /// media type that declared nothing uses none.
+    pub async fn for_media_type(&self, media_type: &str) -> Result<Vec<IndexerResource>> {
+        match self.use_of(media_type) {
+            Some(usage) => self.for_use(&usage).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The enabled indexers a media type with these categories can use.
+    pub async fn for_use(&self, usage: &IndexerUse) -> Result<Vec<IndexerResource>> {
+        let wanted: Vec<u32> = usage.categories.clone();
+        Ok(self
+            .list()
+            .await?
+            .into_iter()
+            .filter(|i| i.enable)
+            .filter(|i| {
+                i.capabilities.categories.iter().any(|c| {
+                    wanted.iter().any(|w| {
+                        *w == c.id
+                            || c.sub_categories.iter().any(|s| s.id == *w)
+                            || categories::parent_of(*w) == Some(c.id)
+                    })
+                })
+            })
+            .collect())
+    }
+
+    /// Searches the indexers a media type can use, in its categories.
+    pub async fn search_for(
+        &self,
+        usage: &IndexerUse,
+        mut query: SearchQuery,
+        mode: SearchMode,
+        source: &str,
+    ) -> Result<SearchResults> {
+        let indexers: Vec<i64> = self.for_use(usage).await?.into_iter().map(|i| i.id).collect();
+        if indexers.is_empty() {
+            return Ok(SearchResults { releases: Vec::new(), indexers: Vec::new() });
+        }
+        if query.categories.is_empty() {
+            query.categories = usage.categories.clone();
+        }
+        self.search(SearchRequest { query, indexer_ids: indexers, mode }, source).await
+    }
+}
+
+/// The kind of resource indexer proxies are, for tags and events.
+pub const PROXY_RESOURCE: &str = "indexerProxy";
+
+const SECRET_KEY: &str = "indexers.linkSecret";
+
+fn random_secret() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut out = String::new();
+    for i in 0..4u64 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(i);
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+        );
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    out
+}
+
+/// The kinds of indexer proxy, with their display names.
+pub const PROXY_IMPLEMENTATIONS: &[(&str, &str)] =
+    &[("FlareSolverr", "FlareSolverr"), ("Http", "HTTP"), ("Socks4", "SOCKS4"), ("Socks5", "SOCKS5")];
+
+fn proxy_fields(implementation: &str) -> Vec<SchemaField> {
+    if implementation == "FlareSolverr" {
+        return vec![
+            SchemaField::new("host", "Host", "textbox", json!("http://localhost:8191/"))
+                .help("The address FlareSolverr listens on"),
+            SchemaField::new("requestTimeout", "Request timeout", "number", json!(60))
+                .help("Seconds FlareSolverr may take to solve a challenge"),
+        ];
+    }
+    vec![
+        SchemaField::new("host", "Host", "textbox", json!("")).help("The proxy's host name or address"),
+        SchemaField::new("port", "Port", "number", json!(if implementation == "Http" { 8080 } else { 1080 })),
+        SchemaField::new("username", "Username", "textbox", json!(""))
+            .help("Only when the proxy asks for one"),
+        SchemaField::new("password", "Password", "password", json!("")).secret(),
+    ]
+}
+
+/// How an indexer's requests travel when a proxy applies to it.
+#[derive(Debug, Clone)]
+enum ProxyChoice {
+    FlareSolverr(FlareSolverr),
+    Outbound(OutboundProxy),
+}
+
+fn proxy_choice(implementation: &str, fields: &[FieldValue]) -> Option<ProxyChoice> {
+    let host = field_text(fields, "host").unwrap_or_default();
+    if host.trim().is_empty() {
+        return None;
+    }
+    let kind = match implementation {
+        "FlareSolverr" => {
+            let timeout =
+                field_text(fields, "requestTimeout").and_then(|t| t.parse::<u64>().ok()).unwrap_or(60);
+            return Some(ProxyChoice::FlareSolverr(FlareSolverr {
+                host,
+                timeout: Duration::from_secs(timeout),
+            }));
+        }
+        "Http" => ProxyKind::Http,
+        "Socks4" => ProxyKind::Socks4,
+        "Socks5" => ProxyKind::Socks5,
+        _ => return None,
+    };
+    let port = field_text(fields, "port").and_then(|p| p.parse::<u16>().ok()).filter(|p| *p != 0)?;
+    Some(ProxyChoice::Outbound(OutboundProxy {
+        kind,
+        host: host.trim().to_string(),
+        port,
+        username: field_text(fields, "username").filter(|u| !u.trim().is_empty()),
+        password: field_text(fields, "password").filter(|p| !p.is_empty()),
+        bypass: Vec::new(),
+        bypass_local: false,
+    }))
+}
+
+/// How tags change in a bulk change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TagChange {
+    #[default]
+    Add,
+    Remove,
+    Replace,
+}
+
+/// A change to several indexers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BulkChange {
+    pub ids: Vec<i64>,
+    #[serde(default)]
+    pub enable: Option<bool>,
+    #[serde(default)]
+    pub priority: Option<i32>,
+    #[serde(default)]
+    pub app_profile_id: Option<i64>,
+    #[serde(default)]
+    pub tags: Option<Vec<i64>>,
+    #[serde(default)]
+    pub apply_tags: TagChange,
+}
+
+fn conflict(e: mediarr_db::sea_orm::DbErr, name: &str) -> Error {
+    match e.sql_err() {
+        Some(mediarr_db::sea_orm::SqlErr::UniqueConstraintViolation(_)) => {
+            Error::conflict(format!("the name {name} is taken"))
+        }
+        _ => Error::Query(e),
+    }
+}
+
+fn status_resource(s: indexer_status::Model) -> IndexerStatus {
+    IndexerStatus {
+        indexer_id: s.indexer_id,
+        initial_failure: s.initial_failure,
+        most_recent_failure: s.most_recent_failure,
+        escalation_level: s.escalation_level,
+        disabled_till: s.disabled_till,
+        message: s.last_failure_message,
+    }
+}
+
+fn backoff(s: &indexer_status::Model) -> BackOff {
+    BackOff {
+        initial_failure: s.initial_failure,
+        most_recent_failure: s.most_recent_failure,
+        escalation_level: s.escalation_level,
+        disabled_till: s.disabled_till,
+    }
+}
+
+fn apply_backoff(s: &mut indexer_status::Model, b: &BackOff) {
+    s.initial_failure = b.initial_failure;
+    s.most_recent_failure = b.most_recent_failure;
+    s.escalation_level = b.escalation_level;
+    s.disabled_till = b.disabled_till;
+}
+
+/// The settings of a Cardigann indexer from its fields.
+pub fn cardigann_settings(fields: &[FieldValue]) -> CardigannSettings {
+    let mut values = HashMap::new();
+    for f in fields {
+        if f.name == "baseUrl" {
+            continue;
+        }
+        if let Some(v) = SettingValue::from_json(&f.value) {
+            values.insert(f.name.clone(), v);
+        }
+    }
+    CardigannSettings { base_url: field_text(fields, "baseUrl").filter(|u| !u.trim().is_empty()), values }
+}
+
+/// The settings of a Newznab or Torznab indexer from its fields.
+pub fn newznab_settings(fields: &[FieldValue]) -> NewznabSettings {
+    NewznabSettings {
+        base_url: field_text(fields, "baseUrl").unwrap_or_default(),
+        api_path: field_text(fields, "apiPath")
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| "/api".into()),
+        api_key: field_text(fields, "apiKey").filter(|k| !k.trim().is_empty()),
+        additional_parameters: field_text(fields, "additionalParameters").filter(|k| !k.trim().is_empty()),
+    }
+}
+
+fn known_caps(indexer: &dyn Indexer) -> Option<String> {
+    let any: &dyn std::any::Any = indexer.as_any();
+    any.downcast_ref::<Newznab>().and_then(Newznab::caps_document)
+}
+
+fn describe_query(q: &SearchQuery) -> String {
+    let mut parts = Vec::new();
+    if let Some(t) = q.term.as_deref().filter(|t| !t.trim().is_empty()) {
+        parts.push(t.to_string());
+    }
+    let mut ids = |name: &str, v: Option<String>| {
+        if let Some(v) = v {
+            parts.push(format!("{name}:{v}"));
+        }
+    };
+    ids("imdb", q.imdb_id.clone());
+    ids("tvdb", q.tvdb_id.map(|v| v.to_string()));
+    ids("tmdb", q.tmdb_id.map(|v| v.to_string()));
+    ids("tvmaze", q.tvmaze_id.map(|v| v.to_string()));
+    ids("trakt", q.trakt_id.map(|v| v.to_string()));
+    ids("artist", q.artist.clone());
+    ids("album", q.album.clone());
+    ids("author", q.author.clone());
+    ids("title", q.title.clone());
+    let episode = q.episode_search_string();
+    if !episode.is_empty() {
+        parts.push(episode);
+    }
+    parts.join(" ")
+}
+
+/// Tests an indexer as Prowlarr does: a search that must bring back releases, and for Newznab
+/// and Torznab capabilities that allow a useful search.
+pub async fn test_indexer(built: &dyn Indexer, session: &mut Session) -> TestResult {
+    let fail = |message: String| TestResult { ok: false, message, problems: Vec::new() };
+    if let Err(e) = built.prepare(session).await {
+        return fail(e.to_string());
+    }
+    let any: &dyn std::any::Any = built.as_any();
+    if let Some(nz) = any.downcast_ref::<Newznab>() {
+        let caps = match nz.fetch_caps(session).await {
+            Ok(c) => c,
+            Err(e) => return fail(format!("the capabilities could not be read: {e}")),
+        };
+        if let Err(e) = Newznab::check_caps(&caps.capabilities) {
+            return fail(e.to_string());
+        }
+    }
+    let query = SearchQuery {
+        kind: SearchType::Search,
+        term: if built.info().supports_rss { None } else { Some("test".into()) },
+        interactive: true,
+        ..SearchQuery::default()
+    };
+    let fetched = indexer::fetch(built, session, &query).await;
+    if let Some(cookies) = fetched.session.cookies {
+        session.cookies = cookies;
+    }
+    if let Some(e) = fetched.error {
+        return fail(e.to_string());
+    }
+    if fetched.releases.is_empty() {
+        return fail(
+            "the query brought back no results; check the settings and that the site works in a browser"
+                .into(),
+        );
+    }
+    TestResult {
+        ok: true,
+        message: format!("{} releases found", fetched.releases.len()),
+        problems: Vec::new(),
+    }
+}
+
+/// Fetches a release's file: a magnet link as it is, a link through the indexer's download
+/// steps, following redirects to a magnet link.
+pub async fn fetch_file(
+    built: &dyn Indexer,
+    session: &mut Session,
+    link: &str,
+) -> std::result::Result<Download, IndexerError> {
+    if link.starts_with("magnet:") {
+        return Ok(Download::Magnet(link.to_string()));
+    }
+    let url = mediarr_http::Url::parse(link)
+        .map_err(|_| IndexerError::Download(format!("{link:?} is not an address")))?;
+    built.prepare(session).await?;
+    let mut request = built.download_request(session, &url).await?;
+    if request.url.starts_with("magnet:") {
+        return Ok(Download::Magnet(request.url));
+    }
+    request.rate_limit = request.rate_limit.max(built.rate_limit());
+    if request.timeout.is_none() {
+        request.timeout = Some(session.timeout);
+    }
+    let mut response = session.http.send(&request).await?;
+    if built.login_needed(&response) {
+        let login = built.login(session).await?;
+        if let Some(c) = login.cookies {
+            session.cookies = c;
+        }
+        let mut again = built.download_request(session, &url).await?;
+        again.timeout = again.timeout.or(Some(session.timeout));
+        response = session.http.send(&again).await?;
+    }
+    if (300..400).contains(&response.status)
+        && let Some(location) = response.header("location").filter(|l| l.starts_with("magnet:"))
+    {
+        return Ok(Download::Magnet(location.to_string()));
+    }
+    match response.status {
+        404 => return Err(IndexerError::ReleaseUnavailable),
+        429 => {
+            let retry =
+                response.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(3600);
+            return Err(IndexerError::TooManyRequests { retry_after: Duration::from_secs(retry) });
+        }
+        s if !(200..300).contains(&s) => {
+            return Err(IndexerError::Download(format!("the indexer answered with status {s}")));
+        }
+        _ => {}
+    }
+    if response.is_cloudflare_challenge() {
+        return Err(IndexerError::Cloudflare);
+    }
+    let data = response.body.to_vec();
+    if data.is_empty() {
+        return Err(IndexerError::Download("the file is empty".into()));
+    }
+    let html = response.content_type().is_some_and(|c| c.contains("text/html"));
+    if html || data.first() == Some(&b'<') && built.info().protocol == Protocol::Torrent {
+        return Err(IndexerError::Download(
+            "the indexer answered with a web page instead of a file; check its settings".into(),
+        ));
+    }
+    if built.info().protocol == Protocol::Torrent && data.first() != Some(&b'd') {
+        return Err(IndexerError::Download("the file is not a torrent".into()));
+    }
+    built.validate_download(&data)?;
+    let content_type = if built.info().protocol == Protocol::Usenet {
+        "application/x-nzb"
+    } else {
+        "application/x-bittorrent"
+    };
+    let file_name = response
+        .header("content-disposition")
+        .and_then(|d| d.split("filename=").nth(1))
+        .map(|n| n.trim_matches(['"', ' ', ';']).to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| {
+            if built.info().protocol == Protocol::Usenet {
+                "release.nzb".into()
+            } else {
+                "release.torrent".into()
+            }
+        });
+    Ok(Download::File { data, content_type: content_type.into(), file_name })
+}
+
+/// Sums the history into statistics.
+pub fn aggregate(rows: &[indexer_history::Model], names: &HashMap<i64, String>) -> Stats {
+    let mut by_indexer: BTreeMap<i64, IndexerStats> = BTreeMap::new();
+    let mut times: HashMap<i64, (i64, i64, i64, i64)> = HashMap::new();
+    let mut by_source: BTreeMap<String, SourceStats> = BTreeMap::new();
+    for r in rows {
+        let s = by_indexer.entry(r.indexer_id).or_insert_with(|| IndexerStats {
+            indexer_id: r.indexer_id,
+            indexer_name: names.get(&r.indexer_id).cloned().unwrap_or_default(),
+            average_response_time: 0,
+            average_grab_response_time: 0,
+            number_of_queries: 0,
+            number_of_grabs: 0,
+            number_of_rss_queries: 0,
+            number_of_auth_queries: 0,
+            number_of_failed_queries: 0,
+            number_of_failed_grabs: 0,
+            number_of_failed_rss_queries: 0,
+            number_of_failed_auth_queries: 0,
+        });
+        let t = times.entry(r.indexer_id).or_default();
+        let src = by_source.entry(r.source.clone()).or_insert_with(|| SourceStats {
+            source: r.source.clone(),
+            number_of_queries: 0,
+            number_of_grabs: 0,
+        });
+        match r.event_type.as_str() {
+            "query" => {
+                s.number_of_queries += 1;
+                src.number_of_queries += 1;
+                if !r.successful {
+                    s.number_of_failed_queries += 1;
+                }
+                if let Some(ms) = r.elapsed_ms {
+                    t.0 += ms;
+                    t.1 += 1;
+                }
+            }
+            "rss" => {
+                s.number_of_rss_queries += 1;
+                src.number_of_queries += 1;
+                if !r.successful {
+                    s.number_of_failed_rss_queries += 1;
+                }
+                if let Some(ms) = r.elapsed_ms {
+                    t.0 += ms;
+                    t.1 += 1;
+                }
+            }
+            "auth" => {
+                s.number_of_auth_queries += 1;
+                if !r.successful {
+                    s.number_of_failed_auth_queries += 1;
+                }
+            }
+            "grab" => {
+                s.number_of_grabs += 1;
+                src.number_of_grabs += 1;
+                if !r.successful {
+                    s.number_of_failed_grabs += 1;
+                }
+                if let Some(ms) = r.elapsed_ms {
+                    t.2 += ms;
+                    t.3 += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    for (id, s) in by_indexer.iter_mut() {
+        if let Some(t) = times.get(id) {
+            s.average_response_time = if t.1 > 0 { t.0 / t.1 } else { 0 };
+            s.average_grab_response_time = if t.3 > 0 { t.2 / t.3 } else { 0 };
+        }
+    }
+    let mut indexers: Vec<IndexerStats> = by_indexer.into_values().collect();
+    indexers.sort_by_key(|a| text::order_key(&a.indexer_name));
+    Stats { indexers, sources: by_source.into_values().collect() }
+}
+
+/// Caps from a Newznab indexer, kept with its record.
+impl Newznab {
+    pub fn caps_document(&self) -> Option<String> {
+        self.caps_xml()
+    }
+}

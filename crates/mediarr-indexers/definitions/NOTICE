@@ -1,0 +1,27 @@
+Bundled Cardigann indexer definitions
+=====================================
+
+Source:   https://github.com/Prowlarr/Indexers (the `definitions` folder)
+Branch:   master
+Commit:   087e4e662a2bcf71e8d4e45c7bb35434b7f78a19 (2026-12-13), the pin recorded in
+          parity/upstream-pins.toml under [prowlarr-indexers]
+Contents: definitions/v11/*.yml and definitions/v12/*.yml with each folder's schema.json, and
+          the VERSIONS file, copied unchanged. A definition in v12 takes the place of the one
+          with the same id in v11, as Prowlarr does (it asks for version 12 and falls back).
+
+Licence
+-------
+The Prowlarr/Indexers repository carries no licence file at this commit, and its README states
+none. Most definitions are synced from Jackett (https://github.com/Jackett/Jackett, folder
+src/Jackett.Common/Definitions), which is distributed under the GNU General Public License,
+version 2 (GPL-2.0). The files are data that Mediarr reads at run time; they are not compiled
+into Mediarr's code, only embedded as text. Whether this bundling is acceptable for a
+GPL-3.0-or-later program is for the project owner to confirm; it is listed in the M3 report for
+that decision.
+
+Updates
+-------
+Mediarr never downloads definitions. Prowlarr fetches them from indexers.prowlarr.com, a
+Servarr-operated host that Mediarr must never contact. New definitions arrive with a new
+Mediarr build, or as custom definitions placed by the user in the `Definitions/Custom` folder of
+the data directory.

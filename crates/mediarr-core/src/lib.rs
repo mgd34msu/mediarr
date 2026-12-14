@@ -20,6 +20,7 @@ pub mod logs;
 pub mod media;
 pub mod migrations;
 pub mod paging;
+pub mod proxy;
 pub mod root_folders;
 pub mod scheduler;
 pub mod settings;
