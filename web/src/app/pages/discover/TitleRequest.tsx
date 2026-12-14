@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
-import { apiDelete, apiPost } from "@/lib/api";
+import { apiDelete, apiGet, apiPost } from "@/lib/api";
 import { authStatusQuery, useCan, useMe } from "@/lib/auth";
 import { mediaTypesQuery } from "@/lib/queries";
 import {
@@ -15,7 +15,7 @@ import {
   requestable,
   usersQuery,
 } from "@/lib/requests";
-import type { Album, Credit, DiscoverPartStatus, DiscoverTitle, Image, MediaAvailability, MediaRequestView, Season } from "@/lib/shapes";
+import type { Album, Credit, DiscoverPartStatus, DiscoverTitle, ExternalRatings, Image, MediaAvailability, MediaRequestView, Season } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button } from "@/ui/Button";
@@ -333,6 +333,40 @@ function trailerUrl(trailer: string, youtube: string): string {
   return `${youtube || "https://www.youtube.com/watch?v="}${id}`;
 }
 
+const RATING_SOURCE: Record<string, string> = { imdb: t("IMDb"), rottenTomatoes: t("Rotten Tomatoes"), metacritic: t("Metacritic") };
+
+/** The ratings of a film or series on IMDb, Rotten Tomatoes and Metacritic, when the metadata settings have an OMDb key. */
+function Ratings({ title }: { title: DiscoverTitle }) {
+  const ratings = useQuery({
+    queryKey: ["discover", "ratings", title.mediaType, title.source, title.foreignId],
+    queryFn: ({ signal }) =>
+      apiGet<ExternalRatings>(`/discover/title/${encodeURIComponent(title.mediaType)}/${encodeURIComponent(title.foreignId)}/ratings?source=${encodeURIComponent(title.source)}`, signal),
+    retry: false,
+    staleTime: 60 * 60_000,
+  });
+  const found = ratings.data?.ratings ?? [];
+  if (found.length === 0) return null;
+  return (
+    <div className="rounded-xl border border-line bg-surface p-4">
+      <h2 className="mb-2 font-medium">{t("Ratings")}</h2>
+      <ul className="flex flex-col gap-1">
+        {found.map((rating) => (
+          <li key={rating.source} className="flex items-center justify-between gap-3">
+            {rating.url ? (
+              <a href={rating.url} target="_blank" rel="noreferrer noopener" className="text-accent hover:underline">
+                {RATING_SOURCE[rating.source] ?? rating.source}
+              </a>
+            ) : (
+              <span>{RATING_SOURCE[rating.source] ?? rating.source}</span>
+            )}
+            <span className="font-medium">{rating.value}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 const MARKS: MediaAvailability[] = ["available", "partiallyAvailable", "processing", "pending", "deleted"];
 
 /** For those who manage requests: the status set by hand, clearing what is known, deleting the files. */
@@ -540,6 +574,7 @@ function TitleView({ title }: { title: DiscoverTitle }) {
               {t("Trailer")}
             </a>
           ) : null}
+          {isMovieOrSeries ? <Ratings title={title} /> : null}
           {title.presence.length > 0 ? (
             <div className="rounded-xl border border-line bg-surface p-4">
               <h2 className="mb-2 font-medium">{t("On the media servers")}</h2>

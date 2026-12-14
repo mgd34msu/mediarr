@@ -7758,6 +7758,106 @@
         }
       }
     },
+    "/discover/title/{mediaType}/{id}/ratings": {
+      "get": {
+        "tags": [
+          "Discover"
+        ],
+        "summary": "The ratings of a title on IMDb, Rotten Tomatoes and Metacritic, from OMDb with the key in\nthe metadata settings. `404` without a key or an IMDb id of the title.",
+        "operationId": "discoverTitleRatings",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "path",
+            "description": "The media type",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The title's id at the source",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "The provider the id is of; `tmdb` for films and series, `musicbrainz` for music\nwhen left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ratings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalRatings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/discover/watchlist/{userId}": {
       "get": {
         "tags": [
@@ -45025,6 +45125,69 @@
           }
         ],
         "description": "One message on the realtime channel; `type` says which kind."
+      },
+      "ExternalRating": {
+        "type": "object",
+        "description": "One rating of an outside site, with where it is shown.",
+        "required": [
+          "source",
+          "value",
+          "score",
+          "votes",
+          "url"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "`imdb`, `rottenTomatoes` or `metacritic`."
+          },
+          "value": {
+            "type": "string",
+            "description": "As the site writes it: `8.8/10`, `87%`, `74/100`."
+          },
+          "score": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "From 0 to 100, for comparing.",
+            "minimum": 0
+          },
+          "votes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The page of the title on the site."
+          }
+        }
+      },
+      "ExternalRatings": {
+        "type": "object",
+        "description": "The ratings of a title on the sites OMDb reports.",
+        "required": [
+          "imdbId",
+          "ratings"
+        ],
+        "properties": {
+          "imdbId": {
+            "type": "string"
+          },
+          "ratings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalRating"
+            }
+          }
+        }
       },
       "ExtraFile": {
         "type": "object",

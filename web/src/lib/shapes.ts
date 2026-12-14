@@ -279,6 +279,8 @@ export type {
   UserWatchedTitle,
   WebPushInfo,
   WebhookVariables,
+  ExternalRating,
+  ExternalRatings,
 } from "./api-types";
 
 export type HealthLevel = Api.Level;

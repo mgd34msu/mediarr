@@ -1484,6 +1484,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/discover/title/{mediaType}/{id}/ratings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The ratings of a title on IMDb, Rotten Tomatoes and Metacritic, from OMDb with the key in
+         *     the metadata settings. `404` without a key or an IMDb id of the title.
+         */
+        get: operations["discoverTitleRatings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/discover/watchlist/{userId}": {
         parameters: {
             query?: never;
@@ -9574,6 +9594,27 @@ export interface components {
         } | {
             /** @enum {string} */
             type: "ping";
+        };
+        /** @description One rating of an outside site, with where it is shown. */
+        ExternalRating: {
+            /** @description `imdb`, `rottenTomatoes` or `metacritic`. */
+            source: string;
+            /** @description As the site writes it: `8.8/10`, `87%`, `74/100`. */
+            value: string;
+            /**
+             * Format: int32
+             * @description From 0 to 100, for comparing.
+             */
+            score: number | null;
+            /** Format: int64 */
+            votes: number | null;
+            /** @description The page of the title on the site. */
+            url: string | null;
+        };
+        /** @description The ratings of a title on the sites OMDb reports. */
+        ExternalRatings: {
+            imdbId: string;
+            ratings: components["schemas"]["ExternalRating"][];
         };
         /** @description A file beside the media files of a version. */
         ExtraFile: {
@@ -23955,6 +23996,91 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiscoverTitle"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    discoverTitleRatings: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The provider the id is of; `tmdb` for films and series, `musicbrainz` for music
+                 *     when left out.
+                 */
+                source?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The media type */
+                mediaType: string;
+                /** @description The title's id at the source */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The ratings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalRatings"];
                 };
             };
             /**
