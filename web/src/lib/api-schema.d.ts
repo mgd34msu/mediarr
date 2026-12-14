@@ -5664,7 +5664,7 @@ export interface components {
          *     `notification`; the notification agents deliver them.
          * @enum {string}
          */
-        NotificationType: "requestPending" | "requestAutoApproved" | "requestApproved" | "requestDeclined" | "requestAvailable" | "requestFailed" | "issueCreated" | "issueComment" | "issueResolved" | "issueReopened";
+        NotificationType: "requestPending" | "requestAutoRequested" | "requestAutoApproved" | "requestApproved" | "requestDeclined" | "requestAvailable" | "requestFailed" | "issueCreated" | "issueComment" | "issueResolved" | "issueReopened";
         /**
          * @description What became of asking one provider.
          * @enum {string}

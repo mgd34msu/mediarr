@@ -581,6 +581,9 @@ impl Users {
             .await?;
         let view = self.request_view(id).await?;
         self.core().events().publish("mediaRequest", Action::Created, Some(id), &view);
+        if view.auto_requested {
+            self.notify_request(NotificationType::RequestAutoRequested, &view).await;
+        }
         if approve {
             self.notify_request(NotificationType::RequestAutoApproved, &view).await;
             return self.approve_inner(id, None, MediaRequestApproval::default(), &summary).await;

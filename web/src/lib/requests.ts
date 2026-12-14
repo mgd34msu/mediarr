@@ -110,6 +110,7 @@ export const USER_TYPE_LABEL: Record<string, string> = { local: "Local", plex: "
 
 export const NOTIFICATION_LABEL: Record<NotificationType, string> = {
   requestPending: "A request waits for approval",
+  requestAutoRequested: "Something was requested from a watchlist",
   requestAutoApproved: "A request was approved by itself",
   requestApproved: "A request was approved",
   requestDeclined: "A request was declined",

@@ -860,6 +860,8 @@ pub struct IssueCounts {
 #[serde(rename_all = "camelCase")]
 pub enum NotificationType {
     RequestPending,
+    /// A request was made by itself, from a watchlist.
+    RequestAutoRequested,
     RequestAutoApproved,
     RequestApproved,
     RequestDeclined,

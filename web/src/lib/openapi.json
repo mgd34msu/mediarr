@@ -23356,6 +23356,7 @@
         "description": "The events users can be told about. They are raised on the event bus as the resource\n`notification`; the notification agents deliver them.",
         "enum": [
           "requestPending",
+          "requestAutoRequested",
           "requestAutoApproved",
           "requestApproved",
           "requestDeclined",

@@ -68,6 +68,11 @@ impl Users {
                 format!("{by} requested {title}. It is waiting for approval."),
                 self.wanting(managers, kind, Some(requester)).await,
             ),
+            NotificationType::RequestAutoRequested => (
+                format!("Requested from a watchlist: {title}"),
+                format!("{title} was requested for {by} from their watchlist."),
+                self.wanting(managers, kind, Some(requester)).await,
+            ),
             NotificationType::RequestAutoApproved => (
                 format!("Request approved automatically: {title}"),
                 format!("{by} requested {title}; it was approved automatically."),
