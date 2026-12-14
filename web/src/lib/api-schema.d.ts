@@ -15,6 +15,11 @@ export interface paths {
          * Takes a backup archive and keeps it as a manual backup.
          * @description The archive is the request's body, as it is: not JSON and not a form. It is kept once it
          *     has been checked to be a backup; nothing is restored by this.
+         *
+         *     An upload that says how long it is (`Content-Length`) is refused with `409` before any of
+         *     it is read when the filesystem of the backup folder has not that much room and 64 MiB to
+         *     spare. Whatever it says, an upload is given up with `409` when the room runs out while it
+         *     is written; nothing of it is kept then. No upload may be longer than 64 GiB (`400`).
          */
         post: operations["uploadBackup"];
         delete?: never;
@@ -34,7 +39,11 @@ export interface paths {
         get: operations["getPendingRestore"];
         put?: never;
         post?: never;
-        /** Gives up the restore waiting for the next start. */
+        /**
+         * Gives up the restore waiting for the next start.
+         * @description Answered with `409` after a restore that requires a restart (PostgreSQL), until the
+         *     restart: that restore cannot be given up.
+         */
         delete: operations["cancelPendingRestore"];
         options?: never;
         head?: never;
@@ -55,7 +64,11 @@ export interface paths {
         get: operations["getBackup"];
         put?: never;
         post?: never;
-        /** Deletes a backup's archive from the backup folder. */
+        /**
+         * Deletes a backup's archive from the backup folder.
+         * @description Answered with `409` while a backup is being made or restored, and after a restore that
+         *     requires a restart, until the restart.
+         */
         delete: operations["deleteBackup"];
         options?: never;
         head?: never;
@@ -69,7 +82,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The archive itself, as a file to save. */
+        /**
+         * The archive itself, as a file to save.
+         * @description An archive holds the database, a manifest, and a copy of the configuration file the
+         *     application was started with. That copy holds no secret: the values of settings named
+         *     like a secret and the passwords inside addresses (the PostgreSQL password among them) are
+         *     replaced by `(removed)`, and comments are left out. The manifest says under `config` what
+         *     the archive holds of the file. Archives made by versions that did not say (`unstated`)
+         *     hold the file as it was.
+         */
         get: operations["downloadBackup"];
         put?: never;
         post?: never;
@@ -91,8 +112,14 @@ export interface paths {
         /**
          * Replaces the application's data with the backup's.
          * @description The application has to be restarted afterwards. With SQLite the data is only replaced at
-         *     that restart, and until then the restore can be given up; with PostgreSQL it has been
-         *     replaced when this answers.
+         *     that restart, and until then the restore can be given up; the application goes on as
+         *     before until it is restarted. With PostgreSQL the data has been replaced when this
+         *     answers, and from that moment until the restart the application changes nothing: its
+         *     command queue and scheduler are stopped, every request that would change something is
+         *     answered with `409`, and `GET /system/status` says so under `restartRequired`.
+         *
+         *     Commands that were waiting or running when the backup was made are not carried on: after
+         *     the restore they are `orphaned`, with a message that says they came from the backup.
          */
         post: operations["restoreBackup"];
         delete?: never;
@@ -115,6 +142,9 @@ export interface paths {
          * Queues a command.
          * @description If the same command with the same body is already waiting or running, that one is
          *     returned instead of queueing the work twice.
+         *
+         *     Answered with `409` while a backup is being restored, and after a restore that requires a
+         *     restart, until the restart.
          */
         post: operations["pushCommand"];
         delete?: never;
@@ -153,8 +183,17 @@ export interface paths {
         post?: never;
         /**
          * Cancels a command.
-         * @description A waiting command is cancelled at once; a running one is asked to stop and reports
-         *     `cancelled` when it does.
+         * @description A waiting command is cancelled at once and is returned as `cancelled`. A running one is
+         *     asked to stop and is returned as it is, still `started`: what becomes of it is seen when it
+         *     ends. It ends as `cancelled` if it stopped because it was asked to, and as `completed` (or
+         *     `failed`) if it finished its work without looking at the request. A command that has
+         *     already ended is answered with `409`.
+         *
+         *     The statuses a command ends with say what happened: `completed`, `failed`, `cancelled`
+         *     (stopped because a person asked), `stopped` (stopped because the application was shutting
+         *     down; a scheduled task stopped this way runs again after the next start) and `orphaned`
+         *     (the application went away while it ran, or it was unfinished in a backup that was
+         *     restored).
          */
         delete: operations["cancelCommand"];
         options?: never;
@@ -191,7 +230,8 @@ export interface paths {
          * @description The server only sends. Each message is a JSON text frame of the shape `EventFrame`
          *     (`#/components/schemas/EventFrame`): first `hello`, then an `event` for each change, with
          *     the resource as the API returns it. A client that falls too far behind is told to
-         *     `resync`: it missed events and should fetch what it shows again.
+         *     `resync`: it missed events and should fetch what it shows again. A `ping` comes at least
+         *     every 25 seconds, whatever else is sent.
          *
          *     A request that is not a WebSocket upgrade is turned away in plain text, not in the usual
          *     error shape.
@@ -372,13 +412,19 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Every root folder with its free space. */
+        /** Every root folder with its free space, by media type and then by path. */
         get: operations["listRootFolders"];
         put?: never;
         /**
          * Makes an existing directory the home of a media type's library.
          * @description The directory must exist, be readable and, outside safe mode, writable. Nothing in it is
-         *     changed.
+         *     changed. Links in the path are followed, and the path that is kept and returned is where
+         *     they lead: two paths to one directory are one root folder.
+         *
+         *     A directory is refused (`400`) when it is, contains or lies inside the application's data
+         *     directory, the folder the application runs from, or a directory of the operating system,
+         *     and (`409`) when it is, contains or lies inside another root folder, of any media type.
+         *     This holds in safe mode too. The name is at most 190 characters, the path at most 1000.
          */
         post: operations["addRootFolder"];
         delete?: never;
@@ -401,6 +447,9 @@ export interface paths {
         /**
          * Removes a root folder from the configuration.
          * @description Nothing on disk is touched, and versions that lived under it keep their paths.
+         *
+         *     Answered with `409` while a backup is being restored, and after a restore that requires a
+         *     restart, until the restart.
          */
         delete: operations["deleteRootFolder"];
         options?: never;
@@ -438,6 +487,9 @@ export interface paths {
          * Saves one section of settings.
          * @description Fields that are left out get their defaults; a field of the wrong type or a value the
          *     section refuses is an error and nothing is saved.
+         *
+         *     Answered with `409` while a backup is being restored, and after a restore that requires a
+         *     restart, until the restart.
          */
         put: operations["putSettings"];
         post?: never;
@@ -511,7 +563,12 @@ export interface paths {
         /** Gives a tag another label. */
         put: operations["renameTag"];
         post?: never;
-        /** Deletes a tag and detaches it from everything that carried it. */
+        /**
+         * Deletes a tag that nothing carries.
+         * @description A tag that is in use is not deleted: the answer is `409`, and its message names the kinds
+         *     of resource that carry the tag, how many of each, and their ids. `GET /tag/detail` lists
+         *     the same. Take the tag off those first, then delete it.
+         */
         delete: operations["deleteTag"];
         options?: never;
         head?: never;
@@ -823,6 +880,11 @@ export interface components {
             durationMs: number | null;
             message: string | null;
         };
+        /**
+         * @description What an archive holds of the configuration file.
+         * @enum {string}
+         */
+        ConfigCopy: "unstated" | "absent" | "secretsRemoved" | "leftOut";
         /** @description Free space of one filesystem in use by the application. */
         DiskSpace: {
             path: string;
@@ -875,6 +937,9 @@ export interface components {
             skipped: number;
             /** @enum {string} */
             type: "resync";
+        } | {
+            /** @enum {string} */
+            type: "ping";
         };
         HealthIssue: {
             /** @description Name of the check that reported it. */
@@ -1003,6 +1068,11 @@ export interface components {
             tables: {
                 [key: string]: number;
             };
+            /**
+             * @description What the archive holds of the configuration file. Read as `unstated` from archives
+             *     made before it was written; always written.
+             */
+            config: components["schemas"]["ConfigCopy"];
         };
         /**
          * @description How a media type presents itself. Everything the interface needs to give the type its own
@@ -1053,7 +1123,15 @@ export interface components {
         };
         NewRootFolder: {
             mediaType: string;
+            /**
+             * @description An absolute path to an existing directory, at most 1000 characters once links in it
+             *     are followed.
+             */
             path: string;
+            /**
+             * @description What to call the root folder, at most 190 characters; the directory's own name when
+             *     left out.
+             */
             name?: string | null;
         };
         NewTitle: {
@@ -1112,6 +1190,13 @@ export interface components {
         };
         /** @enum {string} */
         Priority: "high" | "normal" | "low";
+        /** @description Why the application has to be restarted before it changes anything again. */
+        RestartRequired: {
+            /** @description What happened, in a sentence for people. */
+            reason: string;
+            /** Format: date-time */
+            since: string;
+        };
         /** @description How a restore ended. */
         RestoreOutcome: {
             backup: components["schemas"]["BackupInfo"];
@@ -1129,6 +1214,7 @@ export interface components {
             /** Format: int64 */
             id: number;
             mediaType: string;
+            /** @description The directory, with every link in the path that was given followed. */
             path: string;
             name: string;
             /** Format: date-time */
@@ -1152,8 +1238,14 @@ export interface components {
         SettingsDocument: {
             [key: string]: unknown;
         };
-        /** @enum {string} */
-        Status: "queued" | "started" | "completed" | "failed" | "cancelled" | "orphaned";
+        /**
+         * @description Where a command is in its life.
+         *
+         *     A command only ever moves forward: from `queued` to `started` to one of the final values,
+         *     or from `queued` straight to `cancelled`. Nothing moves it back.
+         * @enum {string}
+         */
+        Status: "queued" | "started" | "completed" | "failed" | "cancelled" | "stopped" | "orphaned";
         SystemStatus: {
             appName: string;
             version: string;
@@ -1174,6 +1266,7 @@ export interface components {
             /** @description Path the application is served under; empty when it is served at the root. */
             urlBase: string;
             mediaTypes: components["schemas"]["MediaTypeDescriptor"][];
+            restartRequired: components["schemas"]["RestartRequired"] | null;
         };
         Tag: {
             /** Format: int64 */
@@ -1192,7 +1285,11 @@ export interface components {
             usageCount: number;
         };
         TagInput: {
-            /** @description Letters, digits and dashes, at most 100 characters; stored in lower case. */
+            /**
+             * @description Letters, digits and dashes, at most 100 characters; stored in lower case and in
+             *     Unicode's composed form, so a letter typed as a letter and a separate accent is the
+             *     same label as the accented letter.
+             */
             label: string;
         };
         TagsInput: {
@@ -1207,8 +1304,16 @@ export interface components {
              * @description Seconds between runs; 0 when the task only runs by hand.
              */
             intervalSecs: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description The fewest seconds between runs the task can be set to.
+             */
             minIntervalSecs: number;
+            /**
+             * Format: int64
+             * @description The most seconds between runs the task can be set to.
+             */
+            maxIntervalSecs: number;
             /** Format: date-time */
             lastExecution: string | null;
             /** Format: date-time */
@@ -1221,8 +1326,9 @@ export interface components {
         TaskChange: {
             /**
              * Format: int64
-             * @description Seconds between runs, no fewer than the task's `minIntervalSecs`; 0 turns scheduling
-             *     off for the task.
+             * @description Seconds between runs, no fewer than the task's `minIntervalSecs` and no more than its
+             *     `maxIntervalSecs`; 0 turns scheduling off for the task. Anything else is answered
+             *     with `400`.
              */
             intervalSecs: number;
         };
@@ -1364,6 +1470,18 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -1424,6 +1542,18 @@ export interface operations {
             };
             /** @description `refused`: the request was made by a page of another site. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1525,6 +1655,18 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1635,6 +1777,18 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -1729,6 +1883,18 @@ export interface operations {
             };
             /** @description `refused`: the request was made by a page of another site. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2322,6 +2488,12 @@ export interface operations {
             query?: {
                 /** @description Only the root folders of this media type, by its id (for example `movie`). */
                 mediaType?: string;
+                /**
+                 * @description `true` to list, for every root folder, the folders in it that no tracked version
+                 *     uses. One request then answers for all root folders, and the versions are read once
+                 *     for all of them.
+                 */
+                unmapped?: boolean;
             };
             header?: never;
             path?: never;
@@ -2329,7 +2501,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The root folders, without their unmapped folders */
+            /** @description The root folders; their unmapped folders are listed only when asked for */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2536,6 +2708,18 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -2656,6 +2840,18 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3063,6 +3259,18 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
                 headers: {
@@ -3199,6 +3407,18 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `invalid`: the body is larger than the server reads (2 MiB). */
             413: {
                 headers: {
@@ -3285,6 +3505,18 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

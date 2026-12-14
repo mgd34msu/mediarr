@@ -14,6 +14,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use tokio::sync::{broadcast, watch};
@@ -77,7 +78,14 @@ pub struct EventBus {
     tx: broadcast::Sender<Arc<Event>>,
     seq: Arc<AtomicU64>,
     standing: Arc<watch::Sender<Standing>>,
+    /// Milliseconds between the signs of life a listener is sent; see [`EventBus::heartbeat`].
+    heartbeat_ms: Arc<AtomicU64>,
 }
+
+/// How often a listener on the realtime channel is told that the connection is alive, when
+/// nothing else changes: well within the 75 seconds after which the web interface gives a
+/// silent connection up and connects again.
+pub const HEARTBEAT: Duration = Duration::from_secs(25);
 
 /// Keeps changes waiting for as long as it lives. Dropped, changes are accepted again; turned
 /// into a required restart, they never are.
@@ -121,7 +129,26 @@ impl EventBus {
     pub fn new(capacity: usize) -> Self {
         let (tx, _) = broadcast::channel(capacity.max(1));
         let (standing, _) = watch::channel(Standing::Open);
-        Self { tx, seq: Arc::new(AtomicU64::new(0)), standing: Arc::new(standing) }
+        Self {
+            tx,
+            seq: Arc::new(AtomicU64::new(0)),
+            standing: Arc::new(standing),
+            heartbeat_ms: Arc::new(AtomicU64::new(HEARTBEAT.as_millis() as u64)),
+        }
+    }
+
+    /// How often a listener on the realtime channel is sent a sign of life: [`HEARTBEAT`]
+    /// unless [`EventBus::set_heartbeat`] said otherwise.
+    pub fn heartbeat(&self) -> Duration {
+        Duration::from_millis(self.heartbeat_ms.load(Ordering::Relaxed))
+    }
+
+    /// Changes how often listeners that connect from now on are sent a sign of life; at least
+    /// every 10 milliseconds, at most every [`HEARTBEAT`]. For tests, which cannot wait 25
+    /// seconds for one.
+    pub fn set_heartbeat(&self, every: Duration) {
+        let every = every.clamp(Duration::from_millis(10), HEARTBEAT);
+        self.heartbeat_ms.store(every.as_millis() as u64, Ordering::Relaxed);
     }
 
     /// Whether changes are accepted right now.
@@ -147,9 +174,9 @@ impl EventBus {
     pub fn allow_change(&self) -> Result<()> {
         match &*self.standing.borrow() {
             Standing::Open => Ok(()),
-            Standing::Held(why) => {
-                Err(Error::conflict(format!("Nothing can be changed right now: {why}. Try again when that is done.")))
-            }
+            Standing::Held(why) => Err(Error::conflict(format!(
+                "Nothing can be changed right now: {why}. Try again when that is done."
+            ))),
             Standing::RestartRequired(required) => Err(Error::conflict(format!(
                 "Nothing can be changed until Mediarr is restarted: {}",
                 required.reason
@@ -196,10 +223,9 @@ impl EventBus {
                 self.publish(SYSTEM_RESOURCE, Action::Updated, None, &required);
                 required
             }
-            None => self.restart_required().unwrap_or_else(|| RestartRequired {
-                reason: String::new(),
-                since: mediarr_db::now(),
-            }),
+            None => self
+                .restart_required()
+                .unwrap_or_else(|| RestartRequired { reason: String::new(), since: mediarr_db::now() }),
         }
     }
 
@@ -304,7 +330,10 @@ mod tests {
 
         let hold = bus.hold_changes("a backup is being restored").unwrap();
         let refused = bus.allow_change().unwrap_err();
-        assert!(matches!(&refused, Error::Conflict(m) if m.contains("a backup is being restored")), "{refused}");
+        assert!(
+            matches!(&refused, Error::Conflict(m) if m.contains("a backup is being restored")),
+            "{refused}"
+        );
         // One thing at a time.
         assert!(matches!(bus.hold_changes("another"), Err(Error::Conflict(_))));
         drop(hold);

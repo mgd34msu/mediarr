@@ -197,7 +197,11 @@ impl mediarr_core::commands::CommandHandler for WaitToBeCancelled {
         "WaitToBeCancelled"
     }
 
-    async fn run(&self, ctx: &mediarr_core::commands::CommandContext, _body: Value) -> Result<Option<String>, String> {
+    async fn run(
+        &self,
+        ctx: &mediarr_core::commands::CommandContext,
+        _body: Value,
+    ) -> Result<Option<String>, String> {
         ctx.cancelled().await;
         Ok(None)
     }
@@ -227,9 +231,15 @@ impl Watch<'_> {
         id: Option<&Value>,
     ) -> Value {
         self.marks += 1;
-        let mark = self.app.core.events().publish("mark", mediarr_core::events::Action::Sync, Some(self.marks), &Value::Null);
+        let mark = self.app.core.events().publish(
+            "mark",
+            mediarr_core::events::Action::Sync,
+            Some(self.marks),
+            &Value::Null,
+        );
         while next(&mut self.socket).await["seq"] != mark.seq {}
-        let reply = self.app.send(App::request(method.clone(), &format!("/api/v1{path}"), body.as_ref())).await;
+        let reply =
+            self.app.send(App::request(method.clone(), &format!("/api/v1{path}"), body.as_ref())).await;
         let answer = reply.expect(status);
         let id = id.cloned().or_else(|| answer.get("id").cloned());
         loop {
@@ -263,23 +273,51 @@ async fn every_operation_that_changes_something_announces_it() {
     let (post, put, delete) = (Method::POST, Method::PUT, Method::DELETE);
 
     // Tags.
-    let tag = w.call("createTag", post.clone(), "/tag", Some(json!({ "label": "kids" })), created, "tag", None).await;
+    let tag = w
+        .call("createTag", post.clone(), "/tag", Some(json!({ "label": "kids" })), created, "tag", None)
+        .await;
     let tag_at = format!("/tag/{}", tag["id"]);
     w.call("renameTag", put.clone(), &tag_at, Some(json!({ "label": "family" })), ok, "tag", None).await;
     let spare = app.post("/api/v1/tag", json!({ "label": "spare" })).await.expect(created);
-    w.call("deleteTag", delete.clone(), &format!("/tag/{}", spare["id"]), None, gone, "tag", Some(&spare["id"])).await;
+    w.call(
+        "deleteTag",
+        delete.clone(),
+        &format!("/tag/{}", spare["id"]),
+        None,
+        gone,
+        "tag",
+        Some(&spare["id"]),
+    )
+    .await;
 
     // Root folders.
     let tv = app.folder("tv");
     let root = w
-        .call("addRootFolder", post.clone(), "/rootfolder", Some(json!({ "mediaType": "series", "path": mediarr_apptest::shown(&tv) })), created, "rootFolder", None)
+        .call(
+            "addRootFolder",
+            post.clone(),
+            "/rootfolder",
+            Some(json!({ "mediaType": "series", "path": mediarr_apptest::shown(&tv) })),
+            created,
+            "rootFolder",
+            None,
+        )
         .await;
     let films = app.folder("films");
     let lost = app
         .post("/api/v1/rootfolder", json!({ "mediaType": "movie", "path": mediarr_apptest::shown(&films) }))
         .await
         .expect(created);
-    w.call("deleteRootFolder", delete.clone(), &format!("/rootfolder/{}", lost["id"]), None, gone, "rootFolder", Some(&lost["id"])).await;
+    w.call(
+        "deleteRootFolder",
+        delete.clone(),
+        &format!("/rootfolder/{}", lost["id"]),
+        None,
+        gone,
+        "rootFolder",
+        Some(&lost["id"]),
+    )
+    .await;
 
     // The library.
     let title = w
@@ -298,12 +336,38 @@ async fn every_operation_that_changes_something_announces_it() {
         )
         .await;
     let title_at = format!("/title/{}", title["id"]);
-    w.call("setTitleTags", put.clone(), &format!("{title_at}/tags"), Some(json!({ "tags": [tag["id"]] })), ok, "title", Some(&title["id"])).await;
+    w.call(
+        "setTitleTags",
+        put.clone(),
+        &format!("{title_at}/tags"),
+        Some(json!({ "tags": [tag["id"]] })),
+        ok,
+        "title",
+        Some(&title["id"]),
+    )
+    .await;
     let version = w
-        .call("addVersion", post.clone(), &format!("{title_at}/version"), Some(json!({ "name": "4K", "rootFolderId": root["id"] })), created, "title", Some(&title["id"]))
+        .call(
+            "addVersion",
+            post.clone(),
+            &format!("{title_at}/version"),
+            Some(json!({ "name": "4K", "rootFolderId": root["id"] })),
+            created,
+            "title",
+            Some(&title["id"]),
+        )
         .await;
     let version_at = format!("/version/{}", version["id"]);
-    w.call("updateVersion", put.clone(), &version_at, Some(json!({ "name": "UHD" })), ok, "title", Some(&title["id"])).await;
+    w.call(
+        "updateVersion",
+        put.clone(),
+        &version_at,
+        Some(json!({ "name": "UHD" })),
+        ok,
+        "title",
+        Some(&title["id"]),
+    )
+    .await;
     let season = title["items"][0]["id"].clone();
     w.call(
         "addItems",
@@ -329,11 +393,48 @@ async fn every_operation_that_changes_something_announces_it() {
     w.call("deleteTitle", delete.clone(), &title_at, None, gone, "title", Some(&title["id"])).await;
 
     // Settings, commands and tasks.
-    w.call("putSettings", put.clone(), "/settings/history", Some(json!({ "commandHistoryDays": 9 })), ok, "settings/history", None).await;
-    let command = w.call("pushCommand", post.clone(), "/command", Some(json!({ "name": "WaitToBeCancelled" })), created, "command", None).await;
+    w.call(
+        "putSettings",
+        put.clone(),
+        "/settings/history",
+        Some(json!({ "commandHistoryDays": 9 })),
+        ok,
+        "settings/history",
+        None,
+    )
+    .await;
+    let command = w
+        .call(
+            "pushCommand",
+            post.clone(),
+            "/command",
+            Some(json!({ "name": "WaitToBeCancelled" })),
+            created,
+            "command",
+            None,
+        )
+        .await;
     app.until(&format!("/api/v1/command/{}", command["id"]), |c| c["status"] == "started").await;
-    w.call("cancelCommand", delete.clone(), &format!("/command/{}", command["id"]), None, ok, "command", Some(&command["id"])).await;
-    w.call("setTask", put.clone(), "/task/Housekeeping", Some(json!({ "intervalSecs": 7200 })), ok, "task", None).await;
+    w.call(
+        "cancelCommand",
+        delete.clone(),
+        &format!("/command/{}", command["id"]),
+        None,
+        ok,
+        "command",
+        Some(&command["id"]),
+    )
+    .await;
+    w.call(
+        "setTask",
+        put.clone(),
+        "/task/Housekeeping",
+        Some(json!({ "intervalSecs": 7200 })),
+        ok,
+        "task",
+        None,
+    )
+    .await;
     w.call("runTask", post.clone(), "/task/Housekeeping/run", None, created, "command", None).await;
 
     // Logs.
@@ -343,7 +444,8 @@ async fn every_operation_that_changes_something_announces_it() {
     let made = app.core.backups().create(mediarr_core::backups::BackupKind::Manual).await.unwrap();
     let archive = app.get(&format!("/api/v1/backup/{}/download", made.id)).await.body;
     w.marks += 1;
-    let mark = app.core.events().publish("mark", mediarr_core::events::Action::Sync, Some(w.marks), &Value::Null);
+    let mark =
+        app.core.events().publish("mark", mediarr_core::events::Action::Sync, Some(w.marks), &Value::Null);
     while next(&mut w.socket).await["seq"] != mark.seq {}
     let mut upload = App::request(Method::POST, "/api/v1/backup?name=copy.zip", None);
     upload.headers_mut().insert("content-type", "application/zip".parse().unwrap());
@@ -356,7 +458,16 @@ async fn every_operation_that_changes_something_announces_it() {
         }
     }
     w.covered.insert("uploadBackup".into(), "backup".into());
-    w.call("deleteBackup", delete.clone(), &format!("/backup/{}", made.id), None, gone, "backup", Some(&json!(made.id))).await;
+    w.call(
+        "deleteBackup",
+        delete.clone(),
+        &format!("/backup/{}", made.id),
+        None,
+        gone,
+        "backup",
+        Some(&json!(made.id)),
+    )
+    .await;
     let postgres = mediarr_testkit::backend_under_test() == mediarr_db::Backend::Postgres;
     if postgres {
         // Nothing waits to be given up, and nothing changes: there is nothing to announce.
@@ -365,11 +476,30 @@ async fn every_operation_that_changes_something_announces_it() {
         w.covered.insert("cancelPendingRestore".into(), "nothing changed".into());
         // The data is replaced under the running application: it says that it must be
         // restarted.
-        w.call("restoreBackup", post.clone(), &format!("/backup/{}/restore", uploaded["id"]), None, ok, "system", None).await;
+        w.call(
+            "restoreBackup",
+            post.clone(),
+            &format!("/backup/{}/restore", uploaded["id"]),
+            None,
+            ok,
+            "system",
+            None,
+        )
+        .await;
     } else {
         // The restore waiting for the next start is what the backup page shows.
-        w.call("restoreBackup", post.clone(), &format!("/backup/{}/restore", uploaded["id"]), None, ok, "backup", None).await;
-        let given_up = w.call("cancelPendingRestore", delete.clone(), "/backup/restore", None, ok, "backup", None).await;
+        w.call(
+            "restoreBackup",
+            post.clone(),
+            &format!("/backup/{}/restore", uploaded["id"]),
+            None,
+            ok,
+            "backup",
+            None,
+        )
+        .await;
+        let given_up =
+            w.call("cancelPendingRestore", delete.clone(), "/backup/restore", None, ok, "backup", None).await;
         assert_eq!(given_up["cancelled"], true);
     }
 
@@ -384,7 +514,52 @@ async fn every_operation_that_changes_something_announces_it() {
         }
     }
     let covered: std::collections::BTreeSet<String> = w.covered.keys().cloned().collect();
-    assert_eq!(covered, changing, "operations checked for their announcement, against those that change something");
+    assert_eq!(
+        covered, changing,
+        "operations checked for their announcement, against those that change something"
+    );
     drop(w);
+    app.stop().await;
+}
+
+/// A connection on which nothing happens is still sent a `ping` text frame at every heartbeat,
+/// so that a page, which cannot see the protocol's own pings, can tell it is alive.
+#[tokio::test]
+async fn an_idle_connection_hears_a_ping_at_every_heartbeat() {
+    let app = App::start().await;
+    let every = Duration::from_millis(200);
+    app.core.events().set_heartbeat(every);
+    assert_eq!(app.core.events().heartbeat(), every);
+    let address = app.listen().await;
+    let mut socket = connect(address, "/api/v1/events", &[]).await.unwrap();
+    assert_eq!(next(&mut socket).await["type"], "hello");
+    let started = tokio::time::Instant::now();
+    for _ in 0..3 {
+        // Whatever else comes in between (the start's own commands), the next ping comes
+        // within the heartbeat, with room for a slow machine.
+        let deadline = tokio::time::Instant::now() + every * 5;
+        loop {
+            let frame = tokio::time::timeout_at(deadline, next(&mut socket))
+                .await
+                .expect("a ping within the heartbeat");
+            if frame == json!({ "type": "ping" }) {
+                break;
+            }
+        }
+    }
+    assert!(started.elapsed() >= every * 2, "three pings came in {:?}", started.elapsed());
+
+    // The default is well inside the 75 seconds after which the interface reconnects, and a
+    // ping is one of the frames the description gives.
+    assert_eq!(mediarr_core::events::HEARTBEAT, Duration::from_secs(25));
+    let document = app.get("/api/v1/openapi.json").await.expect(StatusCode::OK);
+    let kinds: Vec<&str> = document["components"]["schemas"]["EventFrame"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["properties"]["type"]["enum"][0].as_str())
+        .collect();
+    assert!(kinds.contains(&"ping"), "{kinds:?}");
+    drop(socket);
     app.stop().await;
 }
