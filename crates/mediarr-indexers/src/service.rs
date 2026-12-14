@@ -24,6 +24,7 @@ use crate::cardigann::engine::{Cardigann, CardigannSettings, SettingValue, defin
 use crate::cardigann::{self, Entry};
 use crate::categories::{self, Category};
 use crate::http::{FlareSolverr, HttpRequest, IndexerHttp};
+use mediarr_http::{OutboundProxy, ProxyKind};
 use crate::indexer::{self, FetchResult, Indexer, IndexerError, IndexerInfo, Session};
 use crate::model::{Capabilities, Privacy, Protocol, Release, SearchParam};
 use crate::native::{self, NativeSettings};
@@ -723,6 +724,8 @@ pub struct Indexers {
     /// Built indexers, kept for what they learn while running (capabilities, login pages).
     live: Arc<Mutex<HashMap<i64, LiveIndexer>>>,
     secret: Arc<Mutex<Option<String>>>,
+    /// Indexer clients that send through an HTTP or SOCKS proxy, by proxy.
+    proxied: Arc<Mutex<Vec<(OutboundProxy, IndexerHttp)>>>,
     /// What each media type declared about its use of the indexers, by media type id.
     uses: Arc<RwLock<Vec<(String, IndexerUse)>>>,
 }
@@ -779,6 +782,7 @@ impl Indexers {
             started: Utc::now(),
             live: Arc::new(Mutex::new(HashMap::new())),
             secret: Arc::new(Mutex::new(None)),
+            proxied: Arc::new(Mutex::new(Vec::new())),
             uses: Arc::new(RwLock::new(Vec::new())),
         }
     }
@@ -929,21 +933,37 @@ impl Indexers {
         Ok(built)
     }
 
-    async fn proxy_for(&self, indexer_id: i64) -> Result<Option<FlareSolverr>> {
+    /// The proxy an indexer's requests go through: the first proxy that shares a tag with it.
+    async fn proxy_for(&self, indexer_id: i64) -> Result<Option<ProxyChoice>> {
         let tags = self.tags.of(RESOURCE, indexer_id).await?;
         if tags.is_empty() {
             return Ok(None);
         }
         for proxy in indexer_proxy::Entity::find().order_by_asc(indexer_proxy::Column::Id).all(self.db.conn()).await? {
             let proxy_tags = self.tags.of(PROXY_RESOURCE, proxy.id).await?;
-            if proxy.implementation == "FlareSolverr" && proxy_tags.iter().any(|t| tags.contains(t)) {
-                let fields = fields_from_json(&proxy.settings);
-                let host = field_text(&fields, "host").unwrap_or_default();
-                let timeout = field_text(&fields, "requestTimeout").and_then(|t| t.parse::<u64>().ok()).unwrap_or(60);
-                return Ok(Some(FlareSolverr { host, timeout: Duration::from_secs(timeout) }));
+            if proxy_tags.iter().any(|t| tags.contains(t))
+                && let Some(choice) = proxy_choice(&proxy.implementation, &fields_from_json(&proxy.settings))
+            {
+                return Ok(Some(choice));
             }
         }
         Ok(None)
+    }
+
+    /// The indexer client sending through a proxy, built once per proxy setting.
+    fn via(&self, proxy: &OutboundProxy) -> Result<IndexerHttp> {
+        if let Ok(cache) = self.proxied.lock()
+            && let Some((_, http)) = cache.iter().find(|(p, _)| p == proxy)
+        {
+            return Ok(http.clone());
+        }
+        let client = self.http.client().via_proxy(proxy).map_err(|e| Error::invalid(e.to_string()))?;
+        let http = self.http.with_client(client);
+        if let Ok(mut cache) = self.proxied.lock() {
+            cache.retain(|(p, _)| p.host != proxy.host || p.port != proxy.port || p.kind != proxy.kind);
+            cache.push((proxy.clone(), http.clone()));
+        }
+        Ok(http)
     }
 
     async fn session(&self, row: &indexer_row::Model) -> Result<Session> {
@@ -951,7 +971,8 @@ impl Indexers {
         let now = Utc::now();
         let cookies = status.and_then(|s| s.cookies.filter(|_| s.cookies_expire.is_none_or(|e| e > now)));
         let http = match self.proxy_for(row.id).await? {
-            Some(proxy) => self.http.with_flaresolverr(proxy),
+            Some(ProxyChoice::FlareSolverr(proxy)) => self.http.with_flaresolverr(proxy),
+            Some(ProxyChoice::Outbound(proxy)) => self.via(&proxy)?,
             None => self.http.clone(),
         };
         Ok(Session { http, now, cookies, timeout: Duration::from_secs(u64::from(self.settings().search_timeout_secs)) })
@@ -1913,12 +1934,22 @@ impl Indexers {
     // ----- proxies ---------------------------------------------------------------------------
 
     pub fn proxy_schema() -> Vec<ProxyResource> {
-        vec![ProxyResource { id: 0, name: "FlareSolverr".into(), implementation: "FlareSolverr".into(), fields: proxy_fields(), tags: Vec::new() }]
+        PROXY_IMPLEMENTATIONS
+            .iter()
+            .map(|(implementation, name)| ProxyResource {
+                id: 0,
+                name: (*name).into(),
+                implementation: (*implementation).into(),
+                fields: proxy_fields(implementation),
+                tags: Vec::new(),
+            })
+            .collect()
     }
 
     async fn proxy_resource(&self, row: indexer_proxy::Model) -> Result<ProxyResource> {
         let tags = self.tags.of(PROXY_RESOURCE, row.id).await?;
-        Ok(ProxyResource { id: row.id, name: row.name, implementation: row.implementation, fields: fill(proxy_fields(), &fields_from_json(&row.settings)), tags })
+        let fields = fill(proxy_fields(&row.implementation), &fields_from_json(&row.settings));
+        Ok(ProxyResource { id: row.id, name: row.name, implementation: row.implementation, fields, tags })
     }
 
     pub async fn proxies(&self) -> Result<Vec<ProxyResource>> {
@@ -1934,15 +1965,17 @@ impl Indexers {
         self.proxy_resource(row).await
     }
 
-    fn checked_proxy(input: &ProxyInput) -> Result<(String, Json)> {
+    /// Checks a proxy's input; a secret sent back masked keeps the stored one.
+    fn checked_proxy(input: &ProxyInput, stored: Option<&Json>) -> Result<(String, Json)> {
         let name = text::required("the name of an indexer proxy", &input.name, 190)?;
-        if input.implementation != "FlareSolverr" {
-            return Err(Error::invalid(format!("{:?} is not an indexer proxy Mediarr can use; FlareSolverr is", input.implementation)));
+        if !PROXY_IMPLEMENTATIONS.iter().any(|(i, _)| *i == input.implementation) {
+            return Err(Error::invalid(format!("{:?} is not an indexer proxy; use FlareSolverr, Http, Socks4 or Socks5", input.implementation)));
         }
-        let mut map = serde_json::Map::new();
+        let mut map = stored.and_then(Json::as_object).cloned().unwrap_or_default();
         for f in &input.fields {
             text::check("a field name", &f.name, 100)?;
             let value = match &f.value {
+                Json::String(s) if s == SECRET_MASK && map.contains_key(&f.name) => continue,
                 Json::String(s) => Json::String(text::line(&format!("the field {}", f.name), s, 2000)?),
                 Json::Number(_) | Json::Null | Json::Bool(_) => f.value.clone(),
                 _ => return Err(Error::invalid(format!("the field {} must be text or a number", f.name))),
@@ -1951,20 +1984,31 @@ impl Indexers {
         }
         let settings = Json::Object(map);
         let fields = fields_from_json(&settings);
-        let host = field_text(&fields, "host").unwrap_or_default();
-        match url::Url::parse(host.trim()) {
-            Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => {}
-            _ => return Err(Error::invalid("host: must be the http address of FlareSolverr, for example http://localhost:8191/")),
-        }
-        if field_text(&fields, "requestTimeout").and_then(|t| t.parse::<u64>().ok()).is_none_or(|t| !(1..=180).contains(&t)) {
-            return Err(Error::invalid("requestTimeout: must be 1 to 180 seconds"));
+        if input.implementation == "FlareSolverr" {
+            let host = field_text(&fields, "host").unwrap_or_default();
+            match url::Url::parse(host.trim()) {
+                Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => {}
+                _ => return Err(Error::invalid("host: must be the http address of FlareSolverr, for example http://localhost:8191/")),
+            }
+            if field_text(&fields, "requestTimeout").and_then(|t| t.parse::<u64>().ok()).is_none_or(|t| !(1..=180).contains(&t)) {
+                return Err(Error::invalid("requestTimeout: must be 1 to 180 seconds"));
+            }
+        } else {
+            let host = field_text(&fields, "host").unwrap_or_default();
+            let host = host.trim();
+            if host.is_empty() || host.contains("://") || host.contains('/') || host.chars().any(char::is_whitespace) {
+                return Err(Error::invalid("host: must be the proxy's host name or address, without a scheme or path"));
+            }
+            if field_text(&fields, "port").and_then(|p| p.parse::<u16>().ok()).is_none_or(|p| p == 0) {
+                return Err(Error::invalid("port: must be 1 to 65535"));
+            }
         }
         Ok((name, settings))
     }
 
     pub async fn create_proxy(&self, input: ProxyInput) -> Result<ProxyResource> {
         self.events.allow_change()?;
-        let (name, settings) = Self::checked_proxy(&input)?;
+        let (name, settings) = Self::checked_proxy(&input, None)?;
         let row = indexer_proxy::ActiveModel { name: Set(name.clone()), implementation: Set(input.implementation.clone()), settings: Set(settings), ..Default::default() }
             .insert(self.db.conn())
             .await
@@ -1977,8 +2021,11 @@ impl Indexers {
 
     pub async fn update_proxy(&self, id: i64, input: ProxyInput) -> Result<ProxyResource> {
         self.events.allow_change()?;
-        let (name, settings) = Self::checked_proxy(&input)?;
         let row = indexer_proxy::Entity::find_by_id(id).one(self.db.conn()).await?.ok_or_else(|| Error::not_found(format!("indexer proxy {id}")))?;
+        if row.implementation != input.implementation {
+            return Err(Error::invalid("the implementation of an indexer proxy cannot change"));
+        }
+        let (name, settings) = Self::checked_proxy(&input, Some(&row.settings))?;
         let mut active: indexer_proxy::ActiveModel = row.into();
         active.name = Set(name.clone());
         active.settings = Set(settings);
@@ -1998,23 +2045,67 @@ impl Indexers {
         Ok(())
     }
 
-    /// Asks FlareSolverr whether it is there.
+    /// Tests a proxy: FlareSolverr must answer as itself; an HTTP or SOCKS proxy must carry a
+    /// request to the site of an indexer (one that shares a tag with it, or any enabled one).
     pub async fn test_proxy(&self, input: ProxyInput) -> Result<TestResult> {
-        let (_, settings) = match Self::checked_proxy(&input) {
+        self.test_proxy_with(input, None).await
+    }
+
+    /// Tests a saved proxy with its stored settings.
+    pub async fn test_saved_proxy(&self, id: i64) -> Result<TestResult> {
+        let row = indexer_proxy::Entity::find_by_id(id).one(self.db.conn()).await?.ok_or_else(|| Error::not_found(format!("indexer proxy {id}")))?;
+        let tags = self.tags.of(PROXY_RESOURCE, id).await?;
+        let input = ProxyInput { name: row.name.clone(), implementation: row.implementation.clone(), fields: Vec::new(), tags };
+        self.test_proxy_with(input, Some(&row.settings)).await
+    }
+
+    /// Tests a proxy given as input, over stored settings when it has them.
+    pub async fn test_proxy_with(&self, input: ProxyInput, stored: Option<&Json>) -> Result<TestResult> {
+        let (_, settings) = match Self::checked_proxy(&input, stored) {
             Ok(v) => v,
             Err(Error::Invalid(m)) => return Ok(TestResult { ok: false, message: m, problems: Vec::new() }),
             Err(e) => return Err(e),
         };
-        let host = field_text(&fields_from_json(&settings), "host").unwrap_or_default();
-        let mut req = HttpRequest::get(host.trim());
-        req.timeout = Some(Duration::from_secs(15));
-        Ok(match self.http.send(&req).await {
-            Ok(r) if r.is_success() && String::from_utf8_lossy(&r.body).contains("FlareSolverr") => {
-                TestResult { ok: true, message: "FlareSolverr answered".into(), problems: Vec::new() }
+        let fields = fields_from_json(&settings);
+        let fail = |message: String| TestResult { ok: false, message, problems: Vec::new() };
+        match proxy_choice(&input.implementation, &fields) {
+            Some(ProxyChoice::FlareSolverr(proxy)) => {
+                let mut req = HttpRequest::get(proxy.host.trim());
+                req.timeout = Some(Duration::from_secs(15));
+                Ok(match self.http.send(&req).await {
+                    Ok(r) if r.is_success() && String::from_utf8_lossy(&r.body).contains("FlareSolverr") => {
+                        TestResult { ok: true, message: "FlareSolverr answered".into(), problems: Vec::new() }
+                    }
+                    Ok(r) => fail(format!("the address answered with status {}, not as FlareSolverr", r.status)),
+                    Err(e) => fail(e.to_string()),
+                })
             }
-            Ok(r) => TestResult { ok: false, message: format!("the address answered with status {}, not as FlareSolverr", r.status), problems: Vec::new() },
-            Err(e) => TestResult { ok: false, message: e.to_string(), problems: Vec::new() },
-        })
+            Some(ProxyChoice::Outbound(proxy)) => {
+                let Some(site) = self.proxy_test_site(&input.tags).await? else {
+                    return Ok(fail("there is no indexer to test the proxy against; add one first".into()));
+                };
+                let http = match self.http.client().via_proxy(&proxy) {
+                    Ok(c) => self.http.with_client(c),
+                    Err(e) => return Ok(fail(e.to_string())),
+                };
+                let mut req = HttpRequest::get(site.clone());
+                req.timeout = Some(Duration::from_secs(20));
+                Ok(match http.send(&req).await {
+                    Ok(r) if r.status == 407 => fail("the proxy refused the username and password".into()),
+                    Ok(r) => TestResult { ok: true, message: format!("{site} answered through the proxy with status {}", r.status), problems: Vec::new() },
+                    Err(e) => fail(format!("{site} could not be reached through the proxy: {e}")),
+                })
+            }
+            None => Ok(fail("the proxy's settings are incomplete".into())),
+        }
+    }
+
+    /// The site of an indexer to test a proxy against: one sharing a tag with it first.
+    async fn proxy_test_site(&self, proxy_tags: &[i64]) -> Result<Option<String>> {
+        let list = self.list().await?;
+        let tagged = list.iter().filter(|i| i.enable && i.tags.iter().any(|t| proxy_tags.contains(t)));
+        let any = list.iter().filter(|i| i.enable);
+        Ok(tagged.chain(any).map(|i| i.site_link.clone()).find(|s| s.starts_with("http://") || s.starts_with("https://")))
     }
 
     // ----- media types -----------------------------------------------------------------------
@@ -2084,11 +2175,56 @@ fn random_secret() -> String {
     out
 }
 
-fn proxy_fields() -> Vec<SchemaField> {
+/// The kinds of indexer proxy, with their display names.
+pub const PROXY_IMPLEMENTATIONS: &[(&str, &str)] = &[("FlareSolverr", "FlareSolverr"), ("Http", "HTTP"), ("Socks4", "SOCKS4"), ("Socks5", "SOCKS5")];
+
+fn proxy_fields(implementation: &str) -> Vec<SchemaField> {
+    if implementation == "FlareSolverr" {
+        return vec![
+            SchemaField::new("host", "Host", "textbox", json!("http://localhost:8191/")).help("The address FlareSolverr listens on"),
+            SchemaField::new("requestTimeout", "Request timeout", "number", json!(60)).help("Seconds FlareSolverr may take to solve a challenge"),
+        ];
+    }
     vec![
-        SchemaField::new("host", "Host", "textbox", json!("http://localhost:8191/")).help("The address FlareSolverr listens on"),
-        SchemaField::new("requestTimeout", "Request timeout", "number", json!(60)).help("Seconds FlareSolverr may take to solve a challenge"),
+        SchemaField::new("host", "Host", "textbox", json!("")).help("The proxy's host name or address"),
+        SchemaField::new("port", "Port", "number", json!(if implementation == "Http" { 8080 } else { 1080 })),
+        SchemaField::new("username", "Username", "textbox", json!("")).help("Only when the proxy asks for one"),
+        SchemaField::new("password", "Password", "password", json!("")).secret(),
     ]
+}
+
+/// How an indexer's requests travel when a proxy applies to it.
+#[derive(Debug, Clone)]
+enum ProxyChoice {
+    FlareSolverr(FlareSolverr),
+    Outbound(OutboundProxy),
+}
+
+fn proxy_choice(implementation: &str, fields: &[FieldValue]) -> Option<ProxyChoice> {
+    let host = field_text(fields, "host").unwrap_or_default();
+    if host.trim().is_empty() {
+        return None;
+    }
+    let kind = match implementation {
+        "FlareSolverr" => {
+            let timeout = field_text(fields, "requestTimeout").and_then(|t| t.parse::<u64>().ok()).unwrap_or(60);
+            return Some(ProxyChoice::FlareSolverr(FlareSolverr { host, timeout: Duration::from_secs(timeout) }));
+        }
+        "Http" => ProxyKind::Http,
+        "Socks4" => ProxyKind::Socks4,
+        "Socks5" => ProxyKind::Socks5,
+        _ => return None,
+    };
+    let port = field_text(fields, "port").and_then(|p| p.parse::<u16>().ok()).filter(|p| *p != 0)?;
+    Some(ProxyChoice::Outbound(OutboundProxy {
+        kind,
+        host: host.trim().to_string(),
+        port,
+        username: field_text(fields, "username").filter(|u| !u.trim().is_empty()),
+        password: field_text(fields, "password").filter(|p| !p.is_empty()),
+        bypass: Vec::new(),
+        bypass_local: false,
+    }))
 }
 
 /// How tags change in a bulk change.

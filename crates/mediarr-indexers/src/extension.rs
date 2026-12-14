@@ -265,13 +265,7 @@ impl HealthCheck for ProxyCheck {
         let Ok(proxies) = self.indexers.proxies().await else { return Vec::new() };
         let mut failing = Vec::new();
         for p in proxies {
-            let input = crate::service::ProxyInput {
-                name: p.name.clone(),
-                implementation: p.implementation.clone(),
-                fields: p.fields.iter().map(|f| crate::service::FieldValue { name: f.name.clone(), value: f.value.clone() }).collect(),
-                tags: p.tags.clone(),
-            };
-            if self.indexers.test_proxy(input).await.is_ok_and(|r| !r.ok) {
+            if self.indexers.test_saved_proxy(p.id).await.is_ok_and(|r| !r.ok) {
                 failing.push(p.name);
             }
         }

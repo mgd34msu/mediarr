@@ -292,6 +292,11 @@ impl IndexerHttp {
         Self { client: self.client.clone(), pace: self.pace.clone(), via: Some(proxy) }
     }
 
+    /// The same pacing over another client (one that sends through a proxy).
+    pub fn with_client(&self, client: HttpClient) -> Self {
+        Self { client, pace: self.pace.clone(), via: self.via.clone() }
+    }
+
     pub fn client(&self) -> &HttpClient {
         &self.client
     }

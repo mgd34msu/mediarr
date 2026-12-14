@@ -52,6 +52,14 @@
 //! A request cannot name its own `Host`, proxies from the environment are not used, and a
 //! redirect to another origin carries none of the caller's headers but the harmless ones.
 //!
+//! # Proxies
+//!
+//! A client can be given an HTTP, SOCKS4 or SOCKS5 proxy the user configured
+//! ([`HttpClient::via_proxy`]). Every hop is still judged by the policy on its own address
+//! before it is handed over; the proxy's own address is resolved through the policy like any
+//! other connection, and the target's name is resolved by the proxy (`socks4a`, `socks5h`), so
+//! no name is looked up behind the guard's back. In safe mode no proxy is used at all.
+//!
 //! A refused request cannot be sent: the one place where a request is handed to the transport
 //! ([`HttpClient::hand_over`]) takes a value that only exists for a hop the policy let pass.
 
@@ -96,6 +104,9 @@ pub enum Error {
     /// The live environment file exists but cannot be turned into guards. No client is built.
     #[error("live environment file: {0}")]
     LiveEnv(String),
+    /// A proxy that cannot be used.
+    #[error("proxy not used: {0}")]
+    ProxyRefused(String),
     #[error(transparent)]
     Transport(#[from] reqwest::Error),
 }
@@ -227,6 +238,81 @@ impl Response {
     }
 }
 
+/// The kind of proxy requests are sent through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyKind {
+    Http,
+    Socks4,
+    Socks5,
+}
+
+/// A proxy the user configured.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OutboundProxy {
+    pub kind: ProxyKind,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    /// Hosts reached directly: names (a leading `*.` or `.` matches subdomains), addresses or
+    /// networks in CIDR notation.
+    pub bypass: Vec<String>,
+    /// Whether addresses on this machine and private networks are reached directly.
+    pub bypass_local: bool,
+}
+
+impl std::fmt::Debug for OutboundProxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutboundProxy")
+            .field("kind", &self.kind)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username.as_ref().map(|_| "<set>"))
+            .field("bypass", &self.bypass)
+            .field("bypass_local", &self.bypass_local)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OutboundProxy {
+    /// The proxy's address as the transport takes it.
+    fn url(&self) -> String {
+        let scheme = match self.kind {
+            ProxyKind::Http => "http",
+            ProxyKind::Socks4 => "socks4a",
+            ProxyKind::Socks5 => "socks5h",
+        };
+        let host = self.host.trim();
+        let host = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.to_string() };
+        format!("{scheme}://{host}:{}", self.port)
+    }
+
+    fn no_proxy(&self) -> Option<reqwest::NoProxy> {
+        let mut list: Vec<String> = self
+            .bypass
+            .iter()
+            .map(|b| b.trim().trim_start_matches('*').to_string())
+            .filter(|b| !b.is_empty())
+            .collect();
+        if self.bypass_local {
+            list.extend(
+                ["localhost", "127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"]
+                    .map(str::to_string),
+            );
+        }
+        reqwest::NoProxy::from_string(&list.join(","))
+    }
+}
+
+/// What the transport of a client was built with, kept to build it again with a proxy.
+#[derive(Debug, Clone)]
+struct Transport {
+    user_agent: String,
+    timeout: Duration,
+    accept_invalid_certs: bool,
+}
+
 #[derive(Debug)]
 pub struct HttpClientBuilder {
     policy: Policy,
@@ -310,26 +396,42 @@ impl HttpClientBuilder {
             }
         }
         let policy = Arc::new(self.policy);
-        let inner = reqwest::Client::builder()
-            .user_agent(self.user_agent)
-            .timeout(self.timeout)
-            // Redirects are followed by `HttpClient::execute` so each hop passes the guard.
-            .redirect(reqwest::redirect::Policy::none())
-            // A proxy from the environment would resolve names itself and connect wherever it
-            // likes, behind the guard's back.
-            .no_proxy()
-            // Connections go to the addresses the guard checked.
-            .dns_resolver(Arc::new(CheckedResolver { policy: policy.clone() }))
-            .cookie_store(true)
-            .danger_accept_invalid_certs(self.accept_invalid_certs)
-            .build()?;
+        let transport = Transport { user_agent: self.user_agent, timeout: self.timeout, accept_invalid_certs: self.accept_invalid_certs };
+        let inner = transport_client(&transport, &policy, None)?;
         Ok(HttpClient {
             inner,
             policy,
             audit: self.audit,
             max_redirects: self.max_redirects,
+            transport,
+            proxy: None,
         })
     }
+}
+
+/// The transport of a client: redirects left to [`HttpClient::execute`], names resolved
+/// through the policy, and no proxy but the one given.
+fn transport_client(transport: &Transport, policy: &Arc<Policy>, proxy: Option<&OutboundProxy>) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .user_agent(transport.user_agent.clone())
+        .timeout(transport.timeout)
+        // Redirects are followed by `HttpClient::execute` so each hop passes the guard.
+        .redirect(reqwest::redirect::Policy::none())
+        // A proxy from the environment would resolve names itself and connect wherever it
+        // likes, behind the guard's back.
+        .no_proxy()
+        // Connections go to the addresses the guard checked.
+        .dns_resolver(Arc::new(CheckedResolver { policy: policy.clone() }))
+        .cookie_store(true)
+        .danger_accept_invalid_certs(transport.accept_invalid_certs);
+    if let Some(proxy) = proxy {
+        let mut p = reqwest::Proxy::all(proxy.url())?.no_proxy(proxy.no_proxy());
+        if let Some(user) = proxy.username.as_deref().filter(|u| !u.is_empty()) {
+            p = p.basic_auth(user, proxy.password.as_deref().unwrap_or(""));
+        }
+        builder = builder.proxy(p);
+    }
+    Ok(builder.build()?)
 }
 
 /// Proof that the policy let one hop of a request pass. [`HttpClient::admit`] is the only
@@ -363,6 +465,8 @@ pub struct HttpClient {
     policy: Arc<Policy>,
     audit: Vec<Arc<dyn AuditSink>>,
     max_redirects: usize,
+    transport: Transport,
+    proxy: Option<OutboundProxy>,
 }
 
 impl HttpClient {
@@ -379,6 +483,32 @@ impl HttpClient {
 
     pub fn policy(&self) -> &Policy {
         &self.policy
+    }
+
+    /// The same client (policy, audit, settings) sending its requests through a proxy. Every
+    /// hop is judged by the policy as before. Refused in safe mode, where nothing is sent but
+    /// to registered services, directly.
+    pub fn via_proxy(&self, proxy: &OutboundProxy) -> Result<HttpClient> {
+        if self.policy.safe_mode() {
+            return Err(Error::ProxyRefused("no proxy is used in safe mode".into()));
+        }
+        if proxy.host.trim().is_empty() || proxy.port == 0 {
+            return Err(Error::ProxyRefused("a proxy needs a host and a port".into()));
+        }
+        let inner = transport_client(&self.transport, &self.policy, Some(proxy))?;
+        Ok(HttpClient {
+            inner,
+            policy: self.policy.clone(),
+            audit: self.audit.clone(),
+            max_redirects: self.max_redirects,
+            transport: self.transport.clone(),
+            proxy: Some(proxy.clone()),
+        })
+    }
+
+    /// The proxy this client sends through, if any.
+    pub fn proxy(&self) -> Option<&OutboundProxy> {
+        self.proxy.as_ref()
     }
 
     /// Writes the record of one hop. `sent` says whether the hop is about to be handed to the
