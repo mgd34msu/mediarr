@@ -297,7 +297,7 @@ function FieldControl({
   const type = field.kind.type;
   const loader = useChoices(field, kind, current, id);
   const help = field.help;
-  if (type === "oauth") return <SignIn field={field} kind={kind} current={current} id={id} apply={apply} />;
+  if (type === "oAuth") return <SignIn field={field} kind={kind} current={current} id={id} apply={apply} />;
   if (type === "checkbox") return <Switch label={field.label} help={help} checked={value === true} onChange={onChange} />;
   if (field.kind.type === "multiSelect") {
     const options = field.kind.options;
