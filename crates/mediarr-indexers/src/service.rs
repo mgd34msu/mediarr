@@ -618,10 +618,8 @@ pub fn newznab_fields(protocol: Protocol, base_url: &str, api_path: &str) -> Vec
         SchemaField::new("additionalParameters", "Additional parameters", "textbox", json!(""))
             .help("Added to every request, written as &name=value")
             .advanced(),
+        SchemaField::new("vipExpiration", "VIP expiration", "textbox", json!("")).help("The date (yyyy-mm-dd) the account's VIP status ends, to be warned before it does"),
     ];
-    if protocol == Protocol::Usenet {
-        out.push(SchemaField::new("vipExpiration", "VIP expiration", "textbox", json!("")).help("The date (yyyy-mm-dd) the account's VIP status ends, to be warned before it does"));
-    }
     out.extend(common_fields(protocol));
     out
 }
