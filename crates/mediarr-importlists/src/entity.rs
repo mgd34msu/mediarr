@@ -84,6 +84,9 @@ pub mod item {
         #[sea_orm(column_type = "Text")]
         pub title: String,
         pub year: Option<i32>,
+        /// Whether each part of the title is monitored, as `[[number, monitored], ...]`, when
+        /// the list says.
+        pub parts: Option<Json>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

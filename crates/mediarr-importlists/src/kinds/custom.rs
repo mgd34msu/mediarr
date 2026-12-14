@@ -92,7 +92,7 @@ impl Source for Custom {
                 let imdb = util::imdb_id(&string(&entry["imdb_id"]))
                     .or_else(|| util::imdb_id(&string(&entry["imdbId"])));
                 let item = ListItem {
-                    others: Default::default(),
+                    others: Default::default(), parts: Vec::new(),
                     tmdb_id: tmdb,
                     imdb_id: imdb,
                     title: string(&entry["title"]),

@@ -67,7 +67,7 @@ fn chart(page: &str) -> Vec<ListItem> {
                 let movie = if element["item"].is_object() { &element["item"] } else { element };
                 let Some(imdb_id) = util::imdb_id(&string(&movie["url"])) else { continue };
                 items.push(ListItem {
-                    others: Default::default(),
+                    others: Default::default(), parts: Vec::new(),
                     tmdb_id: None,
                     imdb_id: Some(imdb_id),
                     title: string(&movie["name"]),
@@ -80,7 +80,7 @@ fn chart(page: &str) -> Vec<ListItem> {
         for link in TITLE_LINK.captures_iter(page) {
             let id = link[1].to_string();
             if !items.iter().any(|i| i.imdb_id.as_deref() == Some(&id)) {
-                items.push(ListItem { others: Default::default(), tmdb_id: None, imdb_id: Some(id), title: String::new(), year: None });
+                items.push(ListItem { others: Default::default(), parts: Vec::new(), tmdb_id: None, imdb_id: Some(id), title: String::new(), year: None });
             }
         }
     }
@@ -118,7 +118,7 @@ fn export(csv: &str, kind: ListKind) -> Vec<ListItem> {
                 return None;
             }
             Some(ListItem {
-                others: Default::default(),
+                others: Default::default(), parts: Vec::new(),
                 tmdb_id: None,
                 imdb_id: Some(imdb_id),
                 title: title.and_then(|t| row.get(t)).cloned().unwrap_or_default(),

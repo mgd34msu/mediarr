@@ -397,6 +397,21 @@ impl SeriesService {
         tracing::info!(series = %series.title, title_id, "added a series");
         if let Some(version) = detail.title.versions.first() {
             self.apply_monitoring(title_id, version.id, monitor).await?;
+            // Seasons a list says are monitored or not (another Sonarr's, with season
+            // monitoring synced): those are monitored as it says, with their episodes.
+            if let Some(parts) = options.get("monitoredParts").and_then(Value::as_array) {
+                let seasons = data::seasons(&detail);
+                for part in parts {
+                    let (Some(number), Some(monitored)) =
+                        (part.get("number").and_then(Value::as_i64), part.get("monitored").and_then(Value::as_bool))
+                    else {
+                        continue;
+                    };
+                    if let Some(season) = seasons.iter().find(|s| s.number == Some(number as i32)) {
+                        self.core.library().set_items_monitored(version.id, &[season.id], monitored, true).await?;
+                    }
+                }
+            }
         }
         if let Err(error) = crate::scene::update_title(&self.core, title_id).await {
             tracing::debug!(%error, "the scene mappings of an added series could not be read");

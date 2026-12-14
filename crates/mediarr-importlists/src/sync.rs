@@ -374,7 +374,7 @@ impl ImportLists {
                     folder: None,
                     tags: list.tags.clone(),
                     search: monitored && list.row.search_on_add,
-                    options: json!({ "monitor": list.row.monitor, "addMethod": "importList" }),
+                    options: add_options(&list.row.monitor, row.parts.as_ref()),
                 };
                 match self.inner.library.add_from_source(request).await {
                     Ok(_) => {
@@ -393,6 +393,20 @@ impl ImportLists {
         }
         Ok(())
     }
+}
+
+/// What a title of a list is added with: the list's monitoring, or the parts the list says
+/// are monitored when it says (another Sonarr's seasons, upstream's `MonitorTypes.Skip` with
+/// the seasons given).
+fn add_options(monitor: &str, parts: Option<&serde_json::Value>) -> serde_json::Value {
+    let parts: Vec<(i32, bool)> =
+        parts.and_then(|p| serde_json::from_value(p.clone()).ok()).unwrap_or_default();
+    if parts.is_empty() {
+        return json!({ "monitor": monitor, "addMethod": "importList" });
+    }
+    let listed: Vec<serde_json::Value> =
+        parts.iter().map(|(number, monitored)| json!({ "number": number, "monitored": monitored })).collect();
+    json!({ "monitor": "all", "monitoredParts": listed, "addMethod": "importList" })
 }
 
 /// The command: reads the lists, all or the one named in `{"listId": 3}`.

@@ -90,6 +90,9 @@ pub struct ListItem {
     pub year: Option<i32>,
     /// Ids at other providers, by provider: `tvdb`, `tvmaze`, `mal`, `anilist`.
     pub others: BTreeMap<String, String>,
+    /// Whether each part of the title is monitored, by its number (a series' seasons), when
+    /// the list says: the title is added with these monitored and the others not.
+    pub parts: Vec<(i32, bool)>,
 }
 
 impl ListItem {
@@ -143,6 +146,7 @@ impl ListItem {
             title,
             year,
             others,
+            parts: Vec::new(),
         }
     }
 

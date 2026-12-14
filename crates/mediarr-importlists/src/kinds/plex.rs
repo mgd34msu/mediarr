@@ -134,7 +134,7 @@ impl Source for PlexWatchlist {
             let count = entries.len();
             for entry in entries {
                 let item = ListItem {
-                    others: Default::default(),
+                    others: Default::default(), parts: Vec::new(),
                     tmdb_id: guid_of(&entry["Guid"], "tmdb").and_then(|v| v.parse().ok()).filter(|v| *v > 0),
                     imdb_id: guid_of(&entry["Guid"], "imdb"),
                     title: string(&entry["title"]),
@@ -233,7 +233,7 @@ impl Source for PlexRss {
                 continue;
             }
             items.push(
-                ListItem { others: Default::default(), tmdb_id: tmdb, imdb_id: imdb, title, year: None }
+                ListItem { others: Default::default(), parts: Vec::new(), tmdb_id: tmdb, imdb_id: imdb, title, year: None }
                     .with("tvdb", tvdb),
             );
         }

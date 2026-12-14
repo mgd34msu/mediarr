@@ -31,7 +31,7 @@ const SONARR_PROGRAM: Program =
 fn fields(program: &Program) -> Vec<Field> {
     let (name, port) = (program.name, program.port);
     let titles = if program.resource == "movie" { "movies" } else { "series" };
-    vec![
+    let mut out = vec![
         Field::text(
             "baseUrl",
             "Full URL",
@@ -61,7 +61,32 @@ fn fields(program: &Program) -> Vec<Field> {
             &format!("Only {titles} in these root folders. Left empty: all."),
             "getRootFolders",
         ),
-    ]
+    ];
+    if program.resource == "series" {
+        out.insert(
+            2,
+            Field::checkbox(
+                "syncSeasonMonitoring",
+                "Sync season monitoring",
+                &format!("Sync season monitoring from the other {name}. When on, 'Monitor' is ignored."),
+                false,
+            ),
+        );
+    }
+    out
+}
+
+/// Whether each season of a series of the other program is monitored.
+fn seasons_of(series: &Value) -> Vec<(i32, bool)> {
+    series["seasons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|season| {
+            let number = int(&season["seasonNumber"])?;
+            Some((number as i32, season["monitored"].as_bool().unwrap_or(false)))
+        })
+        .collect()
 }
 
 pub const RADARR: Implementation = Implementation {
@@ -127,6 +152,7 @@ impl Source for Radarr {
         })?;
         let (profiles, tags, roots) =
             (texts(s, "profileIds"), texts(s, "tagIds"), texts(s, "rootFolderPaths"));
+        let sync_seasons = program.resource == "series" && s["syncSeasonMonitoring"].as_bool().unwrap_or(false);
         let items = movies
             .iter()
             .filter(|m| {
@@ -149,6 +175,7 @@ impl Source for Radarr {
                     imdb_id: Some(string(&m["imdbId"])).filter(|i| !i.is_empty()),
                     title: string(&m["title"]),
                     year: int(&m["year"]).map(|y| y as i32),
+                    parts: if sync_seasons { seasons_of(m) } else { Vec::new() },
                     ..ListItem::default()
                 };
                 Some(if program.scheme == "tmdb" {
