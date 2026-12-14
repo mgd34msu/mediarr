@@ -8,6 +8,7 @@ pub mod commands;
 pub mod data;
 pub mod import;
 pub mod service;
+pub mod settings;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -111,7 +112,17 @@ impl MediaModule for Movies {
                 &[("announced", "Announced"), ("inCinemas", "In cinemas"), ("released", "Released")],
                 "released",
             )],
-            settings: Vec::new(),
+            settings: vec![mediarr_core::media::SettingsSection {
+                key: <settings::MovieSettings as mediarr_core::settings::Section>::KEY.into(),
+                label: "Movies".into(),
+                fields: vec![SettingField::one_of(
+                    "certificationCountry",
+                    "Certification country",
+                    "The country whose age rating is shown for movies and used in their names.",
+                    settings::CERTIFICATION_COUNTRIES,
+                    "us",
+                )],
+            }],
             sort_keys: vec![
                 SortKey::new("name", "Name"),
                 SortKey::new("added", "Added"),
@@ -140,6 +151,10 @@ impl MediaModule for Movies {
             )],
             title_settings: Vec::new(),
         }
+    }
+
+    fn register_settings(&self, settings: &mediarr_core::settings::SettingsStore) {
+        settings.register::<settings::MovieSettings>();
     }
 
     fn migrations(&self) -> Vec<Box<dyn mediarr_db::sea_orm_migration::MigrationTrait>> {

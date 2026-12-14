@@ -7073,7 +7073,7 @@ export interface components {
          *     `CleanLibraryLevel`).
          * @enum {string}
          */
-        CleanLibraryLevel: "disabled" | "logOnly" | "keepAndUnmonitor" | "removeAndKeep" | "removeAndDelete";
+        CleanLibraryLevel: "disabled" | "logOnly" | "keepAndUnmonitor" | "keepAndTag" | "removeAndKeep" | "removeAndDelete";
         Cleared: {
             /**
              * Format: int64
@@ -8274,7 +8274,7 @@ export interface components {
          * @description What a history record tells of.
          * @enum {string}
          */
-        HistoryEventType: "unknown" | "grabbed" | "downloadFolderImported" | "downloadFailed" | "fileDeleted" | "folderImported" | "fileRenamed" | "downloadIgnored";
+        HistoryEventType: "unknown" | "grabbed" | "downloadFolderImported" | "downloadFailed" | "fileDeleted" | "folderImported" | "fileRenamed" | "downloadIgnored" | "fileRetagged" | "importIncomplete";
         /** @description A page of the history. */
         HistoryPage: {
             /** Format: int64 */
@@ -8640,6 +8640,12 @@ export interface components {
              * @default disabled
              */
             listSyncLevel: components["schemas"]["CleanLibraryLevel"];
+            /**
+             * Format: int64
+             * @description The tag titles on no list are given when the level is `keepAndTag`.
+             * @default null
+             */
+            listSyncTag: number | null;
         };
         /** @description The page a sign-in ends on. */
         ImportListSignInPage: string;

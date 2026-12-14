@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiPut } from "@/lib/api";
-import { settingsQuery, settingsSectionsQuery } from "@/lib/queries";
+import { settingsQuery, settingsSectionsQuery, tagsQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { SelectField, Switch, TextField } from "@/ui/form";
@@ -24,6 +24,8 @@ interface FieldSpec {
   secret?: boolean;
   /** The setting may be unset: the empty option stands for that, and is stored as null. */
   nullable?: boolean;
+  /** The setting is the id of a tag, or null for none. */
+  tag?: boolean;
 }
 
 export interface SectionSpec {
@@ -79,9 +81,15 @@ export const SECTIONS: Record<string, SectionSpec> = {
           ["disabled", "Disabled"],
           ["logOnly", "Log only"],
           ["keepAndUnmonitor", "Keep and unmonitor"],
+          ["keepAndTag", "Keep and tag"],
           ["removeAndKeep", "Remove and keep files"],
           ["removeAndDelete", "Remove and delete files"],
         ],
+      },
+      listSyncTag: {
+        label: "List sync tag",
+        help: "The tag titles on no list are given when the level is keep and tag.",
+        tag: true,
       },
     },
   },
@@ -202,7 +210,23 @@ export function wordsOf(key: string): string {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
+/** A setting that names one tag, or none. */
+function TagField({ value, spec, onChange }: { value: unknown; spec: FieldSpec; onChange: (value: unknown) => void }) {
+  const tags = useQuery(tagsQuery());
+  return (
+    <SelectField label={spec.label} help={spec.help} value={typeof value === "number" ? String(value) : ""} onChange={(event) => onChange(event.target.value === "" ? null : Number(event.target.value))}>
+      <option value="">None</option>
+      {(tags.data ?? []).map((tag) => (
+        <option key={tag.id} value={String(tag.id)}>
+          {tag.label}
+        </option>
+      ))}
+    </SelectField>
+  );
+}
+
 function Field({ value, numeric, spec, error, onChange }: { value: unknown; numeric: boolean; spec: FieldSpec; error: string | undefined; onChange: (value: unknown) => void }) {
+  if (spec.tag) return <TagField value={value} spec={spec} onChange={onChange} />;
   if (typeof value === "boolean") return <Switch label={spec.label} help={spec.help} checked={value} onChange={onChange} />;
   if (spec.options) {
     return (

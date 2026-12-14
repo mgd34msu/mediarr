@@ -84,7 +84,19 @@ impl Downloads {
                 }
                 stored
             }
-            None => self.select(release.protocol, release.download_client_id, &target.tags).await?,
+            None => {
+                // The indexer can be set to send its releases to one download client.
+                let preferred = match (release.download_client_id, release.indexer_id, self.indexer_fetch()) {
+                    (Some(id), _, _) => Some(id),
+                    (None, Some(indexer_id), Some(through)) => through
+                        .setting(indexer_id, "downloadClientId")
+                        .await
+                        .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())))
+                        .filter(|id| *id > 0),
+                    _ => None,
+                };
+                self.select(release.protocol, preferred, &target.tags).await?
+            }
         };
         if self.inner.blocklist.is_blocked(target.title_id, &release).await? {
             return Err(Error::ReleaseRejected(format!("{} is on the blocklist", release.title)));

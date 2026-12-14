@@ -304,6 +304,9 @@ impl Core {
         health.register(Arc::new(SafeModeCheck { fs: fs.clone() }));
         health.register(Arc::new(AppDataCheck { fs: fs.clone(), low_space: LOW_SPACE }));
         health.register(Arc::new(RootFolderCheck(root_folders.clone())));
+        health.register(Arc::new(crate::health::MountCheck { fs: fs.clone(), root_folders: root_folders.clone() }));
+        health.register(Arc::new(crate::health::SqliteVersionCheck { db: db.clone() }));
+        health.register(Arc::new(crate::health::PackageMessageCheck));
         housekeeping
             .register(Arc::new(CommandHistoryJob { commands: commands.clone(), settings: settings.clone() }));
         commands.register(Arc::new(CheckHealthCommand(health.clone())))?;

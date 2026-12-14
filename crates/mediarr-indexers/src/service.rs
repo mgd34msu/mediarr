@@ -590,9 +590,19 @@ fn common_fields(protocol: Protocol) -> Vec<SchemaField> {
                 .advanced(),
         ]);
     }
+    out.push(
+        SchemaField::new(DOWNLOAD_CLIENT_FIELD, "Download client", "select", json!("0"))
+            .options(vec![FieldOption { value: "0".into(), name: "Any".into() }])
+            .help("The download client releases from this indexer are sent to; any picks one as usual")
+            .advanced(),
+    );
     out.extend(media_fields());
     out
 }
+
+/// The setting naming the download client an indexer's releases go to; the server lists the
+/// download clients as its options.
+pub const DOWNLOAD_CLIENT_FIELD: &str = "downloadClientId";
 
 /// The flags a release can be required to carry: Mediarr's names, the same for every kind of
 /// media; the ones only movie trackers set say so.

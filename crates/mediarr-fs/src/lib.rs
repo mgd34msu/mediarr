@@ -621,6 +621,52 @@ impl Fs {
         stats.map_err(io("disk space", path))
     }
 
+    /// The mount point holding `path` when that filesystem is mounted read-only; `None` when
+    /// it is writable or the mounts cannot be read (only Linux says).
+    pub async fn read_only_mount(&self, path: &Path) -> Option<PathBuf> {
+        let resolved = tokio::fs::canonicalize(path).await.ok()?;
+        let table = tokio::fs::read_to_string("/proc/self/mounts").await.ok()?;
+        // Mount points in the table escape spaces and the like as octal.
+        let unescape = |text: &str| -> String {
+            let mut out = String::new();
+            let mut chars = text.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    let digits: String = chars.clone().take(3).collect();
+                    if digits.len() == 3
+                        && let Ok(code) = u8::from_str_radix(&digits, 8)
+                    {
+                        out.push(char::from(code));
+                        for _ in 0..3 {
+                            chars.next();
+                        }
+                        continue;
+                    }
+                }
+                out.push(c);
+            }
+            out
+        };
+        let mut best: Option<(PathBuf, bool)> = None;
+        for line in table.lines() {
+            let mut parts = line.split_whitespace();
+            let (Some(_device), Some(point), Some(_kind), Some(options)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let point = PathBuf::from(unescape(point));
+            if !resolved.starts_with(&point) {
+                continue;
+            }
+            let longer = best.as_ref().is_none_or(|(b, _)| point.as_os_str().len() >= b.as_os_str().len());
+            if longer {
+                best = Some((point, options.split(',').any(|o| o == "ro")));
+            }
+        }
+        best.filter(|(_, ro)| *ro).map(|(point, _)| point)
+    }
+
     pub async fn read_link(&self, path: &Path) -> Result<PathBuf> {
         tokio::fs::read_link(path).await.map_err(io("readlink", path))
     }

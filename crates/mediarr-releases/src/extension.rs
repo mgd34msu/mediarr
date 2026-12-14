@@ -82,7 +82,60 @@ impl Extension for ReleasesExtension {
             )?;
         }
         core.provide(Arc::new(search));
+        if let (Some(indexers), Some(downloads)) =
+            (core.service::<mediarr_indexers::service::Indexers>(), core.service::<Downloads>())
+        {
+            core.health().register(Arc::new(IndexerDownloadClientCheck { indexers, downloads }));
+        }
         Ok(())
+    }
+}
+
+/// Enabled indexers set to send their releases to a download client that is gone or
+/// disabled (upstream's IndexerDownloadClientCheck).
+struct IndexerDownloadClientCheck {
+    indexers: Arc<mediarr_indexers::service::Indexers>,
+    downloads: Arc<Downloads>,
+}
+
+#[async_trait::async_trait]
+impl mediarr_core::health::HealthCheck for IndexerDownloadClientCheck {
+    fn name(&self) -> &'static str {
+        "IndexerDownloadClientCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["indexer", "downloadClient"]
+    }
+
+    async fn check(&self) -> Vec<mediarr_core::health::HealthIssue> {
+        let (Ok(indexers), Ok(clients)) = (self.indexers.list().await, self.downloads.clients().await) else {
+            return Vec::new();
+        };
+        let names: Vec<String> = indexers
+            .into_iter()
+            .filter(|i| i.enable)
+            .filter(|i| {
+                let chosen = i
+                    .fields
+                    .iter()
+                    .find(|f| f.name == mediarr_indexers::service::DOWNLOAD_CLIENT_FIELD)
+                    .and_then(|f| f.value.as_i64().or_else(|| f.value.as_str().and_then(|t| t.trim().parse().ok())))
+                    .unwrap_or(0);
+                chosen > 0 && !clients.iter().any(|c| c.id == chosen && c.enable)
+            })
+            .map(|i| i.name)
+            .collect();
+        if names.is_empty() {
+            return Vec::new();
+        }
+        vec![mediarr_core::health::HealthIssue::new(
+            mediarr_core::health::Level::Warning,
+            format!(
+                "These indexers are set to a download client that is missing or disabled: {}",
+                names.join(", ")
+            ),
+        )]
     }
 }
 

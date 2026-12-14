@@ -698,6 +698,12 @@ impl Downloads {
         if outcome.files.is_empty() {
             tracked.warn("Nothing to import", vec!["No media files were found in the download.".into()]);
         } else if outcome.imported_any() {
+            self.inner.events.publish(
+                "importIncomplete",
+                Action::Created,
+                Some(grab.id),
+                &serde_json::json!({ "grabId": grab.id, "titleId": grab.title_id, "message": failures.join("; ") }),
+            );
             tracked.warn("Not every file was imported", failures);
         } else {
             tracked.warn("The download could not be imported", failures);
@@ -994,9 +1000,17 @@ impl Downloads {
                     "Mediarr did not grab this download, so it does not know the release to blocklist",
                 ));
             }
-            (false, _) => {
+            (false, grab) => {
                 tracked.state = TrackedState::Ignored;
                 tracked.reset();
+                if let Some(grab) = grab {
+                    self.inner.events.publish(
+                        "downloadIgnored",
+                        Action::Created,
+                        Some(grab.id),
+                        &serde_json::json!({ "grabId": grab.id, "titleId": grab.title_id, "message": "Removed from the queue by a person" }),
+                    );
+                }
             }
         }
         self.save(&tracked).await;

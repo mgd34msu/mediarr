@@ -22,6 +22,32 @@ use mediarr_indexers::service::{
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
+/// The download clients, as the options of the indexers' download client setting.
+async fn client_options(core: &Core) -> Option<Vec<mediarr_indexers::service::FieldOption>> {
+    let downloads = core.service::<mediarr_downloads::Downloads>()?;
+    let clients = downloads.clients().await.ok()?;
+    Some(
+        std::iter::once(mediarr_indexers::service::FieldOption { value: "0".into(), name: "Any".into() })
+            .chain(clients.into_iter().map(|c| mediarr_indexers::service::FieldOption {
+                value: c.id.to_string(),
+                name: format!("{} ({})", c.name, c.protocol.as_str()),
+            }))
+            .collect(),
+    )
+}
+
+/// Puts the download clients into an indexer's download client setting.
+fn with_client_options(
+    options: Option<&Vec<mediarr_indexers::service::FieldOption>>,
+    fields: &mut [mediarr_indexers::service::SchemaField],
+) {
+    if let (Some(options), Some(field)) =
+        (options, fields.iter_mut().find(|f| f.name == mediarr_indexers::service::DOWNLOAD_CLIENT_FIELD))
+    {
+        field.options = options.clone();
+    }
+}
+
 fn service(core: &Core) -> Result<Arc<Indexers>, ApiError> {
     core.service::<Indexers>().ok_or_else(|| ApiError {
         status: StatusCode::SERVICE_UNAVAILABLE,
@@ -43,13 +69,18 @@ pub struct ListParams {
     responses((status = 200, description = "The indexers", body = [IndexerResource]), answers::Invalid, answers::Internal))]
 pub async fn list(State(core): State<Core>, Query(p): Query<ListParams>) -> ApiResult<Vec<IndexerResource>> {
     let indexers = service(&core)?;
-    match p.media_type.as_deref() {
-        None => Ok(Json(indexers.list().await?)),
+    let mut list = match p.media_type.as_deref() {
+        None => indexers.list().await?,
         Some(id) => {
             core.media_types().require(id)?;
-            Ok(Json(indexers.for_media_type(id).await?))
+            indexers.for_media_type(id).await?
         }
+    };
+    let options = client_options(&core).await;
+    for indexer in &mut list {
+        with_client_options(options.as_ref(), &mut indexer.fields);
     }
+    Ok(Json(list))
 }
 
 /// Everything that can be added: every definition, and the Newznab and Torznab presets, with
@@ -57,7 +88,12 @@ pub async fn list(State(core): State<Core>, Query(p): Query<ListParams>) -> ApiR
 #[utoipa::path(get, path = "/indexer/schema", operation_id = "indexerSchema", tag = "Indexers",
     responses((status = 200, description = "What can be added", body = [IndexerSchema]), answers::Internal))]
 pub async fn schema(State(core): State<Core>) -> ApiResult<Vec<IndexerSchema>> {
-    Ok(Json(service(&core)?.schema()))
+    let mut list = service(&core)?.schema();
+    let options = client_options(&core).await;
+    for schema in &mut list {
+        with_client_options(options.as_ref(), &mut schema.fields);
+    }
+    Ok(Json(list))
 }
 
 /// The standard categories every indexer's own are mapped onto.
@@ -72,7 +108,9 @@ pub async fn categories() -> Json<Vec<Category>> {
     params(("id", description = "Id of the indexer")),
     responses((status = 200, description = "The indexer", body = IndexerResource), answers::NotFound, answers::Internal))]
 pub async fn get(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<IndexerResource> {
-    Ok(Json(service(&core)?.get(id).await?))
+    let mut indexer = service(&core)?.get(id).await?;
+    with_client_options(client_options(&core).await.as_ref(), &mut indexer.fields);
+    Ok(Json(indexer))
 }
 
 /// Adds an indexer.

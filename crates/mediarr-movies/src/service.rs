@@ -177,6 +177,11 @@ impl MovieService {
     }
 
     /// The folder name the naming settings give a film.
+    /// The country whose certification movies show, from the movie settings.
+    fn certification_country(&self) -> String {
+        self.core.settings().get::<crate::settings::MovieSettings>().certification_country
+    }
+
     async fn folder_name(&self, movie: &Movie) -> Result<String> {
         let releases = self
             .core
@@ -191,7 +196,7 @@ impl MovieService {
             sort_name: movie.title.to_lowercase(),
             year: movie.year,
             overview: None,
-            data: data::title_data(movie),
+            data: data::title_data(movie, &self.certification_country()),
             added_at: Utc::now(),
             updated_at: Utc::now(),
             tags: Vec::new(),
@@ -236,7 +241,7 @@ impl MovieService {
             sort_name: None,
             year: movie.year,
             overview: movie.overview.clone(),
-            data: data::title_data(&movie),
+            data: data::title_data(&movie, &self.certification_country()),
             items: Vec::new(),
             versions: vec![NewVersion {
                 name: request.version_name.clone().unwrap_or_else(|| descriptor.default_version_name.clone()),
@@ -305,7 +310,7 @@ impl MovieService {
             },
         };
         let movie = self.fetch(source, &id, Mode::Refresh).await?;
-        let mut new_data = data::title_data(&movie);
+        let mut new_data = data::title_data(&movie, &self.certification_country());
         // Keep what is the library's own and not the provider's.
         if let (Some(object), Some(old)) = (new_data.as_object_mut(), detail.title.data.as_object()) {
             for (key, value) in old {

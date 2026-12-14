@@ -35502,6 +35502,7 @@
           "disabled",
           "logOnly",
           "keepAndUnmonitor",
+          "keepAndTag",
           "removeAndKeep",
           "removeAndDelete"
         ]
@@ -38932,7 +38933,9 @@
           "fileDeleted",
           "folderImported",
           "fileRenamed",
-          "downloadIgnored"
+          "downloadIgnored",
+          "fileRetagged",
+          "importIncomplete"
         ]
       },
       "HistoryPage": {
@@ -40031,6 +40034,15 @@
             "$ref": "#/components/schemas/CleanLibraryLevel",
             "description": "What happens to titles that are in the library but on no list. Only acted on when\nevery list could be read.",
             "default": "disabled"
+          },
+          "listSyncTag": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The tag titles on no list are given when the level is `keepAndTag`.",
+            "default": null
           }
         },
         "additionalProperties": false

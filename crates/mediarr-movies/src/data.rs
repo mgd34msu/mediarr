@@ -32,6 +32,17 @@ fn day(date: Option<NaiveDate>) -> Value {
     date.map(|d| Value::String(d.format("%Y-%m-%d").to_string())).unwrap_or(Value::Null)
 }
 
+/// Whether a rating is given by critics or by users (upstream's `RatingType`): Metacritic and
+/// Rotten Tomatoes' score are critics', the others users'.
+fn rating_type(source: &str) -> &'static str {
+    let source = source.to_ascii_lowercase();
+    if source.contains("metacritic") || source.contains("rottentomatoes") || source.contains("rotten") {
+        "critic"
+    } else {
+        "user"
+    }
+}
+
 /// Upstream's `MovieStatusType`, from what the provider says and the dates.
 pub fn status_of(movie: &Movie) -> &'static str {
     let today = Utc::now().date_naive();
@@ -58,12 +69,14 @@ pub fn status_of(movie: &Movie) -> &'static str {
     "announced"
 }
 
-/// The certification of the film in the country names use (the United States, as upstream).
-pub fn certification_of(movie: &Movie) -> Option<String> {
+/// The certification of the film in the chosen country (the United States unless the movie
+/// settings say otherwise, as upstream).
+pub fn certification_of(movie: &Movie, country: &str) -> Option<String> {
     movie
         .certifications
         .iter()
-        .find(|c| c.country.eq_ignore_ascii_case("US"))
+        .find(|c| c.country.eq_ignore_ascii_case(country))
+        .or_else(|| movie.certifications.iter().find(|c| c.country.eq_ignore_ascii_case("US")))
         .or_else(|| movie.certifications.first())
         .map(|c| c.rating.clone())
         .filter(|r| !r.is_empty())
@@ -76,12 +89,12 @@ pub fn language_name(code: &str) -> Option<String> {
 
 /// The title data of a movie, every field the descriptor declares and what the rest of the
 /// application reads (images, ratings, collection, credits).
-pub fn title_data(movie: &Movie) -> Value {
+pub fn title_data(movie: &Movie, country: &str) -> Value {
     let tmdb = movie.ids.get("tmdb").and_then(|v| v.parse::<i64>().ok());
     let ratings: serde_json::Map<String, Value> = movie
         .ratings
         .iter()
-        .map(|r| (r.source.clone(), json!({ "value": r.value, "votes": r.votes })))
+        .map(|r| (r.source.clone(), json!({ "value": r.value, "votes": r.votes, "type": rating_type(&r.source) })))
         .collect();
     let images: Vec<Value> = movie
         .images
@@ -146,7 +159,7 @@ pub fn title_data(movie: &Movie) -> Value {
         "tagline": movie.tagline,
         "status": status_of(movie),
         "runtime": movie.runtime.unwrap_or(0),
-        "certification": certification_of(movie),
+        "certification": certification_of(movie, country),
         "inCinemas": day(movie.in_cinemas),
         "digitalRelease": day(movie.digital_release),
         "physicalRelease": day(movie.physical_release),
@@ -164,7 +177,7 @@ pub fn title_data(movie: &Movie) -> Value {
             "title": c.title,
             "images": c.images.iter().map(|i| json!({ "kind": image_kind(i.kind), "url": i.url })).collect::<Vec<_>>(),
         })),
-        "alternateTitles": movie.alternate_titles.iter().map(|a| json!({ "title": a.title, "country": a.country, "language": a.language })).collect::<Vec<_>>(),
+        "alternateTitles": movie.alternate_titles.iter().map(|a| json!({ "title": a.title, "country": a.country, "language": a.language, "sourceType": "tmdb" })).collect::<Vec<_>>(),
         "translations": movie.translations.iter().filter(|t| t.title.is_some()).map(|t| json!({ "language": t.language, "title": t.title })).collect::<Vec<_>>(),
         "credits": credits,
         "recommendations": movie.recommendations.iter().filter_map(|r| r.get("tmdb").and_then(|v| v.parse::<i64>().ok())).collect::<Vec<_>>(),
