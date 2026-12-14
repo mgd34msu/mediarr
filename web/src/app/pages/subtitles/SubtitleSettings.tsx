@@ -620,6 +620,8 @@ function Languages({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
           );
         })}
         <Chips label="Tags removed once they set a profile" values={draft.removeProfileTags} onChange={(v) => edit((d) => void (d.removeProfileTags = v))} />
+        <Chips label="Titles with these tags get no automatic searches" values={draft.excludedTags} onChange={(v) => edit((d) => void (d.excludedTags = v))} />
+        <Switch label="No automatic searches for specials" help="Season 0 of a series is left out of the wanted list." checked={draft.excludeSpecials} onChange={(v) => edit((d) => void (d.excludeSpecials = v))} />
       </Group>
       <Group title="Equal languages" help="Subtitles in the first language count as the second: pt:pb, en@hi:en, fr:fr@forced.">
         <Chips label="Pairs" values={draft.languageEquals} placeholder="pt:pb" onChange={(v) => edit((d) => void (d.languageEquals = v))} />

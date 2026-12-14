@@ -11861,6 +11861,16 @@ export interface components {
              */
             removeProfileTags: string[];
             /**
+             * @description Titles with any of these tags get no subtitles searched automatically.
+             * @default []
+             */
+            excludedTags: string[];
+            /**
+             * @description Specials (season 0) get no subtitles searched automatically.
+             * @default false
+             */
+            excludeSpecials: boolean;
+            /**
              * @description Do not announce what a person did by hand.
              * @default false
              */

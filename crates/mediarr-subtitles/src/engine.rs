@@ -276,6 +276,13 @@ impl Subtitles {
     }
 
     /// Records what subtitles a media file has, and works out which it is missing.
+    /// Whether the settings leave a media file out of the automatic searches: a title with an
+    /// excluded tag, or a special when specials are excluded.
+    pub(crate) fn excluded(settings: &SubtitleSettings, media: &SubtitleMedia) -> bool {
+        (settings.exclude_specials && media.kind == MediaKind::Episode && media.season == Some(0))
+            || media.tags.iter().any(|t| settings.excluded_tags.iter().any(|x| x.trim().eq_ignore_ascii_case(t.trim())))
+    }
+
     pub async fn index_media(&self, media: &SubtitleMedia) -> Result<Vec<Entry>> {
         let settings = self.settings();
         let (profile, _) = self.profile_of(media).await?;
@@ -364,6 +371,7 @@ impl Subtitles {
         let equals: Vec<(SubLang, SubLang)> =
             settings.language_equals.iter().filter_map(|e| profiles::parse_language_equal(e)).collect();
         let missing = match &profile {
+            _ if Self::excluded(&settings, media) => Vec::new(),
             Some(profile) => Requirements { profile, audio: &audio, present: &present, equals: &equals }.missing(),
             None => Vec::new(),
         };
@@ -808,6 +816,9 @@ impl Subtitles {
 
     pub async fn search_file(&self, media_file_id: i64, on_import: bool) -> Result<Vec<String>> {
         let media = self.media(media_file_id).await?;
+        if on_import && Self::excluded(&self.settings(), &media) {
+            return Ok(Vec::new());
+        }
         self.search_media(&media, on_import).await
     }
 
@@ -841,7 +852,7 @@ impl Subtitles {
         let mut downloaded = 0;
         for id in files {
             let Ok(media) = self.media(id).await else { continue };
-            if !media.monitored {
+            if !media.monitored || Self::excluded(&settings, &media) {
                 continue;
             }
             searched += 1;

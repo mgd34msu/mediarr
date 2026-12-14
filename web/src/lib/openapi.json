@@ -47815,6 +47815,19 @@
             "description": "Tags removed from titles after their profile was set from them.",
             "default": []
           },
+          "excludedTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Titles with any of these tags get no subtitles searched automatically.",
+            "default": []
+          },
+          "excludeSpecials": {
+            "type": "boolean",
+            "description": "Specials (season 0) get no subtitles searched automatically.",
+            "default": false
+          },
           "dontNotifyManualActions": {
             "type": "boolean",
             "description": "Do not announce what a person did by hand.",

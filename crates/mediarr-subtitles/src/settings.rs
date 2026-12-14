@@ -361,6 +361,10 @@ pub struct SubtitleSettings {
     pub default_profiles: BTreeMap<String, DefaultProfile>,
     /// Tags removed from titles after their profile was set from them.
     pub remove_profile_tags: Vec<String>,
+    /// Titles with any of these tags get no subtitles searched automatically.
+    pub excluded_tags: Vec<String>,
+    /// Specials (season 0) get no subtitles searched automatically.
+    pub exclude_specials: bool,
     /// Do not announce what a person did by hand.
     pub dont_notify_manual_actions: bool,
     /// Search for the missing subtitles of a media file as soon as it is imported (what
@@ -418,6 +422,8 @@ impl Default for SubtitleSettings {
             language_equals: Vec::new(),
             default_profiles: BTreeMap::new(),
             remove_profile_tags: Vec::new(),
+            excluded_tags: Vec::new(),
+            exclude_specials: false,
             dont_notify_manual_actions: false,
             search_on_import: true,
             refresh_media_servers: true,
