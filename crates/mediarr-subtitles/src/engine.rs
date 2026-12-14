@@ -822,7 +822,8 @@ impl Subtitles {
         self.search_media(&media, on_import).await
     }
 
-    /// Searches for every missing subtitle of monitored media files (Bazarr's wanted search),
+    /// Searches for every missing subtitle of media files (of monitored ones only, unless the
+    /// settings say otherwise: Bazarr's wanted search),
     /// leaving those not found for long to be searched less often (adaptive searching).
     pub async fn search_wanted(&self, kind: Option<MediaKind>) -> Result<(usize, usize)> {
         let settings = self.settings();
@@ -852,7 +853,7 @@ impl Subtitles {
         let mut downloaded = 0;
         for id in files {
             let Ok(media) = self.media(id).await else { continue };
-            if !media.monitored || Self::excluded(&settings, &media) {
+            if (settings.only_monitored && !media.monitored) || Self::excluded(&settings, &media) {
                 continue;
             }
             searched += 1;

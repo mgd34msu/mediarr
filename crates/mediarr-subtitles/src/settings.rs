@@ -365,6 +365,8 @@ pub struct SubtitleSettings {
     pub excluded_tags: Vec<String>,
     /// Specials (season 0) get no subtitles searched automatically.
     pub exclude_specials: bool,
+    /// Only monitored titles and episodes get subtitles searched automatically.
+    pub only_monitored: bool,
     /// Do not announce what a person did by hand.
     pub dont_notify_manual_actions: bool,
     /// Search for the missing subtitles of a media file as soon as it is imported (what
@@ -424,6 +426,7 @@ impl Default for SubtitleSettings {
             remove_profile_tags: Vec::new(),
             excluded_tags: Vec::new(),
             exclude_specials: false,
+            only_monitored: true,
             dont_notify_manual_actions: false,
             search_on_import: true,
             refresh_media_servers: true,

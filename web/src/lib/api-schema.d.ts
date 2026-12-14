@@ -11871,6 +11871,11 @@ export interface components {
              */
             excludeSpecials: boolean;
             /**
+             * @description Only monitored titles and episodes get subtitles searched automatically.
+             * @default true
+             */
+            onlyMonitored: boolean;
+            /**
              * @description Do not announce what a person did by hand.
              * @default false
              */
