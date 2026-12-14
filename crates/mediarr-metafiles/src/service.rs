@@ -123,6 +123,7 @@ fn view_of(model: row::Model, consumer: Consumer) -> ConsumerView {
 }
 
 impl MetadataFiles {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         db: Db,
         fs: Fs,

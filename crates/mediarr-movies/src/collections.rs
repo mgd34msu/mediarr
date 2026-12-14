@@ -22,6 +22,7 @@ pub const COLLECTION_RESOURCE: &str = "collection";
 const PICTURES: &str = "https://image.tmdb.org/t/p/original";
 
 pub mod entity {
+    use mediarr_db::sea_orm;
     use mediarr_db::sea_orm::entity::prelude::*;
 
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
