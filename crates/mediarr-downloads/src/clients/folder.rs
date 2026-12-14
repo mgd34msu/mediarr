@@ -1,0 +1,265 @@
+//! What the clients that hand releases over through folders share (the blackholes and
+//! Pneumatic), and the deletion of a finished download's files that usenet clients do
+//! themselves (upstream `DownloadClientBase.DeleteItemData`, `TestFolder`, `ScanWatchFolder`).
+//!
+//! Every change goes through the filesystem gate, after the connection said that changes
+//! are allowed: in safe mode nothing is written or deleted.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
+use sha1::{Digest, Sha1};
+
+use super::Context;
+use crate::error::Result;
+use crate::model::{ClientItem, ItemStatus, TestFailure};
+use crate::paths;
+
+/// How long a watched download must stay unchanged before it counts as finished.
+pub const SCAN_GRACE: Duration = Duration::from_secs(30);
+
+/// After this long unchanged, a download is no longer looked at file by file.
+const SETTLED: Duration = Duration::from_secs(3600);
+
+/// Extensions of the files a watch folder may hold loose, without a folder of their own.
+const VIDEO_EXTENSIONS: &[&str] = &[
+    "mkv", "mp4", "m4v", "avi", "mov", "wmv", "mpg", "mpeg", "m2ts", "ts", "vob", "webm", "flv", "ogv",
+    "divx", "xvid", "3gp", "iso", "img", "rmvb", "strm", "flac", "mp3", "m4a", "m4b", "aac", "ogg", "opus",
+    "wav", "wv", "ape", "aiff", "dsf", "dff", "wma", "mka",
+];
+
+/// Folders that file systems, NAS systems and operating systems keep for themselves.
+fn is_special(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    name.starts_with('.')
+        || matches!(
+            lower.as_str(),
+            "@eadir"
+                | "#recycle"
+                | "#snapshot"
+                | "$recycle.bin"
+                | "system volume information"
+                | "lost+found"
+                | ".@__thumb"
+        )
+}
+
+fn is_video(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| VIDEO_EXTENSIONS.iter().any(|v| v.eq_ignore_ascii_case(ext)))
+}
+
+/// An id that is not used twice: for clients that are given one with each download.
+pub fn fresh_id(seed: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    let mut hasher = Sha1::new();
+    hasher.update(seed.as_bytes());
+    hasher.update(now.as_nanos().to_le_bytes());
+    hasher.update(COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    hex::encode(&hasher.finalize()[..16])
+}
+
+/// The id a folder client gives a download: its cleaned name, which is what the release was
+/// saved as, so that a download in the watch folder is matched to its grab.
+pub fn download_id(name: &str) -> String {
+    paths::clean_file_name(name)
+}
+
+/// Writes `bytes` as `name` into `folder`, through the filesystem gate.
+pub async fn write(context: &Context, folder: &str, name: &str, bytes: &[u8], what: &str) -> Result<PathBuf> {
+    context.connection.may_change(what)?;
+    let folder = folder.trim();
+    if folder.is_empty() || !paths::is_local(folder) {
+        return Err(crate::Error::invalid(format!(
+            "{} needs a full path to a folder on this machine",
+            context.name()
+        )));
+    }
+    let path = Path::new(folder).join(name);
+    context.fs.write(&path, bytes).await?;
+    tracing::debug!(client = %context.name(), path = %path.display(), "saved a release to a folder");
+    Ok(path)
+}
+
+/// Deletes a download's files or folder, through the filesystem gate.
+pub async fn delete_data(context: &Context, item: &ClientItem) -> Result<()> {
+    let Some(path) = item.output_path.as_deref().filter(|p| !p.trim().is_empty()) else {
+        tracing::debug!(download = %item.title, "the download has no folder; there is nothing to delete");
+        return Ok(());
+    };
+    context.connection.may_change("deleting downloaded files")?;
+    let fs = &context.fs;
+    let target = Path::new(path);
+    match fs.symlink_metadata(target).await {
+        Ok(meta) if meta.is_dir() => fs.remove_dir_all(target).await?,
+        Ok(_) => fs.remove_file(target).await?,
+        Err(_) => tracing::debug!(%path, "the downloaded files are not there to delete"),
+    }
+    Ok(())
+}
+
+/// Checks that a folder setting names a folder that exists here and, when it must be
+/// written to, is not read-only. Nothing is written.
+pub async fn test_folder(
+    context: &Context,
+    folder: &str,
+    field: &str,
+    must_be_writable: bool,
+) -> Option<TestFailure> {
+    let folder = folder.trim();
+    if folder.is_empty() || !paths::is_local(folder) {
+        return Some(TestFailure::error(Some(field), "Enter the full path of a folder on this machine"));
+    }
+    match context.fs.metadata(Path::new(folder)).await {
+        Ok(meta) if meta.is_dir() => {
+            if must_be_writable && meta.permissions().readonly() {
+                return Some(
+                    TestFailure::error(Some(field), format!("{folder} cannot be written to"))
+                        .detail("Check the folder's permissions for the user Mediarr runs as."),
+                );
+            }
+            None
+        }
+        Ok(_) => Some(TestFailure::error(Some(field), format!("{folder} is not a folder"))),
+        Err(_) => Some(
+            TestFailure::error(Some(field), format!("{folder} does not exist"))
+                .detail("The folder does not exist or cannot be read by the user Mediarr runs as."),
+        ),
+    }
+}
+
+/// What was last seen of one download in a watch folder.
+#[derive(Debug, Clone)]
+struct Seen {
+    fingerprint: String,
+    size: i64,
+    changed: SystemTime,
+}
+
+/// The downloads in a watch folder: each folder, and each media file that lies there on its
+/// own. A download whose files are still changing counts as downloading until it has been
+/// left alone for [`SCAN_GRACE`].
+#[derive(Debug, Default)]
+pub struct WatchFolder {
+    seen: Mutex<HashMap<String, Seen>>,
+}
+
+impl WatchFolder {
+    pub async fn scan(&self, context: &Context, folder: &str) -> Result<Vec<ClientItem>> {
+        let folder = folder.trim();
+        if folder.is_empty() {
+            return Ok(Vec::new());
+        }
+        let fs = &context.fs;
+        let entries = fs.read_dir(Path::new(folder)).await?;
+        let working = context.handling.working_folders();
+        let previous = self.seen.lock().map(|s| s.clone()).unwrap_or_default();
+        let now = SystemTime::now();
+        let mut next = HashMap::new();
+        let mut out = Vec::new();
+        for entry in entries {
+            if entry.is_symlink {
+                continue;
+            }
+            let name = entry.file_name.to_string_lossy().into_owned();
+            if is_special(&name) || (entry.is_file && !is_video(&name)) || (!entry.is_dir && !entry.is_file) {
+                continue;
+            }
+            let id = download_id(&name);
+            let old = previous.get(&id);
+            // A download that has not changed for a long time is not read file by file again.
+            let seen = match old {
+                Some(old) if now.duration_since(old.changed).unwrap_or_default() > SETTLED => old.clone(),
+                _ => {
+                    let (fingerprint, size) = fingerprint(context, &entry.path, entry.is_dir).await;
+                    let changed = match old {
+                        Some(old) if old.fingerprint == fingerprint => old.changed,
+                        _ => now,
+                    };
+                    Seen { fingerprint, size, changed }
+                }
+            };
+            let mut item = ClientItem::new(id.clone(), name.clone(), ItemStatus::Completed);
+            item.total_size = seen.size;
+            item.remaining_time = Some(0);
+            item.output_path = Some(entry.path.display().to_string());
+            let quiet = now.duration_since(seen.changed).unwrap_or_default();
+            if quiet < SCAN_GRACE {
+                item.status = ItemStatus::Downloading;
+                item.remaining_time = Some((SCAN_GRACE - quiet).as_secs() as i64);
+            }
+            if let Some(prefix) = working.iter().find(|w| name.starts_with(w.as_str())) {
+                if prefix.eq_ignore_ascii_case("_FAILED_") {
+                    item.status = ItemStatus::Failed;
+                    item.message = Some("The downloader marked the download as failed".into());
+                } else {
+                    item.status = ItemStatus::Downloading;
+                    item.remaining_time = None;
+                }
+            }
+            next.insert(id, seen);
+            out.push(item);
+        }
+        if let Ok(mut slot) = self.seen.lock() {
+            *slot = next;
+        }
+        Ok(out)
+    }
+}
+
+/// What changes when anything in a download changes: names, sizes and times of its files.
+async fn fingerprint(context: &Context, path: &Path, is_dir: bool) -> (String, i64) {
+    let fs = &context.fs;
+    let mut hasher = Sha1::new();
+    let mut size: i64 = 0;
+    let mut note = |path: &Path, meta: &std::fs::Metadata| {
+        hasher.update(path.as_os_str().as_encoded_bytes());
+        hasher.update(meta.len().to_le_bytes());
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .unwrap_or_default();
+        hasher.update(modified.as_nanos().to_le_bytes());
+    };
+    if !is_dir {
+        if let Ok(meta) = fs.metadata(path).await {
+            size = meta.len() as i64;
+            note(path, &meta);
+        }
+        return (hex::encode(hasher.finalize()), size);
+    }
+    let mut files = Vec::new();
+    let mut pending = vec![path.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        if let Ok(meta) = fs.metadata(&dir).await {
+            note(&dir, &meta);
+        }
+        let Ok(entries) = fs.read_dir(&dir).await else { continue };
+        for entry in entries {
+            if entry.is_symlink {
+                continue;
+            }
+            if entry.is_dir {
+                pending.push(entry.path);
+            } else if entry.is_file {
+                files.push(entry.path);
+            }
+        }
+    }
+    files.sort();
+    for file in files {
+        if let Ok(meta) = fs.metadata(&file).await {
+            size += meta.len() as i64;
+            note(&file, &meta);
+        }
+    }
+    (hex::encode(hasher.finalize()), size)
+}

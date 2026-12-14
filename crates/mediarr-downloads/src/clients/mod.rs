@@ -18,8 +18,14 @@ use crate::fields::{Field, Scope};
 use crate::model::{AddRequest, ClientItem, ClientStatus, Protocol, TestFailure};
 use crate::paths::Remap;
 
+pub mod folder;
+pub mod nzbget;
+pub mod nzbvortex;
+pub mod pneumatic;
 pub mod qbittorrent;
 pub mod sabnzbd;
+pub mod torrent_blackhole;
+pub mod usenet_blackhole;
 
 /// What the shared code knows of the client definition a working client was made from.
 #[derive(Debug, Clone)]
@@ -179,7 +185,15 @@ pub fn no_host(_: &Value) -> String {
 
 /// Every kind of download client, torrent clients first.
 pub fn kinds() -> Vec<ClientKind> {
-    vec![qbittorrent::kind(), sabnzbd::kind()]
+    vec![
+        qbittorrent::kind(),
+        torrent_blackhole::kind(),
+        sabnzbd::kind(),
+        nzbget::kind(),
+        nzbvortex::kind(),
+        pneumatic::kind(),
+        usenet_blackhole::kind(),
+    ]
 }
 
 /// The kind with `id`.
