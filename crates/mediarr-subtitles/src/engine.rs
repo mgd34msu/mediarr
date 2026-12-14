@@ -190,6 +190,10 @@ impl Subtitles {
 
     /// What ffprobe found in a media file, kept while the file does not change.
     pub(crate) async fn probe(&self, media: &SubtitleMedia) -> Option<Probe> {
+        // A .strm file points at a stream elsewhere: there is nothing in it to probe.
+        if is_strm(media) {
+            return None;
+        }
         let fs = self.core().fs();
         let meta = fs.metadata(&media.path).await.ok()?;
         let modified = meta
@@ -216,7 +220,9 @@ impl Subtitles {
                 return None;
             }
         };
-        if let Some(mediainfo) = &tools.mediainfo {
+        if self.settings().embedded_parser == crate::settings::EmbeddedParser::Mediainfo
+            && let Some(mediainfo) = &tools.mediainfo
+        {
             embedded::refine_with_mediainfo(fs, mediainfo, &media.path, &mut found).await;
         }
         let row = probe::ActiveModel {
@@ -302,6 +308,11 @@ impl Subtitles {
                     continue;
                 }
                 if let Some(lang) = embedded::stream_language(stream, fallback) {
+                    // Only the tracks in the profile's languages, when the user wants to see no others.
+                    let desired = profile.as_ref().is_none_or(|p| p.items.iter().any(|i| i.language == lang.language.code2));
+                    if settings.embedded_subs_show_desired && !desired {
+                        continue;
+                    }
                     embedded_tracks.push((stream.clone(), lang));
                 }
             }
@@ -372,6 +383,7 @@ impl Subtitles {
             settings.language_equals.iter().filter_map(|e| profiles::parse_language_equal(e)).collect();
         let missing = match &profile {
             _ if Self::excluded(&settings, media) => Vec::new(),
+            _ if is_strm(media) && !settings.enable_strm_support => Vec::new(),
             Some(profile) => Requirements { profile, audio: &audio, present: &present, equals: &equals }.missing(),
             None => Vec::new(),
         };
@@ -516,12 +528,13 @@ impl Subtitles {
         let settings = self.settings();
         let (usable, throttled) = self.usable(video.kind).await?;
         let mut video = video.clone();
+        let strm = video.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("strm"));
         if settings.anidb.enabled && usable.iter().any(|(p, _)| p.info().integration == Some("anidb"))
             && let Err(error) = crate::anidb::refine(self.core().http(), &self.inner.anidb, &settings.anidb, &mut video).await
         {
             tracing::warn!(%error, "the AniDB ids of the episode were not found");
         }
-        if !settings.skip_hashing {
+        if !settings.skip_hashing && !strm {
             let mut families: Vec<&'static str> = usable.iter().flat_map(|(p, _)| p.info().hashes.to_vec()).collect();
             families.sort_unstable();
             families.dedup();
@@ -1406,6 +1419,11 @@ impl Subtitles {
                         ordinal = found.audio.iter().position(|a| Language::parse(a).is_some_and(|l| l.code3 == original.code3));
                     }
                 }
+                // An automatic sync with "force audio" always aligns to an audio track: the
+                // original language's, or the first.
+                if settings.sync.force_audio && input.is_none() && ordinal.is_none() {
+                    ordinal = Some(0);
+                }
                 crate::sync::Reference::Audio(ordinal)
             }
         };
@@ -1559,4 +1577,9 @@ fn capitalize(text: &str) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+/// Whether a media file is a `.strm` pointer to a stream.
+fn is_strm(media: &SubtitleMedia) -> bool {
+    media.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("strm"))
 }

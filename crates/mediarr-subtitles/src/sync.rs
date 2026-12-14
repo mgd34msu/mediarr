@@ -380,7 +380,11 @@ async fn ffsubsync(job: &Job<'_>) -> Result<Outcome, String> {
         Reference::Track { index, .. } => args.extend(["--reference-stream".into(), format!("0:{index}")]),
         _ => {}
     }
+    if job.settings.debug {
+        args.push("--make-test-case".into());
+    }
     let output = job.fs.run_program(&exe, Program::new().args(args).timeout(timeout())).await.map_err(|e| e.to_string())?;
+    log_output(job, "ffsubsync", &output);
     if !output.success() {
         return Err(format!("ffsubsync failed: {}", output.stderr_text().lines().last().unwrap_or_default()));
     }
@@ -411,10 +415,18 @@ async fn alass(job: &Job<'_>) -> Result<Outcome, String> {
         let _ = job.fs.remove_file(&reference).await;
     }
     let output = output?;
+    log_output(job, "alass", &output);
     if !output.success() {
         return Err(format!("alass failed: {}", output.stderr_text().lines().last().unwrap_or_default()));
     }
     read_result(job, &out, None).await
+}
+
+/// What an aligner printed, kept in the log when the sync settings ask for it.
+fn log_output(job: &Job<'_>, engine: &str, output: &mediarr_fs::ProgramOutput) {
+    if job.settings.debug {
+        tracing::info!(engine, subtitle = %job.subtitle.display(), stdout = %output.stdout_text(), stderr = %output.stderr_text(), "subtitle sync output");
+    }
 }
 
 fn lapse_message(result: &Value) -> Option<String> {
@@ -458,7 +470,9 @@ pub async fn lapse_version(fs: &Fs, http: &HttpClient, settings: &SyncSettings) 
 async fn lapse(job: &Job<'_>) -> Result<Outcome, String> {
     let url = job.settings.lapse_url.trim().trim_end_matches('/').to_string();
     let (no_embedded, audio, sub) = match &job.reference {
-        Reference::Audio(n) => (true, *n, None),
+        // An audio track named (forced, or the original language's) keeps lapse off the
+        // embedded subtitles; otherwise lapse may take one as the reference.
+        Reference::Audio(n) => (n.is_some(), *n, None),
         Reference::Track { index, .. } => (false, None, Some(*index)),
         Reference::File(_) => (false, None, None),
     };
@@ -550,6 +564,7 @@ async fn lapse(job: &Job<'_>) -> Result<Outcome, String> {
     let cache = job.scratch.join("lapse");
     let spec = Program::new().args(args).env("LAPSE_CACHE", cache.display().to_string()).timeout(timeout());
     let output = job.fs.run_program(&exe, spec).await.map_err(|e| e.to_string())?;
+    log_output(job, "lapse", &output);
     let code = output.status.unwrap_or(-1);
     let result: Option<Value> = output.stdout_text().lines().last().and_then(|l| serde_json::from_str(l).ok());
     let Some(result) = result.filter(|_| matches!(code, 0 | 2 | 3)) else {
