@@ -123,6 +123,17 @@ impl PlexTv {
         Ok(text(&found, "authToken"))
     }
 
+    /// Keeps a token alive: plex.tv answers a ping with a pong while the token is good, and a
+    /// token that is used does not lapse (upstream's Plex Refresh Token job).
+    pub async fn ping(&self, token: &str) -> Result<()> {
+        let found = self.get(&self.tv, "/api/v2/ping", token).await?;
+        if found.get("pong").and_then(Value::as_bool) == Some(true) {
+            Ok(())
+        } else {
+            Err(Error::server("plex.tv", "the token was not answered with a pong"))
+        }
+    }
+
     /// The account a token belongs to.
     pub async fn account(&self, token: &str) -> Result<MediaServerAccount> {
         let found = self.get(&self.tv, "/api/v2/user", token).await.map_err(|error| match error {

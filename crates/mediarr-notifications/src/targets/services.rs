@@ -523,6 +523,10 @@ impl Target for Email {
         )
         .await
     }
+
+    async fn mail_message(&self, ctx: &Ctx, subject: &str, text: &str) -> Result<()> {
+        self.push(ctx, subject, text).await
+    }
 }
 
 // ----- Mailgun ------------------------------------------------------------------------------
@@ -599,6 +603,10 @@ impl Target for Mailgun {
         )
         .await
     }
+
+    async fn mail_message(&self, ctx: &Ctx, subject: &str, text: &str) -> Result<()> {
+        self.push(ctx, subject, text).await
+    }
 }
 
 // ----- SendGrid -----------------------------------------------------------------------------
@@ -667,5 +675,9 @@ impl Target for SendGrid {
 
     async fn test(&self, ctx: &Ctx) -> Result<()> {
         self.push(ctx, "Test Notification", &format!("This is a test message from {}", ctx.app.name)).await
+    }
+
+    async fn mail_message(&self, ctx: &Ctx, subject: &str, text: &str) -> Result<()> {
+        self.push(ctx, subject, text).await
     }
 }

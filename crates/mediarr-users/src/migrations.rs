@@ -6,7 +6,7 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Users), Box::new(Requests), Box::new(Issues), Box::new(Discovery)]
+    vec![Box::new(Users), Box::new(Requests), Box::new(Issues), Box::new(Discovery), Box::new(Accounts)]
 }
 
 async fn index(
@@ -307,6 +307,64 @@ impl MigrationTrait for Discovery {
                 .col(string_len_null("data", 500))
                 .col(timestamp_with_time_zone("created_at"))
                 .to_owned(),
+        )
+        .await
+    }
+}
+
+/// Password resets by email, blocklist entries made from blocklisted keywords, and statuses
+/// set by hand.
+#[derive(Debug)]
+pub struct Accounts;
+
+impl MigrationName for Accounts {
+    fn name(&self) -> &str {
+        "users_0005_accounts_and_media_marks"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Accounts {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(
+            Table::create()
+                .table("user_password_reset")
+                .col(big_pk_auto("id"))
+                .col(big_integer("user_id"))
+                .col(string_len("token_digest", 128))
+                .col(timestamp_with_time_zone("expires_at"))
+                .col(timestamp_with_time_zone("created_at"))
+                .to_owned(),
+        )
+        .await?;
+        index(m, "ux_user_password_reset_token", "user_password_reset", &["token_digest"], true).await?;
+        index(m, "ix_user_password_reset_user", "user_password_reset", &["user_id"], false).await?;
+        m.alter_table(
+            Table::alter().table("request_blocklist").add_column(big_integer_null("keyword_id")).to_owned(),
+        )
+        .await?;
+        index(m, "ix_request_blocklist_keyword", "request_blocklist", &["keyword_id"], false).await?;
+        m.create_table(
+            Table::create()
+                .table("media_status_mark")
+                .col(big_pk_auto("id"))
+                .col(string_len("media_type", 40))
+                .col(string_len("source", 40))
+                .col(string_len("foreign_id", 200))
+                .col(boolean("is_4k"))
+                .col(string_len("status", 40))
+                .col(string_len("title", 500))
+                .col(big_integer_null("user_id"))
+                .col(timestamp_with_time_zone("created_at"))
+                .to_owned(),
+        )
+        .await?;
+        index(
+            m,
+            "ux_media_status_mark_title",
+            "media_status_mark",
+            &["media_type", "source", "foreign_id", "is_4k"],
+            true,
         )
         .await
     }

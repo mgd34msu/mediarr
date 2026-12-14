@@ -531,6 +531,49 @@ impl Notifications {
             .any(|s| s.row.implementation == crate::webpush::WEBPUSH.id && s.row.on_request))
     }
 
+    /// The notification that sends account mail: the first that sends email, with a preference
+    /// for one that also sends request notices (upstream's email agent).
+    async fn mailer(&self) -> Result<Option<Stored>> {
+        let now = mediarr_db::now();
+        let mut senders: Vec<Stored> = self
+            .inner
+            .store
+            .all()
+            .await?
+            .into_iter()
+            .filter(|s| matches!(s.row.implementation.as_str(), "Email" | "MailGun" | "SendGrid") && !s.blocked(now))
+            .collect();
+        senders.sort_by_key(|s| (!s.row.on_request, s.row.id));
+        Ok(senders.into_iter().next())
+    }
+
+    /// Whether account mail can be sent (upstream's `emailEnabled`).
+    pub async fn email_enabled(&self) -> Result<bool> {
+        Ok(self.mailer().await?.is_some())
+    }
+
+    /// Mails one message to one address through the notification that sends account mail.
+    pub async fn send_account_mail(&self, to: &str, subject: &str, text: &str) -> Result<()> {
+        let Some(stored) = self.mailer().await? else {
+            return Err(Error::invalid("no email notification is set up to send mail"));
+        };
+        let kind = self.kind_of(&stored.row.implementation)?;
+        let mut settings = stored.row.settings.clone();
+        if let Some(map) = settings.as_object_mut() {
+            if kind.id == "Email" {
+                map.insert("to".into(), serde_json::json!([to]));
+                map.insert("cc".into(), serde_json::json!([]));
+                map.insert("bcc".into(), serde_json::json!([]));
+            } else {
+                map.insert("recipients".into(), serde_json::json!([to]));
+            }
+            // Account mail is never encrypted to a key of the notification's own.
+            map.insert("pgpKey".into(), serde_json::json!(""));
+        }
+        let target = (kind.build)(&settings)?;
+        self.limited(target.mail_message(&self.inner.ctx, subject, text)).await
+    }
+
     /// Names of the notifications that are being left alone, and how many there are.
     pub async fn blocked(&self) -> Result<(Vec<String>, usize)> {
         let all = self.inner.store.all().await?;

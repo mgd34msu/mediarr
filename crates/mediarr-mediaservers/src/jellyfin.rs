@@ -151,6 +151,30 @@ impl Jellyfin {
         Ok(found["Authenticated"].as_bool().unwrap_or(false))
     }
 
+    /// The picture of a user of the server, with its media type, for showing it to browsers
+    /// that cannot reach the server themselves.
+    pub async fn avatar(&self, user_id: &str) -> Result<(String, Vec<u8>)> {
+        if user_id.is_empty() || !user_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(Error::invalid("not a user id of the server"));
+        }
+        let request = self
+            .with_auth(self.http.request("GET", &format!("/Users/{user_id}/Images/Primary"))?, None)?
+            .query(&[("quality", "90"), ("maxWidth", "300")]);
+        let response = self.http.read(request).await?;
+        let kind = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| v.starts_with("image/"))
+            .unwrap_or("image/jpeg")
+            .to_string();
+        let bytes = response.bytes().await.map_err(request_error)?;
+        if bytes.len() > 5 * 1024 * 1024 {
+            return Err(Error::server(self.http.name(), "the picture is too large"));
+        }
+        Ok((kind, bytes.to_vec()))
+    }
+
     /// Finishes a Quick Connect sign-in that was accepted.
     pub async fn quick_connect_authenticate(&self, secret: &str) -> Result<SignedIn> {
         let request =

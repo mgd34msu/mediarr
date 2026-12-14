@@ -11,7 +11,9 @@ use mediarr_db::sea_orm::{
 };
 use mediarr_mediaservers::model::MediaServerLibraryKind;
 use mediarr_metadata::Kind;
-use mediarr_metadata::discover::{CollectionDetail, DiscoverHit, DiscoverMedia, DiscoverPage, DiscoverQuery};
+use mediarr_metadata::discover::{
+    CollectionDetail, DiscoverHit, DiscoverList, DiscoverMedia, DiscoverPage, DiscoverQuery,
+};
 use mediarr_metadata::gateway::Title;
 
 use crate::entity::{blocklist, request, request_item, slider};
@@ -41,6 +43,7 @@ fn rank(availability: MediaAvailability) -> u8 {
         MediaAvailability::Processing => 2,
         MediaAvailability::PartiallyAvailable => 3,
         MediaAvailability::Available => 4,
+        MediaAvailability::Deleted => 1,
         MediaAvailability::Blocklisted => 5,
     }
 }
@@ -73,6 +76,17 @@ impl Users {
             .filter(|r| !r.is_empty())
             .or_else(|| Some(settings.discover_region.clone()).filter(|r| !r.is_empty()));
         (language.map(|l| l.split(['-', '_']).next().unwrap_or_default().to_string()), region)
+    }
+
+    /// The region whose streaming services someone sees: the settings' streaming region, else
+    /// their Discover region, else the United States (as upstream).
+    pub fn streaming_region(&self, who: &Identity) -> String {
+        let settings = self.request_settings();
+        let (_, region) = self.locale_for(who);
+        Some(settings.streaming_region.clone())
+            .filter(|r| !r.is_empty())
+            .or(region)
+            .unwrap_or_else(|| "US".to_string())
     }
 
     /// The marks of many titles of one kind, by their ids at one provider.
@@ -147,11 +161,27 @@ impl Users {
             }
         }
         let blocked = blocklist::Entity::find()
-            .filter(blocklist::Column::MediaType.eq(media_type))
+            .filter(blocklist::Column::MediaType.eq(media_type.clone()))
             .filter(blocklist::Column::Source.eq(scheme))
             .filter(blocklist::Column::ForeignId.is_in(ids.to_vec()))
             .all(self.conn())
             .await?;
+        // A status set by hand stands over what was found.
+        let set = crate::entity::media_status::Entity::find()
+            .filter(crate::entity::media_status::Column::MediaType.eq(media_type.clone()))
+            .filter(crate::entity::media_status::Column::Source.eq(scheme))
+            .filter(crate::entity::media_status::Column::ForeignId.is_in(ids.to_vec()))
+            .all(self.conn())
+            .await?;
+        for row in set {
+            let Some(status) = MediaAvailability::parse(&row.status) else { continue };
+            let marks = out.entry(row.foreign_id).or_default();
+            if row.is_4k {
+                marks.four_k = status;
+            } else {
+                marks.standard = status;
+            }
+        }
         for row in blocked {
             let marks = out.entry(row.foreign_id).or_default();
             marks.standard = MediaAvailability::Blocklisted;
@@ -204,6 +234,11 @@ impl Users {
             if settings.hide_blocklisted && found.standard == MediaAvailability::Blocklisted {
                 continue;
             }
+            if settings.hide_requested
+                && matches!(found.standard, MediaAvailability::Pending | MediaAvailability::Processing)
+            {
+                continue;
+            }
             out.push(DiscoverEntry {
                 status: DiscoverMediaStatus {
                     availability: found.standard,
@@ -232,6 +267,11 @@ impl Users {
         let (language, region) = self.locale_for(who);
         query.language = query.language.or(language);
         query.region = query.region.or(region);
+        if let DiscoverList::WatchProvider { region, .. } = &mut query.list
+            && region.trim().is_empty()
+        {
+            *region = self.streaming_region(who);
+        }
         let (page, freshness) = self.gateway()?.discover(&query).await?;
         let entries = self.entries(page.results.clone()).await?;
         Ok(self.results(page, entries, freshness.stale))

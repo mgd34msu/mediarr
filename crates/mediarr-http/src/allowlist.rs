@@ -425,6 +425,40 @@ pub mod services {
             .build()
     }
 
+    /// Tautulli: its API is one address whose `cmd` names the call; only the reads of watch
+    /// history and statistics are let through.
+    pub fn tautulli() -> ReadAllowlist {
+        ReadAllowlist::builder("tautulli")
+            .get_with_query(
+                "api",
+                r"/api/v2",
+                "cmd",
+                &[
+                    "get_tautulli_info",
+                    "get_server_info",
+                    "get_history",
+                    "get_user_watch_time_stats",
+                    "get_item_watch_time_stats",
+                    "get_item_user_stats",
+                    "get_users",
+                ],
+                &[
+                    "apikey",
+                    "user_id",
+                    "rating_key",
+                    "grouping",
+                    "length",
+                    "start",
+                    "media_type",
+                    "query_days",
+                    "order_column",
+                    "order_dir",
+                    "out_type",
+                ],
+            )
+            .build()
+    }
+
     pub fn qbittorrent() -> ReadAllowlist {
         ReadAllowlist::builder("qbittorrent")
             .post_auth("login", r"/api/v2/auth/login")
@@ -587,7 +621,7 @@ pub mod services {
         ReadAllowlist::builder("plex.tv")
             .post_auth("pin login", r"/api/v2/pins")
             .get("pin status", r"/api/v2/pins/\d+")
-            .get("account", r"/api/v2/(user|resources|friends|home/users|features|geoip)")
+            .get("account", r"/api/v2/(user|resources|friends|home/users|features|geoip|ping)")
             .get("legacy account", r"/api/(users|resources|servers(/[^/]+(/shared_servers)?)?)|/users/account(\.json)?|/pms/servers(\.xml)?")
             .get("watchlist", r"/library/sections/watchlist/(all|released|unreleased)")
             .get("discover metadata", r"/library/metadata/[\w,]+(/(children|userState))?")
@@ -598,6 +632,9 @@ pub mod services {
     pub fn jellyfin() -> ReadAllowlist {
         ReadAllowlist::builder("jellyfin")
             .post_auth("login", r"(/emby)?/Users/AuthenticateByName")
+            .post_auth("quick connect", r"(/emby)?/(QuickConnect/Initiate|Users/AuthenticateWithQuickConnect)")
+            .get("quick connect status", r"(/emby)?/QuickConnect/(Connect|Enabled)")
+            .get("user picture", r"(/emby)?/Users/[0-9a-f-]+/Images/Primary")
             .get("system", r"(/emby)?/System/(Info(/Public)?|Ping|Endpoint)")
             .get("users", r"(/emby)?/Users(/Me|/Public|/Query|/[0-9a-f-]+)?")
             .get(

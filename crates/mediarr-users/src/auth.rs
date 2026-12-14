@@ -27,7 +27,7 @@ const MAX_FAILURES: u32 = 10;
 /// How long the failures of an address are remembered.
 const FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
 /// How long a Plex PIN can be used.
-const PIN_LIFETIME: Duration = Duration::from_secs(15 * 60);
+pub(crate) const PIN_LIFETIME: Duration = Duration::from_secs(15 * 60);
 /// A session not remembered lasts this long without use.
 const SHORT_SESSION_HOURS: i64 = 12;
 
@@ -65,7 +65,7 @@ pub struct ClientInfo {
     pub user_agent: Option<String>,
 }
 
-fn username_key(name: &str) -> String {
+pub(crate) fn username_key(name: &str) -> String {
     mediarr_core::text::id_key(name)
 }
 
@@ -134,7 +134,7 @@ impl Users {
         Ok(self.owner().await?.map(|user| Identity { user, via, session: None }))
     }
 
-    fn usable(row: user::Model) -> Result<user::Model> {
+    pub(crate) fn usable(row: user::Model) -> Result<user::Model> {
         if row.disabled {
             return Err(Error::Unauthorized(format!("the account {} is disabled", row.username)));
         }
@@ -225,7 +225,7 @@ impl Users {
         Ok(Identity { user, via: "basic", session: None })
     }
 
-    fn throttled(&self, address: Option<IpAddr>) -> Result<()> {
+    pub(crate) fn throttled(&self, address: Option<IpAddr>) -> Result<()> {
         let Some(address) = address else { return Ok(()) };
         let failures = self.inner.failures.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((count, since)) = failures.get(&address.to_string())
@@ -240,7 +240,7 @@ impl Users {
         Ok(())
     }
 
-    fn failed(&self, address: Option<IpAddr>) {
+    pub(crate) fn failed(&self, address: Option<IpAddr>) {
         let Some(address) = address else { return };
         let mut failures = self.inner.failures.lock().unwrap_or_else(|e| e.into_inner());
         failures.retain(|_, (_, since)| since.elapsed() < FAILURE_WINDOW);
@@ -248,7 +248,7 @@ impl Users {
         entry.0 += 1;
     }
 
-    fn succeeded(&self, address: Option<IpAddr>) {
+    pub(crate) fn succeeded(&self, address: Option<IpAddr>) {
         if let Some(address) = address {
             self.inner.failures.lock().unwrap_or_else(|e| e.into_inner()).remove(&address.to_string());
         }
@@ -284,7 +284,7 @@ impl Users {
     }
 
     /// Makes a session for a user who just proved who they are.
-    async fn start_session(
+    pub(crate) async fn start_session(
         &self,
         user: user::Model,
         method: &str,
@@ -528,6 +528,24 @@ impl Users {
         client: &ClientInfo,
     ) -> Result<SignedIn> {
         self.throttled(client.address)?;
+        let client_api = self.media_server_login_client(kind).await?;
+        let signed = match client_api.authenticate(input.username.trim(), &input.password).await {
+            Ok(signed) => signed,
+            Err(mediarr_mediaservers::Error::Authentication { .. }) => {
+                self.failed(client.address);
+                return Err(Error::Unauthorized("the user name or password is wrong".into()));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        self.media_server_session(kind, signed.account, input.remember, client).await
+    }
+
+    /// Fails unless signing in with an account of a server of `kind` is on (or no one exists
+    /// yet), and gives the client of that server.
+    pub(crate) async fn media_server_login_client(
+        &self,
+        kind: MediaServerKind,
+    ) -> Result<mediarr_mediaservers::jellyfin::Jellyfin> {
         let settings = self.auth_settings();
         let enabled = match kind {
             MediaServerKind::Jellyfin => settings.jellyfin_login,
@@ -542,16 +560,20 @@ impl Users {
         let Some(server) = servers.first_of_kind(kind).await? else {
             return Err(Error::forbidden(format!("no {} server is set up", kind.label())));
         };
-        let client_api = servers.jellyfin_of(&server)?;
-        let signed = match client_api.authenticate(input.username.trim(), &input.password).await {
-            Ok(signed) => signed,
-            Err(mediarr_mediaservers::Error::Authentication { .. }) => {
-                self.failed(client.address);
-                return Err(Error::Unauthorized("the user name or password is wrong".into()));
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let account = signed.account;
+        Ok(servers.jellyfin_of(&server)?)
+    }
+
+    /// Starts the session of an account a Jellyfin or Emby server vouched for, making its user
+    /// when the settings allow.
+    pub(crate) async fn media_server_session(
+        &self,
+        kind: MediaServerKind,
+        account: MediaServerAccount,
+        remember: bool,
+        client: &ClientInfo,
+    ) -> Result<SignedIn> {
+        let settings = self.auth_settings();
+        let setup = self.user_count().await? == 0;
         let found = user::Entity::find()
             .filter(user::Column::MediaServerKind.eq(kind.as_str()))
             .filter(user::Column::MediaServerUserId.eq(account.external_id.clone()))
@@ -578,7 +600,7 @@ impl Users {
             active.avatar = Set(account.avatar.clone());
         }
         let user = active.update(self.conn()).await?;
-        self.start_session(user, kind.as_str(), input.remember, client).await
+        self.start_session(user, kind.as_str(), remember, client).await
     }
 
     pub(crate) async fn insert_media_server_user(

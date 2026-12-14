@@ -925,6 +925,36 @@ pub enum MediaAvailability {
     Available,
     /// On the request blocklist.
     Blocklisted,
+    /// Its files were deleted from the library (marked so by hand, or when they were deleted
+    /// from the request platform).
+    Deleted,
+}
+
+impl MediaAvailability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MediaAvailability::Unknown => "unknown",
+            MediaAvailability::Pending => "pending",
+            MediaAvailability::Processing => "processing",
+            MediaAvailability::PartiallyAvailable => "partiallyAvailable",
+            MediaAvailability::Available => "available",
+            MediaAvailability::Blocklisted => "blocklisted",
+            MediaAvailability::Deleted => "deleted",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "unknown" => MediaAvailability::Unknown,
+            "pending" => MediaAvailability::Pending,
+            "processing" => MediaAvailability::Processing,
+            "partiallyAvailable" | "partial" => MediaAvailability::PartiallyAvailable,
+            "available" => MediaAvailability::Available,
+            "blocklisted" => MediaAvailability::Blocklisted,
+            "deleted" => MediaAvailability::Deleted,
+            _ => return None,
+        })
+    }
 }
 
 /// The marks a title carries on Discover.
@@ -1198,4 +1228,153 @@ pub struct DiscoverCollection {
     pub overview: Option<String>,
     pub images: Vec<mediarr_metadata::model::Image>,
     pub parts: Vec<DiscoverEntry>,
+}
+
+// ---- linked accounts, Quick Connect, password resets ----
+
+/// A Quick Connect sign-in that was started: the code to enter on the Jellyfin server, and
+/// the secret to ask about it with.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthQuickConnect {
+    pub code: String,
+    pub secret: String,
+}
+
+/// Whether the code of a Quick Connect sign-in was accepted on the server.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthQuickConnectState {
+    pub authenticated: bool,
+}
+
+/// Finishes a Quick Connect sign-in.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthQuickConnectLogin {
+    pub secret: String,
+    #[serde(default = "yes")]
+    pub remember: bool,
+}
+
+/// Asks for a mail with a link that sets a new password.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthPasswordResetRequest {
+    pub email: String,
+}
+
+/// Sets a new password with the secret of a reset link.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthPasswordResetFinish {
+    pub password: String,
+}
+
+/// A password reset that was made, for the mail that carries its link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasswordReset {
+    pub email: String,
+    pub username: String,
+    /// The secret of the link; only its digest is stored.
+    pub token: String,
+}
+
+/// Links an account of the Jellyfin or Emby server to a user, by its user name and password.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserLinkMediaServer {
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+}
+
+/// Links the Jellyfin account of a Quick Connect sign-in that was accepted.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserLinkQuickConnect {
+    pub secret: String,
+}
+
+/// Links the Plex account that claimed a PIN (from `POST /auth/plex/pin`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserLinkPlex {
+    pub pin_id: i64,
+}
+
+/// The outcome of linking a Plex account: the user, or nothing yet while the PIN is not
+/// claimed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UserLinkPlexResult {
+    pub linked: bool,
+    #[schema(required = true)]
+    pub user: Option<UserDetail>,
+}
+
+/// What putting a collection on the blocklist (or taking it off) did.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaRequestBlockBatch {
+    /// The entries added (or removed).
+    pub added: u64,
+    /// The films of the collection.
+    pub total: u64,
+}
+
+/// What the blocklisted keywords task did.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaRequestKeywordBlocks {
+    pub added: u64,
+    /// Entries of keywords no longer named, taken off.
+    pub removed: u64,
+    pub failures: Vec<String>,
+}
+
+/// Sets the status of a title by hand, or clears it with `unknown`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaStatusInput {
+    pub media_type: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    pub foreign_id: String,
+    /// `available`, `partiallyAvailable`, `processing`, `pending`, `deleted`, or `unknown` to
+    /// clear the status set by hand.
+    pub status: MediaAvailability,
+    /// The 4K version rather than the standard one.
+    #[serde(default)]
+    pub is_4k: bool,
+}
+
+/// A title whose status was set by hand.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaStatusMark {
+    pub id: i64,
+    pub media_type: String,
+    pub source: String,
+    pub foreign_id: String,
+    pub is_4k: bool,
+    pub status: MediaAvailability,
+    pub title: String,
+    #[schema(required = true)]
+    pub user: Option<UserBrief>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Names one title of the request platform.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct MediaTitleRef {
+    pub media_type: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    pub foreign_id: String,
+    /// The 4K version, for the deletion of files.
+    #[serde(default)]
+    pub is_4k: bool,
 }

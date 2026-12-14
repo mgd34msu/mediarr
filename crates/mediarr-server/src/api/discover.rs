@@ -212,17 +212,19 @@ pub struct DiscoverCatalogQuery {
 )]
 pub async fn catalog(
     State(core): State<Core>,
+    Caller(me): Caller,
     Path(catalog): Path<String>,
     Query(query): Query<DiscoverCatalogQuery>,
 ) -> ApiResult<Vec<DiscoverOption>> {
     let catalog: DiscoverCatalog = serde_json::from_value(serde_json::Value::String(catalog.clone()))
         .map_err(|_| ApiError::not_found(format!("there is no catalog {catalog}")))?;
+    // Streaming services are those of the streaming region unless a region is asked for.
+    let mut region = query.region.filter(|r| !r.is_empty());
+    if region.is_none() && catalog == DiscoverCatalog::WatchProviders {
+        region = Some(users(&core)?.streaming_region(&me));
+    }
     let (options, _) = gateway(&core)?
-        .discover_catalog(
-            catalog,
-            query.media.unwrap_or_default(),
-            query.region.as_deref().filter(|r| !r.is_empty()),
-        )
+        .discover_catalog(catalog, query.media.unwrap_or_default(), region.as_deref())
         .await?;
     Ok(Json(options))
 }

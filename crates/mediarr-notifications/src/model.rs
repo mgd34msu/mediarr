@@ -105,6 +105,12 @@ pub trait Target: Send + Sync {
     fn changed_settings(&self) -> Option<Value> {
         None
     }
+
+    /// Mails one message to the addresses of the settings, for kinds that send email: how
+    /// account mail (a password reset, a new user's password) is sent.
+    async fn mail_message(&self, _ctx: &Ctx, _subject: &str, _text: &str) -> Result<()> {
+        Err(Error::invalid("this notification does not send email"))
+    }
 }
 
 /// One kind of target.
