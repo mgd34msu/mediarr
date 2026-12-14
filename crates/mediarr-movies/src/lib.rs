@@ -23,6 +23,7 @@ impl MediaModule for Movies {
         mediarr_core::Declarations::new()
             .with(mediarr_metadata::Needs::of(mediarr_metadata::Kind::Movie))
             .with(mediarr_indexers::service::IndexerUse { categories: vec![2000] })
+            .with(mediarr_importlists::ImportListUse { kind: mediarr_importlists::ListKind::Movie })
             .with(mediarr_releases::ReleasesUse::of(mediarr_releases::ReleaseKind::Movie))
     }
 

@@ -1,0 +1,31 @@
+[package]
+name = "mediarr-importlists"
+description = "Mediarr import lists: lists of titles on other services (TMDb, Trakt, Plex, IMDb, Simkl and more) that are synced into the library, with exclusions and library clean-up."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+hex.workspace = true
+mediarr-core.workspace = true
+mediarr-db.workspace = true
+mediarr-fs.workspace = true
+mediarr-http.workspace = true
+mediarr-metadata.workspace = true
+regex.workspace = true
+roxmltree.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+utoipa.workspace = true
+
+[lints]
+workspace = true
