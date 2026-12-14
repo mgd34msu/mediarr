@@ -1,0 +1,241 @@
+//! Plex Media Server: its libraries (sections), what is in them with the ids of the agents
+//! that matched them, watch counts, and partial scans of one folder.
+//!
+//! Everything is asked for as JSON with the server's token in the `X-Plex-Token` header.
+//! Sections are listed in pages. Plex scans on a GET of `/library/sections/{key}/refresh`,
+//! which is a change: refused in safe mode, and not on the read allowlist either.
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+
+use crate::client::{Http, ServerApi, SyncedItem, each, from_epoch, guid_id, int, small, text};
+use crate::error::Result;
+use crate::model::{FoundLibrary, MediaServerAccount, MediaServerIdentity, MediaServerLibraryKind};
+
+/// Items asked for in one page.
+const PAGE: usize = 500;
+
+/// Plex's numbers for kinds of items in a section listing.
+const SEASON_TYPE: &str = "3";
+const EPISODE_TYPE: &str = "4";
+const ALBUM_TYPE: &str = "9";
+
+#[derive(Debug, Clone)]
+pub struct Plex {
+    pub http: Http,
+    pub token: String,
+}
+
+impl Plex {
+    fn get(&self, path: &str) -> Result<mediarr_http::Request> {
+        self.http
+            .request("GET", path)?
+            .header("Accept", "application/json")
+            .and_then(|r| r.header("X-Plex-Token", &self.token))
+            .and_then(|r| r.header("X-Plex-Product", "Mediarr"))
+            .map_err(crate::client::request_error)
+    }
+
+    async fn container(&self, request: mediarr_http::Request) -> Result<Value> {
+        let response = self.http.read(request).await?;
+        let found = self.http.json(response).await?;
+        Ok(found.get("MediaContainer").cloned().unwrap_or(Value::Null))
+    }
+
+    /// Every page of a section listing.
+    async fn listing(&self, key: &str, kind: Option<&str>, sort_added: bool) -> Result<Vec<Value>> {
+        let mut out = Vec::new();
+        let mut start = 0usize;
+        loop {
+            let mut query: Vec<(&str, String)> = vec![
+                ("includeGuids", "1".into()),
+                ("X-Plex-Container-Start", start.to_string()),
+                ("X-Plex-Container-Size", PAGE.to_string()),
+            ];
+            if let Some(kind) = kind {
+                query.push(("type", kind.into()));
+            }
+            if sort_added {
+                query.push(("sort", "addedAt:desc".into()));
+            }
+            let request = self.get(&format!("/library/sections/{key}/all"))?.query(&query);
+            let container = self.container(request).await?;
+            let page: Vec<Value> = each(&container, "Metadata").cloned().collect();
+            let total = int(&container, "totalSize").and_then(|t| usize::try_from(t).ok());
+            let got = page.len();
+            out.extend(page);
+            start += got;
+            if got < PAGE || total.is_some_and(|total| start >= total) {
+                return Ok(out);
+            }
+        }
+    }
+
+    async fn children(&self, rating_key: &str) -> Result<Vec<Value>> {
+        let request = self.get(&format!("/library/metadata/{rating_key}/children"))?.query(&[("includeGuids", "1")]);
+        let container = self.container(request).await?;
+        Ok(each(&container, "Metadata").cloned().collect())
+    }
+}
+
+/// The ids of the agents that matched an item: from its `Guid` list, and from the legacy
+/// `guid` of the old agents.
+fn ids(entry: &Value, item: &mut SyncedItem) {
+    let mut guids: Vec<String> = each(entry, "Guid").filter_map(|g| text(g, "id")).collect();
+    guids.extend(text(entry, "guid"));
+    for guid in guids {
+        let Some((scheme, id)) = guid_id(&guid) else { continue };
+        let slot = match scheme {
+            "tmdb" => &mut item.tmdb_id,
+            "tvdb" => &mut item.tvdb_id,
+            "imdb" => &mut item.imdb_id,
+            _ => &mut item.musicbrainz_id,
+        };
+        if slot.is_none() {
+            *slot = Some(id);
+        }
+    }
+}
+
+fn is_4k(entry: &Value) -> bool {
+    each(entry, "Media").any(|media| {
+        text(media, "videoResolution").is_some_and(|r| r.eq_ignore_ascii_case("4k"))
+            || int(media, "width").is_some_and(|w| w >= 3800)
+    })
+}
+
+fn item(entry: &Value, kind: &'static str) -> Option<SyncedItem> {
+    let mut found = SyncedItem {
+        external_id: text(entry, "ratingKey")?,
+        parent_external_id: text(entry, "parentRatingKey"),
+        kind,
+        title: text(entry, "title").unwrap_or_default(),
+        year: small(entry, "year"),
+        season_number: if kind == "season" { small(entry, "index") } else { None },
+        child_count: small(entry, "leafCount").unwrap_or(0),
+        viewed_child_count: small(entry, "viewedLeafCount").unwrap_or(0),
+        is_4k: is_4k(entry),
+        play_count: small(entry, "viewCount").unwrap_or(0),
+        last_played_at: from_epoch(int(entry, "lastViewedAt")),
+        added_at: from_epoch(int(entry, "addedAt")),
+        ..SyncedItem::default()
+    };
+    ids(entry, &mut found);
+    Some(found)
+}
+
+fn library_kind(kind: &str) -> MediaServerLibraryKind {
+    match kind {
+        "movie" => MediaServerLibraryKind::Movie,
+        "show" => MediaServerLibraryKind::Show,
+        "artist" => MediaServerLibraryKind::Artist,
+        _ => MediaServerLibraryKind::Other,
+    }
+}
+
+#[async_trait::async_trait]
+impl ServerApi for Plex {
+    async fn identity(&self) -> Result<MediaServerIdentity> {
+        let identity = self.container(self.get("/identity")?).await?;
+        let root = self.container(self.get("/")?).await?;
+        Ok(MediaServerIdentity {
+            server_id: text(&identity, "machineIdentifier"),
+            server_name: text(&root, "friendlyName"),
+            version: text(&identity, "version").or_else(|| text(&root, "version")),
+        })
+    }
+
+    async fn libraries(&self) -> Result<Vec<FoundLibrary>> {
+        let container = self.container(self.get("/library/sections")?).await?;
+        Ok(each(&container, "Directory")
+            .filter_map(|section| {
+                Some(FoundLibrary {
+                    key: text(section, "key")?,
+                    name: text(section, "title").unwrap_or_default(),
+                    kind: library_kind(&text(section, "type").unwrap_or_default()),
+                    locations: each(section, "Location").filter_map(|l| text(l, "path")).collect(),
+                })
+            })
+            .collect())
+    }
+
+    async fn items(
+        &self,
+        key: &str,
+        kind: MediaServerLibraryKind,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<Vec<SyncedItem>> {
+        let (top, child_type, child) = match kind {
+            MediaServerLibraryKind::Movie => ("movie", None, ""),
+            MediaServerLibraryKind::Show => ("show", Some(SEASON_TYPE), "season"),
+            MediaServerLibraryKind::Artist => ("artist", Some(ALBUM_TYPE), "album"),
+            MediaServerLibraryKind::Other => return Ok(Vec::new()),
+        };
+        let mut out = Vec::new();
+        match since {
+            None => {
+                out.extend(self.listing(key, None, false).await?.iter().filter_map(|entry| item(entry, top)));
+                if let Some(child_type) = child_type {
+                    out.extend(
+                        self.listing(key, Some(child_type), false).await?.iter().filter_map(|e| item(e, child)),
+                    );
+                }
+                if kind == MediaServerLibraryKind::Show {
+                    // A season is in 4K when one of its episodes is; the series when one of its seasons is.
+                    let episodes = self.listing(key, Some(EPISODE_TYPE), false).await?;
+                    let in_4k: std::collections::HashSet<String> =
+                        episodes.iter().filter(|e| is_4k(e)).filter_map(|e| text(e, "parentRatingKey")).collect();
+                    let mut shows_4k = std::collections::HashSet::new();
+                    for found in out.iter_mut().filter(|i| i.kind == "season") {
+                        if in_4k.contains(&found.external_id) {
+                            found.is_4k = true;
+                            shows_4k.extend(found.parent_external_id.clone());
+                        }
+                    }
+                    for found in out.iter_mut().filter(|i| i.kind == "show") {
+                        found.is_4k = shows_4k.contains(&found.external_id);
+                    }
+                }
+            }
+            Some(since) => {
+                // Newest first, up to the first that was there before.
+                for entry in self.listing(key, None, true).await? {
+                    let Some(found) = item(&entry, top) else { continue };
+                    if found.added_at.is_some_and(|added| added < since) {
+                        break;
+                    }
+                    if child_type.is_some() {
+                        for entry in self.children(&found.external_id).await? {
+                            if let Some(mut below) = item(&entry, child) {
+                                below.parent_external_id.get_or_insert_with(|| found.external_id.clone());
+                                out.push(below);
+                            }
+                        }
+                    }
+                    out.push(found);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn accounts(&self) -> Result<Vec<MediaServerAccount>> {
+        // The accounts of a Plex server are the owner's friends at plex.tv; see `PlexTv`.
+        Ok(Vec::new())
+    }
+
+    async fn scan(&self, key: &str, path: Option<&str>) -> Result<()> {
+        let mut request = self.get(&format!("/library/sections/{key}/refresh"))?;
+        if let Some(path) = path {
+            request = request.query(&[("path", path)]);
+        }
+        self.http.change("a library scan", request).await?;
+        Ok(())
+    }
+
+    fn link(&self, external_url: Option<&str>, server_id: Option<&str>, external_id: &str) -> Option<String> {
+        let server_id = server_id?;
+        let base = external_url.map(|u| u.trim_end_matches('/').to_string()).unwrap_or_else(|| "https://app.plex.tv/desktop".into());
+        Some(format!("{base}#!/server/{server_id}/details?key=%2Flibrary%2Fmetadata%2F{external_id}"))
+    }
+}

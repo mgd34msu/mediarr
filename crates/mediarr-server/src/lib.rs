@@ -3,6 +3,7 @@
 
 pub mod api;
 pub mod assets;
+pub mod auth;
 pub mod cli;
 pub mod guard;
 
@@ -191,6 +192,8 @@ pub fn extensions() -> Vec<Arc<dyn mediarr_core::extension::Extension>> {
         mediarr_metadata::extension(),
         Arc::new(mediarr_indexers::extension::IndexersExtension),
         mediarr_downloads::extension(),
+        mediarr_mediaservers::extension(),
+        mediarr_users::extension(),
     ]
 }
 
@@ -231,16 +234,19 @@ pub fn router(core: Core) -> Router {
     let base = core.config().url_base.clone();
     // While changes are not accepted (a backup being loaded, and after that until the
     // restart), every request that would change something is refused, whichever it is.
-    let api = api::router().layer(axum::middleware::from_fn_with_state(
-        core.clone(),
-        api::system::refuse_changes_when_none_are_accepted,
-    ));
+    let api = api::router()
+        .layer(axum::middleware::from_fn_with_state(core.clone(), api::system::refuse_changes_when_none_are_accepted))
+        // Outside the refusal, so that who asks is known before anything else is answered.
+        .layer(axum::middleware::from_fn_with_state(core.clone(), auth::authenticate));
+    let feeds = Router::new()
+        .route("/{id}/api", axum::routing::get(api::indexers::newznab))
+        .route("/{id}/download", axum::routing::get(api::indexers::download))
+        .layer(axum::middleware::from_fn_with_state(core.clone(), auth::authenticate_feed));
     let app = Router::new()
         .nest("/api/v1", api)
         // Where Prowlarr serves each indexer's Newznab or Torznab API and its downloads, so
         // that programs set up for Prowlarr's addresses find them at the same place.
-        .route("/{id}/api", axum::routing::get(api::indexers::newznab))
-        .route("/{id}/download", axum::routing::get(api::indexers::download))
+        .merge(feeds)
         .fallback(assets::serve)
         .with_state(core.clone());
     let app = if base.is_empty() {
@@ -338,7 +344,9 @@ pub async fn serve(
         version = env!("CARGO_PKG_VERSION"),
         "mediarr listening"
     );
-    let served = axum::serve(listener, router(core.clone())).with_graceful_shutdown(stop).await;
+    let served = axum::serve(listener, router(core.clone()).into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(stop)
+        .await;
     core.stop(Duration::from_secs(20)).await;
     // The last things this run reports, said while the stored log still takes them: closing
     // the core is what writes them out and ends the stored log.

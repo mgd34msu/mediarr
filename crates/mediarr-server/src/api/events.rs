@@ -55,20 +55,31 @@ pub enum EventFrame<'a> {
         (status = 101, description = "The connection is now a WebSocket carrying `EventFrame` messages"),
         (status = 400, description = "Not a WebSocket upgrade request; the body says what is missing", body = String, content_type = "text/plain"),
         answers::OtherSite,
+        super::auth::Unauthorized,
         (status = 426, description = "The connection cannot be upgraded", body = String, content_type = "text/plain"),
         answers::Internal
     )
 )]
-pub async fn connect(State(core): State<Core>, upgrade: WebSocketUpgrade) -> Result<Response, ApiError> {
+pub async fn connect(
+    State(core): State<Core>,
+    crate::auth::Caller(identity): crate::auth::Caller,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
     // Subscribed before the upgrade completes, so nothing published in between is missed.
     let subscription = core.events().subscribe();
     let hello = EventFrame::Hello { version: env!("CARGO_PKG_VERSION"), safe_mode: core.fs().safe_mode() };
     let hello = serde_json::to_string(&hello).map_err(|e| mediarr_core::Error::Internal(e.to_string()))?;
     let every = core.events().heartbeat();
-    Ok(upgrade.on_upgrade(move |socket| serve(socket, subscription, hello, every)))
+    Ok(upgrade.on_upgrade(move |socket| serve(socket, subscription, hello, every, identity)))
 }
 
-async fn serve(mut socket: WebSocket, mut events: Subscription, hello: String, every: std::time::Duration) {
+async fn serve(
+    mut socket: WebSocket,
+    mut events: Subscription,
+    hello: String,
+    every: std::time::Duration,
+    identity: mediarr_users::Identity,
+) {
     if socket.send(Message::Text(hello.into())).await.is_err() {
         return;
     }
@@ -78,6 +89,9 @@ async fn serve(mut socket: WebSocket, mut events: Subscription, hello: String, e
     loop {
         let text = tokio::select! {
             received = events.recv() => match received {
+                // Each user sees only what they may: their own requests and issues, what they
+                // are told about, and the rest by their permissions.
+                Received::Event(event) if !crate::auth::visible(&event, &identity) => continue,
                 Received::Event(event) => serde_json::to_string(&EventFrame::Event(&event)),
                 Received::Skipped(skipped) => serde_json::to_string(&EventFrame::Resync { skipped }),
                 Received::Closed => break,

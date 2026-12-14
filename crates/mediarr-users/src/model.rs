@@ -1,0 +1,1184 @@
+//! What the API takes and gives for users, sign-in, requests, issues and discovery.
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use mediarr_mediaservers::model::MediaServerPresence;
+use mediarr_metadata::discover::DiscoverHit;
+use mediarr_metadata::model::{Artist, Movie, Series};
+
+use crate::settings::{AuthMethod, UserQuotaLimit};
+
+/// How a user signs in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum UserType {
+    #[default]
+    Local,
+    Plex,
+    Jellyfin,
+    Emby,
+}
+
+impl UserType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UserType::Local => "local",
+            UserType::Plex => "plex",
+            UserType::Jellyfin => "jellyfin",
+            UserType::Emby => "emby",
+        }
+    }
+
+    pub fn parse(text: &str) -> Self {
+        match text {
+            "plex" => UserType::Plex,
+            "jellyfin" => UserType::Jellyfin,
+            "emby" => UserType::Emby,
+            _ => UserType::Local,
+        }
+    }
+}
+
+/// A user as others see them on a request or a comment.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UserBrief {
+    pub id: i64,
+    pub display_name: String,
+    #[schema(required = true)]
+    pub avatar: Option<String>,
+}
+
+/// What a user is told about events, and where.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UserNotificationSettings {
+    /// The events the user wants to hear about. Empty means every event that concerns them.
+    pub types: Vec<NotificationType>,
+    /// Where email goes, when it is not the user's own address.
+    #[schema(required = true)]
+    pub email: Option<String>,
+    /// The user's Discord id, to be mentioned.
+    #[schema(required = true)]
+    pub discord_id: Option<String>,
+    /// The Telegram chat to write to.
+    #[schema(required = true)]
+    pub telegram_chat_id: Option<String>,
+    pub telegram_silent: bool,
+    /// The Pushover user key.
+    #[schema(required = true)]
+    pub pushover_user_key: Option<String>,
+    /// Whether the browser's push notifications are wanted.
+    pub web_push: bool,
+}
+
+/// What a user's requests of one media type get unless they say otherwise.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UserMediaDefaults {
+    #[schema(required = true)]
+    pub profile_id: Option<i64>,
+    #[schema(required = true)]
+    pub root_folder_id: Option<i64>,
+    #[schema(required = true)]
+    pub four_k_profile_id: Option<i64>,
+    #[schema(required = true)]
+    pub four_k_root_folder_id: Option<i64>,
+    pub tags: Vec<i64>,
+}
+
+/// A user's own settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UserPreferences {
+    /// The language of the interface, as a code (`en`, `de`); empty for the browser's.
+    pub locale: String,
+    /// The region Discover lists for this user (ISO 3166); empty for the installation's.
+    pub discover_region: String,
+    /// The original languages Discover lists for this user, `|`-separated codes.
+    pub original_language: String,
+    pub notifications: UserNotificationSettings,
+    /// Request defaults by media type.
+    pub defaults: BTreeMap<String, UserMediaDefaults>,
+    /// The user's own request limits by media type; a media type left out uses the
+    /// installation's.
+    pub quotas: BTreeMap<String, UserQuotaLimit>,
+    /// Whether films on the user's Plex watchlist are requested by themselves.
+    pub watchlist_sync_movies: bool,
+    /// Whether series on the user's Plex watchlist are requested by themselves.
+    pub watchlist_sync_series: bool,
+}
+
+/// A user, as managers and the user themselves see them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UserView {
+    pub id: i64,
+    pub username: String,
+    pub display_name: String,
+    #[schema(required = true)]
+    pub email: Option<String>,
+    #[schema(required = true)]
+    pub avatar: Option<String>,
+    pub user_type: UserType,
+    pub permissions: i64,
+    pub is_owner: bool,
+    pub disabled: bool,
+    pub has_password: bool,
+    #[schema(required = true)]
+    pub plex_username: Option<String>,
+    #[schema(required = true)]
+    pub media_server_username: Option<String>,
+    pub request_count: u64,
+    pub created_at: DateTime<Utc>,
+    #[schema(required = true)]
+    pub last_login_at: Option<DateTime<Utc>>,
+}
+
+/// A user with their settings.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UserDetail {
+    #[serde(flatten)]
+    pub user: UserView,
+    pub preferences: UserPreferences,
+    pub quotas: Vec<UserQuotaStatus>,
+}
+
+/// A new local user.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserCreate {
+    pub username: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// At least 8 characters. Left out, the user cannot sign in with a password until one
+    /// is set.
+    #[serde(default)]
+    pub password: Option<String>,
+    /// Left out, the default permissions.
+    #[serde(default)]
+    pub permissions: Option<i64>,
+}
+
+/// A change to a user by someone who manages users. Fields left out stay.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct UserChange {
+    pub username: Option<String>,
+    pub email: Option<String>,
+    pub display_name: Option<String>,
+    pub permissions: Option<i64>,
+    pub disabled: Option<bool>,
+    /// A new password, at least 8 characters.
+    pub password: Option<String>,
+    pub preferences: Option<UserPreferences>,
+}
+
+/// Several users changed at once.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserBulkChange {
+    pub ids: Vec<i64>,
+    pub permissions: i64,
+}
+
+/// A user changing their own password.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserPasswordChange {
+    /// The present password, when the user has one.
+    #[serde(default)]
+    pub current: Option<String>,
+    pub password: String,
+}
+
+/// A user changing their own name, email and settings.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserProfileChange {
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    pub preferences: UserPreferences,
+}
+
+/// How much of a quota a user has used.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UserQuotaStatus {
+    pub media_type: String,
+    /// 0 is no limit.
+    pub limit: u32,
+    pub days: u32,
+    pub used: u32,
+    /// Null without a limit.
+    #[schema(required = true)]
+    pub remaining: Option<u32>,
+    /// Whether the user has reached the limit.
+    pub restricted: bool,
+    /// Whether the limit is the user's own rather than the installation's.
+    pub own: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase", default)]
+#[into_params(parameter_in = Query)]
+pub struct UserListQuery {
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub page: u64,
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub page_size: u64,
+    /// `created`, `updated`, `requests`, `name`.
+    pub sort: String,
+    /// Part of a name or email.
+    pub search: String,
+}
+
+/// A page of users.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UserPage {
+    pub page: u64,
+    pub page_size: u64,
+    pub total: u64,
+    pub records: Vec<UserView>,
+}
+
+/// An account of a media server that can be imported as a user.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UserImportCandidate {
+    pub external_id: String,
+    pub name: String,
+    #[schema(required = true)]
+    pub email: Option<String>,
+    #[schema(required = true)]
+    pub avatar: Option<String>,
+    pub is_admin: bool,
+    /// The user it already is, when imported before.
+    #[schema(required = true)]
+    pub user_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserImport {
+    pub server_id: i64,
+    /// The accounts to import; empty imports every account not imported yet.
+    #[serde(default)]
+    pub external_ids: Vec<String>,
+}
+
+// ---- sign-in ----
+
+/// What the sign-in page needs to know before anyone is signed in.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthStatus {
+    /// No user exists yet: the owner is to be made.
+    pub setup_required: bool,
+    pub method: AuthMethod,
+    pub local_login: bool,
+    /// Plex sign-in is on and a Plex server is set up.
+    pub plex_login: bool,
+    /// Jellyfin sign-in is on; the server's name when one is set up.
+    #[schema(required = true)]
+    pub jellyfin_server: Option<String>,
+    #[schema(required = true)]
+    pub emby_server: Option<String>,
+    /// Whether this visitor is signed in.
+    pub signed_in: bool,
+}
+
+/// The signed-in user with what they may do.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthMe {
+    pub user: UserView,
+    pub preferences: UserPreferences,
+    /// How this visitor is signed in: `session`, `apiKey`, `basic`, `external`, `none`,
+    /// `local`.
+    pub via: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthLocalLogin {
+    /// The user name or email.
+    pub username: String,
+    pub password: String,
+    /// Keep the session for the configured number of days rather than until the browser closes.
+    #[serde(default = "yes")]
+    pub remember: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthMediaServerLogin {
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "yes")]
+    pub remember: bool,
+}
+
+/// A Plex PIN to send the visitor to plex.tv with.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthPlexPin {
+    pub id: i64,
+    pub code: String,
+    /// Where the visitor signs in to Plex.
+    pub auth_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthPlexLogin {
+    pub pin_id: i64,
+    #[serde(default = "yes")]
+    pub remember: bool,
+}
+
+/// The owner, made on first run.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthSetup {
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub email: Option<String>,
+}
+
+/// A signed-in browser.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthSessionView {
+    /// The first characters of the session's hash, to name it.
+    pub id: String,
+    pub method: String,
+    #[schema(required = true)]
+    pub user_agent: Option<String>,
+    #[schema(required = true)]
+    pub address: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    /// The session of this browser.
+    pub current: bool,
+}
+
+/// An API key of a user; the key itself is shown once, when made.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UserApiKeyView {
+    pub id: i64,
+    pub name: String,
+    /// The first characters of the key.
+    pub prefix: String,
+    pub created_at: DateTime<Utc>,
+    #[schema(required = true)]
+    pub last_used_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UserApiKeyCreated {
+    #[serde(flatten)]
+    pub key: UserApiKeyView,
+    /// The key. It is not shown again.
+    pub secret: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserApiKeyInput {
+    pub name: String,
+}
+
+// ---- requests ----
+
+/// Where a request stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum MediaRequestStatus {
+    /// Waiting for someone to approve or decline it.
+    Pending,
+    /// Approved and in the library; nothing of it is available yet.
+    Approved,
+    Declined,
+    /// Approved, but it could not be put into the library.
+    Failed,
+    /// Some of what was asked for is available.
+    PartiallyAvailable,
+    /// Everything asked for is available.
+    Available,
+}
+
+impl MediaRequestStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Declined => "declined",
+            Self::Failed => "failed",
+            Self::PartiallyAvailable => "partiallyAvailable",
+            Self::Available => "available",
+        }
+    }
+
+    pub fn parse(text: &str) -> Self {
+        match text {
+            "approved" => Self::Approved,
+            "declined" => Self::Declined,
+            "failed" => Self::Failed,
+            "partiallyAvailable" => Self::PartiallyAvailable,
+            "available" => Self::Available,
+            _ => Self::Pending,
+        }
+    }
+
+    /// Whether the request was approved (and so is in the library).
+    pub fn approved(self) -> bool {
+        matches!(self, Self::Approved | Self::PartiallyAvailable | Self::Available)
+    }
+}
+
+/// A season of a series or an album of an artist in a request.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaRequestItemView {
+    pub id: i64,
+    /// `season` or `album`.
+    pub kind: String,
+    #[schema(required = true)]
+    pub number: Option<i32>,
+    #[schema(required = true)]
+    pub foreign_id: Option<String>,
+    pub name: String,
+    pub status: MediaRequestStatus,
+}
+
+/// A request.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaRequestView {
+    pub id: i64,
+    pub media_type: String,
+    /// The provider the foreign id is of (`tmdb`, `tvdb`, `musicbrainz`).
+    pub source: String,
+    pub foreign_id: String,
+    /// The title's ids at every provider that knows it.
+    pub ids: BTreeMap<String, String>,
+    pub title: String,
+    #[schema(required = true)]
+    pub year: Option<i32>,
+    /// Address of the poster, served by this application.
+    #[schema(required = true)]
+    pub poster: Option<String>,
+    #[schema(required = true)]
+    pub backdrop: Option<String>,
+    pub status: MediaRequestStatus,
+    /// The version of the title the request is for.
+    pub version_name: String,
+    pub is_4k: bool,
+    /// The whole title rather than some seasons or albums of it.
+    pub whole: bool,
+    pub items: Vec<MediaRequestItemView>,
+    pub requested_by: UserBrief,
+    #[schema(required = true)]
+    pub modified_by: Option<UserBrief>,
+    #[schema(required = true)]
+    pub decline_reason: Option<String>,
+    #[schema(required = true)]
+    pub profile_id: Option<i64>,
+    #[schema(required = true)]
+    pub root_folder_id: Option<i64>,
+    pub tags: Vec<i64>,
+    /// The library title, once approved.
+    #[schema(required = true)]
+    pub title_id: Option<i64>,
+    #[schema(required = true)]
+    pub version_id: Option<i64>,
+    /// Made from a watchlist rather than by hand.
+    pub auto_requested: bool,
+    /// What happened last that the requester and approvers should know: why it failed, or
+    /// that no search could be started.
+    #[schema(required = true)]
+    pub note: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A new request.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaRequestInput {
+    /// The media type (`movie`, `series`, `artist`).
+    pub media_type: String,
+    /// The provider of the foreign id; `tmdb` when left out for films and series,
+    /// `musicbrainz` for music.
+    #[serde(default)]
+    pub source: Option<String>,
+    pub foreign_id: String,
+    /// Request the 4K version.
+    #[serde(default)]
+    pub is_4k: bool,
+    /// For a series: the season numbers. Left out or empty: every season.
+    #[serde(default)]
+    pub seasons: Vec<i32>,
+    /// For an artist: the albums' MusicBrainz ids. Left out or empty: the artist whole.
+    #[serde(default)]
+    pub albums: Vec<String>,
+    /// Who the request is for; for those who manage requests.
+    #[serde(default)]
+    pub user_id: Option<i64>,
+    /// Advanced: the quality profile.
+    #[serde(default)]
+    pub profile_id: Option<i64>,
+    /// Advanced: the root folder.
+    #[serde(default)]
+    pub root_folder_id: Option<i64>,
+    /// Advanced: tags.
+    #[serde(default)]
+    pub tags: Option<Vec<i64>>,
+}
+
+/// A change to a request. Fields left out stay.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct MediaRequestChange {
+    pub is_4k: Option<bool>,
+    pub seasons: Option<Vec<i32>>,
+    pub albums: Option<Vec<String>>,
+    pub user_id: Option<i64>,
+    pub profile_id: Option<Option<i64>>,
+    pub root_folder_id: Option<Option<i64>>,
+    pub tags: Option<Vec<i64>>,
+}
+
+/// Declining a request, with why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct MediaRequestDecline {
+    pub reason: Option<String>,
+}
+
+/// Approving a request, choosing what it gets.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct MediaRequestApproval {
+    pub profile_id: Option<i64>,
+    pub root_folder_id: Option<i64>,
+    pub tags: Option<Vec<i64>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase", default)]
+#[into_params(parameter_in = Query)]
+pub struct MediaRequestQuery {
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub page: u64,
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub page_size: u64,
+    /// `all`, `pending`, `approved`, `processing` (approved, nothing available yet),
+    /// `available`, `unavailable` (not fully available), `declined`, `failed`.
+    pub filter: String,
+    /// `added` (newest first) or `modified`.
+    pub sort: String,
+    /// Only the requests of this user.
+    pub requested_by: Option<i64>,
+    pub media_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaRequestPage {
+    pub page: u64,
+    pub page_size: u64,
+    pub total: u64,
+    pub records: Vec<MediaRequestView>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaRequestCounts {
+    pub total: u64,
+    pub pending: u64,
+    pub approved: u64,
+    pub processing: u64,
+    pub available: u64,
+    pub declined: u64,
+    pub failed: u64,
+    /// By media type.
+    pub by_media_type: BTreeMap<String, u64>,
+}
+
+/// A rule giving matching requests a profile, root folder, tags or approval.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaRequestRule {
+    pub id: i64,
+    pub name: String,
+    pub media_type: String,
+    /// Only requests for this version; null for every version.
+    #[schema(required = true)]
+    pub version_name: Option<String>,
+    /// Only requests of these users; empty for everyone.
+    pub users: Vec<i64>,
+    /// Only titles with one of these genres (by name, without regard to case).
+    pub genres: Vec<String>,
+    /// Only titles made in one of these languages (ISO 639).
+    pub languages: Vec<String>,
+    /// Only titles with one of these keywords.
+    pub keywords: Vec<String>,
+    #[schema(required = true)]
+    pub profile_id: Option<i64>,
+    #[schema(required = true)]
+    pub root_folder_id: Option<i64>,
+    pub tags: Vec<i64>,
+    /// Whether matching requests are approved at once.
+    pub auto_approve: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaRequestRuleInput {
+    pub name: String,
+    pub media_type: String,
+    #[serde(default)]
+    pub version_name: Option<String>,
+    #[serde(default)]
+    pub users: Vec<i64>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub profile_id: Option<i64>,
+    #[serde(default)]
+    pub root_folder_id: Option<i64>,
+    #[serde(default)]
+    pub tags: Vec<i64>,
+    #[serde(default)]
+    pub auto_approve: bool,
+}
+
+/// A title that cannot be requested.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaRequestBlock {
+    pub id: i64,
+    pub media_type: String,
+    pub source: String,
+    pub foreign_id: String,
+    pub title: String,
+    #[schema(required = true)]
+    pub user: Option<UserBrief>,
+    #[schema(required = true)]
+    pub reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaRequestBlockInput {
+    pub media_type: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    pub foreign_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+// ---- issues ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum IssueKind {
+    Video,
+    Audio,
+    Subtitles,
+    Other,
+}
+
+impl IssueKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Audio => "audio",
+            Self::Subtitles => "subtitles",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn parse(text: &str) -> Self {
+        match text {
+            "video" => Self::Video,
+            "audio" => Self::Audio,
+            "subtitles" => Self::Subtitles,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum IssueStatus {
+    Open,
+    Resolved,
+}
+
+impl IssueStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Resolved => "resolved",
+        }
+    }
+
+    pub fn parse(text: &str) -> Self {
+        if text == "resolved" { Self::Resolved } else { Self::Open }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueCommentView {
+    pub id: i64,
+    pub user: UserBrief,
+    pub message: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueView {
+    pub id: i64,
+    pub media_type: String,
+    pub source: String,
+    pub foreign_id: String,
+    pub title: String,
+    #[schema(required = true)]
+    pub poster: Option<String>,
+    pub kind: IssueKind,
+    pub status: IssueStatus,
+    /// The season, for a series; null for the whole series.
+    #[schema(required = true)]
+    pub season: Option<i32>,
+    #[schema(required = true)]
+    pub episode: Option<i32>,
+    pub is_4k: bool,
+    pub created_by: UserBrief,
+    #[schema(required = true)]
+    pub modified_by: Option<UserBrief>,
+    pub comments: Vec<IssueCommentView>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueInput {
+    pub media_type: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    pub foreign_id: String,
+    pub kind: IssueKind,
+    #[serde(default)]
+    pub season: Option<i32>,
+    #[serde(default)]
+    pub episode: Option<i32>,
+    #[serde(default)]
+    pub is_4k: bool,
+    /// What is wrong.
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssueCommentInput {
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase", default)]
+#[into_params(parameter_in = Query)]
+pub struct IssueQuery {
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub page: u64,
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
+    pub page_size: u64,
+    /// `all`, `open` or `resolved`.
+    pub filter: String,
+    /// `added` or `modified`.
+    pub sort: String,
+    pub created_by: Option<i64>,
+    pub media_type: Option<String>,
+    pub foreign_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IssuePage {
+    pub page: u64,
+    pub page_size: u64,
+    pub total: u64,
+    pub records: Vec<IssueView>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueCounts {
+    pub total: u64,
+    pub open: u64,
+    pub resolved: u64,
+    pub video: u64,
+    pub audio: u64,
+    pub subtitles: u64,
+    pub other: u64,
+}
+
+// ---- notifications ----
+
+/// The events users can be told about. They are raised on the event bus as the resource
+/// `notification`; the notification agents deliver them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationType {
+    RequestPending,
+    RequestAutoApproved,
+    RequestApproved,
+    RequestDeclined,
+    RequestAvailable,
+    RequestFailed,
+    IssueCreated,
+    IssueComment,
+    IssueResolved,
+    IssueReopened,
+}
+
+/// One notification, as raised on the event bus.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationEvent {
+    #[serde(rename = "type")]
+    pub kind: NotificationType,
+    pub subject: String,
+    pub message: String,
+    #[schema(required = true)]
+    pub image: Option<String>,
+    /// The users it is for: the requester or reporter, and those who approve or manage.
+    pub recipients: Vec<i64>,
+    #[schema(required = true)]
+    pub request: Option<MediaRequestView>,
+    #[schema(required = true)]
+    pub issue: Option<IssueView>,
+    #[schema(required = true)]
+    pub comment: Option<IssueCommentView>,
+}
+
+// ---- discovery ----
+
+/// How much of a title there is, as the marks on Discover show it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum MediaAvailability {
+    /// Nothing is known of it here.
+    #[default]
+    Unknown,
+    /// Requested and waiting for approval.
+    Pending,
+    /// Approved or in the library, not available yet.
+    Processing,
+    PartiallyAvailable,
+    Available,
+    /// On the request blocklist.
+    Blocklisted,
+}
+
+/// The marks a title carries on Discover.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverMediaStatus {
+    pub availability: MediaAvailability,
+    pub availability_4k: MediaAvailability,
+    /// The library title, when it is in the library.
+    #[schema(required = true)]
+    pub title_id: Option<i64>,
+    /// The media type it would be requested as.
+    #[schema(required = true)]
+    pub media_type: Option<String>,
+}
+
+/// A title on Discover with its marks.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverEntry {
+    #[serde(flatten)]
+    pub hit: DiscoverHit,
+    pub status: DiscoverMediaStatus,
+}
+
+/// A page of Discover.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverResults {
+    pub page: u32,
+    pub total_pages: u32,
+    pub total_results: u64,
+    pub results: Vec<DiscoverEntry>,
+    /// Whether some of it came from the cache because a provider could not be reached.
+    pub stale: bool,
+}
+
+/// How much of a season or an album there is.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverPartStatus {
+    /// The season number, for a series.
+    #[schema(required = true)]
+    pub number: Option<i32>,
+    /// The album's MusicBrainz id, for an artist.
+    #[schema(required = true)]
+    pub foreign_id: Option<String>,
+    pub availability: MediaAvailability,
+    pub availability_4k: MediaAvailability,
+}
+
+/// One title in full, with everything a request page shows.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverTitle {
+    pub media_type: String,
+    pub source: String,
+    pub foreign_id: String,
+    #[schema(required = true)]
+    pub movie: Option<Box<Movie>>,
+    #[schema(required = true)]
+    pub series: Option<Box<Series>>,
+    #[schema(required = true)]
+    pub artist: Option<Box<Artist>>,
+    pub status: DiscoverMediaStatus,
+    pub parts: Vec<DiscoverPartStatus>,
+    /// The requests of the title that the visitor may see.
+    pub requests: Vec<MediaRequestView>,
+    /// Where the media servers have it.
+    pub presence: Vec<MediaServerPresence>,
+    pub open_issues: u64,
+    pub blocklisted: bool,
+    /// The version names a request can go to: the standard one and, when allowed, 4K.
+    pub version_name: String,
+    #[schema(required = true)]
+    pub four_k_version_name: Option<String>,
+    pub stale: bool,
+}
+
+/// What a row of the Discover page shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum DiscoverSliderKind {
+    RecentlyAdded,
+    RecentRequests,
+    PlexWatchlist,
+    Trending,
+    PopularMovies,
+    MovieGenres,
+    UpcomingMovies,
+    Studios,
+    PopularSeries,
+    SeriesGenres,
+    UpcomingSeries,
+    Networks,
+    /// Films with a keyword (`data` is the keyword id).
+    MovieKeyword,
+    SeriesKeyword,
+    /// Films of a genre (`data` is the genre id).
+    MovieGenre,
+    SeriesGenre,
+    /// Films of a studio (`data` is the company id).
+    Studio,
+    /// Series of a network (`data` is the network id).
+    Network,
+    /// The results of a search (`data` is the search).
+    Search,
+    /// Films on a streaming service (`data` is `region:provider id`).
+    MovieStreaming,
+    SeriesStreaming,
+}
+
+impl DiscoverSliderKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::RecentlyAdded => "recentlyAdded",
+            Self::RecentRequests => "recentRequests",
+            Self::PlexWatchlist => "plexWatchlist",
+            Self::Trending => "trending",
+            Self::PopularMovies => "popularMovies",
+            Self::MovieGenres => "movieGenres",
+            Self::UpcomingMovies => "upcomingMovies",
+            Self::Studios => "studios",
+            Self::PopularSeries => "popularSeries",
+            Self::SeriesGenres => "seriesGenres",
+            Self::UpcomingSeries => "upcomingSeries",
+            Self::Networks => "networks",
+            Self::MovieKeyword => "movieKeyword",
+            Self::SeriesKeyword => "seriesKeyword",
+            Self::MovieGenre => "movieGenre",
+            Self::SeriesGenre => "seriesGenre",
+            Self::Studio => "studio",
+            Self::Network => "network",
+            Self::Search => "search",
+            Self::MovieStreaming => "movieStreaming",
+            Self::SeriesStreaming => "seriesStreaming",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == text)
+    }
+
+    pub const ALL: [Self; 21] = [
+        Self::RecentlyAdded,
+        Self::RecentRequests,
+        Self::PlexWatchlist,
+        Self::Trending,
+        Self::PopularMovies,
+        Self::MovieGenres,
+        Self::UpcomingMovies,
+        Self::Studios,
+        Self::PopularSeries,
+        Self::SeriesGenres,
+        Self::UpcomingSeries,
+        Self::Networks,
+        Self::MovieKeyword,
+        Self::SeriesKeyword,
+        Self::MovieGenre,
+        Self::SeriesGenre,
+        Self::Studio,
+        Self::Network,
+        Self::Search,
+        Self::MovieStreaming,
+        Self::SeriesStreaming,
+    ];
+
+    /// The rows every installation starts with.
+    pub const BUILTIN: [Self; 12] = [
+        Self::RecentlyAdded,
+        Self::RecentRequests,
+        Self::PlexWatchlist,
+        Self::Trending,
+        Self::PopularMovies,
+        Self::MovieGenres,
+        Self::UpcomingMovies,
+        Self::Studios,
+        Self::PopularSeries,
+        Self::SeriesGenres,
+        Self::UpcomingSeries,
+        Self::Networks,
+    ];
+
+    /// Whether the row needs `data`.
+    pub fn custom(self) -> bool {
+        !Self::BUILTIN.contains(&self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverSlider {
+    pub id: i64,
+    pub kind: DiscoverSliderKind,
+    pub builtin: bool,
+    pub enabled: bool,
+    pub position: i32,
+    #[schema(required = true)]
+    pub title: Option<String>,
+    #[schema(required = true)]
+    pub data: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiscoverSliderInput {
+    pub kind: DiscoverSliderKind,
+    pub title: String,
+    pub data: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+/// The rows in their new order, with whether each is shown.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiscoverSliderOrder {
+    pub sliders: Vec<DiscoverSliderPlace>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiscoverSliderPlace {
+    pub id: i64,
+    pub enabled: bool,
+}
+
+/// What was added to the media servers lately, matched to what can be requested.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverRecent {
+    pub media_type: String,
+    pub source: String,
+    pub foreign_id: String,
+    pub title: String,
+    #[schema(required = true)]
+    pub year: Option<i32>,
+    pub added_at: DateTime<Utc>,
+    pub server_name: String,
+}
+
+/// A title on a user's watchlist.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UserWatchlistEntry {
+    pub id: i64,
+    pub media_type: String,
+    pub source: String,
+    pub foreign_id: String,
+    pub title: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserWatchlistInput {
+    pub media_type: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    pub foreign_id: String,
+    pub title: String,
+}
+
+/// A collection of films with the marks of each.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverCollection {
+    pub ids: BTreeMap<String, String>,
+    pub name: String,
+    #[schema(required = true)]
+    pub overview: Option<String>,
+    pub images: Vec<mediarr_metadata::model::Image>,
+    pub parts: Vec<DiscoverEntry>,
+}

@@ -9,16 +9,20 @@
 //! [`openapi`] returns, what `GET /api/v1/openapi.json` serves and what the web interface's
 //! types are generated from.
 
+pub mod auth;
 pub mod backups;
 pub mod commands;
+pub mod discover;
 pub mod downloads;
 pub mod events;
 pub mod indexers;
 pub mod library;
 pub mod logs;
+pub mod mediaservers;
 pub mod metadata;
 pub mod resources;
 pub mod system;
+pub mod users;
 
 use std::sync::LazyLock;
 
@@ -80,6 +84,12 @@ application's own pages and from programs; a page of another site gets `403`, co
         (name = "Blocklist", description = "Releases that are not grabbed again"),
         (name = "Indexers", description = "The indexers releases are searched on, their history and statistics"),
         (name = "Search", description = "Searches across indexers, and each indexer as a Newznab or Torznab API"),
+        (name = "Auth", description = "Signing in and out, the first owner, and one's own account"),
+        (name = "Users", description = "Users, their permissions, settings and quotas, and importing them from media servers"),
+        (name = "Requests", description = "Requests for titles, the rules that shape them, and the request blocklist"),
+        (name = "Issues", description = "Problems reported with what is available"),
+        (name = "Discover", description = "Lists to browse and request from, with what is requested and available"),
+        (name = "Media servers", description = "Plex, Jellyfin and Emby: their libraries, syncing and scanning"),
     ),
     components(schemas(
         ErrorBody,
@@ -89,6 +99,9 @@ application's own pages and from programs; a page of another site gets `403`, co
         mediarr_core::logs::LogSettings,
         mediarr_downloads::settings::DownloadHandling,
         mediarr_indexers::service::IndexerSettings,
+        mediarr_users::settings::AuthSettings,
+        mediarr_users::settings::MediaRequestSettings,
+        mediarr_users::model::NotificationEvent,
     ))
 )]
 struct Description;
@@ -197,6 +210,72 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(indexers::action))
         .routes(routes!(indexers::proxy_action))
         .routes(routes!(indexers::get_proxy, indexers::update_proxy, indexers::delete_proxy))
+        .routes(routes!(auth::status))
+        .routes(routes!(auth::me))
+        .routes(routes!(auth::setup))
+        .routes(routes!(auth::login_local))
+        .routes(routes!(auth::login_jellyfin))
+        .routes(routes!(auth::login_emby))
+        .routes(routes!(auth::plex_pin))
+        .routes(routes!(auth::login_plex))
+        .routes(routes!(auth::logout))
+        .routes(routes!(auth::profile, auth::update_profile))
+        .routes(routes!(auth::change_password))
+        .routes(routes!(auth::sessions))
+        .routes(routes!(auth::revoke_session))
+        .routes(routes!(auth::api_keys, auth::create_api_key))
+        .routes(routes!(auth::delete_api_key))
+        .routes(routes!(auth::watchlist, auth::add_watchlist))
+        .routes(routes!(auth::remove_watchlist))
+        .routes(routes!(users::permissions))
+        .routes(routes!(users::roles))
+        .routes(routes!(users::list, users::create))
+        .routes(routes!(users::bulk))
+        .routes(routes!(users::get, users::update, users::delete))
+        .routes(routes!(users::revoke_sessions))
+        .routes(routes!(users::import_candidates))
+        .routes(routes!(users::import))
+        .routes(routes!(users::list_requests, users::create_request))
+        .routes(routes!(users::count_requests))
+        .routes(routes!(users::list_rules, users::create_rule))
+        .routes(routes!(users::update_rule, users::delete_rule))
+        .routes(routes!(users::list_blocked, users::block))
+        .routes(routes!(users::unblock))
+        .routes(routes!(users::get_request, users::update_request, users::delete_request))
+        .routes(routes!(users::approve_request))
+        .routes(routes!(users::decline_request))
+        .routes(routes!(users::retry_request))
+        .routes(routes!(users::list_issues, users::create_issue))
+        .routes(routes!(users::count_issues))
+        .routes(routes!(users::update_comment, users::delete_comment))
+        .routes(routes!(users::get_issue, users::delete_issue))
+        .routes(routes!(users::set_issue_status))
+        .routes(routes!(users::comment))
+        .routes(routes!(discover::list))
+        .routes(routes!(discover::music))
+        .routes(routes!(discover::title))
+        .routes(routes!(discover::catalog))
+        .routes(routes!(discover::company))
+        .routes(routes!(discover::keyword))
+        .routes(routes!(discover::named))
+        .routes(routes!(discover::person))
+        .routes(routes!(discover::collection))
+        .routes(routes!(discover::recent))
+        .routes(routes!(discover::watchlist))
+        .routes(routes!(discover::sliders, discover::create_slider))
+        .routes(routes!(discover::order_sliders))
+        .routes(routes!(discover::reset_sliders))
+        .routes(routes!(discover::update_slider, discover::delete_slider))
+        .routes(routes!(mediaservers::list, mediaservers::create))
+        .routes(routes!(mediaservers::test_new))
+        .routes(routes!(mediaservers::plex_devices))
+        .routes(routes!(mediaservers::get, mediaservers::update, mediaservers::delete))
+        .routes(routes!(mediaservers::test))
+        .routes(routes!(mediaservers::refresh_libraries))
+        .routes(routes!(mediaservers::set_library))
+        .routes(routes!(mediaservers::scan_library))
+        .routes(routes!(mediaservers::sync))
+        .routes(routes!(mediaservers::accounts))
 }
 
 pub fn router() -> Router<Core> {

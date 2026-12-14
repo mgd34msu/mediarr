@@ -147,6 +147,7 @@ export const CAPABILITY_LABEL: Record<string, string> = {
   crossReferences: "Identifiers",
   sceneMappings: "Scene numbering",
   animeMappings: "Anime mappings",
+  discovery: "Discovery",
 };
 
 export const CLASS_LABEL: Record<string, string> = {

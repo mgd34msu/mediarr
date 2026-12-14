@@ -1,0 +1,32 @@
+[package]
+name = "mediarr-users"
+description = "Mediarr users and requests: accounts and sign-in (local, Plex, Jellyfin, Emby), sessions and API keys, roles and permissions, quotas, the request workflow, issues, discovery with availability marks, and the notifications they raise."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+argon2 = { version = "0.5", features = ["std"] }
+async-trait.workspace = true
+chrono.workspace = true
+data-encoding.workspace = true
+getrandom = "0.3"
+hex.workspace = true
+mediarr-core.workspace = true
+mediarr-db.workspace = true
+mediarr-http.workspace = true
+mediarr-mediaservers.workspace = true
+mediarr-metadata.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+utoipa.workspace = true
+
+[lints]
+workspace = true
