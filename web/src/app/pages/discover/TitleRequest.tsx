@@ -15,7 +15,7 @@ import {
   requestable,
   usersQuery,
 } from "@/lib/requests";
-import type { Album, Credit, DiscoverPartStatus, DiscoverTitle, ExternalRatings, Image, MediaAvailability, MediaRequestView, Season } from "@/lib/shapes";
+import type { Album, Credit, DiscoverPartStatus, DiscoverTitle, ExternalRatings, MediaRequestPreview, Image, MediaAvailability, MediaRequestView, Season } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button } from "@/ui/Button";
@@ -108,6 +108,30 @@ function AvailabilityBadge({ availability, label }: { availability: MediaAvailab
       {label ? `${label}: ` : ""}
       {AVAILABILITY_LABEL[availability]}
     </Badge>
+  );
+}
+
+/** What the request rules give this request when nothing is chosen by hand. */
+function RulePreview({ title, fourK, userId }: { title: DiscoverTitle; fourK: boolean; userId: number | null }) {
+  const preview = useQuery({
+    queryKey: ["mediaRequest", "preview", title.mediaType, title.source, title.foreignId, fourK, userId],
+    queryFn: () =>
+      apiPost<MediaRequestPreview>("/request/preview", {
+        mediaType: title.mediaType,
+        source: title.source,
+        foreignId: title.foreignId,
+        is4k: fourK,
+        ...(userId !== null ? { userId } : {}),
+      }),
+    retry: false,
+  });
+  const found = preview.data;
+  if (!found) return null;
+  return (
+    <p className="text-sm text-ink-muted" role="status">
+      {found.rule ? t("The rule “{name}” applies to this request.", { name: found.rule.name }) : t("No request rule applies to this request.")}{" "}
+      {found.autoApprove ? t("It is approved at once.") : null}
+    </p>
   );
 }
 
@@ -260,7 +284,8 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
         {advanced ? (
           <details className="rounded-lg border border-line p-3">
             <summary className="min-h-8 cursor-pointer text-sm font-medium">{t("Where it goes")}</summary>
-            <div className="mt-3">
+            <div className="mt-3 flex flex-col gap-3">
+              <RulePreview title={title} fourK={fourK} userId={userId} />
               <PlacementFields mediaType={title.mediaType} value={placement} onChange={setPlacement} />
             </div>
           </details>

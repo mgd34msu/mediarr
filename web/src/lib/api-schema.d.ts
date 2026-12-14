@@ -3242,7 +3242,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * The titles that were requested or whose status was set by hand, with their status now,
+         *     filtered and paged.
+         */
+        get: operations["listKnownMedia"];
         put?: never;
         post?: never;
         /**
@@ -5171,6 +5175,27 @@ export interface paths {
         get: operations["countMediaRequests"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/request/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What a request would get, without making it: the best fitting rule, the profile, root
+         *     folder and tags, and whether it is approved at once (upstream's advanced request
+         *     preview).
+         */
+        post: operations["previewMediaRequest"];
         delete?: never;
         options?: never;
         head?: never;
@@ -11525,6 +11550,38 @@ export interface components {
             /** @default null */
             title: string | null;
         };
+        MediaList: {
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            pageSize: number;
+            /** Format: int64 */
+            total: number;
+            records: components["schemas"]["MediaListEntry"][];
+        };
+        /** @description A title the request platform knows: one that was requested or whose status was set. */
+        MediaListEntry: {
+            mediaType: string;
+            source: string;
+            foreignId: string;
+            title: string;
+            /** Format: int32 */
+            year: number | null;
+            poster: string | null;
+            status: components["schemas"]["MediaAvailability"];
+            status4k: components["schemas"]["MediaAvailability"];
+            /**
+             * Format: int64
+             * @description The title in the library, once it is there.
+             */
+            titleId: number | null;
+            /** Format: int32 */
+            requests: number;
+            /** Format: date-time */
+            addedAt: string;
+            /** Format: date-time */
+            modifiedAt: string;
+        };
         /** @description The media management settings. */
         MediaManagementSettings: {
             /**
@@ -11849,6 +11906,34 @@ export interface components {
             /** Format: int64 */
             total: number;
             records: components["schemas"]["MediaRequestView"][];
+        };
+        /**
+         * @description What a request would get: the rule that fits it best, and the profile, root folder, tags
+         *     and approval that follow.
+         */
+        MediaRequestPreview: {
+            rule: components["schemas"]["MediaRequestRule"] | null;
+            /** Format: int64 */
+            profileId: number | null;
+            /** Format: int64 */
+            rootFolderId: number | null;
+            tags: number[];
+            autoApprove: boolean;
+        };
+        /**
+         * @description A request that might be made, for seeing what it would get (upstream's
+         *     `POST /overrideRule/advancedRequest`).
+         */
+        MediaRequestPreviewInput: {
+            mediaType: string;
+            source?: string | null;
+            foreignId: string;
+            is4k?: boolean;
+            /**
+             * Format: int64
+             * @description The user it would be made for; the caller when left out.
+             */
+            userId?: number | null;
         };
         /** @description A rule giving matching requests a profile, root folder, tags or approval. */
         MediaRequestRule: {
@@ -32136,6 +32221,90 @@ export interface operations {
             };
         };
     };
+    listKnownMedia: {
+        parameters: {
+            query?: {
+                filter?: "all" | "available" | "partial" | "allAvailable" | "processing" | "pending" | "deleted";
+                sort?: "added" | "modified";
+                /** @description Only this media type. */
+                mediaType?: string;
+                page?: number;
+                pageSize?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The titles */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaList"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     clearMedia: {
         parameters: {
             query: {
@@ -40762,6 +40931,96 @@ export interface operations {
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    previewMediaRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MediaRequestPreviewInput"];
+            };
+        };
+        responses: {
+            /** @description What it would get */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaRequestPreview"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

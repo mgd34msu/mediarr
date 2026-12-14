@@ -1441,3 +1441,74 @@ pub struct MediaRequestPreview {
     pub tags: Vec<i64>,
     pub auto_approve: bool,
 }
+
+/// Which titles the list of known titles keeps (upstream's `GET /media` filter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum MediaListFilter {
+    #[default]
+    All,
+    Available,
+    Partial,
+    /// Available or partly available.
+    AllAvailable,
+    Processing,
+    Pending,
+    Deleted,
+}
+
+/// How the list of known titles is ordered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum MediaListSort {
+    /// First asked for or marked, newest first.
+    #[default]
+    Added,
+    /// Last changed, newest first.
+    Modified,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase", default)]
+#[into_params(parameter_in = Query)]
+pub struct MediaListQuery {
+    #[param(inline)]
+    pub filter: Option<MediaListFilter>,
+    #[param(inline)]
+    pub sort: Option<MediaListSort>,
+    /// Only this media type.
+    pub media_type: Option<String>,
+    pub page: Option<u64>,
+    pub page_size: Option<u64>,
+}
+
+/// A title the request platform knows: one that was requested or whose status was set.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaListEntry {
+    pub media_type: String,
+    pub source: String,
+    pub foreign_id: String,
+    pub title: String,
+    #[schema(required = true)]
+    pub year: Option<i32>,
+    #[schema(required = true)]
+    pub poster: Option<String>,
+    pub status: MediaAvailability,
+    pub status_4k: MediaAvailability,
+    /// The title in the library, once it is there.
+    #[schema(required = true)]
+    pub title_id: Option<i64>,
+    pub requests: u32,
+    pub added_at: DateTime<Utc>,
+    pub modified_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaList {
+    pub page: u64,
+    pub page_size: u64,
+    pub total: u64,
+    pub records: Vec<MediaListEntry>,
+}

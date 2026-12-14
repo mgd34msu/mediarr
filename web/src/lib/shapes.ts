@@ -281,6 +281,9 @@ export type {
   WebhookVariables,
   ExternalRating,
   ExternalRatings,
+  MediaRequestPreview,
+  MediaList,
+  MediaListEntry,
 } from "./api-types";
 
 export type HealthLevel = Api.Level;

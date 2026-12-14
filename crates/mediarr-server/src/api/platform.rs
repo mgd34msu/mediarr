@@ -507,6 +507,32 @@ pub async fn link_plex(
     Ok(Json(users(&core)?.link_plex(me.id(), input).await?))
 }
 
+// ---- titles the request platform knows ----
+
+/// The titles that were requested or whose status was set by hand, with their status now,
+/// filtered and paged.
+#[utoipa::path(
+    get,
+    path = "/media",
+    operation_id = "listKnownMedia",
+    tag = "Requests",
+    params(mediarr_users::model::MediaListQuery),
+    responses(
+        (status = 200, description = "The titles", body = mediarr_users::model::MediaList),
+        answers::Invalid,
+        Unauthorized,
+        Forbidden,
+        Unavailable,
+        answers::Internal
+    )
+)]
+pub async fn known_media(
+    State(core): State<Core>,
+    Query(query): Query<mediarr_users::model::MediaListQuery>,
+) -> ApiResult<mediarr_users::model::MediaList> {
+    Ok(Json(users(&core)?.known_titles(query).await?))
+}
+
 // ---- what a request would get ----
 
 /// What a request would get, without making it: the best fitting rule, the profile, root
@@ -844,7 +870,7 @@ pub fn routes() -> utoipa_axum::router::OpenApiRouter<Core> {
         .routes(routes!(preview_request))
         .routes(routes!(block_collection, unblock_collection))
         .routes(routes!(list_marks, set_mark))
-        .routes(routes!(clear_media))
+        .routes(routes!(known_media, clear_media))
         .routes(routes!(delete_media_files))
         .routes(routes!(tautulli, save_tautulli))
         .routes(routes!(test_tautulli))

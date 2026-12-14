@@ -17135,6 +17135,137 @@
       }
     },
     "/media": {
+      "get": {
+        "tags": [
+          "Requests"
+        ],
+        "summary": "The titles that were requested or whose status was set by hand, with their status now,\nfiltered and paged.",
+        "operationId": "listKnownMedia",
+        "parameters": [
+          {
+            "name": "filter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Which titles the list of known titles keeps (upstream's `GET /media` filter).",
+              "enum": [
+                "all",
+                "available",
+                "partial",
+                "allAvailable",
+                "processing",
+                "pending",
+                "deleted"
+              ]
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "How the list of known titles is ordered.",
+              "enum": [
+                "added",
+                "modified"
+              ]
+            }
+          },
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "Only this media type.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The titles",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "tags": [
           "Requests"
@@ -27134,6 +27265,97 @@
           },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/request/preview": {
+      "post": {
+        "tags": [
+          "Requests"
+        ],
+        "summary": "What a request would get, without making it: the best fitting rule, the profile, root\nfolder and tags, and whether it is approved at once (upstream's advanced request\npreview).",
+        "operationId": "previewMediaRequest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MediaRequestPreviewInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What it would get",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaRequestPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -50529,6 +50751,110 @@
           }
         }
       },
+      "MediaList": {
+        "type": "object",
+        "required": [
+          "page",
+          "pageSize",
+          "total",
+          "records"
+        ],
+        "properties": {
+          "page": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "pageSize": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaListEntry"
+            }
+          }
+        }
+      },
+      "MediaListEntry": {
+        "type": "object",
+        "description": "A title the request platform knows: one that was requested or whose status was set.",
+        "required": [
+          "mediaType",
+          "source",
+          "foreignId",
+          "title",
+          "year",
+          "poster",
+          "status",
+          "status4k",
+          "titleId",
+          "requests",
+          "addedAt",
+          "modifiedAt"
+        ],
+        "properties": {
+          "mediaType": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "foreignId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "poster": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/MediaAvailability"
+          },
+          "status4k": {
+            "$ref": "#/components/schemas/MediaAvailability"
+          },
+          "titleId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The title in the library, once it is there."
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "addedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "modifiedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "MediaManagementSettings": {
         "type": "object",
         "description": "The media management settings.",
@@ -51182,6 +51508,87 @@
             }
           }
         }
+      },
+      "MediaRequestPreview": {
+        "type": "object",
+        "description": "What a request would get: the rule that fits it best, and the profile, root folder, tags\nand approval that follow.",
+        "required": [
+          "rule",
+          "profileId",
+          "rootFolderId",
+          "tags",
+          "autoApprove"
+        ],
+        "properties": {
+          "rule": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MediaRequestRule"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profileId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "rootFolderId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "autoApprove": {
+            "type": "boolean"
+          }
+        }
+      },
+      "MediaRequestPreviewInput": {
+        "type": "object",
+        "description": "A request that might be made, for seeing what it would get (upstream's\n`POST /overrideRule/advancedRequest`).",
+        "required": [
+          "mediaType",
+          "foreignId"
+        ],
+        "properties": {
+          "mediaType": {
+            "type": "string"
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "foreignId": {
+            "type": "string"
+          },
+          "is4k": {
+            "type": "boolean"
+          },
+          "userId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The user it would be made for; the caller when left out."
+          }
+        },
+        "additionalProperties": false
       },
       "MediaRequestRule": {
         "type": "object",
