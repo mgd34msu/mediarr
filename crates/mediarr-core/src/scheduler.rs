@@ -343,6 +343,36 @@ impl Scheduler {
         Ok(task)
     }
 
+    /// Moves a task's next run to `next`, as if it had last run one interval before; the
+    /// interval stays. `next` must be no further away than one interval.
+    pub async fn set_next_run(&self, name: &str, next: DateTime<Utc>) -> Result<Task> {
+        self.inner.events.allow_change()?;
+        let definition = self.definition(name).ok_or_else(|| Error::not_found(format!("task {name}")))?;
+        let row = scheduled_task::Entity::find_by_id(name.to_string())
+            .one(self.inner.db.conn())
+            .await?
+            .ok_or_else(|| Error::not_found(format!("task {name}")))?;
+        let interval = TimeDelta::try_seconds(row.interval_secs)
+            .filter(|_| row.interval_secs > 0)
+            .ok_or_else(|| Error::invalid(format!("{} is not scheduled", definition.command)))?;
+        let now = mediarr_db::now();
+        let last = next
+            .checked_sub_signed(interval)
+            .ok_or_else(|| Error::invalid("that time cannot be named"))?;
+        if last > now {
+            return Err(Error::invalid(format!(
+                "{} cannot be put off by more than its interval",
+                definition.command
+            )));
+        }
+        let mut active = row.into_active_model();
+        active.last_execution = Set(Some(last));
+        let row = active.update(self.inner.db.conn()).await?;
+        let task = self.view(&definition, &row, now);
+        self.inner.events.publish("task", Action::Updated, None, &task);
+        Ok(task)
+    }
+
     /// Queues a task's command now, whatever its schedule says.
     pub async fn run_now(&self, name: &str) -> Result<Command> {
         self.get(name).await?;

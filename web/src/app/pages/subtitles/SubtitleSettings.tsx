@@ -3,8 +3,10 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { releaseMediaTypesQuery } from "@/app/pages/releaseMediaTypes";
-import { apiDelete, apiPost, apiPut, urlBase } from "@/lib/api";
+import { apiDelete, apiGet, apiPost, apiPut, urlBase } from "@/lib/api";
 import type {
+  AutopulseConfig,
+  PlexWebhookState,
   SubtitleProfile,
   SubtitleProfileGroup,
   SubtitleProfileInput,
@@ -257,6 +259,7 @@ function General({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
           To search when playback starts in Plex, add this webhook under Plex › Settings › Webhooks, with an API key of yours:{" "}
           <code className="break-all">{`${window.location.origin}${urlBase()}/api/v1/subtitle/webhook/plex?apikey=…`}</code>
         </p>
+        <PlexWebhook />
         <Switch label="Adaptive searching" help="Media files not found for long are searched less often." checked={draft.adaptiveSearching} onChange={(v) => edit((d) => void (d.adaptiveSearching = v))} />
         {draft.adaptiveSearching ? (
           <div className="grid gap-3 sm:grid-cols-2">
@@ -313,6 +316,18 @@ function General({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
       </Group>
       <Group title="Telling others">
         <Switch label="Ask the media servers to look" checked={draft.refreshMediaServers} onChange={(v) => edit((d) => void (d.refreshMediaServers = v))} />
+        <Switch
+          label="Films with a new subtitle count as just added on Plex"
+          help="So that they show among what was added recently."
+          checked={draft.plexSetMovieAdded}
+          onChange={(v) => edit((d) => void (d.plexSetMovieAdded = v))}
+        />
+        <Switch
+          label="Episodes with a new subtitle count as just added on Plex"
+          help="So that they show among what was added recently."
+          checked={draft.plexSetEpisodeAdded}
+          onChange={(v) => edit((d) => void (d.plexSetEpisodeAdded = v))}
+        />
         <Switch label="Do not notify about what is done by hand" checked={draft.dontNotifyManualActions} onChange={(v) => edit((d) => void (d.dontNotifyManualActions = v))} />
         <Switch label="External webhook" help="Calls a service such as autopulse with the subtitle's path." checked={draft.externalWebhook.enabled} onChange={(v) => edit((d) => void (d.externalWebhook.enabled = v))} />
         {draft.externalWebhook.enabled ? (
@@ -331,6 +346,7 @@ function General({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
               ) : null}
             </div>
             <TestOutcome result={webhookTest} />
+            <AutopulseConfigPanel />
           </>
         ) : null}
       </Group>
@@ -1091,5 +1107,89 @@ export function SubtitleSettingsPage() {
         {(saved) => <SettingsForm saved={saved} tab={tab} />}
       </QueryView>
     </>
+  );
+}
+
+/** The Plex webhook, added to or removed from the Plex account of the first Plex server. */
+function PlexWebhook() {
+  const [asked, setAsked] = useState(false);
+  const state = useQuery({
+    queryKey: ["subtitlePlexWebhook"],
+    queryFn: ({ signal }) => apiGet<PlexWebhookState>("/subtitle/plex/webhook", signal),
+    enabled: asked,
+    retry: false,
+  });
+  const create = useAction(() => apiPost<PlexWebhookState>("/subtitle/plex/webhook"), {
+    refresh: ["subtitlePlexWebhook"],
+    done: () => "The webhook was added to the Plex account.",
+    failed: "The webhook could not be added:",
+  });
+  const remove = useAction(() => apiDelete<PlexWebhookState>("/subtitle/plex/webhook"), {
+    refresh: ["subtitlePlexWebhook"],
+    done: () => "The webhook was removed from the Plex account.",
+    failed: "The webhook could not be removed:",
+  });
+  if (!asked) {
+    return (
+      <div>
+        <Button variant="secondary" onClick={() => setAsked(true)}>
+          Look at the Plex account's webhooks
+        </Button>
+      </div>
+    );
+  }
+  if (state.isPending) return <p className="text-sm text-ink-muted">Asking plex.tv…</p>;
+  if (state.isError) return <Banner tone="danger" title="plex.tv could not be asked">{state.error.message}</Banner>;
+  const hook = state.data;
+  return (
+    <div className="grid gap-2 text-sm">
+      <p>
+        The Plex account of {hook.server} {hook.registered ? "has" : "does not have"} the webhook.
+        {hook.others.length > 0 ? ` It has ${hook.others.length} other webhook${hook.others.length === 1 ? "" : "s"}.` : ""}
+      </p>
+      {hook.address ? null : <p className="text-ink-muted">Set the application URL under Settings › General first: Plex calls Mediarr at that address.</p>}
+      <div className="flex gap-2">
+        {hook.registered ? (
+          <Button variant="secondary" busy={remove.isPending} onClick={() => remove.mutate(undefined)}>
+            Remove the webhook
+          </Button>
+        ) : (
+          <Button variant="secondary" busy={create.isPending} disabled={!hook.address} onClick={() => create.mutate(undefined)}>
+            Add the webhook
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The autopulse configuration for the first Plex server, written from autopulse's template. */
+function AutopulseConfigPanel() {
+  const [config, setConfig] = useState<AutopulseConfig | null>(null);
+  const make = useAction(() => apiGet<AutopulseConfig>("/subtitle/plex/autopulse"), {
+    refresh: [],
+    failed: "The autopulse configuration could not be written:",
+    onDone: (result) => setConfig(result),
+  });
+  return (
+    <div className="grid gap-2 text-sm">
+      <div>
+        <Button busy={make.isPending} onClick={() => make.mutate(undefined)}>
+          Write an autopulse configuration for Plex
+        </Button>
+      </div>
+      {config ? (
+        <>
+          <p className="text-ink-muted">
+            {config.templateInfo}, for {config.serverName}. Saved settings are used.
+          </p>
+          {config.rewriteSuggestion ? <Banner tone="warn" title="Folders are rewritten">{config.rewriteSuggestion}</Banner> : null}
+          <textarea readOnly aria-label="Autopulse configuration" className="h-64 w-full rounded-lg border border-line bg-canvas px-3 py-2 font-mono text-xs text-ink" value={config.config} />
+          <div>
+            <Button onClick={() => void navigator.clipboard.writeText(config.config)}>Copy</Button>
+          </div>
+        </>
+      ) : null}
+    </div>
   );
 }

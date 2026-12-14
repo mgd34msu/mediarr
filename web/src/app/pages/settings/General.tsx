@@ -52,6 +52,24 @@ export const SECTIONS: Record<string, SectionSpec> = {
       folder: { label: "Folder", help: "Where backups are kept. A plain name is a folder inside the data directory." },
       intervalDays: { label: "Days between scheduled backups", whole: true },
       retentionDays: { label: "Days scheduled backups are kept", help: "Backups made by hand are kept until you delete them.", whole: true },
+      hour: {
+        label: "Hour of scheduled backups",
+        help: "On the clock of the machine Mediarr runs on.",
+        options: Array.from({ length: 24 }, (_, hour): [string, string] => [String(hour), `${String(hour).padStart(2, "0")}:00`]),
+      },
+      weekday: {
+        label: "Day of scheduled backups",
+        help: "Used when the days between backups are whole weeks.",
+        options: [
+          ["0", "Monday"],
+          ["1", "Tuesday"],
+          ["2", "Wednesday"],
+          ["3", "Thursday"],
+          ["4", "Friday"],
+          ["5", "Saturday"],
+          ["6", "Sunday"],
+        ],
+      },
     },
   },
   downloadHandling: {

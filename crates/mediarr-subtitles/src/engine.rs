@@ -1460,6 +1460,44 @@ impl Subtitles {
                 tracing::debug!(%reason, "media server not asked to look at a subtitle");
             }
         }
+        let added = matches!(
+            action,
+            HistoryAction::Downloaded | HistoryAction::Upgraded | HistoryAction::Manual | HistoryAction::Uploaded
+        );
+        let mark = match media.kind {
+            MediaKind::Movie => settings.plex_set_movie_added,
+            MediaKind::Episode => settings.plex_set_episode_added,
+        };
+        if added
+            && mark
+            && let Some(servers) = self.core().service::<mediarr_mediaservers::MediaServers>()
+        {
+            let (ids, kind, episode) = match media.kind {
+                MediaKind::Movie => (
+                    mediarr_mediaservers::service::TitleIds {
+                        tmdb: media.tmdb_id.map(|id| id.to_string()),
+                        imdb: media.imdb_id.clone(),
+                        ..Default::default()
+                    },
+                    mediarr_mediaservers::model::MediaServerLibraryKind::Movie,
+                    None,
+                ),
+                MediaKind::Episode => (
+                    mediarr_mediaservers::service::TitleIds {
+                        tmdb: media.series_tmdb_id.map(|id| id.to_string()),
+                        tvdb: media.series_tvdb_id.map(|id| id.to_string()),
+                        imdb: media.series_imdb_id.clone(),
+                        ..Default::default()
+                    },
+                    mediarr_mediaservers::model::MediaServerLibraryKind::Show,
+                    media.season.zip(media.episode),
+                ),
+            };
+            let result = servers.mark_added(&ids, kind, episode).await;
+            for reason in &result.skipped {
+                tracing::debug!(%reason, "a media server was not told the item was just added");
+            }
+        }
         let manual = matches!(action, HistoryAction::Manual | HistoryAction::Uploaded);
         let announced = matches!(
             action,

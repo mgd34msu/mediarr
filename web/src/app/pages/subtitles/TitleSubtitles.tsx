@@ -8,6 +8,7 @@ import type {
   SubtitleActionResult,
   SubtitleContent,
   SubtitleFileOverview,
+  SubtitleNameInfo,
   SubtitleSearchAnswer,
   SubtitleSearchResult,
   SubtitleTitleOverview,
@@ -211,6 +212,102 @@ function Upload({ file, onClose }: { file: SubtitleFileOverview; onClose: () => 
           <input id={inputId} type="file" accept=".srt,.ass,.ssa,.vtt,.sub,.txt,.smi,.zip,.rar,.7z,.gz" onChange={(event) => setChosen(event.target.files?.[0] ?? null)} />
         </div>
         <LanguagePicker label="Language" value={language} onChange={setLanguage} />
+      </div>
+    </Dialog>
+  );
+}
+
+interface Planned {
+  file: File;
+  mediaFileId: string;
+  language: string;
+}
+
+/** Several subtitle files at once, each put with the episode its name says (Bazarr's series upload). */
+function UploadSeveral({ files, onClose }: { files: SubtitleFileOverview[]; onClose: () => void }) {
+  const [planned, setPlanned] = useState<Planned[]>([]);
+  const [progress, setProgress] = useState<string | null>(null);
+  const inputId = useId();
+  const read = useAction(
+    async (chosen: File[]) => {
+      const infos = await apiPost<SubtitleNameInfo[]>("/subtitle/info", { fileNames: chosen.map((file) => file.name) });
+      return chosen.map((file, index): Planned => {
+        const info = infos[index];
+        const match = info?.episode != null ? files.find((media) => media.episode === info.episode && (info.season == null || media.season === info.season)) : undefined;
+        return { file, mediaFileId: match ? String(match.mediaFileId) : "", language: info?.language ?? "" };
+      });
+    },
+    { refresh: [], failed: "The names of the files could not be read.", onDone: setPlanned },
+  );
+  const ready = planned.length > 0 && planned.every((plan) => plan.mediaFileId !== "" && plan.language !== "");
+  const upload = useAction(
+    async () => {
+      let done = 0;
+      for (const plan of planned) {
+        setProgress(`Uploading ${plan.file.name} (${done + 1} of ${planned.length})`);
+        const content = await readBase64(plan.file);
+        await apiPost<SubtitleActionResult>(`/subtitle/file/${plan.mediaFileId}/upload`, { language: plan.language, fileName: plan.file.name, content });
+        done += 1;
+      }
+      return done;
+    },
+    {
+      refresh: REFRESH,
+      done: (count) => `${count} subtitle${count === 1 ? " was" : "s were"} uploaded`,
+      failed: "Not every subtitle was uploaded.",
+      onDone: onClose,
+    },
+  );
+  const change = (index: number, next: Partial<Planned>) => setPlanned(planned.map((plan, at) => (at === index ? { ...plan, ...next } : plan)));
+  return (
+    <Dialog
+      open
+      title="Upload several subtitles"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={upload.isPending} disabled={!ready} onClick={() => upload.mutate(undefined)}>
+            Upload {planned.length > 0 ? planned.length : ""}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor={inputId} className="text-sm font-medium">
+            Subtitle files; each is put with the episode and language its name says, which you can change
+          </label>
+          <input
+            id={inputId}
+            type="file"
+            multiple
+            accept=".srt,.ass,.ssa,.vtt,.sub,.txt,.smi,.zip,.rar,.7z,.gz"
+            onChange={(event) => {
+              const chosen = Array.from(event.target.files ?? []);
+              if (chosen.length > 0) read.mutate(chosen);
+            }}
+          />
+        </div>
+        {planned.length > 0 ? (
+          <ul className="flex flex-col gap-3">
+            {planned.map((plan, index) => (
+              <li key={`${plan.file.name}-${index}`} className="flex flex-col gap-2 rounded-lg border border-line p-3">
+                <p className="text-sm font-medium wrap-anywhere">{plan.file.name}</p>
+                <SelectField label="Episode" value={plan.mediaFileId} onChange={(event) => change(index, { mediaFileId: event.target.value })}>
+                  <option value="">Choose the episode</option>
+                  {files.map((media) => (
+                    <option key={media.mediaFileId} value={String(media.mediaFileId)}>
+                      {media.episodeTitle ? `${media.label} · ${media.episodeTitle}` : media.label}
+                    </option>
+                  ))}
+                </SelectField>
+                <LanguagePicker label="Language" value={plan.language} onChange={(language) => change(index, { language })} />
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {progress && upload.isPending ? <p className="text-sm text-ink-muted">{progress}</p> : null}
       </div>
     </Dialog>
   );
@@ -455,6 +552,7 @@ export function TitleSubtitles({ titleId, mediaType }: { titleId: number; mediaT
 function SubtitlesPanel({ titleId }: { titleId: number }) {
   const overview = useQuery(titleSubtitlesQuery(titleId));
   const [open, setOpen] = useState<Open | null>(null);
+  const [several, setSeveral] = useState(false);
   const searchAll = useAction(() => apiPost<Command>("/command", { name: "SubtitleSearchTitle", body: { titleId } }), {
     refresh: ["command"],
     done: () => "Searching for the missing subtitles",
@@ -485,6 +583,11 @@ function SubtitlesPanel({ titleId }: { titleId: number }) {
           <Button icon="refresh" busy={index.isPending} onClick={() => index.mutate(undefined)}>
             Look at disk again
           </Button>
+          {overview.data && overview.data.files.some((file) => file.episode !== null) ? (
+            <Button icon="plus" onClick={() => setSeveral(true)}>
+              Upload several
+            </Button>
+          ) : null}
         </div>
       </div>
       <QueryView query={overview} loading="Loading the subtitles" failure="The subtitles could not be loaded." compact>
@@ -505,6 +608,7 @@ function SubtitlesPanel({ titleId }: { titleId: number }) {
       </QueryView>
       {open?.kind === "search" ? <ManualSearch file={open.file} onClose={close} /> : null}
       {open?.kind === "upload" ? <Upload file={open.file} onClose={close} /> : null}
+      {several && overview.data ? <UploadSeveral files={overview.data.files} onClose={() => setSeveral(false)} /> : null}
       {open?.kind === "content" ? <ContentDialog track={open.track} onClose={close} /> : null}
       {open?.kind === "mods" ? <ModsDialog track={open.track} onClose={close} /> : null}
       {open?.kind === "sync" ? <SyncDialog track={open.track} file={open.file} onClose={close} /> : null}

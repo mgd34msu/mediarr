@@ -320,3 +320,203 @@ pub async fn test_webhook(
         other => Err(format!("the webhook answered {other}")),
     }
 }
+
+/// An autopulse configuration that makes autopulse tell Plex about the folders the external
+/// webhook names (Bazarr's Plex autopulse config).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AutopulseConfig {
+    /// The configuration, for autopulse's `config.toml`.
+    pub config: String,
+    pub server_name: String,
+    /// The folders differ between Mediarr and Plex, and the configuration rewrites them.
+    pub rewrite_detected: bool,
+    #[schema(required = true)]
+    pub rewrite_suggestion: Option<String>,
+    pub template_info: String,
+}
+
+/// The rewriting of folders between Mediarr's and Plex's view of them.
+#[derive(Debug, Default)]
+struct Rewrite {
+    suggestion: String,
+    trigger: String,
+    target: String,
+}
+
+/// Where a folder seen by Mediarr and the same folder seen by Plex differ by a prefix of one
+/// of them.
+fn mount_difference(ours: &str, theirs: &str, kind: &str) -> Option<Rewrite> {
+    let ours: Vec<&str> = ours.split('/').filter(|p| !p.is_empty()).collect();
+    let theirs: Vec<&str> = theirs.split('/').filter(|p| !p.is_empty()).collect();
+    if ours.len() > theirs.len() && !theirs.is_empty() && ours[ours.len() - theirs.len()..] == theirs[..] {
+        let prefix = format!("/{}", ours[..ours.len() - theirs.len()].join("/"));
+        return Some(Rewrite {
+            suggestion: format!(
+                "The {kind} folders differ: Mediarr sees them under '{prefix}', which Plex does not. The configuration rewrites them."
+            ),
+            trigger: format!("rewrite.from = \"{prefix}/\"\nrewrite.to = \"/\""),
+            target: format!("rewrite.from = \"/\"\nrewrite.to = \"{prefix}/\""),
+        });
+    }
+    if theirs.len() > ours.len() && !ours.is_empty() && theirs[theirs.len() - ours.len()..] == ours[..] {
+        let prefix = format!("/{}", theirs[..theirs.len() - ours.len()].join("/"));
+        return Some(Rewrite {
+            suggestion: format!(
+                "The {kind} folders differ: Plex sees them under '{prefix}', which Mediarr does not. The configuration rewrites them."
+            ),
+            trigger: format!("rewrite.from = \"/\"\nrewrite.to = \"{prefix}/\""),
+            target: format!("rewrite.from = \"{prefix}/\"\nrewrite.to = \"/\""),
+        });
+    }
+    None
+}
+
+/// The rewriting needed between Mediarr's root folders and Plex's library folders: from
+/// comparing them, else from the usual mount points in Mediarr's folders.
+fn detect_rewrite(
+    movie_roots: &[String],
+    series_roots: &[String],
+    plex_movies: &[String],
+    plex_series: &[String],
+) -> Option<Rewrite> {
+    let trim = |p: &str| p.trim_end_matches('/').to_string();
+    for (roots, plex, kind) in [(movie_roots, plex_movies, "film"), (series_roots, plex_series, "series")] {
+        for root in roots {
+            for theirs in plex {
+                let (ours, theirs) = (trim(root), trim(theirs));
+                if ours == theirs {
+                    continue;
+                }
+                if let Some(found) = mount_difference(&ours, &theirs, kind) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    for pattern in ["/mnt", "/data", "/media"] {
+        if movie_roots.iter().chain(series_roots).any(|root| root.contains(pattern)) {
+            return Some(Rewrite {
+                suggestion: format!(
+                    "Mediarr's folders are under '{pattern}'. The configuration rewrites them; check that Plex sees them without it."
+                ),
+                trigger: format!("rewrite.from = \"{pattern}\"\nrewrite.to = \"\""),
+                target: format!("rewrite.from = \"\"\nrewrite.to = \"{pattern}\""),
+            });
+        }
+    }
+    None
+}
+
+/// Adds the rewriting at the end of the `[triggers.bazarr]` and `[targets.plex]` sections.
+fn inject_rewrite(config: &str, rewrite: &Rewrite) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let (mut in_trigger, mut in_target) = (false, false);
+    for line in config.split('\n') {
+        if line.starts_with('[') && in_trigger {
+            out.extend(rewrite.trigger.lines().map(str::to_string));
+            in_trigger = false;
+        }
+        if line.starts_with('[') && in_target {
+            out.extend(rewrite.target.lines().map(str::to_string));
+            in_target = false;
+        }
+        if line.contains("[triggers.bazarr]") {
+            in_trigger = true;
+        }
+        if line.contains("[targets.plex]") {
+            in_target = true;
+        }
+        out.push(line.to_string());
+    }
+    if in_trigger {
+        out.extend(rewrite.trigger.lines().map(str::to_string));
+    }
+    if in_target {
+        out.extend(rewrite.target.lines().map(str::to_string));
+    }
+    out.join("\n")
+}
+
+/// A Plex server for an autopulse configuration.
+#[derive(Debug)]
+pub struct AutopulsePlex<'a> {
+    pub name: &'a str,
+    pub url: &'a str,
+    pub token: &'a str,
+    pub movie_paths: &'a [String],
+    pub series_paths: &'a [String],
+}
+
+/// Writes an autopulse configuration from the template autopulse serves at the address of the
+/// external webhook, filled in with the Plex server and the webhook's credentials.
+pub async fn autopulse_config(
+    http: &HttpClient,
+    settings: &SubtitleSettings,
+    secrets: &SubtitleSecrets,
+    plex: AutopulsePlex<'_>,
+    movie_roots: &[String],
+    series_roots: &[String],
+) -> Result<AutopulseConfig, String> {
+    let hook = &settings.external_webhook;
+    let url = hook.url.trim();
+    if !hook.enabled || url.is_empty() {
+        return Err("turn on the external webhook and give autopulse's trigger address first".into());
+    }
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("the webhook address must start with http:// or https://".into());
+    }
+    let base = match url.split_once("/triggers/") {
+        Some((base, _)) => base.to_string(),
+        None => url.trim_end_matches('/').to_string(),
+    };
+    let mut request = Request::get(&format!("{base}/api/config-template"))
+        .map_err(|e| e.to_string())?
+        .query(&[("triggers", "bazarr"), ("targets", "plex"), ("database", "sqlite")])
+        .timeout(Duration::from_secs(10));
+    let auth = basic_auth(&hook.username, &secrets.external_webhook_password);
+    if let Some(auth) = &auth {
+        request = request.header("Authorization", auth).map_err(|e| e.to_string())?;
+    }
+    let response = http.execute(request).await.map_err(|e| format!("autopulse could not be reached: {e}"))?;
+    match response.status().as_u16() {
+        200 => {}
+        401 => return Err("autopulse refused the user name and password; were the settings saved?".into()),
+        400 => return Err("autopulse did not understand the request; check the address and credentials".into()),
+        other => return Err(format!("autopulse's template answered {other}")),
+    }
+    let template: serde_json::Value =
+        response.json().await.map_err(|e| format!("autopulse's template could not be read: {e}"))?;
+    let base_config = template.get("config").and_then(|v| v.as_str()).unwrap_or_default();
+    if base_config.is_empty() {
+        return Err("autopulse's template has no configuration in it".into());
+    }
+    let version = template.get("version").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+    let (username, password) = if auth.is_some() {
+        (hook.username.trim(), secrets.external_webhook_password.trim())
+    } else {
+        ("", "")
+    };
+    let mut config = base_config
+        .replace("{url}", plex.url)
+        .replace("{token}", plex.token)
+        .replace("{username}", username)
+        .replace("{password}", password)
+        .replace("refresh = false", "refresh = true")
+        .replace("analyze = true", "analyze = false");
+    let rewrite = detect_rewrite(movie_roots, series_roots, plex.movie_paths, plex.series_paths);
+    if let Some(rewrite) = &rewrite {
+        config = inject_rewrite(&config, rewrite);
+    }
+    let status = if rewrite.is_some() { "Path rewriting: on" } else { "Path rewriting: not needed" };
+    Ok(AutopulseConfig {
+        config: format!(
+            "# Autopulse configuration, written by Mediarr from autopulse's template\n# Server: {}\n# Template version: {version}\n# Trigger: bazarr\n# {status}\n\n{config}\n\n# Mediarr calls GET <autopulse>/triggers/bazarr?path=/parent/directory\n",
+            plex.name
+        ),
+        server_name: plex.name.to_string(),
+        rewrite_detected: rewrite.is_some(),
+        rewrite_suggestion: rewrite.map(|r| r.suggestion),
+        template_info: format!("Written from autopulse's template v{version}"),
+    })
+}

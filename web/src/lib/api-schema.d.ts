@@ -5165,6 +5165,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/subtitle/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reads the language, season and episode from the names of subtitle files, so that several
+         *     uploaded at once can each be put with the right episode (Bazarr's subtitles info).
+         */
+        post: operations["subtitleNameInfo"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/subtitle/language": {
         parameters: {
             query?: never;
@@ -5194,6 +5214,55 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/plex/autopulse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An autopulse configuration for the first Plex server, from the template autopulse serves at
+         *     the external webhook's address (Bazarr's Plex autopulse config).
+         */
+        get: operations["subtitleAutopulseConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subtitle/plex/webhook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether the Plex account of the first Plex server has the webhook that starts subtitle
+         *     searches when playback starts (Bazarr's Plex webhook list).
+         */
+        get: operations["subtitlePlexWebhookState"];
+        put?: never;
+        /**
+         * Adds the webhook that starts subtitle searches when playback starts to the Plex account of
+         *     the first Plex server, with an API key of its own made for the caller (Bazarr's Plex
+         *     webhook create). The application URL under General must be set, and reachable by Plex.
+         */
+        post: operations["createSubtitlePlexWebhook"];
+        /**
+         * Removes the webhook that starts subtitle searches from the Plex account of the first Plex
+         *     server, and the caller's API keys made for it (Bazarr's Plex webhook delete).
+         */
+        delete: operations["deleteSubtitlePlexWebhook"];
         options?: never;
         head?: never;
         patch?: never;
@@ -7128,6 +7197,19 @@ export interface components {
             /** @description Releases that were approved but could not be sent, with why. */
             failed: string[];
         };
+        /**
+         * @description An autopulse configuration that makes autopulse tell Plex about the folders the external
+         *     webhook names (Bazarr's Plex autopulse config).
+         */
+        AutopulseConfig: {
+            /** @description The configuration, for autopulse's `config.toml`. */
+            config: string;
+            serverName: string;
+            /** @description The folders differ between Mediarr and Plex, and the configuration rewrites them. */
+            rewriteDetected: boolean;
+            rewriteSuggestion: string | null;
+            templateInfo: string;
+        };
         BTreeMap: {
             [key: string]: string;
         };
@@ -7199,6 +7281,19 @@ export interface components {
              * @default 28
              */
             retentionDays: number;
+            /**
+             * Format: int32
+             * @description The hour of the day, on this machine's clock, scheduled backups are made at.
+             * @default 3
+             */
+            hour: number;
+            /**
+             * Format: int32
+             * @description The day of the week scheduled backups are made on, 0 for Monday to 6 for Sunday, when
+             *     the days between them are whole weeks.
+             * @default 6
+             */
+            weekday: number;
         };
         /** @description One blocked release. */
         BlocklistItem: {
@@ -12073,6 +12168,23 @@ export interface components {
             version: string | null;
             connections: components["schemas"]["PlexConnection"][];
         };
+        /**
+         * @description The Plex webhook that starts subtitle searches when playback starts, as the Plex account
+         *     has it.
+         */
+        PlexWebhookState: {
+            /** @description The Plex server whose account was asked. */
+            server: string;
+            /**
+             * @description The address Plex calls, without its key; none until the application URL is set
+             *     under General.
+             */
+            address: string | null;
+            /** @description The account has a webhook that calls this address. */
+            registered: boolean;
+            /** @description The account's other webhooks. */
+            others: string[];
+        };
         Pong: {
             /** @description Always `OK`. */
             status: string;
@@ -13558,6 +13670,23 @@ export interface components {
             /** @description `remove_HI`, `shift_offset(s=2)`... */
             mods: string[];
         };
+        /**
+         * @description What a subtitle file's name says about it (Bazarr's subtitles info): read so that several
+         *     files uploaded at once can each be put with the right episode.
+         */
+        SubtitleNameInfo: {
+            fileName: string;
+            /** @description The language as the upload takes it: `en`, `en:forced`, `en:hi`. */
+            language: string | null;
+            /** Format: int32 */
+            season: number | null;
+            /** Format: int32 */
+            episode: number | null;
+        };
+        /** @description The names of subtitle files to read. */
+        SubtitleNames: {
+            fileNames: string[];
+        };
         /** @description What a Plex webhook led to. */
         SubtitlePlexWebhookResult: {
             /** @description Whether the event was one that starts a search. */
@@ -14052,6 +14181,18 @@ export interface components {
              * @default true
              */
             refreshMediaServers: boolean;
+            /**
+             * @description Make a film count as just added on the Plex servers that have it once it has a new
+             *     subtitle, so that it shows among what was added recently (Bazarr's Plex
+             *     `set_movie_added`).
+             * @default false
+             */
+            plexSetMovieAdded: boolean;
+            /**
+             * @description The same for an episode (Bazarr's Plex `set_episode_added`).
+             * @default false
+             */
+            plexSetEpisodeAdded: boolean;
             /**
              * @default {
              *       "command": "",
@@ -39882,6 +40023,82 @@ export interface operations {
             };
         };
     };
+    subtitleNameInfo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubtitleNames"];
+            };
+        };
+        responses: {
+            /** @description What each name says */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtitleNameInfo"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listSubtitleLanguages: {
         parameters: {
             query?: never;
@@ -39927,6 +40144,200 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SubtitleModInfo"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    subtitleAutopulseConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The configuration */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutopulseConfig"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    subtitlePlexWebhookState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The webhook as the account has it */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlexWebhookState"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createSubtitlePlexWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The webhook as the account has it now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlexWebhookState"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteSubtitlePlexWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The webhook as the account has it now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlexWebhookState"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */

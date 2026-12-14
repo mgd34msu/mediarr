@@ -486,6 +486,11 @@ impl Core {
         let follower = tokio::spawn(async move {
             loop {
                 match events.recv().await {
+                    // A backup that ran moves the next one; it is brought back to the hour.
+                    Received::Event(event)
+                        if event.resource == "task"
+                            && event.body.get("name").and_then(serde_json::Value::as_str)
+                                == Some(crate::backups::BACKUP_COMMAND) => {}
                     Received::Event(event) if event.resource != watched => continue,
                     // Events were missed: the settings may be among them.
                     Received::Event(_) | Received::Skipped(_) => {}

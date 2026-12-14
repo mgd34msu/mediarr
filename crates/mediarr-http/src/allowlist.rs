@@ -570,6 +570,7 @@ pub mod services {
             .get("pin status", r"/api/v2/pins/\d+")
             .get("account", r"/api/v2/(user|resources|friends|home/users|features|geoip)")
             .get("legacy account", r"/api/(users|resources|servers(/[^/]+(/shared_servers)?)?)|/users/account(\.json)?|/pms/servers(\.xml)?")
+            .get("webhooks", r"/api/v2/user/webhooks")
             .get("watchlist", r"/library/sections/watchlist/(all|released|unreleased)")
             .get("discover metadata", r"/library/metadata/[\w,]+(/(children|userState))?")
             .build()

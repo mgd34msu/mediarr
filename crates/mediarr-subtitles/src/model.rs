@@ -434,6 +434,42 @@ pub struct SubtitleLanguageOption {
     pub name: String,
 }
 
+/// What a subtitle file's name says about it (Bazarr's subtitles info): read so that several
+/// files uploaded at once can each be put with the right episode.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleNameInfo {
+    pub file_name: String,
+    /// The language as the upload takes it: `en`, `en:forced`, `en:hi`.
+    #[schema(required = true)]
+    pub language: Option<String>,
+    #[schema(required = true)]
+    pub season: Option<i32>,
+    #[schema(required = true)]
+    pub episode: Option<i32>,
+}
+
+impl SubtitleNameInfo {
+    /// Reads a subtitle file's name.
+    pub fn of(file_name: &str) -> Self {
+        let name = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
+        let language = crate::language::parse_file_name("", name).map(|l| l.key());
+        let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(name);
+        let parsed = mediarr_releases::parser::parse(mediarr_releases::kind::ReleaseKind::Episode, stem);
+        let found = parsed.episode.as_ref();
+        let episode = found.and_then(|e| e.episode_numbers.first().copied());
+        let season = found.filter(|e| episode.is_some() || e.season_number > 0).map(|e| e.season_number);
+        Self { file_name: file_name.to_string(), language, season, episode }
+    }
+}
+
+/// The names of subtitle files to read.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SubtitleNames {
+    pub file_names: Vec<String>,
+}
+
 /// How many subtitles are missing, for the menu.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]

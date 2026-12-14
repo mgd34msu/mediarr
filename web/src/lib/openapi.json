@@ -28317,6 +28317,90 @@
         }
       }
     },
+    "/subtitle/info": {
+      "post": {
+        "tags": [
+          "Subtitles"
+        ],
+        "summary": "Reads the language, season and episode from the names of subtitle files, so that several\nuploaded at once can each be put with the right episode (Bazarr's subtitles info).",
+        "operationId": "subtitleNameInfo",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubtitleNames"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What each name says",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SubtitleNameInfo"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/subtitle/language": {
       "get": {
         "tags": [
@@ -28368,6 +28452,196 @@
                   "items": {
                     "$ref": "#/components/schemas/SubtitleModInfo"
                   }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/subtitle/plex/autopulse": {
+      "get": {
+        "tags": [
+          "Subtitles"
+        ],
+        "summary": "An autopulse configuration for the first Plex server, from the template autopulse serves at\nthe external webhook's address (Bazarr's Plex autopulse config).",
+        "operationId": "subtitleAutopulseConfig",
+        "responses": {
+          "200": {
+            "description": "The configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutopulseConfig"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/subtitle/plex/webhook": {
+      "get": {
+        "tags": [
+          "Subtitles"
+        ],
+        "summary": "Whether the Plex account of the first Plex server has the webhook that starts subtitle\nsearches when playback starts (Bazarr's Plex webhook list).",
+        "operationId": "subtitlePlexWebhookState",
+        "responses": {
+          "200": {
+            "description": "The webhook as the account has it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlexWebhookState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Subtitles"
+        ],
+        "summary": "Adds the webhook that starts subtitle searches when playback starts to the Plex account of\nthe first Plex server, with an API key of its own made for the caller (Bazarr's Plex\nwebhook create). The application URL under General must be set, and reachable by Plex.",
+        "operationId": "createSubtitlePlexWebhook",
+        "responses": {
+          "200": {
+            "description": "The webhook as the account has it now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlexWebhookState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Subtitles"
+        ],
+        "summary": "Removes the webhook that starts subtitle searches from the Plex account of the first Plex\nserver, and the caller's API keys made for it (Bazarr's Plex webhook delete).",
+        "operationId": "deleteSubtitlePlexWebhook",
+        "responses": {
+          "200": {
+            "description": "The webhook as the account has it now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlexWebhookState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -36746,6 +37020,39 @@
           }
         }
       },
+      "AutopulseConfig": {
+        "type": "object",
+        "description": "An autopulse configuration that makes autopulse tell Plex about the folders the external\nwebhook names (Bazarr's Plex autopulse config).",
+        "required": [
+          "config",
+          "serverName",
+          "rewriteDetected",
+          "rewriteSuggestion",
+          "templateInfo"
+        ],
+        "properties": {
+          "config": {
+            "type": "string",
+            "description": "The configuration, for autopulse's `config.toml`."
+          },
+          "serverName": {
+            "type": "string"
+          },
+          "rewriteDetected": {
+            "type": "boolean",
+            "description": "The folders differ between Mediarr and Plex, and the configuration rewrites them."
+          },
+          "rewriteSuggestion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "templateInfo": {
+            "type": "string"
+          }
+        }
+      },
       "BTreeMap": {
         "type": "object",
         "additionalProperties": {
@@ -36861,6 +37168,20 @@
             "format": "int32",
             "description": "Days after which scheduled and update backups are removed.",
             "default": 28,
+            "minimum": 0
+          },
+          "hour": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The hour of the day, on this machine's clock, scheduled backups are made at.",
+            "default": 3,
+            "minimum": 0
+          },
+          "weekday": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The day of the week scheduled backups are made on, 0 for Monday to 6 for Sunday, when\nthe days between them are whole weeks.",
+            "default": 6,
             "minimum": 0
           }
         }
@@ -50794,6 +51115,40 @@
           }
         }
       },
+      "PlexWebhookState": {
+        "type": "object",
+        "description": "The Plex webhook that starts subtitle searches when playback starts, as the Plex account\nhas it.",
+        "required": [
+          "server",
+          "address",
+          "registered",
+          "others"
+        ],
+        "properties": {
+          "server": {
+            "type": "string",
+            "description": "The Plex server whose account was asked."
+          },
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address Plex calls, without its key; none until the application URL is set\nunder General."
+          },
+          "registered": {
+            "type": "boolean",
+            "description": "The account has a webhook that calls this address."
+          },
+          "others": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The account's other webhooks."
+          }
+        }
+      },
       "Pong": {
         "type": "object",
         "required": [
@@ -55312,6 +55667,58 @@
           }
         }
       },
+      "SubtitleNameInfo": {
+        "type": "object",
+        "description": "What a subtitle file's name says about it (Bazarr's subtitles info): read so that several\nfiles uploaded at once can each be put with the right episode.",
+        "required": [
+          "fileName",
+          "language",
+          "season",
+          "episode"
+        ],
+        "properties": {
+          "fileName": {
+            "type": "string"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language as the upload takes it: `en`, `en:forced`, `en:hi`."
+          },
+          "season": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "episode": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "SubtitleNames": {
+        "type": "object",
+        "description": "The names of subtitle files to read.",
+        "required": [
+          "fileNames"
+        ],
+        "properties": {
+          "fileNames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "SubtitlePlexWebhookResult": {
         "type": "object",
         "description": "What a Plex webhook led to.",
@@ -56351,6 +56758,16 @@
             "type": "boolean",
             "description": "Ask the media servers to look at the folder after a subtitle is written.",
             "default": true
+          },
+          "plexSetMovieAdded": {
+            "type": "boolean",
+            "description": "Make a film count as just added on the Plex servers that have it once it has a new\nsubtitle, so that it shows among what was added recently (Bazarr's Plex\n`set_movie_added`).",
+            "default": false
+          },
+          "plexSetEpisodeAdded": {
+            "type": "boolean",
+            "description": "The same for an episode (Bazarr's Plex `set_episode_added`).",
+            "default": false
           },
           "postProcessing": {
             "$ref": "#/components/schemas/SubtitlePostProcessing",
