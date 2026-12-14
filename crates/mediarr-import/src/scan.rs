@@ -1,0 +1,250 @@
+//! Reading what is on disk into the record of the library (upstream's `DiskScanService`,
+//! `MediaFileTableCleanupService` and `UpdateMediaInfoService`).
+
+use std::path::{Path, PathBuf};
+
+use mediarr_core::announce::{Body, DeleteReason};
+use mediarr_core::files::{MediaFile, NewMediaFile, relative_to};
+use mediarr_core::media::library::{TitleDetail, Version, VersionChange};
+use mediarr_core::media_info::SCHEMA_REVISION;
+use mediarr_core::{Error, Result};
+use serde::Serialize;
+use utoipa::ToSchema;
+
+use crate::announce::{file_info, item_infos, title_info};
+use crate::pipeline::{Pipeline, is_skipped_folder, pick_version};
+
+/// What a scan of a version's folder found.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = ScanResult)]
+pub struct ScanResult {
+    pub title_id: i64,
+    pub version_id: i64,
+    /// Files added to the record.
+    pub added: Vec<String>,
+    /// Files of the record no longer on disk.
+    pub missing: Vec<String>,
+    /// Files analysed again.
+    pub updated: Vec<String>,
+    /// Files that were not added, with why.
+    pub skipped: Vec<String>,
+    /// The folder does not exist.
+    pub folder_missing: bool,
+}
+
+/// Every file below a folder, without the folders that hold no media of the title.
+async fn files_below(pipeline: &Pipeline, root: &Path) -> Result<Vec<PathBuf>> {
+    let fs = pipeline.core().fs();
+    let mut out = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs.read_dir(&dir).await? {
+            if entry.is_symlink {
+                continue;
+            }
+            let name = entry.file_name.to_string_lossy();
+            if entry.is_dir {
+                if !name.starts_with('.') && !is_skipped_folder(&name) {
+                    pending.push(entry.path);
+                }
+            } else if entry.is_file && !name.starts_with("._") && !name.starts_with('.') {
+                out.push(entry.path);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+impl Pipeline {
+    /// Scans the folder of every version of a title.
+    pub async fn rescan_title(&self, title_id: i64) -> Result<Vec<ScanResult>> {
+        let detail = self.core().library().get_title(title_id).await?;
+        let mut out = Vec::new();
+        for version in &detail.title.versions {
+            out.push(self.rescan_version(&detail, version).await?);
+        }
+        if let Err(error) = self.core().apply_auto_tags(&[title_id]).await {
+            tracing::debug!(%error, "auto tags could not be applied after a scan");
+        }
+        Ok(out)
+    }
+
+    /// Scans the folder of one version: records media files that are not recorded yet,
+    /// forgets those no longer there and analyses again those analysed by an older analysis.
+    pub async fn rescan_version(&self, detail: &TitleDetail, version: &Version) -> Result<ScanResult> {
+        let handler = self.handler(&detail.title.media_type)?;
+        let kind = handler.kind();
+        let settings = self.settings();
+        let fs = self.core().fs();
+        let mut result = ScanResult { title_id: detail.title.id, version_id: version.id, ..Default::default() };
+        let folder = PathBuf::from(&version.path);
+        let recorded = self.core().files().of_version(version.id).await?;
+        if version.path.is_empty() || !fs.exists(&folder).await {
+            result.folder_missing = true;
+            if settings.create_empty_folders
+                && !version.path.is_empty()
+                && let Err(error) = crate::transfer::ensure_folder(fs, &settings, &folder).await
+            {
+                tracing::warn!(folder = %folder.display(), %error, "an empty folder could not be created");
+            }
+            // A root folder that is not there (an unmounted disk) says nothing about the files.
+            let root_there = match version.root_folder_id {
+                Some(id) => match self.core().root_folders().get(id).await {
+                    Ok(root) => fs.exists(Path::new(&root.path)).await,
+                    Err(_) => false,
+                },
+                None => false,
+            };
+            if root_there {
+                for file in &recorded {
+                    self.forget_missing(detail, version, file).await?;
+                    result.missing.push(file.relative_path.clone());
+                }
+            }
+            return Ok(result);
+        }
+        let found = files_below(self, &folder).await?;
+        let media: Vec<&PathBuf> = found.iter().filter(|p| crate::local::is_media(kind, p)).collect();
+        // Recorded files no longer on disk.
+        for file in &recorded {
+            if !found.iter().any(|p| p.as_path() == Path::new(&file.path)) {
+                self.forget_missing(detail, version, file).await?;
+                result.missing.push(file.relative_path.clone());
+            }
+        }
+        // Files analysed by an older analysis, or never.
+        for file in recorded.iter().filter(|f| found.iter().any(|p| p.as_path() == Path::new(&f.path))) {
+            let stale = file.media_info.as_ref().is_none_or(|m| m.schema_revision < SCHEMA_REVISION);
+            let size = fs.metadata(Path::new(&file.path)).await.map(|m| i64::try_from(m.len()).unwrap_or(0)).unwrap_or(file.size);
+            if (stale && settings.enable_media_info) || size != file.size {
+                let info = self.analyze(Path::new(&file.path)).await;
+                if info.is_some() || size != file.size {
+                    let mut new = mediarr_core::files::MediaFiles::as_new(file);
+                    new.size = size;
+                    if info.is_some() {
+                        new.media_info = info;
+                    }
+                    self.core().files().update(file.id, new).await?;
+                    result.updated.push(file.relative_path.clone());
+                }
+            }
+        }
+        // Files on disk the record does not know.
+        let known: Vec<&str> = recorded.iter().map(|f| f.path.as_str()).collect();
+        for path in media.into_iter().filter(|p| !known.contains(&p.display().to_string().as_str())) {
+            match self.record_existing(detail, version, path).await {
+                Ok(Some(file)) => result.added.push(file.relative_path),
+                Ok(None) => {}
+                Err(error) => result.skipped.push(format!("{}: {error}", path.display())),
+            }
+        }
+        let now_recorded = self.core().files().of_version(version.id).await?;
+        crate::extras::discover_extras(self, &version.path, &now_recorded, &found).await;
+        if !result.added.is_empty() || !result.missing.is_empty() {
+            tracing::info!(
+                title = %detail.title.name,
+                added = result.added.len(),
+                missing = result.missing.len(),
+                "scanned the folder of a title"
+            );
+        }
+        Ok(result)
+    }
+
+    /// Records a media file already in a version's folder.
+    async fn record_existing(&self, detail: &TitleDetail, version: &Version, path: &Path) -> Result<Option<MediaFile>> {
+        let handler = self.handler(&detail.title.media_type)?;
+        let kind = handler.kind();
+        let folder_name = path
+            .parent()
+            .filter(|p| *p != Path::new(&version.path))
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        let mut local = self.local_file(kind, path, folder_name, None, true).await?;
+        let items = match handler.items_of(detail, local.best_info()) {
+            Ok(items) => items,
+            Err(reason) => return Err(Error::invalid(reason)),
+        };
+        self.score(&mut local, detail, version).await;
+        // Of the decisions only those about the file itself apply to a file already in place.
+        let rejections = self.decide(&local, detail, version, &items, &[], true).await;
+        if let Some(rejection) = rejections.iter().find(|r| r.reason == "sample" || r.reason == "noAudio") {
+            return Err(Error::invalid(rejection.message.clone()));
+        }
+        let Some(relative) = relative_to(&version.path, path) else { return Ok(None) };
+        let file = self
+            .core()
+            .files()
+            .add(NewMediaFile {
+                title_id: detail.title.id,
+                version_id: version.id,
+                item_ids: items,
+                relative_path: relative,
+                size: local.size,
+                quality: serde_json::to_value(local.quality.stored()).unwrap_or_default(),
+                quality_name: local.quality.quality.name.to_string(),
+                languages: local.languages.iter().map(|l| l.name().to_string()).collect(),
+                custom_formats: local.custom_formats.clone(),
+                custom_format_score: local.custom_format_score,
+                media_info: local.media_info.clone(),
+                release_group: local.release_group.clone(),
+                edition: local.edition.clone(),
+                scene_name: local.scene_name.clone(),
+                original_path: None,
+                indexer_flags: Vec::new(),
+            })
+            .await?;
+        Ok(Some(file))
+    }
+
+    /// Forgets a file that is no longer on disk, and unmonitors what it held when the
+    /// settings say so.
+    async fn forget_missing(&self, detail: &TitleDetail, version: &Version, file: &MediaFile) -> Result<()> {
+        self.core().files().remove(file.id).await?;
+        let title = title_info(self.core(), &detail.title, Some(version)).await;
+        self.core().events().announce(Body::FileDelete {
+            title,
+            items: item_infos(&detail.items, &file.item_ids),
+            file: file_info(file, &[], None),
+            reason: DeleteReason::MissingFromDisk,
+        });
+        tracing::info!(file = %file.path, "a file of the library is no longer on disk");
+        let settings = self.settings();
+        let unmonitor = settings.auto_unmonitor_previously_downloaded
+            || self.core().settings().get::<mediarr_releases::decision::DecisionSettings>().auto_unmonitor_previously_downloaded;
+        if unmonitor {
+            if file.item_ids.is_empty() {
+                self.core()
+                    .library()
+                    .update_version(version.id, VersionChange { monitored: Some(false), ..Default::default() })
+                    .await?;
+            } else {
+                self.core().library().set_items_monitored(version.id, &file.item_ids, false, false).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Scans every title of the media types the pipeline handles.
+    pub async fn rescan_all(&self) -> Result<usize> {
+        let mut scanned = 0;
+        for media_type in self.media_types() {
+            for title_id in self.core().library().title_ids(&media_type).await? {
+                if let Err(error) = self.rescan_title(title_id).await {
+                    tracing::warn!(title_id, %error, "a title could not be scanned");
+                }
+                scanned += 1;
+            }
+        }
+        Ok(scanned)
+    }
+
+    /// The version of a title a request names, or its first.
+    pub async fn version_of(&self, title_id: i64, version_id: Option<i64>) -> Result<(TitleDetail, Version)> {
+        let detail = self.core().library().get_title(title_id).await?;
+        let version = pick_version(&detail, version_id)?;
+        Ok((detail, version))
+    }
+}

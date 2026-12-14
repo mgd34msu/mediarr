@@ -27,6 +27,7 @@ mediarr-downloads.workspace = true
 mediarr-indexers.workspace = true
 mediarr-releases.workspace = true
 mediarr-movies.workspace = true
+mediarr-import.workspace = true
 mediarr-music.workspace = true
 mediarr-tv.workspace = true
 mime_guess.workspace = true

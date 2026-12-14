@@ -15,8 +15,10 @@ pub mod downloads;
 pub mod events;
 pub mod indexers;
 pub mod library;
+pub mod library_files;
 pub mod logs;
 pub mod metadata;
+pub mod movies;
 pub mod releases;
 pub mod resources;
 pub mod system;
@@ -81,6 +83,8 @@ application's own pages and from programs; a page of another site gets `403`, co
         (name = "Blocklist", description = "Releases that are not grabbed again"),
         (name = "Indexers", description = "The indexers releases are searched on, their history and statistics"),
         (name = "Search", description = "Searches across indexers, and each indexer as a Newznab or Torznab API"),
+        (name = "Library files", description = "Media files of titles, renaming, rescans, manual import, what is wanted, the calendar"),
+        (name = "Movies", description = "Movies: refreshing from TMDB, the movie editor, importing existing folders, collections"),
         (name = "Releases", description = "Qualities, quality, release and delay profiles, custom formats, naming, parsing and decisions on releases"),
     ),
     components(schemas(
@@ -139,6 +143,25 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(library::add_items))
         .routes(routes!(library::update_version, library::delete_version))
         .routes(routes!(library::set_monitored))
+        .routes(routes!(library_files::add_from_source))
+        .routes(routes!(library_files::title_files))
+        .routes(routes!(library_files::get_file, library_files::delete_file))
+        .routes(routes!(library_files::rename_preview, library_files::rename_files))
+        .routes(routes!(library_files::rescan))
+        .routes(routes!(library_files::stats))
+        .routes(routes!(library_files::manual_candidates, library_files::manual_import))
+        .routes(routes!(library_files::missing))
+        .routes(routes!(library_files::cutoff_unmet))
+        .routes(routes!(library_files::calendar))
+        .routes(routes!(library_files::calendar_feed))
+        .routes(routes!(movies::refresh))
+        .routes(routes!(movies::delete))
+        .routes(routes!(movies::edit, movies::delete_many))
+        .routes(routes!(movies::import_candidates))
+        .routes(routes!(movies::import_existing))
+        .routes(routes!(movies::collections, movies::edit_collections))
+        .routes(routes!(movies::collection, movies::update_collection, movies::delete_collection))
+        .routes(routes!(movies::refresh_collection))
         .routes(routes!(metadata::list_providers))
         .routes(routes!(metadata::get_provider, metadata::set_credentials))
         .routes(routes!(metadata::test_provider))

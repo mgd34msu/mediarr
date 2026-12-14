@@ -66,7 +66,22 @@ impl Extension for ReleasesExtension {
         if let Some(downloads) = core.service::<Downloads>() {
             downloads.set_redownload(Arc::new(SearchRedownload(search.clone())));
         }
+        if !search_uses_empty(&search) {
+            core.commands().register(Arc::new(crate::search::RssSyncCommand(search.clone())))?;
+            core.scheduler().register(
+                mediarr_core::scheduler::TaskDefinition::every(
+                    crate::search::RSS_SYNC,
+                    std::time::Duration::from_secs(60 * 60),
+                )
+                .min(std::time::Duration::from_secs(10 * 60))
+                .max(std::time::Duration::from_secs(120 * 60)),
+            )?;
+        }
         core.provide(Arc::new(search));
         Ok(())
     }
+}
+
+fn search_uses_empty(search: &ReleaseSearch) -> bool {
+    search.media_types().is_empty()
 }
