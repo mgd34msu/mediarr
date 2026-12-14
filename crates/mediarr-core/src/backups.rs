@@ -232,7 +232,7 @@ impl BackupSettings {
         if interval == 0 {
             return None;
         }
-        let weekly = interval % 7 == 0;
+        let weekly = interval.is_multiple_of(7);
         let period_days: i64 = if weekly { 7 } else { 1 };
         let from = (next - chrono::TimeDelta::hours(12 * period_days)).max(now);
         let first = from.with_timezone(&Local).date_naive();

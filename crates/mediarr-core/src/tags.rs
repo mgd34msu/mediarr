@@ -95,7 +95,6 @@ impl Tags {
     /// no setting and no JSON column said to hold tags names them. When any of those cannot
     /// be read, nothing is removed.
     pub async fn delete_unused(&self) -> Result<Vec<Tag>> {
-        use mediarr_db::sea_orm::{ConnectionTrait, Statement};
         let tags = self.list().await?;
         if tags.is_empty() {
             return Ok(Vec::new());
@@ -111,20 +110,13 @@ impl Tags {
             .collect();
         let mut sources = vec![("setting".to_string(), "value".to_string())];
         sources.extend(self.holders.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
-        let backend = self.db.conn().get_database_backend();
         for (table, column) in sources {
-            let quote = |name: &str| format!("\"{}\"", name.replace('"', ""));
-            let sql = format!("SELECT {} AS v FROM {}", quote(&column), quote(&table));
-            let rows = self.db.conn().query_all_raw(Statement::from_string(backend, sql)).await?;
-            for row in rows {
-                let value = match row.try_get::<serde_json::Value>("", "v") {
-                    Ok(value) => value,
-                    Err(_) => match row.try_get::<Option<String>>("", "v") {
-                        Ok(Some(text)) => serde_json::from_str(&text).unwrap_or(serde_json::Value::Null),
-                        Ok(None) => serde_json::Value::Null,
-                        Err(error) => return Err(Error::Internal(format!("{table}.{column} could not be read: {error}"))),
-                    },
-                };
+            let values = self
+                .db
+                .column_values(&table, &column)
+                .await
+                .map_err(|error| Error::Internal(format!("{table}.{column} could not be read: {error}")))?;
+            for value in values {
                 named_tags(&value, column.contains("tag"), &mut used);
             }
         }

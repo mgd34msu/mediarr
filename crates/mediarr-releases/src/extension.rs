@@ -203,23 +203,9 @@ impl mediarr_core::housekeeping::HousekeepingJob for ProfileFormatsJob {
     }
 
     async fn run(&self) -> std::result::Result<String, String> {
-        use mediarr_db::sea_orm::{ConnectionTrait, Statement};
         let removed = self
             .0
-            .write(|txn| async move {
-                let backend = txn.get_database_backend();
-                let gone = txn
-                    .execute_raw(Statement::from_string(
-                        backend,
-                        "DELETE FROM quality_profile_format WHERE format_id NOT IN (SELECT id FROM custom_format) \
-                         OR profile_id NOT IN (SELECT id FROM quality_profile) \
-                         OR format_id IN (SELECT f.id FROM custom_format f JOIN quality_profile p \
-                             ON p.id = quality_profile_format.profile_id WHERE f.media_type <> p.media_type)",
-                    ))
-                    .await?
-                    .rows_affected();
-                Ok::<_, mediarr_core::Error>(gone)
-            })
+            .write(|txn| async move { mediarr_db::cleanup::orphaned_profile_formats(&txn).await.map_err(mediarr_core::Error::from) })
             .await
             .map_err(|error| error.to_string())?;
         Ok(format!("removed {removed} scores"))

@@ -242,7 +242,7 @@ fn validate_id_token(
         .unwrap_or_else(|| vec!["RS256".to_string()]);
     // Asymmetric algorithms only: a token signed with a shared secret or not at all is refused.
     let asymmetric = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"];
-    if !asymmetric.contains(&alg.as_str()) || !supported.iter().any(|a| *a == alg) {
+    if !asymmetric.contains(&alg.as_str()) || !supported.contains(&alg) {
         return Err(TokenError::Invalid(format!("the ID token is signed with {alg}, which is not taken")));
     }
     let kid = text(&header_json, "kid");
@@ -279,7 +279,7 @@ fn validate_id_token(
         Some(Value::Array(list)) => list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
         _ => Vec::new(),
     };
-    if !audiences.iter().any(|a| *a == config.client_id) {
+    if !audiences.contains(&config.client_id) {
         return Err(TokenError::Invalid("the ID token is meant for another client".into()));
     }
     let azp = text(&claims, "azp");

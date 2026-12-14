@@ -1,0 +1,128 @@
+//! Cleanups of the housekeeping tasks that sweep across tables, and the reading of any one
+//! column, for the checks that look for names in stored settings. Their SQL is written as
+//! text, so it lives here.
+
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
+
+use crate::{Db, Error, Txn};
+
+fn quote(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', ""))
+}
+
+/// Removes the records of metadata files whose path is absolute, which can never be beside a
+/// title, and one of each pair recorded twice for the same version and path. Returns how many
+/// of each went.
+pub async fn misplaced_metadata_files(txn: &Txn) -> Result<(u64, u64), DbErr> {
+    let backend = txn.get_database_backend();
+    // A backslash in a pattern is an escape on PostgreSQL and a plain character on SQLite.
+    let backslash = if backend == DbBackend::Postgres { "\\\\" } else { "\\" };
+    let absolute = txn
+        .execute_raw(Statement::from_string(
+            backend,
+            format!(
+                "DELETE FROM extra_file WHERE kind = 'metadata' AND (relative_path LIKE '/%' \
+                 OR relative_path LIKE '{backslash}%' OR relative_path LIKE '_:{backslash}%' \
+                 OR relative_path LIKE '_:/%')"
+            ),
+        ))
+        .await?
+        .rows_affected();
+    let duplicate = txn
+        .execute_raw(Statement::from_string(
+            backend,
+            "DELETE FROM extra_file WHERE id IN (SELECT MIN(id) FROM extra_file WHERE kind = 'metadata' \
+             GROUP BY version_id, relative_path HAVING COUNT(*) > 1)",
+        ))
+        .await?
+        .rows_affected();
+    Ok((absolute, duplicate))
+}
+
+/// Removes the library rows whose title is gone, and points files recorded against another
+/// title than their version's at their version's. Returns how many rows went and how many files
+/// were set right.
+pub async fn library_orphans(txn: &Txn) -> Result<(u64, u64), DbErr> {
+    let backend = txn.get_database_backend();
+    let mut rows = 0;
+    for sql in [
+        "DELETE FROM media_file WHERE title_id NOT IN (SELECT id FROM title)",
+        "DELETE FROM extra_file WHERE title_id NOT IN (SELECT id FROM title)",
+        "DELETE FROM item WHERE title_id NOT IN (SELECT id FROM title)",
+        "DELETE FROM title_version WHERE title_id NOT IN (SELECT id FROM title)",
+    ] {
+        rows += txn.execute_raw(Statement::from_string(backend, sql)).await?.rows_affected();
+    }
+    let files = txn
+        .execute_raw(Statement::from_string(
+            backend,
+            "UPDATE media_file SET title_id = (SELECT v.title_id FROM title_version v WHERE v.id = media_file.version_id) \
+             WHERE version_id IN (SELECT id FROM title_version) \
+             AND title_id <> (SELECT v.title_id FROM title_version v WHERE v.id = media_file.version_id)",
+        ))
+        .await?
+        .rows_affected();
+    Ok((rows, files))
+}
+
+/// Removes the blocklist entries of titles that are gone. Returns how many went.
+pub async fn orphaned_blocklist(txn: &Txn) -> Result<u64, DbErr> {
+    let backend = txn.get_database_backend();
+    Ok(txn
+        .execute_raw(Statement::from_string(
+            backend,
+            "DELETE FROM blocklist WHERE title_id IS NOT NULL AND title_id NOT IN (SELECT id FROM title)",
+        ))
+        .await?
+        .rows_affected())
+}
+
+/// Removes the format scores of profiles or formats that are gone, and those of a format of
+/// another media type than its profile's. Returns how many went.
+pub async fn orphaned_profile_formats(txn: &Txn) -> Result<u64, DbErr> {
+    let backend = txn.get_database_backend();
+    Ok(txn
+        .execute_raw(Statement::from_string(
+            backend,
+            "DELETE FROM quality_profile_format WHERE format_id NOT IN (SELECT id FROM custom_format) \
+             OR profile_id NOT IN (SELECT id FROM quality_profile) \
+             OR format_id IN (SELECT f.id FROM custom_format f JOIN quality_profile p \
+                 ON p.id = quality_profile_format.profile_id WHERE f.media_type <> p.media_type)",
+        ))
+        .await?
+        .rows_affected())
+}
+
+/// Removes the pending releases of titles or versions that are gone. Returns how many went.
+pub async fn orphaned_pending_releases(txn: &Txn) -> Result<u64, DbErr> {
+    let backend = txn.get_database_backend();
+    Ok(txn
+        .execute_raw(Statement::from_string(
+            backend,
+            "DELETE FROM pending_release WHERE title_id NOT IN (SELECT id FROM title) \
+             OR version_id NOT IN (SELECT id FROM title_version)",
+        ))
+        .await?
+        .rows_affected())
+}
+
+impl Db {
+    /// Every value of one column of one table, as JSON: a JSON column as it is, a text column
+    /// parsed as JSON, and null for an empty value or text that is not JSON.
+    pub async fn column_values(&self, table: &str, column: &str) -> Result<Vec<serde_json::Value>, Error> {
+        let sql = format!("SELECT {} AS v FROM {}", quote(column), quote(table));
+        let rows = self.conn().query_all_raw(Statement::from_string(self.conn().get_database_backend(), sql)).await?;
+        let mut values = Vec::with_capacity(rows.len());
+        for row in rows {
+            let value = match row.try_get::<serde_json::Value>("", "v") {
+                Ok(value) => value,
+                Err(_) => match row.try_get::<Option<String>>("", "v")? {
+                    Some(text) => serde_json::from_str(&text).unwrap_or(serde_json::Value::Null),
+                    None => serde_json::Value::Null,
+                },
+            };
+            values.push(value);
+        }
+        Ok(values)
+    }
+}

@@ -478,21 +478,9 @@ impl mediarr_core::housekeeping::HousekeepingJob for OrphanedPendingJob {
     }
 
     async fn run(&self) -> std::result::Result<String, String> {
-        use mediarr_db::sea_orm::{ConnectionTrait, Statement};
         let removed = self
             .0
-            .write(|txn| async move {
-                let backend = txn.get_database_backend();
-                let gone = txn
-                    .execute_raw(Statement::from_string(
-                        backend,
-                        "DELETE FROM pending_release WHERE title_id NOT IN (SELECT id FROM title) \
-                         OR version_id NOT IN (SELECT id FROM title_version)",
-                    ))
-                    .await?
-                    .rows_affected();
-                Ok::<_, mediarr_core::Error>(gone)
-            })
+            .write(|txn| async move { mediarr_db::cleanup::orphaned_pending_releases(&txn).await.map_err(mediarr_core::Error::from) })
             .await
             .map_err(|error| error.to_string())?;
         Ok(format!("removed {removed} pending releases"))

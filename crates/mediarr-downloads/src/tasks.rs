@@ -77,20 +77,12 @@ impl HousekeepingJob for OrphansJob {
     }
 
     async fn run(&self) -> Result<String, String> {
-        use mediarr_db::sea_orm::{ConnectionTrait, Statement};
         let (blocked, statuses) = self
             .0
             .inner
             .db
             .write(|txn| async move {
-                let backend = txn.get_database_backend();
-                let blocked = txn
-                    .execute_raw(Statement::from_string(
-                        backend,
-                        "DELETE FROM blocklist WHERE title_id IS NOT NULL AND title_id NOT IN (SELECT id FROM title)",
-                    ))
-                    .await?
-                    .rows_affected();
+                let blocked = mediarr_db::cleanup::orphaned_blocklist(&txn).await?;
                 let clients: Vec<i64> =
                     crate::entity::client::Entity::find().all(&*txn).await?.into_iter().map(|c| c.id).collect();
                 let statuses = crate::entity::client_status::Entity::delete_many()

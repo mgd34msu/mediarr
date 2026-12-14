@@ -17,6 +17,7 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This crate is the gate the lints point everyone else to.
 
 mod backup;
+pub mod cleanup;
 mod instance;
 mod source;
 mod time;
