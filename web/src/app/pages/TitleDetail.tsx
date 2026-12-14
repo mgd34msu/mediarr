@@ -4,7 +4,9 @@ import { type FormEvent, useId, useMemo, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import { rootFoldersQuery, tagsQuery, titleQuery } from "@/lib/queries";
-import type { ScanResult, Title } from "@/lib/api-types";
+import type { MediaFile, MediaHistoryRecord, ScanResult, Title } from "@/lib/api-types";
+import { formatBytes, formatDateTime } from "@/lib/format";
+import { EVENT_LABEL, titleFilesQuery, titleHistoryQuery } from "@/lib/library";
 import type {
   Item,
   MediaTypeDescriptor,
@@ -376,13 +378,38 @@ function byNumberThenName(a: Item, b: Item): number {
   return a.name.localeCompare(b.name, undefined, { numeric: true });
 }
 
+/** A value of an item's data, as text. */
+function itemText(item: Item, key: string): string | undefined {
+  const data = item.data;
+  if (data === null || typeof data !== "object" || Array.isArray(data)) return undefined;
+  const value = (data as Record<string, unknown>)[key];
+  return typeof value === "string" && value !== "" ? value : typeof value === "number" ? String(value) : undefined;
+}
+
+/** What an item is called: its kind and number, as "Episode 3". */
+function itemLabel(item: Item, type: MediaTypeDescriptor): string {
+  const kind = type.itemKinds.find((candidate) => candidate.id === item.kind);
+  return kind?.numbered && item.number !== null ? `${kind.label} ${item.number}` : (kind?.label ?? item.kind);
+}
+
+/** Whether the day an item's data dates it by has come, or it has none. */
+function hasCome(item: Item, type: MediaTypeDescriptor): boolean {
+  const kind = type.itemKinds.find((candidate) => candidate.id === item.kind);
+  const dateField = kind?.fields.find((field) => field.kind === "date");
+  const day = dateField ? itemText(item, dateField.key) : undefined;
+  return day === undefined || new Date(day).getTime() <= Date.now();
+}
+
 function ItemRow({
   item,
   tree,
   type,
   version,
   busy,
+  files,
   onMonitor,
+  onOpen,
+  onSearch,
 }: {
   item: Item;
   /** Every item of the title, by the item it belongs to. */
@@ -390,21 +417,52 @@ function ItemRow({
   type: MediaTypeDescriptor;
   version: Version;
   busy: boolean;
+  /** The file holding each item in the version shown. */
+  files: Map<number, MediaFile>;
   onMonitor: (item: Item, monitored: boolean, withDescendants: boolean) => void;
+  onOpen: (item: Item) => void;
+  onSearch: (item: Item) => void;
 }) {
   const below = tree.get(item.id) ?? [];
   const kind = type.itemKinds.find((candidate) => candidate.id === item.kind);
   const monitored = item.monitoredIn.includes(version.id);
-  const label =
-    kind?.numbered && item.number !== null
-      ? `${kind.label} ${item.number}`
-      : (kind?.label ?? item.kind);
+  const label = itemLabel(item, type);
   // A numbered thing called nothing but its number is not named twice.
   const name = item.name && item.name !== label ? item.name : "";
+  const listed = (kind?.fields ?? []).filter((field) => field.inList).flatMap((field) => {
+    const value = itemText(item, field.key);
+    return value ? [field.kind === "date" ? value.slice(0, 10) : value] : [];
+  });
+  const file = files.get(item.id);
+  // Of the items below that hold files, how many have one.
+  const leaves = below.filter((child) => (tree.get(child.id) ?? []).length === 0);
+  const held = leaves.filter((child) => files.has(child.id)).length;
+  const status =
+    below.length > 0 ? (
+      leaves.length > 0 ? (
+        <Badge tone={held === leaves.length ? "ok" : held > 0 ? "warn" : "neutral"}>
+          {held}/{leaves.length}
+        </Badge>
+      ) : null
+    ) : file ? (
+      <Badge tone="ok">{file.qualityName}</Badge>
+    ) : monitored && hasCome(item, type) ? (
+      <Badge tone="warn">Missing</Badge>
+    ) : monitored ? (
+      <Badge tone="neutral">Not yet</Badge>
+    ) : null;
   const what = (
     <span className="min-w-0 flex-1">
       <span className="font-medium">{label}</span>
       {name ? <span className="text-ink-muted"> · {name}</span> : null}
+      {listed.length > 0 ? <span className="block text-xs text-ink-muted">{listed.join(" · ")}</span> : null}
+    </span>
+  );
+  const tools = (
+    <span className="flex shrink-0 items-center gap-1">
+      {status}
+      {below.length === 0 ? <IconButton icon="info" label={`About ${label}${name ? `, ${name}` : ""}`} onClick={() => onOpen(item)} /> : null}
+      <IconButton icon="search" label={`Search for ${label}${name ? `, ${name}` : ""}`} onClick={() => onSearch(item)} />
     </span>
   );
   const monitor = (
@@ -431,6 +489,7 @@ function ItemRow({
     return (
       <li className="flex min-h-11 items-center gap-3 px-4">
         {what}
+        {tools}
         {monitor}
       </li>
     );
@@ -452,6 +511,7 @@ function ItemRow({
           />
           {what}
         </button>
+        {tools}
         {monitor}
       </div>
       <ul
@@ -467,11 +527,72 @@ function ItemRow({
             type={type}
             version={version}
             busy={busy}
+            files={files}
             onMonitor={onMonitor}
+            onOpen={onOpen}
+            onSearch={onSearch}
           />
         ))}
       </ul>
     </li>
+  );
+}
+
+/** One item on its own: what it is, its file, what happened to it, and the search for it (upstream's episode details). */
+function ItemDialog({ item, title, type, file, onClose }: { item: Item; title: TitleDetail; type: MediaTypeDescriptor; file: MediaFile | undefined; onClose: () => void }) {
+  const kind = type.itemKinds.find((candidate) => candidate.id === item.kind);
+  const label = itemLabel(item, type);
+  const parent = title.items.find((candidate) => candidate.id === item.parentId);
+  const history = useQuery(titleHistoryQuery(title.id));
+  const mine = (history.data?.records ?? []).filter((record: MediaHistoryRecord) => record.itemIds.includes(item.id));
+  const overview = itemText(item, "overview");
+  const facts = (kind?.fields ?? []).flatMap((field) => {
+    const value = itemText(item, field.key);
+    return value && field.inDetail ? [[field.label, field.kind === "date" ? value.slice(0, 10) : value] as const] : [];
+  });
+  return (
+    <Dialog open title={`${parent ? `${itemLabel(parent, type)} · ` : ""}${label}${item.name && item.name !== label ? ` · ${item.name}` : ""}`} onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
+      <div className="flex flex-col gap-4">
+        {overview ? <p className="leading-relaxed">{overview}</p> : null}
+        {facts.length > 0 ? (
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+            {facts.map(([name, value]) => (
+              <div key={name} className="contents">
+                <dt className="text-ink-muted">{name}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
+        <section aria-label="File">
+          <h3 className="mb-1 font-semibold">File</h3>
+          {file ? (
+            <p className="text-sm wrap-anywhere">
+              {file.relativePath} · <Badge tone="accent">{file.qualityName}</Badge> · {formatBytes(file.size)}
+              {file.releaseGroup ? ` · ${file.releaseGroup}` : ""}
+            </p>
+          ) : (
+            <p className="text-sm text-ink-muted">Nothing is on disk for this yet.</p>
+          )}
+        </section>
+        <section aria-label="History">
+          <h3 className="mb-1 font-semibold">History</h3>
+          {mine.length === 0 ? (
+            <p className="text-sm text-ink-muted">Nothing has happened to this yet.</p>
+          ) : (
+            <ul className="divide-y divide-line text-sm">
+              {mine.map((record) => (
+                <li key={record.id} className="py-1">
+                  <span className="font-medium">{EVENT_LABEL[record.eventType] ?? record.eventType}</span> · {record.sourceTitle} ·{" "}
+                  <span className="text-ink-muted">{formatDateTime(record.date)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        <ReleaseSearch title={title} itemId={item.id} />
+      </div>
+    </Dialog>
   );
 }
 
@@ -514,6 +635,21 @@ function Items({
     { refresh: REFRESH, failed: "Monitoring was not changed." },
   );
 
+  const files = useQuery(titleFilesQuery(title.id));
+  const byItem = useMemo(() => {
+    const map = new Map<number, MediaFile>();
+    for (const file of files.data ?? []) {
+      if (file.versionId !== version?.id) continue;
+      for (const id of file.itemIds) map.set(id, file);
+    }
+    return map;
+  }, [files.data, version?.id]);
+  const [open, setOpen] = useState<Item | null>(null);
+  const search = useAction(
+    (item: Item) => apiPost("/release/search/automatic", { titleId: title.id, versionId: version?.id ?? null, itemIds: [item.id] }),
+    { refresh: ["queue", "history"], done: (_, item) => `Searched for ${itemLabel(item, type)}`, failed: "The search did not run." },
+  );
+
   const outermost = type.itemKinds[0];
   if (!outermost || !version) return null;
   const roots = tree.get(null) ?? [];
@@ -554,13 +690,17 @@ function Items({
               type={type}
               version={version}
               busy={monitor.isPending}
+              files={byItem}
               onMonitor={(target, monitored, withDescendants) =>
                 monitor.mutate({ item: target, monitored, withDescendants })
               }
+              onOpen={setOpen}
+              onSearch={(target) => search.mutate(target)}
             />
           ))}
         </ul>
       )}
+      {open ? <ItemDialog item={open} title={title} type={type} file={byItem.get(open.id)} onClose={() => setOpen(null)} /> : null}
     </section>
   );
 }
@@ -576,8 +716,8 @@ function Detail({
   const [editingTags, setEditingTags] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [renaming, setRenaming] = useState(false);
-  const movie = type.id === "movie";
-  const refresh = useAction(() => apiPost<Title>(`/movie/${title.id}/refresh`), {
+  const refreshable = type.api !== "";
+  const refresh = useAction(() => apiPost<Title>(`/${type.api}/${title.id}/refresh`), {
     refresh: REFRESH,
     done: () => `${title.name} was refreshed`,
     failed: `${title.name} was not refreshed.`,
@@ -612,7 +752,7 @@ function Detail({
             <Button variant="primary" icon="search" busy={search.isPending} onClick={() => search.mutate(undefined)}>
               Search
             </Button>
-            {movie ? (
+            {refreshable ? (
               <Button icon="refresh" busy={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
                 Refresh
               </Button>

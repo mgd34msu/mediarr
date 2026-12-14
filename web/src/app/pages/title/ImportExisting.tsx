@@ -3,8 +3,8 @@ import { Link, useParams } from "@tanstack/react-router";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiPost } from "@/lib/api";
-import type { MediaTypeDescriptor, MovieImportCandidate, TitleDetail } from "@/lib/api-types";
-import { movieImportQuery } from "@/lib/library";
+import type { MediaTypeDescriptor, TitleDetail } from "@/lib/api-types";
+import { type ImportCandidate, importCandidatesQuery } from "@/lib/library";
 import { rootFoldersQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
@@ -18,46 +18,65 @@ import { AreaUnknown, useArea } from "../Library";
 import { NotFound } from "../NotFound";
 import { qualityProfilesQuery } from "../settings/profiles/common";
 
+/** The provider and id a match is added by: the first of the media type's providers it has. */
+function idOf(type: MediaTypeDescriptor, ids: Record<string, string>): [string, string] | undefined {
+  for (const scheme of type.idSchemes) {
+    const id = ids[scheme];
+    if (id) return [scheme, id];
+  }
+  return undefined;
+}
+
 function Candidates({ type, rootFolderId }: { type: MediaTypeDescriptor; rootFolderId: number }) {
-  const candidates = useQuery(movieImportQuery(rootFolderId));
+  const candidates = useQuery(importCandidatesQuery(type.api, rootFolderId));
   const profiles = useQuery(qualityProfilesQuery(type.id));
   const [selected, setSelected] = useState<Set<string | number>>(() => new Set());
   const [picked, setPicked] = useState<Record<string, string>>({});
   const [profile, setProfile] = useState("");
-  const [monitor, setMonitor] = useState("movieOnly");
   const [search, setSearch] = useState(false);
   const [data, setData] = useState<Record<string, unknown>>(() => defaultsOf(type.versionFields));
+  const [options, setOptions] = useState<Record<string, unknown>>(() => defaultsOf([...type.addOptions, ...type.titleSettings]));
   const profileId = Number(profile || profiles.data?.[0]?.id || 0);
-  const tmdbOf = (candidate: MovieImportCandidate): string | undefined => picked[candidate.name] ?? candidate.matches[0]?.ids.tmdb;
-  const chosen = (candidates.data ?? []).filter((candidate) => selected.has(candidate.name) && tmdbOf(candidate) !== undefined && candidate.existingTitleId === null);
+  // A match is chosen by its key, "<provider>:<id>".
+  const keyOf = (candidate: ImportCandidate): string | undefined => {
+    if (picked[candidate.name]) return picked[candidate.name];
+    const first = candidate.matches.map((hit) => idOf(type, hit.ids)).find((id) => id !== undefined);
+    return first ? first.join(":") : undefined;
+  };
+  const chosen = (candidates.data ?? []).filter((candidate) => selected.has(candidate.name) && keyOf(candidate) !== undefined && candidate.existingTitleId === null);
+  const monitor = typeof options.monitor === "string" ? options.monitor : "";
   const run = useAction(
     () =>
       apiPost<TitleDetail[]>(
-        "/movie/import",
-        chosen.map((candidate) => ({
-          rootFolderId,
-          folder: candidate.name,
-          tmdbId: Number(tmdbOf(candidate)),
-          profileId: profileId || null,
-          monitored: monitor !== "none",
-          minimumAvailability: typeof data.minimumAvailability === "string" ? data.minimumAvailability : "released",
-          tags: [],
-          search,
-          monitor,
-        })),
+        `/${type.api}/import`,
+        chosen.map((candidate) => {
+          const [source, ...rest] = (keyOf(candidate) ?? "").split(":");
+          return {
+            rootFolderId,
+            folder: candidate.name,
+            source,
+            id: rest.join(":"),
+            profileId: profileId || null,
+            monitored: monitor !== "none",
+            tags: [],
+            search,
+            ...data,
+            ...options,
+          };
+        }),
       ),
     {
       refresh: ["title", "rootFolder", "collection"],
-      done: (added) => `${added.length} ${added.length === 1 ? "movie was" : "movies were"} added`,
+      done: (added) => `${added.length} ${added.length === 1 ? type.titleLabel.toLowerCase() + " was" : type.titlePlural.toLowerCase() + " were"} added`,
       failed: "The folders were not imported.",
       onDone: () => setSelected(new Set()),
     },
   );
-  const columns: Column<MovieImportCandidate>[] = [
+  const columns: Column<ImportCandidate>[] = [
     { id: "folder", header: "Folder", primary: true, cell: (candidate) => <span className="wrap-anywhere">{candidate.name}</span> },
     {
       id: "match",
-      header: "Movie",
+      header: type.titleLabel,
       cell: (candidate) =>
         candidate.existingTitleId !== null ? (
           <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(candidate.existingTitleId) }} className="text-accent underline-offset-4 hover:underline">
@@ -67,15 +86,16 @@ function Candidates({ type, rootFolderId }: { type: MediaTypeDescriptor; rootFol
           <Badge tone="warn">No match found</Badge>
         ) : (
           <select
-            aria-label={`Movie for ${candidate.name}`}
+            aria-label={`${type.titleLabel} for ${candidate.name}`}
             className="min-h-11 w-full rounded-lg border border-line bg-surface px-2"
-            value={tmdbOf(candidate) ?? ""}
+            value={keyOf(candidate) ?? ""}
             onChange={(event) => setPicked({ ...picked, [candidate.name]: event.target.value })}
           >
             {candidate.matches
-              .filter((hit) => hit.ids.tmdb !== undefined)
-              .map((hit) => (
-                <option key={hit.ids.tmdb} value={hit.ids.tmdb}>
+              .map((hit) => ({ hit, id: idOf(type, hit.ids) }))
+              .filter((entry) => entry.id !== undefined)
+              .map(({ hit, id }) => (
+                <option key={id?.join(":")} value={id?.join(":")}>
                   {hit.title}
                   {hit.year ? ` (${hit.year})` : ""}
                 </option>
@@ -94,21 +114,19 @@ function Candidates({ type, rootFolderId }: { type: MediaTypeDescriptor; rootFol
             </option>
           ))}
         </SelectField>
-        <SelectField label="Monitor" value={monitor} onChange={(event) => setMonitor(event.target.value)}>
-          <option value="movieOnly">The movie</option>
-          <option value="movieAndCollection">The movie and its collection</option>
-          <option value="none">Nothing</option>
-        </SelectField>
+        {[...type.addOptions, ...type.titleSettings].map((field) => (
+          <VersionFieldInput key={field.key} field={field} value={options[field.key]} onChange={(value) => setOptions({ ...options, [field.key]: value })} />
+        ))}
         {type.versionFields.map((field) => (
           <VersionFieldInput key={field.key} field={field} value={data[field.key]} onChange={(value) => setData({ ...data, [field.key]: value })} />
         ))}
         <Switch label="Search for missing files" checked={search} onChange={setSearch} />
       </div>
-      <QueryView query={candidates} loading="Reading the folder and looking up its films" failure="The folder could not be read.">
+      <QueryView query={candidates} loading={`Reading the folder and looking up its ${type.titlePlural.toLowerCase()}`} failure="The folder could not be read.">
         {(list) =>
           list.length === 0 ? (
             <EmptyState icon="folder" title="Every folder is in the library">
-              No folder of this root folder is without a movie.
+              No folder of this root folder is without a {type.titleLabel.toLowerCase()}.
             </EmptyState>
           ) : (
             <>
@@ -132,14 +150,15 @@ function Candidates({ type, rootFolderId }: { type: MediaTypeDescriptor; rootFol
   );
 }
 
-/** Folders already on disk, taken in as movies of the library. */
+/** Folders already on disk, taken in as titles of the library, for media types that can. */
 export function ImportExistingPage() {
   const { area } = useParams({ from: "/$area/import" });
   const { type, known, types } = useArea(area);
   const folders = useQuery(rootFoldersQuery());
   const [root, setRoot] = useState("");
-  usePageTitle(known && type?.id !== "movie" ? "Not found" : "Import existing", type?.plural);
-  if (known && type?.id !== "movie") return <NotFound />;
+  const unable = known && (!type || type.api === "");
+  usePageTitle(unable ? "Not found" : "Import existing", type?.plural);
+  if (unable) return <NotFound />;
   if (!type) return <AreaUnknown types={types} />;
   const mine = (folders.data ?? []).filter((folder) => folder.mediaType === type.id);
   const rootFolderId = Number(root || mine[0]?.id || 0);

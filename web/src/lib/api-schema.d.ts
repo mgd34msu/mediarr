@@ -3946,6 +3946,266 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/seasonpass": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The season pass: seasons monitored or not in many series at once, or a monitoring option
+         *     applied to them.
+         */
+        post: operations["seasonPass"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/series/editor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Changes many series at once: monitoring, new seasons, profile, series type, season
+         *     folders, root folder, tags.
+         */
+        put: operations["editSeries"];
+        post?: never;
+        /** Deletes many series at once. */
+        delete: operations["deleteManySeries"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/series/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Takes in folders already on disk as series of the library. */
+        post: operations["importExistingSeries"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/series/import/{rootFolderId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The folders of a root folder that no series uses, each with the series its name fits. */
+        get: operations["seriesImportCandidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/series/statistics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The figures of every series of the library. */
+        get: operations["allSeriesStatistics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/series/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Deletes a series from the library, with its folders if asked, and keeps lists from adding
+         *     it again if asked.
+         */
+        delete: operations["deleteSeries"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/series/{id}/episodes/monitor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Monitors episodes of a series, or stops monitoring them. */
+        put: operations["monitorEpisodes"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/series/{id}/episodes/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reads the episodes of a series from its providers again, without the rest of a refresh. */
+        post: operations["refreshEpisodes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/series/{id}/episodes/{episodeId}/scene": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Sets the scene numbers of an episode by hand; all left out takes them back to what
+         *     TheXEM says.
+         */
+        put: operations["setSceneNumbering"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/series/{id}/monitor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Sets which episodes of a series are monitored by one of the monitoring options: all,
+         *     future, missing, existing, recent, pilot, first season, last season, specials or none.
+         */
+        put: operations["monitorSeries"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/series/{id}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reads a series from its providers again, with its seasons and episodes, and rescans its
+         *     folder when the media management settings say so.
+         */
+        post: operations["refreshSeries"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/series/{id}/scenenames": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The names the scene and AniDB give a series, which releases are searched and matched by. */
+        get: operations["seriesSceneNames"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/series/{id}/statistics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The figures of each version of a series: episodes, files, size, next and last airing,
+         *     and the same for each season.
+         */
+        get: operations["seriesStatistics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/series/{id}/type": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Sets how a series numbers its episodes: standard, daily or anime. */
+        put: operations["setSeriesType"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings": {
         parameters: {
             query?: never;
@@ -4900,7 +5160,7 @@ export interface components {
          * @description What a condition looks at.
          * @enum {string}
          */
-        AutoTagCondition: "GenreSpecification" | "KeywordSpecification" | "MonitoredSpecification" | "OriginalLanguageSpecification" | "QualityProfileSpecification" | "RootFolderSpecification" | "RuntimeSpecification" | "StatusSpecification" | "StudioSpecification" | "TagSpecification" | "YearSpecification";
+        AutoTagCondition: "GenreSpecification" | "KeywordSpecification" | "MonitoredSpecification" | "OriginalLanguageSpecification" | "QualityProfileSpecification" | "RootFolderSpecification" | "RuntimeSpecification" | "SeriesTypeSpecification" | "StatusSpecification" | "StudioSpecification" | "TagSpecification" | "YearSpecification";
         /** @description A kind of condition, for the form that edits rules. */
         AutoTagConditionSchema: {
             implementation: components["schemas"]["AutoTagCondition"];
@@ -5591,6 +5851,11 @@ export interface components {
              *     `data.<key>` one of the list's sort keys.
              */
             sortable: boolean;
+            /**
+             * @description The values the field takes, when they are a fixed set: lists of titles can be
+             *     filtered by them (sortable fields only).
+             */
+            choices: components["schemas"]["Choice"][];
         };
         /** @description A release to decide on, mapped to the title. */
         DecisionCandidate: {
@@ -6149,6 +6414,12 @@ export interface components {
             finale: string | null;
             ratings: components["schemas"]["Rating"][];
             images: components["schemas"]["Image"][];
+        };
+        EpisodeMonitorChange: {
+            episodeIds: number[];
+            /** Format: int64 */
+            versionId?: number | null;
+            monitored: boolean;
         };
         /** @description Error body returned by every API endpoint. */
         ErrorBody: {
@@ -8231,6 +8502,23 @@ export interface components {
             sortKeys: components["schemas"]["SortKey"][];
             /** @description The dates the calendar shows for titles of this type. */
             calendar?: components["schemas"]["CalendarDate"][];
+            /**
+             * @description The first segment of the addresses of the media type's own endpoints (`movie` gives
+             *     `/movie/{id}/refresh`, `/movie/editor`, `/movie/import`); empty when it has none.
+             */
+            api: string;
+            /** @description The providers whose ids name a title of this type, the one titles are added by first. */
+            idSchemes: string[];
+            /**
+             * @description What is chosen once, when a title is added (given as the request's `options`), such
+             *     as what of it to monitor.
+             */
+            addOptions: components["schemas"]["SettingField"][];
+            /**
+             * @description The settings each title has, kept in its data, chosen when it is added and changed in
+             *     the editor (given by their keys).
+             */
+            titleSettings: components["schemas"]["SettingField"][];
         };
         /** @description One disc, record or other medium of a release. */
         Medium: {
@@ -8477,8 +8765,14 @@ export interface components {
             rootFolderId: number;
             /** @description The folder's name inside the root folder. */
             folder: string;
-            /** Format: int64 */
-            tmdbId: number;
+            /**
+             * Format: int64
+             * @description The film's TMDB id; or give `source` and `id`.
+             */
+            tmdbId?: number | null;
+            /** @description `tmdb` or `imdb`, with `id`. */
+            source?: string | null;
+            id?: string | null;
             /** Format: int64 */
             profileId?: number | null;
             monitored?: boolean;
@@ -9866,6 +10160,32 @@ export interface components {
             ids: components["schemas"]["BTreeMap"];
             images: components["schemas"]["Image"][];
         };
+        /**
+         * @description The season pass: seasons monitored for many series at once, or a monitoring option
+         *     applied to them (upstream's `SeasonPassResource`).
+         */
+        SeasonPass: {
+            series: components["schemas"]["SeasonPassSeries"][];
+            monitor?: components["schemas"]["SeriesMonitorType"] | null;
+        };
+        /** @description One season's monitoring in the season pass. */
+        SeasonPassSeason: {
+            /** Format: int32 */
+            seasonNumber: number;
+            monitored: boolean;
+        };
+        /** @description One series in the season pass. */
+        SeasonPassSeries: {
+            /** Format: int64 */
+            titleId: number;
+            /**
+             * Format: int64
+             * @description The version the change is for; every version of the series when left out.
+             */
+            versionId?: number | null;
+            monitored?: boolean | null;
+            seasons?: components["schemas"]["SeasonPassSeason"][];
+        };
         SeasonPresence: {
             /** Format: int32 */
             season: number;
@@ -9873,6 +10193,28 @@ export interface components {
             episodes: number;
             /** Format: int32 */
             watched: number;
+        };
+        /** @description The figures of one season in one version. */
+        SeasonStatistics: {
+            /** Format: int32 */
+            seasonNumber: number;
+            /** Format: int64 */
+            seasonId: number;
+            monitored: boolean;
+            /** @description Episodes that are monitored and have aired, and those that have a file. */
+            episodeCount: number;
+            episodeFileCount: number;
+            /** @description Every episode of the season. */
+            totalEpisodeCount: number;
+            /** Format: int64 */
+            sizeOnDisk: number;
+            /** Format: double */
+            percentOfEpisodes: number;
+            /** Format: date-time */
+            nextAiring: string | null;
+            /** Format: date-time */
+            previousAiring: string | null;
+            releaseGroups: string[];
         };
         /** @description How long a torrent is to be seeded. */
         SeedGoals: {
@@ -9927,6 +10269,148 @@ export interface components {
             credits: components["schemas"]["Credit"][];
             sources: string[];
         };
+        /** @description Many series changed at once (upstream's series editor). */
+        SeriesEditorChange: {
+            /** @default [] */
+            titleIds: number[];
+            /** @default null */
+            monitored: boolean | null;
+            /**
+             * @description `all` or `none`.
+             * @default null
+             */
+            monitorNewItems: string | null;
+            /**
+             * Format: int64
+             * @default null
+             */
+            profileId: number | null;
+            /** @default null */
+            seriesType: components["schemas"]["TvSeriesType"] | null;
+            /** @default null */
+            seasonFolder: boolean | null;
+            /**
+             * Format: int64
+             * @description Moves every version to this root folder, keeping its folder name.
+             * @default null
+             */
+            rootFolderId: number | null;
+            /**
+             * @description With a new root folder: move the files along.
+             * @default false
+             */
+            moveFiles: boolean;
+            /** @default null */
+            tags: number[] | null;
+            /**
+             * @description `add`, `remove` or `replace` (the default).
+             * @default null
+             */
+            applyTags: string | null;
+        };
+        SeriesEditorDelete: {
+            titleIds: number[];
+            deleteFiles?: boolean;
+            addImportExclusion?: boolean;
+        };
+        /** @description What changed of a series' episodes in a refresh (upstream's `EpisodeInfoRefreshedEvent`). */
+        SeriesEpisodeRefresh: {
+            added: number;
+            updated: number;
+            removed: number;
+        };
+        /**
+         * @description A folder of a root folder that no series of the library uses, with what the metadata
+         *     providers think it is.
+         */
+        SeriesImportCandidate: {
+            name: string;
+            path: string;
+            /** @description The series that fit the folder's name, the likeliest first. */
+            matches: components["schemas"]["Hit"][];
+            /**
+             * Format: int64
+             * @description A series of the library already uses the first match's id.
+             */
+            existingTitleId: number | null;
+        };
+        /** @description One folder to take in. */
+        SeriesImportExisting: {
+            /** Format: int64 */
+            rootFolderId: number;
+            /** @description The folder's name inside the root folder. */
+            folder: string;
+            /** @description `tvdb`, `tmdb` or `tvmaze`. */
+            source?: string;
+            id: string;
+            /** Format: int64 */
+            profileId?: number | null;
+            monitored?: boolean;
+            monitor?: components["schemas"]["SeriesMonitorType"];
+            seriesType?: components["schemas"]["TvSeriesType"];
+            seasonFolder?: boolean;
+            /** @description `all` or `none`. */
+            monitorNewItems?: string | null;
+            searchForCutoffUnmetEpisodes?: boolean;
+            tags?: number[];
+            /** @description Look for missing episodes right after. */
+            search?: boolean;
+        };
+        SeriesMonitorChange: {
+            /**
+             * Format: int64
+             * @description The version whose monitoring changes; every version when left out.
+             */
+            versionId?: number | null;
+            monitor: components["schemas"]["SeriesMonitorType"];
+        };
+        /**
+         * @description What to monitor of a series (upstream's `MonitorTypes`).
+         * @enum {string}
+         */
+        SeriesMonitorType: "all" | "future" | "missing" | "existing" | "recent" | "pilot" | "firstSeason" | "lastSeason" | "monitorSpecials" | "unmonitorSpecials" | "none" | "skip";
+        /** @description One scene name of a series, as the interface shows it. */
+        SeriesSceneName: {
+            title: string;
+            /** Format: int32 */
+            season: number | null;
+            source: string;
+        };
+        /**
+         * @description The scene numbers a person sets for an episode; all left out takes the person's numbers
+         *     away again.
+         */
+        SeriesSceneOverride: {
+            /** Format: int32 */
+            sceneSeasonNumber?: number | null;
+            /** Format: int32 */
+            sceneEpisodeNumber?: number | null;
+            /** Format: int32 */
+            sceneAbsoluteNumber?: number | null;
+        };
+        /** @description The figures of a series in one version. */
+        SeriesStatistics: {
+            /** Format: int64 */
+            titleId: number;
+            /** Format: int64 */
+            versionId: number;
+            seasonCount: number;
+            episodeCount: number;
+            episodeFileCount: number;
+            totalEpisodeCount: number;
+            /** Format: int64 */
+            sizeOnDisk: number;
+            /** Format: double */
+            percentOfEpisodes: number;
+            /** Format: date-time */
+            nextAiring: string | null;
+            /** Format: date-time */
+            previousAiring: string | null;
+            /** Format: date-time */
+            lastAired: string | null;
+            releaseGroups: string[];
+            seasons: components["schemas"]["SeasonStatistics"][];
+        };
         /** @description How the series title of an episode release breaks down. */
         SeriesTitleInfo: {
             title: string;
@@ -9935,6 +10419,9 @@ export interface components {
             year?: number | null;
             /** @description Every title the release names the series by. */
             allTitles: string[];
+        };
+        SeriesTypeChange: {
+            seriesType: components["schemas"]["TvSeriesType"];
         };
         /** @description One setting, as the interface should offer it. */
         SettingField: {
@@ -10282,6 +10769,11 @@ export interface components {
         };
         /** @enum {string} */
         Trigger: "manual" | "scheduled" | "system";
+        /**
+         * @description How a series numbers its episodes (upstream's `SeriesTypes`).
+         * @enum {string}
+         */
+        TvSeriesType: "standard" | "daily" | "anime";
         UnmappedFolder: {
             name: string;
             path: string;
@@ -20529,6 +21021,13 @@ export interface operations {
                 descending?: boolean;
                 /** @description Text the name must contain. Case, accents and punctuation make no difference. */
                 search?: string;
+                /** @description Only titles with a monitored version (`true`), or with none (`false`). */
+                monitored?: boolean;
+                /**
+                 * @description Only titles whose data has this value for a sortable field: `<key>:<value>`, such as
+                 *     `status:ended`.
+                 */
+                filter?: string;
             };
             header?: never;
             path: {
@@ -29207,6 +29706,1096 @@ export interface operations {
             };
             /** @description `invalid`: the body is larger than the server reads (2 MiB). */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    seasonPass: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeasonPass"];
+            };
+        };
+        responses: {
+            /** @description The series as they are now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Title"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    editSeries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeriesEditorChange"];
+            };
+        };
+        responses: {
+            /** @description The series as they are now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Title"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteManySeries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeriesEditorDelete"];
+            };
+        };
+        responses: {
+            /** @description The series are gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    importExistingSeries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeriesImportExisting"][];
+            };
+        };
+        responses: {
+            /** @description The series added */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TitleDetail"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    seriesImportCandidates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the root folder */
+                rootFolderId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The folders */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesImportCandidate"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    allSeriesStatistics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The figures, one per version of each series */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesStatistics"][];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteSeries: {
+        parameters: {
+            query?: {
+                /** @description Delete the series' folders too (into the recycle bin when one is set). */
+                deleteFiles?: boolean;
+                /** @description Keep import lists from adding the series again. */
+                addImportExclusion?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Id of the series' title */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The series is gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    monitorEpisodes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the series' title */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EpisodeMonitorChange"];
+            };
+        };
+        responses: {
+            /** @description The series as it is now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TitleDetail"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    refreshEpisodes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the series' title */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesEpisodeRefresh"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    setSceneNumbering: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the series' title */
+                id: number;
+                /** @description Id of the episode */
+                episodeId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeriesSceneOverride"];
+            };
+        };
+        responses: {
+            /** @description The series as it is now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TitleDetail"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    monitorSeries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the series' title */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeriesMonitorChange"];
+            };
+        };
+        responses: {
+            /** @description The series as it is now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TitleDetail"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    refreshSeries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the series' title */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The series as it is now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Title"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    seriesSceneNames: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the series' title */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The names */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesSceneName"][];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    seriesStatistics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the series' title */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The figures, one per version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesStatistics"][];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    setSeriesType: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the series' title */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeriesTypeChange"];
+            };
+        };
+        responses: {
+            /** @description The series as it is now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Title"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

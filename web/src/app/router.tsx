@@ -50,7 +50,8 @@ import { TasksPage } from "./pages/system/Tasks";
 import { TitleDetailPage } from "./pages/TitleDetail";
 import { CalendarPage } from "./pages/Calendar";
 import { CollectionsPage } from "./pages/movies/Collections";
-import { ImportExistingPage } from "./pages/movies/ImportExisting";
+import { ImportExistingPage } from "./pages/title/ImportExisting";
+import { ItemPassPage } from "./pages/title/ItemPass";
 import { ManualImportPage } from "./pages/wanted/ManualImport";
 import { WantedCutoffPage, WantedMissingPage } from "./pages/wanted/Wanted";
 import { ActivitySection, IndexersSection, SettingsSection, SystemSection, WantedSection } from "./sections";
@@ -305,6 +306,7 @@ const find = createRoute({
 });
 const collections = createRoute({ getParentRoute: () => root, path: "$area/collections", component: CollectionsPage });
 const importExisting = createRoute({ getParentRoute: () => root, path: "$area/import", component: ImportExistingPage });
+const itemPass = createRoute({ getParentRoute: () => root, path: "$area/pass", component: ItemPassPage });
 const found = createRoute({ getParentRoute: () => root, path: "$area/metadata/$source/$id", component: MetadataTitlePage });
 const album = createRoute({ getParentRoute: () => root, path: "$area/album/$source/$id", component: MetadataAlbumPage });
 
@@ -349,6 +351,7 @@ const routeTree = root.addChildren([
   find,
   collections,
   importExisting,
+  itemPass,
   found,
   album,
 ]);

@@ -214,16 +214,17 @@ function AutomaticOutcome({ result }: { result: AutomaticSearchResult }) {
 }
 
 /** Searching the indexers for releases of a title, or of some of it, and grabbing them. */
-export function ReleaseSearch({ title }: { title: TitleDetail }) {
+/** The search for releases of a title, or of one of its items when `itemId` is given. */
+export function ReleaseSearch({ title, itemId }: { title: TitleDetail; itemId?: number }) {
   const types = useQuery(releaseMediaTypesQuery());
   const releaseType = types.data?.find((type) => type.mediaType === title.mediaType);
   if (!releaseType) return null;
-  return <SearchPanel title={title} kind={releaseType.kind} />;
+  return <SearchPanel title={title} kind={releaseType.kind} initialItem={itemId} />;
 }
 
-function SearchPanel({ title, kind }: { title: TitleDetail; kind: MediaReleaseKind }) {
+function SearchPanel({ title, kind, initialItem }: { title: TitleDetail; kind: MediaReleaseKind; initialItem: number | undefined }) {
   const [versionId, setVersionId] = useState<number | undefined>(title.versions[0]?.id);
-  const [itemId, setItemId] = useState("");
+  const [itemId, setItemId] = useState(initialItem === undefined ? "" : String(initialItem));
   const choices = useMemo(() => targets(kind, title.items), [kind, title.items]);
   const groups = useMemo(() => [...new Set(choices.map((choice) => choice.group))], [choices]);
   const version = title.versions.find((candidate) => candidate.id === versionId) ?? title.versions[0];

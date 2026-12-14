@@ -12,6 +12,7 @@ import type {
   MovieImportCandidate,
   Page,
   RenamePreview,
+  SeriesImportCandidate,
   Title,
   TitleStats,
   WantedEntry,
@@ -98,10 +99,13 @@ export const manualImportQuery = (view: ManualImportView) =>
 
 export const collectionsQuery = () => queryOptions({ queryKey: ["collection", "list"], queryFn: ({ signal }) => apiGet<MovieCollection[]>("/collection", signal) });
 
-export const movieImportQuery = (rootFolderId: number) =>
+/** A folder of a root folder no title uses, as every media type that imports existing folders describes it. */
+export type ImportCandidate = MovieImportCandidate | SeriesImportCandidate;
+
+export const importCandidatesQuery = (api: string, rootFolderId: number) =>
   queryOptions({
-    queryKey: ["rootFolder", "movieImport", rootFolderId],
-    queryFn: ({ signal }) => apiGet<MovieImportCandidate[]>(`/movie/import/${rootFolderId}`, signal),
+    queryKey: ["rootFolder", "import", api, rootFolderId],
+    queryFn: ({ signal }) => apiGet<ImportCandidate[]>(`/${api}/import/${rootFolderId}`, signal),
     staleTime: 60_000,
   });
 

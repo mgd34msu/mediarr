@@ -1,0 +1,141 @@
+import { useQuery } from "@tanstack/react-query";
+import { Link, useParams } from "@tanstack/react-router";
+import { useState } from "react";
+import { QueryView } from "@/app/QueryView";
+import { apiPut } from "@/lib/api";
+import type { Item, MediaTypeDescriptor, Title, TitleDetail, Version } from "@/lib/api-types";
+import { libraryQuery, PAGE_SIZE, titleQuery } from "@/lib/queries";
+import { useAction } from "@/lib/useAction";
+import { usePageTitle } from "@/lib/usePageTitle";
+import { EmptyState } from "@/ui/feedback";
+import { Pagination } from "@/ui/Pagination";
+import { PageHeader } from "@/ui/PageHeader";
+import { SearchBox } from "@/ui/SearchBox";
+import { AreaUnknown, useArea } from "../Library";
+import { NotFound } from "../NotFound";
+
+const REFRESH = ["title"];
+
+/** The outermost items of one title, each a button that monitors it or stops monitoring it in one version. */
+function Row({ type, title }: { type: MediaTypeDescriptor; title: Title }) {
+  const detail = useQuery(titleQuery(title.id));
+  const [versionId, setVersionId] = useState<number | undefined>(undefined);
+  const outer = type.itemKinds[0];
+  const toggleTitle = useAction((input: { version: Version; monitored: boolean }) => apiPut<Version>(`/version/${input.version.id}`, { monitored: input.monitored }), {
+    refresh: REFRESH,
+    failed: `${title.name} was not changed.`,
+  });
+  const toggleItem = useAction(
+    (input: { version: Version; item: Item; monitored: boolean }) =>
+      apiPut(`/version/${input.version.id}/monitored`, { itemIds: [input.item.id], monitored: input.monitored, withDescendants: true }),
+    { refresh: REFRESH, failed: "Monitoring was not changed." },
+  );
+  return (
+    <li className="flex flex-col gap-3 px-4 py-3 md:flex-row md:items-center">
+      <div className="min-w-0 md:w-72">
+        <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(title.id) }} className="font-medium text-accent underline-offset-4 hover:underline">
+          {title.name}
+        </Link>
+        {title.year ? <span className="text-ink-muted"> ({title.year})</span> : null}
+      </div>
+      <QueryView query={detail} loading={`Loading the ${outer?.plural.toLowerCase() ?? "items"}`} failure="This could not be loaded." compact>
+        {(full: TitleDetail) => {
+          const version = full.versions.find((candidate) => candidate.id === versionId) ?? full.versions[0];
+          if (!version || !outer) return null;
+          const outermost = full.items
+            .filter((item) => item.kind === outer.id)
+            .sort((a, b) => (a.number ?? Number.MAX_SAFE_INTEGER) - (b.number ?? Number.MAX_SAFE_INTEGER));
+          return (
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              {full.versions.length > 1 ? (
+                <select
+                  aria-label={`Version of ${title.name}`}
+                  className="min-h-11 rounded-lg border border-line bg-surface px-2 text-sm"
+                  value={version.id}
+                  onChange={(event) => setVersionId(Number(event.target.value))}
+                >
+                  {full.versions.map((candidate) => (
+                    <option key={candidate.id} value={candidate.id}>
+                      {candidate.name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+              <button
+                type="button"
+                aria-pressed={version.monitored}
+                className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${version.monitored ? "border-accent bg-accent text-on-accent" : "border-line text-ink-muted"}`}
+                onClick={() => toggleTitle.mutate({ version, monitored: !version.monitored })}
+              >
+                {version.monitored ? "Monitored" : "Not monitored"}
+              </button>
+              {outermost.map((item) => {
+                const on = item.monitoredIn.includes(version.id);
+                const label = outer.numbered && item.number !== null ? (item.number === 0 && item.name ? item.name : `${outer.label} ${item.number}`) : item.name;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={on}
+                    className={`min-h-11 rounded-lg border px-3 text-sm ${on ? "border-accent text-accent" : "border-line text-ink-muted line-through"}`}
+                    onClick={() => toggleItem.mutate({ version, item, monitored: !on })}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          );
+        }}
+      </QueryView>
+    </li>
+  );
+}
+
+/**
+ * Upstream's season pass, for every media type whose titles have items: what is monitored of
+ * many titles at once, the title and each of its outermost items (the seasons of a series).
+ */
+export function ItemPassPage() {
+  const { area } = useParams({ from: "/$area/pass" });
+  const { type, known, types } = useArea(area);
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState("");
+  const list = useQuery({ ...libraryQuery(type?.id ?? "", { page, search }), enabled: type !== undefined && type.itemKinds.length > 0 });
+  const unable = known && (!type || type.itemKinds.length === 0);
+  usePageTitle(unable ? "Not found" : `${type?.itemKinds[0]?.label ?? ""} pass`, type?.plural);
+  if (unable) return <NotFound />;
+  if (!type) return <AreaUnknown types={types} />;
+  return (
+    <>
+      <PageHeader title={`${type.itemKinds[0]?.label ?? ""} pass`} description={`What is monitored of many ${type.titlePlural.toLowerCase()} at once`} />
+      <SearchBox
+        label={`Search ${type.plural.toLowerCase()}`}
+        value={search}
+        onSearch={(q) => {
+          setSearch(q);
+          setPage(1);
+        }}
+        className="mb-4 sm:max-w-sm"
+      />
+      <QueryView query={list} loading={`Loading ${type.plural.toLowerCase()}`} failure={`${type.plural} could not be loaded.`}>
+        {(result) =>
+          result.records.length === 0 ? (
+            <EmptyState icon={type.icon} title={`No ${type.titlePlural.toLowerCase()} here`}>
+              {type.titlePlural} that are added to the library are listed here.
+            </EmptyState>
+          ) : (
+            <>
+              <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
+                {result.records.map((title) => (
+                  <Row key={title.id} type={type} title={title} />
+                ))}
+              </ul>
+              <Pagination page={result.page} pageSize={PAGE_SIZE} total={result.total} onPage={setPage} />
+            </>
+          )
+        }
+      </QueryView>
+    </>
+  );
+}
