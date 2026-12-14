@@ -1,0 +1,135 @@
+//! Writing what was read into Mediarr, in the order things refer to each other: tags and
+//! root folders, then profiles, then what uses them, then the library, then what refers to
+//! titles.
+//!
+//! Every step works the same in a dry run, but writes nothing: it decides what it would do
+//! and counts it.
+
+pub mod basics;
+pub mod connect;
+pub mod downloads;
+pub mod fields;
+pub mod history;
+pub mod indexers;
+pub mod library;
+pub mod music;
+pub mod quality;
+pub mod seerr;
+pub mod settings;
+pub mod subtitles;
+
+use std::collections::HashSet;
+
+use crate::ctx::Ctx;
+use crate::model::SourceApp;
+use crate::source::SourceData;
+use crate::value as v;
+
+/// Runs one step of one install; a step that cannot run is counted as failed, and the run
+/// goes on.
+macro_rules! step {
+    ($ctx:expr, $src:expr, $kind:expr, $call:expr) => {{
+        $ctx.progress("importing", &$src.key, $kind, 0, 0);
+        if let Err(e) = $call.await {
+            $ctx.tally.failed(&$src.key, $kind, crate::report::label_of($kind), e.to_string());
+        }
+    }};
+}
+
+/// The order installs are taken in: by application, the default install of each first.
+fn ordered(sources: &[SourceData]) -> Vec<&SourceData> {
+    let mut out: Vec<&SourceData> = sources.iter().filter(|s| s.app.is_some()).collect();
+    out.sort_by_key(|s| {
+        let app = s.app.map(|a| SourceApp::ALL.iter().position(|x| *x == a).unwrap_or(99)).unwrap_or(99);
+        (app, s.instance != crate::model::DEFAULT_INSTANCE, s.key.clone())
+    });
+    out
+}
+
+fn is(src: &SourceData, apps: &[SourceApp]) -> bool {
+    src.app.is_some_and(|a| apps.contains(&a))
+}
+
+const ARR: &[SourceApp] = &[SourceApp::Radarr, SourceApp::Sonarr, SourceApp::Lidarr];
+const SEERR: &[SourceApp] = &[SourceApp::Jellyseerr, SourceApp::Overseerr];
+
+/// Imports everything read. `prowlarr_hosts` are the `host:port` of the Prowlarr installs
+/// of the run, by which the indexers Prowlarr synced into the others are known.
+pub async fn apply(ctx: &mut Ctx, sources: &[SourceData], prowlarr_hosts: HashSet<String>) -> mediarr_core::Result<()> {
+    let all = ordered(sources);
+
+    for src in &all {
+        step!(ctx, src, "tag", basics::tags(ctx, src));
+    }
+    for src in all.iter().filter(|s| is(s, ARR)) {
+        step!(ctx, src, "rootFolder", basics::root_folders(ctx, src));
+    }
+    for src in all.iter().filter(|s| is(s, ARR)) {
+        step!(ctx, src, "qualityDefinition", quality::definitions(ctx, src));
+        step!(ctx, src, "customFormat", quality::custom_formats(ctx, src));
+        step!(ctx, src, "qualityProfile", quality::quality_profiles(ctx, src));
+        step!(ctx, src, "delayProfile", quality::delay_profiles(ctx, src));
+        step!(ctx, src, "languageProfile", quality::language_profiles(ctx, src));
+        if is(src, &[SourceApp::Lidarr]) {
+            step!(ctx, src, "metadataProfile", music::metadata_profiles(ctx, src));
+        }
+    }
+
+    // Prowlarr's indexers first: they take precedence over those of the other installs.
+    let mut seen = indexers::ProwlarrSeen { hosts: prowlarr_hosts, names: HashSet::new() };
+    for src in all.iter().filter(|s| is(s, &[SourceApp::Prowlarr])) {
+        step!(ctx, src, "appProfile", indexers::app_profiles(ctx, src));
+        step!(ctx, src, "indexerProxy", indexers::proxies(ctx, src));
+        step!(ctx, src, "indexer", indexers::indexers_of(ctx, src, &seen.clone()));
+        seen.names.extend(src.list("indexer").iter().map(|i| v::fold(&v::name_of(i))));
+    }
+    for src in all.iter().filter(|s| is(s, ARR)) {
+        step!(ctx, src, "indexer", indexers::indexers_of(ctx, src, &seen.clone()));
+        // Release profiles may name an indexer, so they come after the indexers.
+        step!(ctx, src, "releaseProfile", quality::release_profiles(ctx, src));
+    }
+
+    for src in all.iter().filter(|s| is(s, ARR) || is(s, &[SourceApp::Prowlarr])) {
+        step!(ctx, src, "downloadClient", downloads::clients(ctx, src));
+    }
+    for src in all.iter().filter(|s| is(s, ARR)) {
+        step!(ctx, src, "remotePathMapping", downloads::mappings(ctx, src));
+        step!(ctx, src, "naming", settings::naming(ctx, src));
+        step!(ctx, src, "mediaManagement", settings::configuration(ctx, src));
+    }
+    for src in all.iter().filter(|s| is(s, ARR) || is(s, &[SourceApp::Prowlarr])) {
+        step!(ctx, src, "notification", connect::notifications_of(ctx, src));
+    }
+    for src in all.iter().filter(|s| is(s, ARR)) {
+        step!(ctx, src, "importList", connect::import_lists(ctx, src));
+        step!(ctx, src, "importListExclusion", connect::exclusions(ctx, src));
+    }
+    ctx.flush().await?;
+
+    for src in all.iter().filter(|s| is(s, ARR)) {
+        step!(ctx, src, "title", library::library(ctx, src));
+    }
+    ctx.flush().await?;
+    for src in all.iter().filter(|s| is(s, ARR)) {
+        step!(ctx, src, "history", history::history(ctx, src));
+        step!(ctx, src, "blocklist", history::blocklist(ctx, src));
+    }
+
+    for src in all.iter().filter(|s| is(s, &[SourceApp::Bazarr])) {
+        step!(ctx, src, "subtitleProfile", subtitles::profiles(ctx, src));
+        step!(ctx, src, "subtitleSettings", subtitles::settings(ctx, src));
+        step!(ctx, src, "subtitleProvider", subtitles::providers(ctx, src));
+        step!(ctx, src, "subtitleHistory", subtitles::history(ctx, src));
+    }
+
+    for src in all.iter().filter(|s| is(s, SEERR)) {
+        step!(ctx, src, "requestSettings", seerr::request_settings(ctx, src));
+        step!(ctx, src, "user", seerr::users(ctx, src));
+        step!(ctx, src, "request", seerr::requests(ctx, src));
+        step!(ctx, src, "issue", seerr::issues(ctx, src));
+    }
+    for src in all.iter().filter(|s| is(s, SEERR) || is(s, ARR)) {
+        step!(ctx, src, "mediaServer", seerr::media_servers(ctx, src));
+    }
+    ctx.flush().await
+}

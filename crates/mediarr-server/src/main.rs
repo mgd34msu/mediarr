@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use mediarr_server::cli::Command;
 use mediarr_server::{
-    Cli, finish_logging, init_logging, lift_safe_mode, media_modules, serve, stop_signal, write_openapi,
+    Cli, finish_logging, init_logging, lift_safe_mode, media_modules, migrate, serve, stop_signal, write_openapi,
 };
 
 #[tokio::main]
@@ -42,6 +42,40 @@ async fn main() -> ExitCode {
         // Logging is what could not be set up, so this is said without it.
         let _ = writeln!(std::io::stderr(), "mediarr: {e}");
         return ExitCode::FAILURE;
+    }
+    if let Some(Command::Migrate(args)) = &cli.command {
+        return match migrate(&cli.overrides(), args).await {
+            Ok(detail) => {
+                let mut out = std::io::stdout().lock();
+                if args.markdown {
+                    let _ = write!(out, "{}", mediarr_migrate::report::markdown(&detail.report));
+                } else {
+                    let _ = writeln!(out, "mediarr: import {} (run {}): {}", detail.summary.status, detail.summary.id, detail.report.message);
+                    for count in &detail.report.counts {
+                        let _ = writeln!(
+                            out,
+                            "  {:<20} {:<22} found {:>6}  imported {:>6}  merged {:>6}  skipped {:>6}  failed {:>6}",
+                            count.source, count.label, count.found, count.imported, count.merged, count.skipped, count.failed
+                        );
+                    }
+                    if !detail.report.unmapped.is_empty() || !detail.report.masked.is_empty() {
+                        let _ = writeln!(
+                            out,
+                            "  {} settings had no place here and {} credentials were not given out; see the report (--markdown, or Settings, Migration)",
+                            detail.report.unmapped.len(),
+                            detail.report.masked.len()
+                        );
+                    }
+                }
+                finish_logging().await;
+                if detail.summary.status == "completed" { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+            }
+            Err(e) => {
+                let _ = writeln!(std::io::stderr(), "mediarr: the import did not run: {e}");
+                finish_logging().await;
+                ExitCode::FAILURE
+            }
+        };
     }
     match serve(&cli, media_modules(), stop_signal()).await {
         Ok(()) => ExitCode::SUCCESS,

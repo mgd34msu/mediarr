@@ -87,7 +87,9 @@ impl SourceDb {
         let Some(name) = self.table_name(table) else { return Ok(Vec::new()) };
         let sql = Query::select().column(Asterisk).from(Alias::new(name)).to_string(SqliteQueryBuilder);
         let mut conn = self.conn.lock().await;
-        let rows = sea_orm::sqlx::query(&sql)
+        // The name is one the file lists among its tables, a plain identifier, quoted by the
+        // query builder: nothing in the statement comes from outside the file.
+        let rows = sea_orm::sqlx::query(sea_orm::sqlx::AssertSqlSafe(sql))
             .fetch_all(&mut *conn)
             .await
             .map_err(|e| Error::Source(format!("the table {name} of {} cannot be read: {e}", self.path.display())))?;

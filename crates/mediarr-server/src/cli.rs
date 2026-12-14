@@ -84,6 +84,35 @@ pub enum Command {
     /// marked so that Mediarr only ever runs on it in safe mode; after this it runs with full
     /// rights and can change files and other programs for real.
     LiftSafeMode(LiftSafeMode),
+    /// Import the library, settings and history of existing Radarr, Sonarr, Lidarr, Prowlarr,
+    /// Bazarr and Jellyseerr or Overseerr installs into the data the options above name, while
+    /// the application is stopped. Installs are only read: over their API with GET requests,
+    /// or from a copy of their database. A real import puts the data into safe mode for good.
+    Migrate(Migrate),
+}
+
+/// The flags of `migrate`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct Migrate {
+    /// An install to read over its API, as NAME=URL,KEY where NAME is the application and an
+    /// optional instance (radarr, radarr-4k, sonarr-anime), or the name of an entry of
+    /// .env.live (RADARR, RADARR_2), whose address and key are read from there. Repeat for
+    /// more installs.
+    #[arg(long = "from", value_name = "SOURCE")]
+    pub from: Vec<String>,
+
+    /// A copy of an install's database to read instead of its API, as PATH (the application
+    /// is told from its tables) or NAME=PATH. Repeat for more copies.
+    #[arg(long = "sqlite", value_name = "[NAME=]PATH")]
+    pub sqlite: Vec<String>,
+
+    /// Read everything and report what would be imported, without importing anything.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Write the report as Markdown instead of a summary.
+    #[arg(long)]
+    pub markdown: bool,
 }
 
 /// The flags of `lift-safe-mode`.
