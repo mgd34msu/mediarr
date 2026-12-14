@@ -121,7 +121,11 @@ impl Scheduler {
     fn view(&self, definition: &TaskDefinition, row: &scheduled_task::Model) -> Task {
         let label = crate::commands::split_words(definition.command);
         let next_execution = (row.interval_secs > 0)
-            .then(|| row.last_execution.map(|last| last + chrono::Duration::seconds(row.interval_secs)))
+            .then(|| {
+                let interval = chrono::Duration::try_seconds(row.interval_secs);
+                row.last_execution
+                    .and_then(|last| interval.and_then(|interval| last.checked_add_signed(interval)))
+            })
             .flatten();
         Task {
             name: row.name.clone(),
@@ -195,6 +199,15 @@ impl Scheduler {
             return Err(Error::invalid(format!(
                 "{} cannot run more often than every {min} seconds",
                 definition.command
+            )));
+        }
+        // The next run must be a time the clock can name.
+        let reachable = chrono::Duration::try_seconds(interval_secs)
+            .and_then(|interval| chrono::Utc::now().checked_add_signed(interval))
+            .is_some();
+        if !reachable {
+            return Err(Error::invalid(format!(
+                "{interval_secs} seconds is longer than any interval a task can have"
             )));
         }
         let row = scheduled_task::Entity::find_by_id(name.to_string())

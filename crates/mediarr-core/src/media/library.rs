@@ -264,8 +264,10 @@ pub struct TitleDetail {
 pub struct ListQuery {
     /// Page to return, counted from 1; 0 counts as 1. There is no page above the maximum.
     #[param(maximum = 1_000_000_000_000u64)]
+    #[serde(deserialize_with = "crate::paging::count")]
     pub page: u64,
     /// Titles per page. 0 counts as 1, and anything above 1000 as 1000.
+    #[serde(deserialize_with = "crate::paging::count")]
     pub page_size: u64,
     /// One of the media type's sort keys (`sortKeys` of the media type): `name`, `added`,
     /// `year`, or `data.<key>` for a sortable field of the title's data. Titles without a

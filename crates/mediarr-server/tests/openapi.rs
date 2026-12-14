@@ -7,6 +7,7 @@
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // Tests build fixtures with std::fs, start the program and open local sockets.
 
+mod program;
 mod validator;
 
 use std::cell::RefCell;
@@ -1381,7 +1382,7 @@ async fn request_bodies_are_taken_exactly_as_described() {
     let document = description();
     let api = Exchanges::new(&app, &document);
     let mut free_form = Vec::new();
-    let (mut count, mut answered_as_unreadable) = (0, 0);
+    let (mut count, mut answered_as_unreadable, mut undescribed) = (0, 0, 0);
     for operation in operations(&document) {
         let schema = &operation.spec["requestBody"]["content"]["application/json"]["schema"];
         if schema.is_null() {
@@ -1396,6 +1397,12 @@ async fn request_bodies_are_taken_exactly_as_described() {
         attempts(&document, schema, operation.id, &|whole| whole, &mut Vec::new(), &mut all);
         let address = format!("/api/v1{}", address_of(&operation));
         for Attempt { what, body, described, not_a_word } in all {
+            // No body takes a property it does not describe: a misspelled name is turned away
+            // instead of being dropped without a word.
+            if what.ends_with("with a property that is not described") {
+                assert!(!described, "{what}: the description lets a property it does not name through");
+                undescribed += 1;
+            }
             let reply = app.send(App::request(operation.method.clone(), &address, Some(&body))).await;
             let said = api.held_against(&operation, &reply, &what);
             // The server reads a number, a list or null where a word belongs as JSON it cannot
@@ -1423,10 +1430,388 @@ async fn request_bodies_are_taken_exactly_as_described() {
     }
     assert_eq!(free_form, ["putSettings"], "operations whose body has no shape of its own");
     assert!(count > 300, "only {count} bodies were tried");
+    assert!(undescribed >= 12, "only {undescribed} bodies were tried with a property they do not describe");
     assert!(
         answered_as_unreadable > 0,
         "the 400 for a value that is not a word no longer happens: say so in the description"
     );
+    app.stop().await;
+}
+
+// ----- numbers and text at their edges -----------------------------------------------------------
+
+/// A request whose body is JSON text as given, so that numbers no JSON value here can hold
+/// are sent as they are.
+fn raw_request(method: Method, path: &str, body: Option<&str>) -> Request<Body> {
+    let builder = Request::builder().method(method).uri(path).header(header::HOST, HOST);
+    match body {
+        Some(text) => builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(text.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    }
+}
+
+/// Text as it goes into an address: everything but letters, digits and `-._~` as `%XX`.
+fn escaped(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+/// The whole numbers worth sending for an integer schema, as JSON text: 0, 1 and -1, one past
+/// each limit the schema gives (by `minimum` and `maximum`, or else by its format), the
+/// largest signed and unsigned 64-bit numbers, and one beyond those.
+fn edges(schema: &Value) -> Vec<String> {
+    let (low, high) = match schema["format"].as_str() {
+        Some("int32") => (i128::from(i32::MIN), i128::from(i32::MAX)),
+        _ => (i128::from(i64::MIN), i128::from(i64::MAX)),
+    };
+    let limit = |key: &str, otherwise: i128| {
+        schema[key]
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| schema[key].as_u64().map(i128::from))
+            .unwrap_or(otherwise)
+    };
+    let mut values: Vec<i128> = vec![
+        0,
+        1,
+        -1,
+        limit("minimum", low) - 1,
+        limit("maximum", high) + 1,
+        i128::from(i64::MAX),
+        i128::from(u64::MAX),
+        i128::from(u64::MAX) + 1,
+    ];
+    values.dedup();
+    values.into_iter().map(|v| v.to_string()).collect()
+}
+
+/// The texts worth sending for a string: long, with NUL, with other control characters, and
+/// one name in its composed and its decomposed Unicode form (in that order, last).
+const TEXTS: [(&str, &str); 7] = [
+    ("NUL", "a\u{0}b"),
+    ("a control character", "a\u{1}b"),
+    ("an escape sequence", "a\u{1b}[31mb"),
+    ("a line break", "a\nb"),
+    ("DEL", "a\u{7f}b"),
+    ("the composed form", "Am\u{e9}lie Poulain"),
+    ("the decomposed form", "Ame\u{301}lie Poulain"),
+];
+
+fn texts() -> Vec<(String, String)> {
+    let mut all = vec![("10 000 characters".to_string(), "x".repeat(10_000))];
+    all.extend(TEXTS.iter().map(|(what, text)| (what.to_string(), text.to_string())));
+    all
+}
+
+/// Places in a body where a value of one kind goes: the body with a marker in that place,
+/// and the schema of the value. Top-level properties, the elements of lists of them, and one
+/// level into lists of described things, as [`attempts`] goes.
+fn places(document: &Value, schema: &Value, kind: &str, at: &str, out: &mut Vec<(String, Value, Value)>) {
+    const MARK: &str = "\u{1}MARK\u{1}";
+    let schema = target(document, schema);
+    let base = smallest(document, schema);
+    let Some(properties) = schema["properties"].as_object() else { return };
+    let is = |s: &Value| {
+        let s = target(document, s);
+        s["type"] == kind || s["type"].as_array().is_some_and(|t| t.contains(&json!(kind)))
+    };
+    for (name, inner) in properties {
+        if is(inner) && target(document, inner)["enum"].is_null() {
+            let mut body = base.clone();
+            body[name] = json!(MARK);
+            out.push((format!("{at}.{name}"), body, target(document, inner).clone()));
+        }
+        let items = &target(document, inner)["items"];
+        if items.is_object() && is(items) {
+            let mut body = base.clone();
+            body[name] = json!([MARK]);
+            out.push((format!("{at}.{name}[]"), body, target(document, items).clone()));
+        } else if items["$ref"].is_string() && !at.contains("[]") {
+            let mut inside = Vec::new();
+            places(document, items, kind, &format!("{at}.{name}[]"), &mut inside);
+            for (what, element, value_schema) in inside {
+                let mut body = base.clone();
+                body[name] = json!([element]);
+                out.push((what, body, value_schema));
+            }
+        }
+    }
+}
+
+/// The body text with `value` (JSON text) where the marker is.
+fn with_value(body: &Value, value: &str) -> String {
+    serde_json::to_string(body).unwrap().replace("\"\\u0001MARK\\u0001\"", value)
+}
+
+/// What every operation of the API needs to reach something real: a library folder, a tag,
+/// a title with a version, and the names the description's path parameters take.
+async fn furnished(app: &App) -> BTreeMap<&'static str, String> {
+    let films = app.folder("films");
+    let root = app.post("/api/v1/rootfolder", json!({ "mediaType": "movie", "path": shown(&films) })).await;
+    let root = root.expect(StatusCode::CREATED);
+    app.post("/api/v1/tag", json!({ "label": "kept" })).await.expect(StatusCode::CREATED);
+    let title = json!({
+        "mediaType": "movie", "foreignId": "tmdb:1", "name": "Heat",
+        "versions": [{ "name": "HD", "rootFolderId": root["id"] }],
+    });
+    app.post("/api/v1/title", title).await.expect(StatusCode::CREATED);
+    let first = |list: Value, key: &str| list[0][key].as_str().unwrap().to_string();
+    let sections = app.get("/api/v1/settings").await.expect(StatusCode::OK);
+    BTreeMap::from([
+        ("mediaType", "movie".to_string()),
+        ("section", sections[0].as_str().unwrap().to_string()),
+        ("name", first(app.get("/api/v1/task").await.expect(StatusCode::OK), "name")),
+    ])
+}
+
+/// An address that fits a template, with the values that reach something real: 1 for a
+/// number, a name from `names`, and `given` for the one parameter it names.
+fn furnished_address(
+    operation: &Operation<'_>,
+    names: &BTreeMap<&'static str, String>,
+    given: Option<(&str, &str)>,
+) -> String {
+    let mut address = operation.template.to_string();
+    for parameter in
+        operation.spec["parameters"].as_array().into_iter().flatten().filter(|p| p["in"] == "path")
+    {
+        let name = parameter["name"].as_str().unwrap();
+        let value = match given {
+            Some((which, value)) if which == name => value.to_string(),
+            _ if parameter["schema"]["type"] == "integer" => "1".to_string(),
+            _ => names.get(name).cloned().unwrap_or_else(|| "none".to_string()),
+        };
+        address = address.replace(&format!("{{{name}}}"), &value);
+    }
+    assert!(!address.contains('{'), "{}: a parameter in the address is not described", operation.template);
+    address
+}
+
+/// Asserts what the server must do with one value: answer with a status and body the
+/// operation describes, never with a server error, and turn it away when the description
+/// does not allow it.
+#[track_caller]
+fn judged(
+    api: &Exchanges<'_>,
+    operation: &Operation<'_>,
+    reply: &Reply,
+    what: &str,
+    refused_with: &[u16],
+    described: bool,
+) {
+    let said = api.held_against(operation, reply, what);
+    let status = reply.status.as_u16();
+    assert!(status < 500, "{what}: {status} {said}");
+    if !described {
+        assert!(
+            refused_with.contains(&status),
+            "{what}: the description does not allow this, yet the answer was {status} {said}"
+        );
+    }
+}
+
+/// Every whole number of every operation, in the address and in the body, at its edges: the
+/// answer is always one the operation describes, never a server error; a number the
+/// description does not allow is turned away; and the server goes on answering.
+#[tokio::test]
+async fn every_whole_number_is_answered_as_described_at_its_edges() {
+    let app = App::start().await;
+    let document = description();
+    let api = Exchanges::new(&app, &document);
+    let names = furnished(&app).await;
+    let (mut sent, mut refused, mut parameters, mut properties) = (0, 0, BTreeSet::new(), BTreeSet::new());
+    for operation in operations(&document) {
+        let address = format!("/api/v1{}", furnished_address(&operation, &names, None));
+        let schema = &operation.spec["requestBody"]["content"]["application/json"]["schema"];
+        let fitting =
+            (!schema.is_null()).then(|| serde_json::to_string(&smallest(&document, schema)).unwrap());
+        for parameter in operation.spec["parameters"].as_array().into_iter().flatten() {
+            if parameter["schema"]["type"] != "integer" {
+                continue;
+            }
+            let name = parameter["name"].as_str().unwrap();
+            parameters.insert(format!("{} {name}", operation.id));
+            for value in edges(&parameter["schema"]) {
+                let described =
+                    problems(&document, &parameter["schema"], &serde_json::from_str(&value).unwrap())
+                        .is_empty();
+                let (target, refused_with): (String, &[u16]) = match parameter["in"].as_str() {
+                    Some("path") => (
+                        format!("/api/v1{}", furnished_address(&operation, &names, Some((name, &value)))),
+                        &[400, 404],
+                    ),
+                    _ => (format!("{address}?{name}={value}"), &[400]),
+                };
+                let reply =
+                    app.send(raw_request(operation.method.clone(), &target, fitting.as_deref())).await;
+                let what = format!("{} {name}={value}", operation.id);
+                judged(&api, &operation, &reply, &what, refused_with, described);
+                // A number that is allowed in a query is taken: these are counts and pages.
+                if described && parameter["in"] == "query" {
+                    assert!(reply.status.is_success(), "{what}: {} {}", reply.status, reply.text());
+                }
+                refused += usize::from(!described);
+                sent += 1;
+            }
+        }
+        if schema.is_null() {
+            continue;
+        }
+        let mut found = Vec::new();
+        places(&document, schema, "integer", operation.id, &mut found);
+        for (what, body, value_schema) in found {
+            properties.insert(what.clone());
+            for value in edges(&value_schema) {
+                let text = with_value(&body, &value);
+                let parsed: Value = serde_json::from_str(&text).unwrap();
+                let described = accepts(&document, schema, &parsed);
+                let reply = app.send(raw_request(operation.method.clone(), &address, Some(&text))).await;
+                let what = format!("{what} = {value}");
+                // Refused when it is read (422), by the rule that checks it (400), or, when what
+                // the address names is gone (a deletion earlier in this test took it), not found.
+                judged(&api, &operation, &reply, &what, &[400, 404, 422], described);
+                refused += usize::from(!described);
+                sent += 1;
+            }
+        }
+    }
+    app.get("/api/v1/ping").await.expect(StatusCode::OK);
+    // Counted, so that a description that lost its numbers cannot pass by sending nothing.
+    assert!(parameters.len() >= 20, "{parameters:?}");
+    assert!(properties.len() >= 8, "{properties:?}");
+    assert!(sent > 200 && refused > 100, "{sent} sent, {refused} turned away");
+    app.stop().await;
+}
+
+/// Every text of every operation, in the query and in the body: very long, with control
+/// characters, and one name in two Unicode forms. The answer is always one the operation
+/// describes and never a server error, a text the description does not allow is turned away,
+/// and the two forms of one name are treated as one.
+#[tokio::test]
+async fn every_text_is_answered_as_described_whatever_it_holds() {
+    let app = App::start().await;
+    let document = description();
+    let api = Exchanges::new(&app, &document);
+    let names = furnished(&app).await;
+    let (mut sent, mut parameters, mut properties) = (0, BTreeSet::new(), BTreeSet::new());
+    let same_name = |what: &str, statuses: &[StatusCode]| {
+        let (composed, decomposed) = (statuses[statuses.len() - 2], statuses[statuses.len() - 1]);
+        // The second may find the first already there: that, too, says they are one name.
+        assert!(
+            composed == decomposed || (composed.is_success() && decomposed == StatusCode::CONFLICT),
+            "{what}: the composed form was answered {composed}, the decomposed form {decomposed}"
+        );
+    };
+    for operation in operations(&document) {
+        let address = format!("/api/v1{}", furnished_address(&operation, &names, None));
+        let schema = &operation.spec["requestBody"]["content"]["application/json"]["schema"];
+        let fitting =
+            (!schema.is_null()).then(|| serde_json::to_string(&smallest(&document, schema)).unwrap());
+        for parameter in operation.spec["parameters"].as_array().into_iter().flatten() {
+            if parameter["in"] != "query"
+                || parameter["schema"]["type"] == "integer"
+                || parameter["schema"]["type"] == "boolean"
+            {
+                continue;
+            }
+            let name = parameter["name"].as_str().unwrap();
+            parameters.insert(format!("{} {name}", operation.id));
+            let mut statuses = Vec::new();
+            for (what, value) in texts() {
+                let described = problems(&document, &parameter["schema"], &json!(value)).is_empty();
+                let target = format!("{address}?{name}={}", escaped(&value));
+                let reply =
+                    app.send(raw_request(operation.method.clone(), &target, fitting.as_deref())).await;
+                judged(
+                    &api,
+                    &operation,
+                    &reply,
+                    &format!("{} {name} with {what}", operation.id),
+                    &[400],
+                    described,
+                );
+                statuses.push(reply.status);
+                sent += 1;
+            }
+            same_name(&format!("{} {name}", operation.id), &statuses);
+        }
+        if schema.is_null() {
+            continue;
+        }
+        let mut found = Vec::new();
+        places(&document, schema, "string", operation.id, &mut found);
+        for (place, body, _) in found {
+            properties.insert(place.clone());
+            let mut statuses = Vec::new();
+            for (what, value) in texts() {
+                let text = with_value(&body, &serde_json::to_string(&value).unwrap());
+                let described = accepts(&document, schema, &serde_json::from_str(&text).unwrap());
+                let reply = app.send(raw_request(operation.method.clone(), &address, Some(&text))).await;
+                judged(&api, &operation, &reply, &format!("{place} with {what}"), &[400, 422], described);
+                statuses.push(reply.status);
+                sent += 1;
+            }
+            same_name(&place, &statuses);
+        }
+    }
+    app.get("/api/v1/ping").await.expect(StatusCode::OK);
+    assert!(parameters.len() >= 5, "{parameters:?}");
+    assert!(properties.len() >= 15, "{properties:?}");
+    assert!(sent > 150, "only {sent} texts were sent");
+    app.stop().await;
+}
+
+/// A media type whose check of a title's data panics, as a defect in a module would.
+struct Breaks;
+
+impl mediarr_core::media::MediaModule for Breaks {
+    fn descriptor(&self) -> mediarr_core::media::MediaTypeDescriptor {
+        mediarr_core::media::MediaModule::descriptor(&mediarr_movies::Movies)
+    }
+
+    fn check_title_data(&self, _data: &Value) -> Result<(), String> {
+        panic!("a module defect, as a test of what a panic is answered with")
+    }
+}
+
+/// A handler that panics is answered with the described `internal` error, the panic does not
+/// end the connection without an answer, and the server goes on answering.
+#[tokio::test]
+async fn a_handler_that_panics_is_answered_and_the_server_goes_on() {
+    let app = App::with(|_| {}, vec![Arc::new(Breaks)]).await;
+    let document = description();
+    let api = Exchanges::new(&app, &document);
+    let films = app.folder("films");
+    let root = app.post("/api/v1/rootfolder", json!({ "mediaType": "movie", "path": shown(&films) })).await;
+    let root = root.expect(StatusCode::CREATED);
+    let title = json!({
+        "mediaType": "movie", "foreignId": "tmdb:1", "name": "Heat",
+        "versions": [{ "name": "HD", "rootFolderId": root["id"] }],
+    });
+    for round in 0..3 {
+        let said = api
+            .answer(
+                "addTitle",
+                App::request(Method::POST, "/api/v1/title", Some(&title)),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+            .await;
+        assert_eq!(said["code"], "internal", "round {round}: {said}");
+        assert!(
+            !said["message"].as_str().unwrap().contains("module defect"),
+            "the panic's text is for the log: {said}"
+        );
+        app.get("/api/v1/ping").await.expect(StatusCode::OK);
+    }
+    let listed = app.get("/api/v1/library/movie").await.expect(StatusCode::OK);
+    assert_eq!(listed["total"], 0, "nothing of the request that panicked was stored");
     app.stop().await;
 }
 
@@ -1530,8 +1915,14 @@ fn the_validator_refuses_what_does_not_fit() {
         "a body with a field the operation does not know"
     );
 
-    // Read as a caller reads it, a schema lets other properties pass unless it rules them out.
+    // Read as a caller reads it, a schema lets other properties pass unless it rules them out:
+    // an answer's schema does not, a request body's does.
     assert!(accepts(
+        &document,
+        &schema("ErrorBody"),
+        &json!({ "code": "invalid", "message": "m", "more": 1 })
+    ));
+    assert!(!accepts(
         &document,
         &schema("NewRootFolder"),
         &json!({ "mediaType": "movie", "path": "/films", "more": 1 })
@@ -1583,8 +1974,8 @@ fn the_checked_in_description_is_current() {
 /// and a database that could not be used, it still succeeds, and it leaves no trace.
 #[tokio::test]
 async fn the_program_prints_the_description_without_starting() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_mediarr"));
+    let dir = mediarr_testkit::scratch();
+    let mut command = tokio::process::Command::from(program::program());
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("MEDIARR_") {
             command.env_remove(name);
@@ -1602,6 +1993,7 @@ async fn the_program_prints_the_description_without_starting() {
             "postgres://nobody@127.0.0.1:1/none",
         ])
         .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
         .output()
         .await
         .unwrap();
@@ -1612,11 +2004,12 @@ async fn the_program_prints_the_description_without_starting() {
     assert!(left.is_empty(), "printing the description created {left:?}");
 
     // Alone, in a directory where the defaults would create ./data.
-    let plain = tokio::process::Command::new(env!("CARGO_BIN_EXE_mediarr"))
+    let plain = tokio::process::Command::from(program::program())
         .env_clear()
         .current_dir(dir.path())
         .arg("--openapi")
         .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
         .output()
         .await
         .unwrap();

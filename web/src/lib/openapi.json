@@ -4262,7 +4262,8 @@
               "null"
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "NewTitle": {
         "type": "object",

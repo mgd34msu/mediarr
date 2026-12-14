@@ -15,6 +15,7 @@ use super::{ApiError, ApiResult, Body, Path, Query, answers};
 pub struct ListQuery {
     /// How many finished commands to include after the waiting and running ones; 50 unless
     /// given, and never more than 1000.
+    #[serde(deserialize_with = "mediarr_core::paging::count")]
     pub finished: u64,
 }
 

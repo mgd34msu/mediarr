@@ -223,7 +223,7 @@ impl Checker<'_> {
             (Some("int32"), Value::Number(number)) => {
                 number.as_i64().is_some_and(|n| i32::try_from(n).is_ok())
             }
-            (Some("int64"), Value::Number(number)) => number.is_i64() || number.is_u64(),
+            (Some("int64"), Value::Number(number)) => number.is_i64(),
             // Bytes sent as they are, not as JSON: there is no value here to hold against it.
             (Some("binary"), Value::String(_)) => {
                 found.push(format!("{at}: bytes cannot be checked as a JSON value"));

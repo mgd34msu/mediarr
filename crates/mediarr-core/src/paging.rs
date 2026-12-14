@@ -65,6 +65,22 @@ impl Paging {
     }
 }
 
+/// Reads a count given in a request: a whole number from 0 up to the largest the API
+/// describes (`int64`). Larger numbers fit the type the count is kept in, but the description
+/// says no such number is taken, so none is.
+///
+/// For a field of a request: `#[serde(deserialize_with = "mediarr_core::paging::count")]`.
+pub fn count<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<u64, D::Error> {
+    let value = <u64 as serde::Deserialize>::deserialize(deserializer)?;
+    if i64::try_from(value).is_err() {
+        return Err(serde::de::Error::custom(format!(
+            "{value} is larger than any count: the largest is {}",
+            i64::MAX
+        )));
+    }
+    Ok(value)
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page<T> {

@@ -214,8 +214,10 @@ impl From<log::Model> for LogRecord {
 pub struct LogQuery {
     /// Page to return, counted from 1; 0 counts as 1. There is no page above the maximum.
     #[param(maximum = 1_000_000_000_000u64)]
+    #[serde(deserialize_with = "crate::paging::count")]
     pub page: u64,
     /// Records per page. 0 counts as 1, and anything above 1000 as 1000.
+    #[serde(deserialize_with = "crate::paging::count")]
     pub page_size: u64,
     /// Only records at this level or above.
     // An address has no way to say null: a parameter is given or it is not.
@@ -1065,8 +1067,10 @@ impl Logs {
                 return Err(Error::invalid(format!("search text can be at most {MAX_SEARCH} characters")));
             }
             // The search column is stored folded the same way, so this ignores case on every
-            // database. `%` and `_` in the text stand for themselves.
-            let needle = fold(search).replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+            // database. `%` and `_` in the text stand for themselves, and a NUL stands for what
+            // a stored NUL became (PostgreSQL refuses it in text).
+            let search = search.replace('\0', "\u{fffd}");
+            let needle = fold(&search).replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
             find = find.filter(log::Column::Search.like(LikeExpr::new(format!("%{needle}%")).escape('\\')));
         }
         find = find.order_by_desc(log::Column::Time).order_by_desc(log::Column::Id);
