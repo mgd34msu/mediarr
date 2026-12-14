@@ -117,7 +117,8 @@ fn best_shift(prefix: &[f64], lines: &[(f64, f64)], ratio: f64, max_shift: i64) 
         let b = b.clamp(0, n) as usize;
         if b > a { prefix[b] - prefix[a] } else { 0.0 }
     };
-    let scaled: Vec<(i64, i64)> = lines.iter().map(|(s, e)| ((s * ratio).round() as i64, (e * ratio).round() as i64)).collect();
+    let scaled: Vec<(i64, i64)> =
+        lines.iter().map(|(s, e)| ((s * ratio).round() as i64, (e * ratio).round() as i64)).collect();
     let mut best: (i64, f64) = (0, f64::MIN);
     for shift in -max_shift..=max_shift {
         let score: f64 = scaled.iter().map(|(s, e)| sum(s + shift, e + shift)).sum();
@@ -138,7 +139,10 @@ fn ratios(fix_framerate: bool) -> Vec<f64> {
     for a in rates {
         for b in rates {
             let r: f64 = a / b;
-            if (r - 1.0).abs() > 1e-6 && (r - 1.0).abs() < 0.11 && !out.iter().any(|o: &f64| (o - r).abs() < 1e-6) {
+            if (r - 1.0).abs() > 1e-6
+                && (r - 1.0).abs() < 0.11
+                && !out.iter().any(|o: &f64| (o - r).abs() < 1e-6)
+            {
                 out.push(r);
             }
         }
@@ -209,7 +213,8 @@ pub fn align(doc: &SubDoc, reference: &[f32], settings: &SyncSettings) -> Outcom
     let normalized = score / total;
     let mut problems = Vec::new();
     if normalized < settings.quality_min_score {
-        problems.push(format!("the alignment scored {normalized:.2}, under {:.2}", settings.quality_min_score));
+        problems
+            .push(format!("the alignment scored {normalized:.2}, under {:.2}", settings.quality_min_score));
     }
     if offset_ms.abs() > i64::from(settings.quality_max_offset_seconds) * 1000 {
         problems.push(format!(
@@ -219,7 +224,10 @@ pub fn align(doc: &SubDoc, reference: &[f32], settings: &SyncSettings) -> Outcom
         ));
     }
     if (ratio - 1.0).abs() > settings.quality_max_framerate_deviation {
-        problems.push(format!("the frame-rate ratio {ratio:.3} is off by more than {}", settings.quality_max_framerate_deviation));
+        problems.push(format!(
+            "the frame-rate ratio {ratio:.3} is off by more than {}",
+            settings.quality_max_framerate_deviation
+        ));
     }
     let accepted = problems.is_empty();
     let mut synced = doc.clone();
@@ -235,7 +243,10 @@ pub fn align(doc: &SubDoc, reference: &[f32], settings: &SyncSettings) -> Outcom
                 offset_ms as f64 / 1000.0
             )
         } else {
-            format!("synchronization was rejected, original subtitles left untouched: {}", problems.join("; "))
+            format!(
+                "synchronization was rejected, original subtitles left untouched: {}",
+                problems.join("; ")
+            )
         },
         doc: accepted.then_some(synced),
     }
@@ -352,7 +363,10 @@ fn scratch_file(job: &Job<'_>, ext: &str) -> PathBuf {
 }
 
 fn ext_of(path: &Path) -> String {
-    path.extension().map(|e| e.to_string_lossy().to_lowercase()).filter(|e| e == "ass" || e == "srt" || e == "vtt").unwrap_or_else(|| "srt".into())
+    path.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .filter(|e| e == "ass" || e == "srt" || e == "vtt")
+        .unwrap_or_else(|| "srt".into())
 }
 
 async fn ffsubsync(job: &Job<'_>) -> Result<Outcome, String> {
@@ -383,7 +397,11 @@ async fn ffsubsync(job: &Job<'_>) -> Result<Outcome, String> {
     if job.settings.debug {
         args.push("--make-test-case".into());
     }
-    let output = job.fs.run_program(&exe, Program::new().args(args).timeout(timeout())).await.map_err(|e| e.to_string())?;
+    let output = job
+        .fs
+        .run_program(&exe, Program::new().args(args).timeout(timeout()))
+        .await
+        .map_err(|e| e.to_string())?;
     log_output(job, "ffsubsync", &output);
     if !output.success() {
         return Err(format!("ffsubsync failed: {}", output.stderr_text().lines().last().unwrap_or_default()));
@@ -406,11 +424,16 @@ async fn alass(job: &Job<'_>) -> Result<Outcome, String> {
         }
         Reference::Audio(_) => job.video.to_path_buf(),
     };
-    let mut args = vec![reference.display().to_string(), job.subtitle.display().to_string(), out.display().to_string()];
+    let mut args =
+        vec![reference.display().to_string(), job.subtitle.display().to_string(), out.display().to_string()];
     if job.settings.no_fix_framerate {
         args.push("--disable-fps-guessing".into());
     }
-    let output = job.fs.run_program(&exe, Program::new().args(args).timeout(timeout())).await.map_err(|e| e.to_string());
+    let output = job
+        .fs
+        .run_program(&exe, Program::new().args(args).timeout(timeout()))
+        .await
+        .map_err(|e| e.to_string());
     if let Reference::Track { .. } = &job.reference {
         let _ = job.fs.remove_file(&reference).await;
     }
@@ -433,8 +456,10 @@ fn lapse_message(result: &Value) -> Option<String> {
     let offset = result["offset_ms"].as_f64()?;
     let ratio = result["ratio"].as_f64().unwrap_or(1.0);
     let parts = result["parts"].as_i64().unwrap_or(1);
-    let mut message =
-        format!("synchronization ended with an offset of {} seconds and a framerate scale factor of {ratio:.2}", offset / 1000.0);
+    let mut message = format!(
+        "synchronization ended with an offset of {} seconds and a framerate scale factor of {ratio:.2}",
+        offset / 1000.0
+    );
     if parts > 1 {
         message.push_str(&format!("; the subtitles were split in {parts} parts"));
     }
@@ -445,20 +470,33 @@ fn lapse_message(result: &Value) -> Option<String> {
 pub async fn lapse_version(fs: &Fs, http: &HttpClient, settings: &SyncSettings) -> Result<String, String> {
     let url = settings.lapse_url.trim().trim_end_matches('/');
     if !url.is_empty() {
-        let request = Request::get(&format!("{url}/api/version")).map_err(|e| e.to_string())?.timeout(Duration::from_secs(10));
-        let response = http.execute(request).await.map_err(|e| format!("Could not get the version from {url}: {e}"))?;
+        let request = Request::get(&format!("{url}/api/version"))
+            .map_err(|e| e.to_string())?
+            .timeout(Duration::from_secs(10));
+        let response =
+            http.execute(request).await.map_err(|e| format!("Could not get the version from {url}: {e}"))?;
         if !response.status().is_success() {
             return Err(format!("Could not get the version from {url}: it answered {}", response.status()));
         }
-        let body: Value = response.json().await.map_err(|e| format!("Could not get the version from {url}: {e}"))?;
-        return body["version"].as_str().map(str::to_string).ok_or_else(|| format!("Could not get the version from {url}: no version in the answer"));
+        let body: Value =
+            response.json().await.map_err(|e| format!("Could not get the version from {url}: {e}"))?;
+        return body["version"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("Could not get the version from {url}: no version in the answer"));
     }
     let configured = settings.lapse_path.trim();
-    let exe = embedded::find_program(fs, configured, "lapse")
-        .await
-        .ok_or_else(|| format!("lapse executable not found ({})", if configured.is_empty() { "lapse is not in PATH" } else { configured }))?;
+    let exe = embedded::find_program(fs, configured, "lapse").await.ok_or_else(|| {
+        format!(
+            "lapse executable not found ({})",
+            if configured.is_empty() { "lapse is not in PATH" } else { configured }
+        )
+    })?;
     let output = fs
-        .run_program(&exe, Program::new().args(vec!["--version".to_string()]).timeout(Duration::from_secs(10)))
+        .run_program(
+            &exe,
+            Program::new().args(vec!["--version".to_string()]).timeout(Duration::from_secs(10)),
+        )
         .await
         .map_err(|e| format!("Could not run {} --version: {e}", exe.display()))?;
     if output.status != Some(0) {
@@ -500,17 +538,22 @@ async fn lapse(job: &Job<'_>) -> Result<Outcome, String> {
             .and_then(|r| r.json(&payload))
             .map_err(|e| e.to_string())?
             .timeout(timeout());
-        let response = job.http.execute(request).await.map_err(|e| format!("lapse could not be reached: {e}"))?;
+        let response =
+            job.http.execute(request).await.map_err(|e| format!("lapse could not be reached: {e}"))?;
         let status = response.status();
         let text = response.text().await.map_err(|e| e.to_string())?;
         if status.as_u16() == 404 {
-            return Err("lapse could not find the video; mount the media in the lapse container at the same path".into());
+            return Err(
+                "lapse could not find the video; mount the media in the lapse container at the same path"
+                    .into(),
+            );
         }
         if !status.is_success() {
             return Err(format!("lapse answered {status}: {}", text.chars().take(300).collect::<String>()));
         }
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
-            let message: Value = serde_json::from_str(line).map_err(|e| format!("lapse said something unreadable: {e}"))?;
+            let message: Value =
+                serde_json::from_str(line).map_err(|e| format!("lapse said something unreadable: {e}"))?;
             if let Some(error) = message.get("error") {
                 return Err(format!("lapse: {error}"));
             }
@@ -524,7 +567,8 @@ async fn lapse(job: &Job<'_>) -> Result<Outcome, String> {
             let content = message["subtitle"].as_str().ok_or("lapse sent no subtitle")?;
             let bytes = b64.decode(content).map_err(|e| e.to_string())?;
             let (text, _) = crate::format::encoding::decode(&bytes, None);
-            let doc = SubDoc::parse(&text, Some(job.doc.fps)).ok_or("the synced subtitle could not be read")?;
+            let doc =
+                SubDoc::parse(&text, Some(job.doc.fps)).ok_or("the synced subtitle could not be read")?;
             return Ok(Outcome {
                 offset_ms: done["offset_ms"].as_f64().unwrap_or(0.0) as i64,
                 ratio: done["ratio"].as_f64().unwrap_or(1.0),
@@ -566,9 +610,13 @@ async fn lapse(job: &Job<'_>) -> Result<Outcome, String> {
     let output = job.fs.run_program(&exe, spec).await.map_err(|e| e.to_string())?;
     log_output(job, "lapse", &output);
     let code = output.status.unwrap_or(-1);
-    let result: Option<Value> = output.stdout_text().lines().last().and_then(|l| serde_json::from_str(l).ok());
+    let result: Option<Value> =
+        output.stdout_text().lines().last().and_then(|l| serde_json::from_str(l).ok());
     let Some(result) = result.filter(|_| matches!(code, 0 | 2 | 3)) else {
-        return Err(format!("lapse exited with code {code}: {}", output.stderr_text().lines().last().unwrap_or_default()));
+        return Err(format!(
+            "lapse exited with code {code}: {}",
+            output.stderr_text().lines().last().unwrap_or_default()
+        ));
     };
     if result["verdict"].as_str() != Some("solid") || !job.fs.exists(&out).await {
         let _ = job.fs.remove_file(&out).await;

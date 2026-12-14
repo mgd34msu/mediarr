@@ -251,14 +251,18 @@ impl HealthCheck for ProviderStatusCheck {
     async fn check(&self) -> Vec<HealthIssue> {
         let Ok(status) = self.0.provider_status().await else { return Vec::new() };
         let enabled: Vec<_> = status.iter().filter(|s| s.enabled).collect();
-        let throttled: Vec<String> = enabled.iter().filter(|s| s.throttled_until.is_some()).map(|s| s.name.clone()).collect();
+        let throttled: Vec<String> =
+            enabled.iter().filter(|s| s.throttled_until.is_some()).map(|s| s.name.clone()).collect();
         if throttled.is_empty() {
             return Vec::new();
         }
         if throttled.len() == enabled.len() {
             return vec![HealthIssue::new(Level::Error, "All subtitle providers are throttled after errors")];
         }
-        vec![HealthIssue::new(Level::Warning, format!("Subtitle providers throttled after errors: {}", throttled.join(", ")))]
+        vec![HealthIssue::new(
+            Level::Warning,
+            format!("Subtitle providers throttled after errors: {}", throttled.join(", ")),
+        )]
     }
 }
 
@@ -286,8 +290,14 @@ impl HealthCheck for ToolsCheck {
                 "ffprobe was not found: subtitles inside media files are not seen (Settings › Subtitles › General)",
             ));
         }
-        if settings.sync.enabled && tools.ffmpeg.is_none() && settings.sync.engine == crate::settings::SyncEngine::Builtin {
-            issues.push(HealthIssue::new(Level::Warning, "ffmpeg was not found: subtitles cannot be synced to the audio"));
+        if settings.sync.enabled
+            && tools.ffmpeg.is_none()
+            && settings.sync.engine == crate::settings::SyncEngine::Builtin
+        {
+            issues.push(HealthIssue::new(
+                Level::Warning,
+                "ffmpeg was not found: subtitles cannot be synced to the audio",
+            ));
         }
         issues
     }
@@ -361,7 +371,9 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
                         continue;
                     }
                     let body = json!({ "mediaFileId": file.id, "onImport": true });
-                    if let Err(error) = commands.push(SEARCH_FILE, body, Priority::Normal, Trigger::System).await {
+                    if let Err(error) =
+                        commands.push(SEARCH_FILE, body, Priority::Normal, Trigger::System).await
+                    {
                         tracing::debug!(%error, "subtitle search on import not queued");
                     }
                 }

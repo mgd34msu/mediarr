@@ -42,14 +42,33 @@ fn parse_results(page: &str) -> Vec<Item> {
         let cells = |i: usize| all(rows[i], "td");
         let (r1, r2, r3) = (cells(0), cells(1), cells(2));
         let get = |row: &Vec<scraper::ElementRef>, i: usize| row.get(i).map(|c| text(*c)).unwrap_or_default();
-        let author = r2.get(1).map(|c| first(*c, "a").map(text).unwrap_or_else(|| text(*c))).unwrap_or_default().trim_start_matches('~').to_string();
+        let author = r2
+            .get(1)
+            .map(|c| first(*c, "a").map(text).unwrap_or_else(|| text(*c)))
+            .unwrap_or_default()
+            .trim_start_matches('~')
+            .to_string();
         let Some(download) = first(table, "tr.KKom") else { continue };
         let Some(form) = first(download, "form[method=\"POST\"]") else { continue };
-        let (Some(id), Some(hash)) = (first(form, "input[name=\"id\"]").and_then(|i| attr(i, "value")), first(form, "input[name=\"sh\"]").and_then(|i| attr(i, "value"))) else {
+        let (Some(id), Some(hash)) = (
+            first(form, "input[name=\"id\"]").and_then(|i| attr(i, "value")),
+            first(form, "input[name=\"sh\"]").and_then(|i| attr(i, "value")),
+        ) else {
             continue;
         };
-        let description = first(download, "td.KNap[align=\"left\"]").map(|c| c.text().collect::<String>()).unwrap_or_default();
-        out.push(Item { id, hash, title_org: get(&r1, 0), title_eng: get(&r2, 0), title_alt: get(&r3, 0), author, format: get(&r1, 3), description });
+        let description = first(download, "td.KNap[align=\"left\"]")
+            .map(|c| c.text().collect::<String>())
+            .unwrap_or_default();
+        out.push(Item {
+            id,
+            hash,
+            title_org: get(&r1, 0),
+            title_eng: get(&r2, 0),
+            title_alt: get(&r3, 0),
+            author,
+            format: get(&r1, 3),
+            description,
+        });
     }
     out
 }
@@ -57,7 +76,8 @@ fn parse_results(page: &str) -> Vec<Item> {
 fn release_groups(description: &str) -> Vec<String> {
     let Some(c) = re(r"(?i)Synchro[:\s]+([^\n<]+)").captures(description) else { return Vec::new() };
     let synchro = c[1].trim().to_string();
-    let mut groups: Vec<String> = re(r"\[([^\]]+)\]").captures_iter(&synchro).map(|c| c[1].to_string()).collect();
+    let mut groups: Vec<String> =
+        re(r"\[([^\]]+)\]").captures_iter(&synchro).map(|c| c[1].to_string()).collect();
     let cleaned = re(r"\[([^\]]+)\]").replace_all(&synchro, "$1");
     let cleaned = re(r"\([^)]+\)").replace_all(&cleaned, "");
     groups.extend(cleaned.split(',').map(|p| p.trim().to_string()).filter(|p| p.chars().count() > 2));
@@ -139,14 +159,20 @@ impl Provider for AnimeSubInfo {
                 let mut season = None;
                 for t in titles {
                     if episode.is_none() {
-                        episode = re(r"(?i)(?:ep|episode)\s*(\d+)").captures(t).and_then(|c| c[1].parse::<i32>().ok());
+                        episode = re(r"(?i)(?:ep|episode)\s*(\d+)")
+                            .captures(t)
+                            .and_then(|c| c[1].parse::<i32>().ok());
                     }
                     if season.is_none() {
-                        season = re(r"(?i)(?:Season|S)\s*(\d+)|(\d+)(?:nd|rd|th)\s+Season").captures(t).and_then(|c| c.get(1).or(c.get(2))).and_then(|m| m.as_str().parse::<i32>().ok());
+                        season = re(r"(?i)(?:Season|S)\s*(\d+)|(\d+)(?:nd|rd|th)\s+Season")
+                            .captures(t)
+                            .and_then(|c| c.get(1).or(c.get(2)))
+                            .and_then(|m| m.as_str().parse::<i32>().ok());
                     }
                 }
                 let wanted = simple(&video.title);
-                let in_title = !wanted.is_empty() && titles.iter().any(|t| !t.is_empty() && simple(t).contains(&wanted));
+                let in_title =
+                    !wanted.is_empty() && titles.iter().any(|t| !t.is_empty() && simple(t).contains(&wanted));
                 let mut matches = vec![if video.is_movie() { "movie" } else { "episode" }];
                 if in_title {
                     matches.push("title");
@@ -155,7 +181,8 @@ impl Provider for AnimeSubInfo {
                     if in_title {
                         matches.push("series");
                     }
-                    let ep_match = episode.is_some() && (episode == video.episode || episode == video.absolute_episode);
+                    let ep_match =
+                        episode.is_some() && (episode == video.episode || episode == video.absolute_episode);
                     if !ep_match {
                         matches.retain(|m| *m != "episode");
                     }
@@ -199,7 +226,11 @@ impl Provider for AnimeSubInfo {
         if hash.is_empty() {
             return Err(cx.err(ProviderErrorKind::Other, "no download hash"));
         }
-        let req = cx.post(DOWNLOAD)?.browser().form(&[("id", found.id.as_str()), ("sh", hash.as_str()), ("single_file", "Pobierz napisy")]).timeout(Duration::from_secs(10));
+        let req = cx
+            .post(DOWNLOAD)?
+            .browser()
+            .form(&[("id", found.id.as_str()), ("sh", hash.as_str()), ("single_file", "Pobierz napisy")])
+            .timeout(Duration::from_secs(10));
         let bytes = cx.bytes_of(req).await?;
         if bytes.len() < 50 {
             return Err(cx.err(ProviderErrorKind::Other, "the download was refused"));

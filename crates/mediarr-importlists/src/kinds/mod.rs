@@ -21,12 +21,16 @@ use crate::model::{ListItem, ListKind, ListType};
 pub mod anilist;
 pub mod couchpotato;
 pub mod custom;
-pub mod mal;
+pub mod headphones;
 pub mod imdb;
+pub mod lastfm;
+pub mod mal;
+pub mod musicbrainz;
 pub mod plex;
 pub mod radarr;
 pub mod rss;
 pub mod simkl;
+pub mod spotify;
 pub mod stevenlu;
 pub mod tmdb;
 pub mod trakt;
@@ -54,6 +58,69 @@ pub struct Context {
     /// When the list was last read in full.
     pub last_sync: Option<DateTime<Utc>>,
     pub safe_mode: bool,
+    /// Where the answers of sign-ins that come back to Mediarr's address wait.
+    pub callbacks: Callbacks,
+}
+
+/// How long a sign-in that comes back to Mediarr's address is waited for.
+const CALLBACK_LIFETIME: Duration = Duration::from_secs(15 * 60);
+
+/// What a service sent back to Mediarr's address at the end of a sign-in.
+#[derive(Debug, Clone, Default)]
+pub struct Callback {
+    pub code: Option<String>,
+    pub error: Option<String>,
+}
+
+/// The sign-ins that come back to Mediarr's address (an OAuth authorization code flow), by
+/// the random `state` each was started with. Only states Mediarr started are taken.
+#[derive(Debug, Clone, Default)]
+pub struct Callbacks(Arc<std::sync::Mutex<Waiting>>);
+
+/// The sign-ins being waited for: when each started, and what came back.
+type Waiting = std::collections::HashMap<String, (std::time::Instant, Option<Callback>)>;
+
+impl Callbacks {
+    fn pruned(&self) -> std::sync::MutexGuard<'_, Waiting> {
+        let mut waiting = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        waiting.retain(|_, (at, _)| at.elapsed() < CALLBACK_LIFETIME);
+        waiting
+    }
+
+    /// A new random state, waited for from now on.
+    pub fn expect(&self) -> Result<String> {
+        let mut bytes = [0u8; 24];
+        getrandom::fill(&mut bytes)
+            .map_err(|e| Error::Internal(format!("no randomness from the system: {e}")))?;
+        let state = hex::encode(bytes);
+        self.pruned().insert(state.clone(), (std::time::Instant::now(), None));
+        Ok(state)
+    }
+
+    /// Takes what a service sent back; false when the state is not one being waited for.
+    pub fn arrive(&self, state: &str, callback: Callback) -> bool {
+        match self.pruned().get_mut(state) {
+            Some((_, slot @ None)) => {
+                *slot = Some(callback);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// What came back for a state, once it came; it is then forgotten.
+    pub fn take(&self, state: &str) -> Option<Callback> {
+        let mut waiting = self.pruned();
+        if waiting.get(state).is_some_and(|(_, c)| c.is_some()) {
+            return waiting.remove(state).and_then(|(_, c)| c);
+        }
+        None
+    }
+
+    /// Whether a state is still being waited for.
+    pub fn waiting(&self, state: &str) -> bool {
+        self.pruned().contains_key(state)
+    }
 }
 
 impl Context {
@@ -99,6 +166,24 @@ impl Context {
         Ok((status, value))
     }
 
+    /// A POST of a form, answered with the status and the body parsed, whatever the status
+    /// (OAuth token endpoints take forms).
+    pub async fn post_form(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        form: &[(&str, &str)],
+    ) -> Result<(StatusCode, Value)> {
+        let what = host_of(url);
+        let request = Request::post(url).and_then(|r| r.form(form));
+        let request = request.map_err(|e| Error::from_http(&what, e))?;
+        let (status, retry, text) = self.send_request(&self.http, request, url, headers, None).await?;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return Err(Error::RateLimited { retry_after: retry });
+        }
+        Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+    }
+
     /// A GET of JSON, answered with the status and the body parsed, whatever the status.
     pub async fn get_json_status(&self, url: &str, headers: &[(&str, &str)]) -> Result<(StatusCode, Value)> {
         let (status, retry, text) = self.send(&self.http, Request::get(url), url, headers, None).await?;
@@ -117,7 +202,20 @@ impl Context {
         json: Option<&Value>,
     ) -> Result<(StatusCode, Duration, String)> {
         let what = host_of(url);
-        let mut request = request.map_err(|e| Error::from_http(&what, e))?.timeout(REQUEST_TIMEOUT);
+        let request = request.map_err(|e| Error::from_http(&what, e))?;
+        self.send_request(http, request, url, headers, json).await
+    }
+
+    async fn send_request(
+        &self,
+        http: &HttpClient,
+        request: Request,
+        url: &str,
+        headers: &[(&str, &str)],
+        json: Option<&Value>,
+    ) -> Result<(StatusCode, Duration, String)> {
+        let what = host_of(url);
+        let mut request = request.timeout(REQUEST_TIMEOUT);
         for (name, value) in headers {
             request = request.header(name, value).map_err(|e| Error::from_http(&what, e))?;
         }
@@ -310,6 +408,14 @@ pub fn all() -> &'static [Implementation] {
         anilist::ANILIST,
         mal::MAL,
         couchpotato::COUCHPOTATO,
+        radarr::LIDARR,
+        lastfm::USER,
+        lastfm::TAG,
+        spotify::PLAYLIST,
+        spotify::FOLLOWED_ARTISTS,
+        spotify::SAVED_ALBUMS,
+        musicbrainz::SERIES,
+        headphones::HEADPHONES,
     ];
     ALL
 }

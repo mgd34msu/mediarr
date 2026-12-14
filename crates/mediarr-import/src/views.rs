@@ -170,6 +170,23 @@ fn title_release(title: &Title) -> Option<DateTime<Utc>> {
         .find_map(|k| date_of(title.data.get(*k)))
 }
 
+/// The items below `item` that files hold for a version: every descendant, except that
+/// below a kind of which one child is the wanted one (an album's releases) only the wanted
+/// child is followed. `all` gives every descendant whatever is wanted.
+fn leaves_below(items: &[Item], exclusive: &[String], item: &Item, version_id: i64, all: bool) -> Vec<i64> {
+    let children: Vec<&Item> = items.iter().filter(|i| i.parent_id == Some(item.id)).collect();
+    if children.is_empty() {
+        return vec![item.id];
+    }
+    let followed: Vec<&Item> = match children.first() {
+        Some(first) if !all && exclusive.contains(&first.kind) => {
+            children.iter().copied().filter(|c| c.monitored_in.contains(&version_id)).take(1).collect()
+        }
+        _ => children,
+    };
+    followed.into_iter().flat_map(|c| leaves_below(items, exclusive, c, version_id, all)).collect()
+}
+
 impl Pipeline {
     async fn wanted(&self, query: &WantedQuery, cutoff: bool) -> Result<Page<WantedEntry>> {
         let paging = Paging::new(query.page, query.page_size)?;
@@ -185,6 +202,13 @@ impl Pipeline {
             profiles.insert(profile.id, profile);
         }
         let default_profile = profiles.values().min_by_key(|p| p.id).cloned();
+        let exclusive: Vec<String> = self
+            .core()
+            .library()
+            .registry()
+            .get(&query.media_type)
+            .map(|d| d.item_kinds.iter().filter(|k| k.exclusive).map(|k| k.id.clone()).collect())
+            .unwrap_or_default();
         let mut entries = Vec::new();
         for title in &titles {
             let title_files: Vec<&MediaFile> =
@@ -246,13 +270,23 @@ impl Pipeline {
                             if monitored != query.monitored {
                                 continue;
                             }
+                            // An item files hold itself (an episode), or through the items
+                            // below it (an album's tracks).
+                            let any_below = leaves_below(&items, &exclusive, item, version.id, true);
+                            let wanted_below = leaves_below(&items, &exclusive, item, version.id, false);
                             let holding: Vec<&MediaFile> = version_files
                                 .iter()
                                 .copied()
-                                .filter(|f| f.item_ids.contains(&item.id))
+                                .filter(|f| f.item_ids.iter().any(|i| *i == item.id || any_below.contains(i)))
                                 .collect();
-                            let wanted =
-                                if cutoff { holding.iter().any(|f| unmet(f)) } else { holding.is_empty() };
+                            let incomplete = wanted_below
+                                .iter()
+                                .any(|leaf| !version_files.iter().any(|f| f.item_ids.contains(leaf)));
+                            let wanted = if cutoff {
+                                holding.iter().any(|f| unmet(f))
+                            } else {
+                                holding.is_empty() || (wanted_below != [item.id] && incomplete)
+                            };
                             let date = item_date(item);
                             if !wanted || (!cutoff && date.is_none_or(|d| d > now)) {
                                 continue;
@@ -479,8 +513,14 @@ impl Pipeline {
                                 .to_string(),
                             item: Some(item.clone()),
                             monitored: item_monitored,
-                            has_file: title_files
-                                .is_some_and(|f| f.iter().any(|f| f.item_ids.contains(&item.id))),
+                            has_file: {
+                                let below = leaves_below(&detail.items, &[], item, 0, true);
+                                title_files.is_some_and(|f| {
+                                    f.iter().any(|f| {
+                                        f.item_ids.iter().any(|i| *i == item.id || below.contains(i))
+                                    })
+                                })
+                            },
                             overview: title.overview.clone(),
                             poster: poster.clone(),
                             tags: title.tags.clone(),

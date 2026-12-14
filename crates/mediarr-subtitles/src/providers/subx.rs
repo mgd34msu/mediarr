@@ -29,7 +29,15 @@ impl Subx {
         Ok(key)
     }
 
-    async fn query(&self, cx: &Cx, query: &str, video: &Video, season: Option<i32>, episode: Option<i32>, languages: &[SubLang]) -> PResult<Vec<Found>> {
+    async fn query(
+        &self,
+        cx: &Cx,
+        query: &str,
+        video: &Video,
+        season: Option<i32>,
+        episode: Option<i32>,
+        languages: &[SubLang],
+    ) -> PResult<Vec<Found>> {
         let kind = if video.is_episode() { "episode" } else { "movie" };
         let mut params: Vec<(&str, String)> = vec![("limit", "200".into()), ("video_type", kind.into())];
         if let Some(imdb) = &video.imdb_id {
@@ -64,11 +72,18 @@ impl Subx {
                 400 | 404 => return Ok(Vec::new()),
                 401 => return Err(cx.config_error("the SubX API key was refused")),
                 429 if attempt < 2 => {
-                    let wait = response.headers().get("Retry-After").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(60 * (attempt as u64 + 1));
+                    let wait = response
+                        .headers()
+                        .get("Retry-After")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(60 * (attempt as u64 + 1));
                     tokio::time::sleep(Duration::from_secs(wait.min(300))).await;
                     continue;
                 }
-                429 => return Err(cx.err(ProviderErrorKind::ApiThrottled, "the SubX rate limit was exceeded")),
+                429 => {
+                    return Err(cx.err(ProviderErrorKind::ApiThrottled, "the SubX rate limit was exceeded"));
+                }
                 500.. if attempt < 2 => {
                     tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))).await;
                     continue;
@@ -76,8 +91,11 @@ impl Subx {
                 500.. => return Ok(Vec::new()),
                 _ => {}
             }
-            let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
-            let (remaining, limit, reset) = (header("X-RateLimit-Remaining"), header("X-RateLimit-Limit"), header("X-RateLimit-Reset"));
+            let header = |name: &str| {
+                response.headers().get(name).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok())
+            };
+            let (remaining, limit, reset) =
+                (header("X-RateLimit-Remaining"), header("X-RateLimit-Limit"), header("X-RateLimit-Reset"));
             let text = response.text().await.map_err(|e| cx.transport_error(e))?;
             data = serde_json::from_str(&text).ok();
             if let (Some(remaining), Some(limit)) = (remaining, limit)
@@ -180,9 +198,20 @@ impl Provider for Subx {
             let found = if video.is_episode() {
                 let title = sanitize_series(raw);
                 let (s, e) = (video.season.unwrap_or(0), video.episode.unwrap_or(0));
-                let mut found = self.query(cx, &format!("{title} S{s:02}E{e:02}"), video, video.season, video.episode, languages).await?;
+                let mut found = self
+                    .query(
+                        cx,
+                        &format!("{title} S{s:02}E{e:02}"),
+                        video,
+                        video.season,
+                        video.episode,
+                        languages,
+                    )
+                    .await?;
                 if found.is_empty() {
-                    found = self.query(cx, &format!("{title} S{s:02}"), video, video.season, None, languages).await?;
+                    found = self
+                        .query(cx, &format!("{title} S{s:02}"), video, video.season, None, languages)
+                        .await?;
                 }
                 if found.is_empty() {
                     found = self.query(cx, &title, video, video.season, None, languages).await?;
@@ -199,8 +228,13 @@ impl Provider for Subx {
     }
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
-        let req = cx.get(&found.data_str("url"))?.header("Authorization", &format!("Bearer {}", self.key(cx)?)).timeout(Duration::from_secs(30));
-        let bytes = cx.bytes_of(req).await.map_err(|e| cx.err(ProviderErrorKind::ApiThrottled, format!("the download failed: {}", e.message)))?;
+        let req = cx
+            .get(&found.data_str("url"))?
+            .header("Authorization", &format!("Bearer {}", self.key(cx)?))
+            .timeout(Duration::from_secs(30));
+        let bytes = cx.bytes_of(req).await.map_err(|e| {
+            cx.err(ProviderErrorKind::ApiThrottled, format!("the download failed: {}", e.message))
+        })?;
         if crate::archive::kind(&bytes).is_none() {
             return Err(cx.err(ProviderErrorKind::ApiThrottled, "unknown or unsupported archive format"));
         }

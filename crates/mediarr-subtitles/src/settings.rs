@@ -462,7 +462,8 @@ impl Section for SubtitleSettings {
     const KEY: &'static str = "subtitles";
 
     fn validate(&self) -> Result<(), String> {
-        for (name, score) in [("episodes", self.minimum_score_episode), ("movies", self.minimum_score_movie)] {
+        for (name, score) in [("episodes", self.minimum_score_episode), ("movies", self.minimum_score_movie)]
+        {
             if !(0..=100).contains(&score) {
                 return Err(format!("the minimum score for {name} is 0 to 100"));
             }
@@ -510,7 +511,9 @@ impl Section for SubtitleSettings {
             return Err("1 to 8 syncs can run at once".into());
         }
         if self.external_webhook.enabled && url::Url::parse(self.external_webhook.url.trim()).is_err() {
-            return Err("the external webhook needs an address such as http://autopulse:2875/triggers/bazarr".into());
+            return Err(
+                "the external webhook needs an address such as http://autopulse:2875/triggers/bazarr".into(),
+            );
         }
         if Some(&self.translation.fallback_source_language).filter(|l| !l.is_empty()).is_some()
             && crate::language::Language::from_code2(&self.translation.fallback_source_language).is_none()
@@ -585,7 +588,8 @@ pub struct SubtitleSecretsChange {
 impl SubtitleSecretsChange {
     pub fn apply(self, mut secrets: SubtitleSecrets) -> SubtitleSecrets {
         if let Some(v) = self.gemini_keys {
-            secrets.gemini_keys = v.into_iter().map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect();
+            secrets.gemini_keys =
+                v.into_iter().map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect();
         }
         let set = |slot: &mut String, value: Option<String>| {
             if let Some(v) = value {

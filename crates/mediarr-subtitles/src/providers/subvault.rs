@@ -44,11 +44,14 @@ enum Outcome {
 
 impl Subvault {
     async fn call(&self, cx: &Cx, url: &str) -> PResult<Answer> {
-        let response = cx.send_any(cx.get(url)?.header("User-Agent", "Bazarr").timeout(Duration::from_secs(30))).await?;
+        let response =
+            cx.send_any(cx.get(url)?.header("User-Agent", "Bazarr").timeout(Duration::from_secs(30))).await?;
         match response.status().as_u16() {
             404 => Ok(Answer::Missing),
             423 => Ok(Answer::Locked),
-            s if (200..300).contains(&s) => Ok(response.json::<Value>().await.map_or(Answer::Missing, Answer::Body)),
+            s if (200..300).contains(&s) => {
+                Ok(response.json::<Value>().await.map_or(Answer::Missing, Answer::Body))
+            }
             _ => Err(cx.status_error(response.status(), response).await),
         }
     }
@@ -70,8 +73,10 @@ impl Subvault {
         for language in asked {
             let name = addic7ed_name(&language);
             for show in &shows {
-                let id = show.get("id").map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_default();
-                let url = format!("{BASE}/subtitles/get/{id}/{season}/{episode}/{}", super::util::encode(&name));
+                let id =
+                    show.get("id").map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_default();
+                let url =
+                    format!("{BASE}/subtitles/get/{id}/{season}/{episode}/{}", super::util::encode(&name));
                 let subtitles = match self.call(cx, &url).await? {
                     Answer::Body(v) => jarr(&v, "matchingSubtitles").to_vec(),
                     Answer::Missing => return Ok(Outcome::Done(Vec::new())),
@@ -84,16 +89,31 @@ impl Subvault {
                     }
                     let hi = sub.get("hearingImpaired").and_then(Value::as_bool).unwrap_or(false);
                     let Some(lang) = super::util::asked_as(languages, &language, false, hi) else { continue };
-                    let mut releases: Vec<String> = jstr(&sub, "version").split(',').map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect();
+                    let mut releases: Vec<String> = jstr(&sub, "version")
+                        .split(',')
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty())
+                        .collect();
                     let info = releases.join("\n");
-                    releases.extend(jarr(&sub, "qualities").iter().filter_map(Value::as_str).map(str::to_string));
+                    releases
+                        .extend(jarr(&sub, "qualities").iter().filter_map(Value::as_str).map(str::to_string));
                     let mut matches = vec!["title", "series", "season", "episode", "tvdb_id"];
                     if tvdb_matching {
                         matches.push("year");
                     }
-                    let id = sub.get("subtitleId").map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_default();
+                    let id = sub
+                        .get("subtitleId")
+                        .map(|v| v.to_string().trim_matches('"').to_string())
+                        .unwrap_or_default();
                     let link = format!("{BASE}{}", jstr(&sub, "downloadUri"));
-                    out.push(Found::new("subvault", id, lang).release(info).releases(releases).link(link.clone()).matched(&matches).data(json!({ "url": link })));
+                    out.push(
+                        Found::new("subvault", id, lang)
+                            .release(info)
+                            .releases(releases)
+                            .link(link.clone())
+                            .matched(&matches)
+                            .data(json!({ "url": link })),
+                    );
                 }
             }
         }
@@ -107,8 +127,9 @@ impl Provider for Subvault {
         ProviderInfo::new("subvault", "SubVault", "https://subvault.tv")
             .describe("TV subtitles by TVDB id")
             .languages(&[
-                "pb", "ar", "az", "bn", "bs", "bg", "ca", "cs", "da", "de", "el", "en", "eu", "fa", "fi", "fr", "gl", "he", "hr", "hu", "hy", "id", "it", "ja", "ko", "mk", "ms", "nl",
-                "no", "pl", "pt", "ro", "ru", "sk", "sl", "es", "sq", "sr", "sv", "th", "tr", "uk", "vi", "zh",
+                "pb", "ar", "az", "bn", "bs", "bg", "ca", "cs", "da", "de", "el", "en", "eu", "fa", "fi",
+                "fr", "gl", "he", "hr", "hu", "hy", "id", "it", "ja", "ko", "mk", "ms", "nl", "no", "pl",
+                "pt", "ro", "ru", "sk", "sl", "es", "sq", "sr", "sv", "th", "tr", "uk", "vi", "zh",
             ])
             .kinds(EPISODES)
             .hi_verifiable()
@@ -127,6 +148,9 @@ impl Provider for Subvault {
     }
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
-        cx.bytes_of(cx.get(&found.data_str("url"))?.header("User-Agent", "Bazarr").timeout(Duration::from_secs(30))).await
+        cx.bytes_of(
+            cx.get(&found.data_str("url"))?.header("User-Agent", "Bazarr").timeout(Duration::from_secs(30)),
+        )
+        .await
     }
 }

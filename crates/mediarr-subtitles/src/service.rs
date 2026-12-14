@@ -20,7 +20,9 @@ use crate::language::{Language, SubLang};
 use crate::media::{LibraryFiles, MediaFiles, MediaKind, SubtitleMedia};
 use crate::model::*;
 use crate::pool::{FORCED_OFF, Pool};
-use crate::profiles::{ProfileType, SubtitleProfile, SubtitleProfileGroup, SubtitleProfileInput, SubtitleProfileItem};
+use crate::profiles::{
+    ProfileType, SubtitleProfile, SubtitleProfileGroup, SubtitleProfileInput, SubtitleProfileItem,
+};
 use crate::providers::{self, FieldKind, Found, Tools};
 use crate::settings::{ProviderConfig, ProviderSettings, SubtitleSecrets, SubtitleSettings};
 
@@ -64,7 +66,10 @@ impl std::fmt::Debug for Subtitles {
 }
 
 fn json_strings(value: &Value) -> Vec<String> {
-    value.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    value
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
 }
 
 pub(crate) fn language_name(key: &str) -> String {
@@ -112,7 +117,13 @@ impl Subtitles {
         self.inner.core.fs().safe_mode()
     }
 
-    pub(crate) fn publish<T: serde::Serialize>(&self, resource: &str, action: Action, id: Option<i64>, body: &T) {
+    pub(crate) fn publish<T: serde::Serialize>(
+        &self,
+        resource: &str,
+        action: Action,
+        id: Option<i64>,
+        body: &T,
+    ) {
         self.inner.core.events().publish(resource, action, id, body);
     }
 
@@ -139,7 +150,10 @@ impl Subtitles {
         crate::settings::SubtitleSecretsView::from(&self.secrets())
     }
 
-    pub async fn save_secrets(&self, change: crate::settings::SubtitleSecretsChange) -> Result<crate::settings::SubtitleSecretsView> {
+    pub async fn save_secrets(
+        &self,
+        change: crate::settings::SubtitleSecretsChange,
+    ) -> Result<crate::settings::SubtitleSecretsView> {
         self.inner.core.events().allow_change()?;
         let secrets = change.apply(self.secrets());
         self.inner.core.settings().set(&secrets).await?;
@@ -184,19 +198,25 @@ impl Subtitles {
     /// searched for (Bazarr's "search on playback"). The item is found by the IMDb, TMDb and
     /// TVDB ids Plex gives in its `Guid` list.
     pub async fn plex_webhook(&self, payload: &Value) -> Result<SubtitlePlexWebhookResult> {
-        let skip = |message: &str| Ok(SubtitlePlexWebhookResult { handled: false, message: message.to_string(), queued: Vec::new() });
+        let skip = |message: &str| {
+            Ok(SubtitlePlexWebhookResult { handled: false, message: message.to_string(), queued: Vec::new() })
+        };
         let event = payload.get("event").and_then(Value::as_str).unwrap_or_default();
         if !matches!(event, "media.play" | "playback.started") {
             return skip("Unhandled event");
         }
-        let Some(metadata) = payload.get("Metadata") else { return Err(Error::invalid("No Metadata found in the webhook")) };
+        let Some(metadata) = payload.get("Metadata") else {
+            return Err(Error::invalid("No Metadata found in the webhook"));
+        };
         let media_type = metadata.get("type").and_then(Value::as_str).unwrap_or_default();
         if !matches!(media_type, "episode" | "movie") {
             return skip("Only episodes and films are searched");
         }
         let mut ids: Vec<(String, String)> = Vec::new();
         for guid in metadata.get("Guid").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
-            if let Some((scheme, id)) = guid.get("id").and_then(Value::as_str).and_then(|g| g.split_once("://")) {
+            if let Some((scheme, id)) =
+                guid.get("id").and_then(Value::as_str).and_then(|g| g.split_once("://"))
+            {
                 ids.push((scheme.to_string(), id.to_string()));
             }
         }
@@ -204,7 +224,11 @@ impl Subtitles {
             return skip("No GUID found");
         }
         let id_of = |scheme: &str| ids.iter().find(|(s, _)| s == scheme).map(|(_, id)| id.clone());
-        let (imdb, tmdb, tvdb) = (id_of("imdb"), id_of("tmdb").and_then(|t| t.parse::<i64>().ok()), id_of("tvdb").and_then(|t| t.parse::<i64>().ok()));
+        let (imdb, tmdb, tvdb) = (
+            id_of("imdb"),
+            id_of("tmdb").and_then(|t| t.parse::<i64>().ok()),
+            id_of("tvdb").and_then(|t| t.parse::<i64>().ok()),
+        );
         let season = metadata.get("parentIndex").and_then(Value::as_i64).map(|n| n as i32);
         let episode = metadata.get("index").and_then(Value::as_i64).map(|n| n as i32);
         let files = self.inner.files.all().await?;
@@ -212,7 +236,8 @@ impl Subtitles {
             .iter()
             .filter(|m| {
                 if media_type == "movie" {
-                    m.kind == MediaKind::Movie && (imdb.is_some() && m.imdb_id == imdb || tmdb.is_some() && m.tmdb_id == tmdb)
+                    m.kind == MediaKind::Movie
+                        && (imdb.is_some() && m.imdb_id == imdb || tmdb.is_some() && m.tmdb_id == tmdb)
                 } else {
                     m.kind == MediaKind::Episode
                         && (tvdb.is_some() && m.tvdb_id == tvdb
@@ -234,18 +259,29 @@ impl Subtitles {
             self.inner
                 .core
                 .commands()
-                .push(crate::tasks::SEARCH_FILE, body, mediarr_core::commands::Priority::High, mediarr_core::commands::Trigger::System)
+                .push(
+                    crate::tasks::SEARCH_FILE,
+                    body,
+                    mediarr_core::commands::Priority::High,
+                    mediarr_core::commands::Trigger::System,
+                )
                 .await
                 .map_err(|e| Error::Internal(e.to_string()))?;
         }
-        Ok(SubtitlePlexWebhookResult { handled: true, message: format!("Searching subtitles for {} file(s)", matched.len()), queued: matched })
+        Ok(SubtitlePlexWebhookResult {
+            handled: true,
+            message: format!("Searching subtitles for {} file(s)", matched.len()),
+            queued: matched,
+        })
     }
 
     // ----- languages and profiles -------------------------------------------------------------
 
     pub fn languages(&self) -> Vec<SubtitleLanguageOption> {
-        let mut out: Vec<SubtitleLanguageOption> =
-            Language::all().iter().map(|l| SubtitleLanguageOption { code: l.code2.to_string(), name: l.name.to_string() }).collect();
+        let mut out: Vec<SubtitleLanguageOption> = Language::all()
+            .iter()
+            .map(|l| SubtitleLanguageOption { code: l.code2.to_string(), name: l.name.to_string() })
+            .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out
     }
@@ -278,10 +314,13 @@ impl Subtitles {
                 *counts.entry(p).or_default() += 1;
             }
         }
-        Ok(rows.into_iter().map(|r| {
-            let n = counts.get(&r.id).copied().unwrap_or(0);
-            Self::profile_view(r, n)
-        }).collect())
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let n = counts.get(&r.id).copied().unwrap_or(0);
+                Self::profile_view(r, n)
+            })
+            .collect())
     }
 
     pub async fn profile(&self, id: i64) -> Result<SubtitleProfile> {
@@ -289,7 +328,10 @@ impl Subtitles {
             .one(self.db().conn())
             .await?
             .ok_or_else(|| Error::not_found(format!("subtitle profile {id}")))?;
-        let titles = title_profile::Entity::find().filter(title_profile::Column::ProfileId.eq(id)).count(self.db().conn()).await?;
+        let titles = title_profile::Entity::find()
+            .filter(title_profile::Column::ProfileId.eq(id))
+            .count(self.db().conn())
+            .await?;
         Ok(Self::profile_view(row, titles))
     }
 
@@ -309,7 +351,11 @@ impl Subtitles {
 
     async fn name_taken(&self, name: &str, except: Option<i64>) -> Result<bool> {
         let key = name.to_lowercase();
-        Ok(profile::Entity::find().all(self.db().conn()).await?.iter().any(|p| p.name.to_lowercase() == key && Some(p.id) != except))
+        Ok(profile::Entity::find()
+            .all(self.db().conn())
+            .await?
+            .iter()
+            .any(|p| p.name.to_lowercase() == key && Some(p.id) != except))
     }
 
     pub async fn create_profile(&self, input: SubtitleProfileInput) -> Result<SubtitleProfile> {
@@ -324,7 +370,8 @@ impl Subtitles {
             name: Set(input.name.clone()),
             profile_type: Set(input.profile_type.as_str().into()),
             items: Set(serde_json::to_value(&input.items).unwrap_or_default()),
-            groups: Set((input.profile_type == ProfileType::Enhanced).then(|| serde_json::to_value(&input.groups).unwrap_or_default())),
+            groups: Set((input.profile_type == ProfileType::Enhanced)
+                .then(|| serde_json::to_value(&input.groups).unwrap_or_default())),
             cutoff: Set(input.cutoff),
             original_format: Set(input.original_format),
             must_contain: Set(serde_json::to_value(&input.must_contain).unwrap_or_default()),
@@ -356,8 +403,8 @@ impl Subtitles {
         active.name = Set(input.name.clone());
         active.profile_type = Set(input.profile_type.as_str().into());
         active.items = Set(serde_json::to_value(&input.items).unwrap_or_default());
-        active.groups =
-            Set((input.profile_type == ProfileType::Enhanced).then(|| serde_json::to_value(&input.groups).unwrap_or_default()));
+        active.groups = Set((input.profile_type == ProfileType::Enhanced)
+            .then(|| serde_json::to_value(&input.groups).unwrap_or_default()));
         active.cutoff = Set(input.cutoff);
         active.original_format = Set(input.original_format);
         active.must_contain = Set(serde_json::to_value(&input.must_contain).unwrap_or_default());
@@ -376,11 +423,16 @@ impl Subtitles {
         self.profile(id).await?;
         let settings = self.settings();
         if settings.default_profiles.values().any(|d| d.profile_id == Some(id)) {
-            return Err(Error::Conflict("the profile is a media type's default; choose another default first".into()));
+            return Err(Error::Conflict(
+                "the profile is a media type's default; choose another default first".into(),
+            ));
         }
         self.db()
             .write(|txn| async move {
-                title_profile::Entity::delete_many().filter(title_profile::Column::ProfileId.eq(id)).exec(&*txn).await?;
+                title_profile::Entity::delete_many()
+                    .filter(title_profile::Column::ProfileId.eq(id))
+                    .exec(&*txn)
+                    .await?;
                 profile::Entity::delete_by_id(id).exec(&*txn).await?;
                 Ok::<_, Error>(())
             })
@@ -417,10 +469,13 @@ impl Subtitles {
     /// The profile a title uses, and whether it comes from the default.
     pub async fn profile_of(&self, media: &SubtitleMedia) -> Result<(Option<SubtitleProfile>, bool)> {
         if let Some(row) = title_profile::Entity::find_by_id(media.title_id).one(self.db().conn()).await? {
-            return Ok((match row.profile_id {
-                Some(id) => self.profile(id).await.ok(),
-                None => None,
-            }, false));
+            return Ok((
+                match row.profile_id {
+                    Some(id) => self.profile(id).await.ok(),
+                    None => None,
+                },
+                false,
+            ));
         }
         let settings = self.settings();
         let Some(default) = settings.default_profiles.get(&media.media_type).filter(|d| d.enabled) else {
@@ -429,7 +484,9 @@ impl Subtitles {
         if default.by_tag {
             let profiles = self.profiles().await?;
             let tags: Vec<String> = media.tags.iter().map(|t| t.to_lowercase()).collect();
-            if let Some(found) = profiles.into_iter().find(|p| p.tag.as_ref().is_some_and(|t| tags.contains(t))) {
+            if let Some(found) =
+                profiles.into_iter().find(|p| p.tag.as_ref().is_some_and(|t| tags.contains(t)))
+            {
                 let tag = found.tag.clone().unwrap_or_default();
                 if settings.remove_profile_tags.iter().any(|t| t.trim().eq_ignore_ascii_case(&tag)) {
                     // The tag did its work: the profile becomes the title's own, and the tag
@@ -440,10 +497,13 @@ impl Subtitles {
                 return Ok((Some(found), true));
             }
         }
-        Ok((match default.profile_id {
-            Some(id) => self.profile(id).await.ok(),
-            None => None,
-        }, true))
+        Ok((
+            match default.profile_id {
+                Some(id) => self.profile(id).await.ok(),
+                None => None,
+            },
+            true,
+        ))
     }
 
     async fn keep_tagged_profile(&self, title_id: i64, profile_id: i64, tag: &str) -> Result<()> {
@@ -462,7 +522,11 @@ impl Subtitles {
         Ok(())
     }
 
-    pub async fn set_title_profile(&self, title_id: i64, input: SubtitleTitleProfileInput) -> Result<SubtitleTitleOverview> {
+    pub async fn set_title_profile(
+        &self,
+        title_id: i64,
+        input: SubtitleTitleProfileInput,
+    ) -> Result<SubtitleTitleOverview> {
         self.inner.core.events().allow_change()?;
         if let Some(id) = input.profile_id.filter(|_| !input.use_default) {
             self.profile(id).await?;
@@ -479,7 +543,10 @@ impl Subtitles {
 
     // ----- providers --------------------------------------------------------------------------
 
-    fn masked(fields: &[providers::SubtitleProviderField], values: &Map<String, Value>) -> Map<String, Value> {
+    fn masked(
+        fields: &[providers::SubtitleProviderField],
+        values: &Map<String, Value>,
+    ) -> Map<String, Value> {
         let mut out = Map::new();
         for field in fields {
             let value = values.get(&field.key).cloned().unwrap_or_else(|| field.default.clone());
@@ -525,7 +592,8 @@ impl Subtitles {
 
     /// Merges what was given over what is saved: passwords left out or empty stay.
     fn merged(&self, key: &str, input: &SubtitleProviderInput) -> Result<ProviderConfig> {
-        let provider = providers::by_key(key).ok_or_else(|| Error::not_found(format!("subtitle provider {key}")))?;
+        let provider =
+            providers::by_key(key).ok_or_else(|| Error::not_found(format!("subtitle provider {key}")))?;
         let info = provider.info();
         let saved = self.provider_settings().providers.get(key).cloned().unwrap_or_default();
         let mut values = Map::new();
@@ -533,12 +601,16 @@ impl Subtitles {
             let given = input.values.get(&field.key).cloned();
             let value = match (field.kind, given) {
                 (FieldKind::Password, Some(Value::String(s))) if !s.is_empty() => Value::String(s),
-                (FieldKind::Password, _) => saved.values.get(&field.key).cloned().unwrap_or_else(|| field.default.clone()),
+                (FieldKind::Password, _) => {
+                    saved.values.get(&field.key).cloned().unwrap_or_else(|| field.default.clone())
+                }
                 (FieldKind::Switch, Some(v @ Value::Bool(_))) => v,
                 (FieldKind::Number, Some(v @ Value::Number(_))) => v,
-                (FieldKind::Number, Some(Value::String(s))) => {
-                    s.trim().parse::<f64>().map(|n| serde_json::json!(n)).map_err(|_| Error::invalid(format!("{} is a number", field.label)))?
-                }
+                (FieldKind::Number, Some(Value::String(s))) => s
+                    .trim()
+                    .parse::<f64>()
+                    .map(|n| serde_json::json!(n))
+                    .map_err(|_| Error::invalid(format!("{} is a number", field.label)))?,
                 (FieldKind::Chips, Some(v @ Value::Array(_))) => v,
                 (FieldKind::Select, Some(Value::String(s))) => {
                     if !field.options.iter().any(|(v, _)| *v == s) {
@@ -547,15 +619,24 @@ impl Subtitles {
                     Value::String(s)
                 }
                 (FieldKind::Text, Some(Value::String(s))) => Value::String(s.trim().to_string()),
-                (_, Some(Value::Null) | None) => saved.values.get(&field.key).cloned().unwrap_or_else(|| field.default.clone()),
-                (_, Some(_)) => return Err(Error::invalid(format!("{} has a value of the wrong kind", field.label))),
+                (_, Some(Value::Null) | None) => {
+                    saved.values.get(&field.key).cloned().unwrap_or_else(|| field.default.clone())
+                }
+                (_, Some(_)) => {
+                    return Err(Error::invalid(format!("{} has a value of the wrong kind", field.label)));
+                }
             };
             values.insert(field.key.clone(), value);
         }
         if input.enabled {
             for required in info.required {
                 if values.get(*required).and_then(Value::as_str).is_none_or(|v| v.trim().is_empty()) {
-                    let label = info.fields.iter().find(|f| f.key == *required).map(|f| f.label.clone()).unwrap_or_default();
+                    let label = info
+                        .fields
+                        .iter()
+                        .find(|f| f.key == *required)
+                        .map(|f| f.label.clone())
+                        .unwrap_or_default();
                     return Err(Error::invalid(format!("{} needs {label}", info.name)));
                 }
             }
@@ -563,14 +644,19 @@ impl Subtitles {
         Ok(ProviderConfig { enabled: input.enabled, priority: input.priority, values })
     }
 
-    pub async fn save_provider(&self, key: &str, input: SubtitleProviderInput) -> Result<SubtitleProviderView> {
+    pub async fn save_provider(
+        &self,
+        key: &str,
+        input: SubtitleProviderInput,
+    ) -> Result<SubtitleProviderView> {
         self.inner.core.events().allow_change()?;
         let config = self.merged(key, &input)?;
         let mut all = self.provider_settings();
         all.providers.insert(key.to_string(), config);
         self.inner.core.settings().set(&all).await?;
         self.inner.pool.reset_context(key);
-        let view = self.providers().into_iter().find(|p| p.key == key).ok_or_else(|| Error::not_found(key))?;
+        let view =
+            self.providers().into_iter().find(|p| p.key == key).ok_or_else(|| Error::not_found(key))?;
         self.publish(PROVIDER_RESOURCE, Action::Updated, None, &view);
         Ok(view)
     }
@@ -578,7 +664,8 @@ impl Subtitles {
     /// Tries a provider with the settings given (over the saved ones).
     pub async fn test_provider(&self, key: &str, input: SubtitleProviderInput) -> Result<SubtitleTestResult> {
         let config = self.merged(key, &SubtitleProviderInput { enabled: false, ..input })?;
-        let provider = providers::by_key(key).ok_or_else(|| Error::not_found(format!("subtitle provider {key}")))?;
+        let provider =
+            providers::by_key(key).ok_or_else(|| Error::not_found(format!("subtitle provider {key}")))?;
         let mut settings = ProviderSettings::default();
         settings.providers.insert(key.to_string(), config);
         let tools = self.tools().await;
@@ -646,7 +733,10 @@ impl Subtitles {
     }
 
     pub async fn track(&self, id: i64) -> Result<(file::Model, SubtitleTrack)> {
-        let row = file::Entity::find_by_id(id).one(self.db().conn()).await?.ok_or_else(|| Error::not_found(format!("subtitle {id}")))?;
+        let row = file::Entity::find_by_id(id)
+            .one(self.db().conn())
+            .await?
+            .ok_or_else(|| Error::not_found(format!("subtitle {id}")))?;
         Ok((row.clone(), Self::track_view(row)))
     }
 
@@ -656,14 +746,18 @@ impl Subtitles {
         let (profile, uses_default) = match medias.first() {
             Some(media) => self.profile_of(media).await?,
             None => match &explicit {
-                Some(row) => (match row.profile_id {
-                    Some(id) => self.profile(id).await.ok(),
-                    None => None,
-                }, false),
+                Some(row) => (
+                    match row.profile_id {
+                        Some(id) => self.profile(id).await.ok(),
+                        None => None,
+                    },
+                    false,
+                ),
                 None => (None, true),
             },
         };
-        let wanted_rows = wanted::Entity::find().filter(wanted::Column::TitleId.eq(title_id)).all(self.db().conn()).await?;
+        let wanted_rows =
+            wanted::Entity::find().filter(wanted::Column::TitleId.eq(title_id)).all(self.db().conn()).await?;
         let mut files = Vec::new();
         for media in &medias {
             let missing = wanted_rows
@@ -735,7 +829,12 @@ impl Subtitles {
             .limit(paging.page_size())
             .all(self.db().conn())
             .await?;
-        Ok(Page { page: paging.page(), page_size: paging.page_size(), total, records: rows.into_iter().map(Self::wanted_view).collect() })
+        Ok(Page {
+            page: paging.page(),
+            page_size: paging.page_size(),
+            total,
+            records: rows.into_iter().map(Self::wanted_view).collect(),
+        })
     }
 
     pub async fn wanted_counts(&self) -> Result<SubtitleWantedCounts> {
@@ -780,7 +879,12 @@ impl Subtitles {
     }
 
     async fn blacklist_keys(&self) -> Result<std::collections::HashSet<(String, String)>> {
-        Ok(blacklist::Entity::find().all(self.db().conn()).await?.into_iter().map(|b| (b.provider, b.subtitle_id)).collect())
+        Ok(blacklist::Entity::find()
+            .all(self.db().conn())
+            .await?
+            .into_iter()
+            .map(|b| (b.provider, b.subtitle_id))
+            .collect())
     }
 
     pub async fn history(&self, query: &SubtitleHistoryQuery) -> Result<Page<SubtitleHistoryItem>> {
@@ -813,7 +917,8 @@ impl Subtitles {
         let records = rows
             .into_iter()
             .map(|r| {
-                let black = r.provider.clone().zip(r.subtitle_id.clone()).is_some_and(|k| listed.contains(&k));
+                let black =
+                    r.provider.clone().zip(r.subtitle_id.clone()).is_some_and(|k| listed.contains(&k));
                 Self::history_view(r, black)
             })
             .collect();
@@ -834,7 +939,10 @@ impl Subtitles {
         }
         let rows = select.all(self.db().conn()).await?;
         let rows: Vec<history::Model> = match query.language.as_deref().filter(|l| !l.is_empty()) {
-            Some(language) => rows.into_iter().filter(|r| r.language.as_deref().is_some_and(|l| l.split(':').next() == Some(language))).collect(),
+            Some(language) => rows
+                .into_iter()
+                .filter(|r| r.language.as_deref().is_some_and(|l| l.split(':').next() == Some(language)))
+                .collect(),
             None => rows,
         };
         let mut by_day: BTreeMap<String, (u64, u64)> = BTreeMap::new();
@@ -859,12 +967,16 @@ impl Subtitles {
             }
         }
         let sorted = |map: BTreeMap<String, u64>| {
-            let mut v: Vec<SubtitleCount> = map.into_iter().map(|(name, count)| SubtitleCount { name, count }).collect();
+            let mut v: Vec<SubtitleCount> =
+                map.into_iter().map(|(name, count)| SubtitleCount { name, count }).collect();
             v.sort_by(|a, b| b.count.cmp(&a.count).then(a.name.cmp(&b.name)));
             v
         };
         Ok(SubtitleHistoryStats {
-            days: by_day.into_iter().map(|(date, (movies, episodes))| SubtitleHistoryDay { date, movies, episodes }).collect(),
+            days: by_day
+                .into_iter()
+                .map(|(date, (movies, episodes))| SubtitleHistoryDay { date, movies, episodes })
+                .collect(),
             providers: sorted(providers),
             languages: sorted(languages),
         })
@@ -930,7 +1042,13 @@ impl Subtitles {
             .is_some())
     }
 
-    pub(crate) async fn add_blacklist(&self, media: &SubtitleMedia, provider: &str, subtitle_id: &str, language: &str) -> Result<()> {
+    pub(crate) async fn add_blacklist(
+        &self,
+        media: &SubtitleMedia,
+        provider: &str,
+        subtitle_id: &str,
+        language: &str,
+    ) -> Result<()> {
         if self.is_blacklisted(provider, subtitle_id).await? {
             return Ok(());
         }
@@ -986,7 +1104,8 @@ impl Subtitles {
                 }
             }
         }
-        let known: std::collections::HashSet<i64> = self.inner.files.all().await?.iter().map(|m| m.file_id).collect();
+        let known: std::collections::HashSet<i64> =
+            self.inner.files.all().await?.iter().map(|m| m.file_id).collect();
         let gone: Vec<i64> = crate::entity::probe::Entity::find()
             .all(self.db().conn())
             .await?
@@ -1000,12 +1119,13 @@ impl Subtitles {
                 .write(|txn| {
                     let gone = gone.clone();
                     async move {
-                    crate::entity::probe::Entity::delete_many()
-                        .filter(crate::entity::probe::Column::MediaFileId.is_in(gone))
-                        .exec(&*txn)
-                        .await?;
-                    Ok::<_, Error>(())
-                }})
+                        crate::entity::probe::Entity::delete_many()
+                            .filter(crate::entity::probe::Column::MediaFileId.is_in(gone))
+                            .exec(&*txn)
+                            .await?;
+                        Ok::<_, Error>(())
+                    }
+                })
                 .await?;
         }
         Ok(removed)

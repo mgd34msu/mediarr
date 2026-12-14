@@ -16,7 +16,8 @@ const BASE: &str = "https://api.subs.ro/v1.0";
 
 impl SubsRo {
     fn keys(&self, cx: &Cx) -> PResult<Vec<String>> {
-        let keys: Vec<String> = cx.text("api_key").split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect();
+        let keys: Vec<String> =
+            cx.text("api_key").split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect();
         if keys.is_empty() {
             return Err(cx.config_error("an API key is needed"));
         }
@@ -29,7 +30,8 @@ impl SubsRo {
         let mut index: usize = cx.recall("key").await.and_then(|k| k.parse().ok()).unwrap_or(0) % keys.len();
         for attempt in 0..keys.len() {
             let req = build()?.header("Accept", "application/json").header("X-Subs-Api-Key", &keys[index]);
-            let response = cx.send_any(req).await.map_err(|e| cx.err(ProviderErrorKind::ApiThrottled, e.message))?;
+            let response =
+                cx.send_any(req).await.map_err(|e| cx.err(ProviderErrorKind::ApiThrottled, e.message))?;
             match response.status().as_u16() {
                 429 => {
                     if attempt + 1 < keys.len() {
@@ -37,10 +39,20 @@ impl SubsRo {
                         cx.remember("key", index.to_string()).await;
                         continue;
                     }
-                    return Err(cx.err(ProviderErrorKind::TooManyRequests, "too many requests (all keys used up)"));
+                    return Err(
+                        cx.err(ProviderErrorKind::TooManyRequests, "too many requests (all keys used up)")
+                    );
                 }
-                401 => return Err(cx.err(ProviderErrorKind::Authentication, format!("the API key #{} was refused", index + 1))),
-                500.. => return Err(cx.err(ProviderErrorKind::ApiThrottled, format!("server error {}", response.status()))),
+                401 => {
+                    return Err(cx.err(
+                        ProviderErrorKind::Authentication,
+                        format!("the API key #{} was refused", index + 1),
+                    ));
+                }
+                500.. => {
+                    return Err(cx
+                        .err(ProviderErrorKind::ApiThrottled, format!("server error {}", response.status())));
+                }
                 _ => return Ok(response),
             }
         }
@@ -70,7 +82,10 @@ impl Provider for SubsRo {
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let imdb = if video.is_episode() { video.series_imdb_id.clone() } else { video.imdb_id.clone() };
-        let Some(imdb) = imdb.map(|i| i.trim_start_matches("tt").to_string()).filter(|i| !i.is_empty()) else { return Ok(Vec::new()) };
+        let Some(imdb) = imdb.map(|i| i.trim_start_matches("tt").to_string()).filter(|i| !i.is_empty())
+        else {
+            return Ok(Vec::new());
+        };
         let mut out = Vec::new();
         for code in ["ro", "en"] {
             let Some(lang) = asked(languages, code) else { continue };
@@ -129,7 +144,11 @@ impl Provider for SubsRo {
     }
 
     async fn test(&self, cx: &Cx) -> PResult<String> {
-        let response = self.request(cx, || Ok(cx.get(&format!("{BASE}/search/imdbid/0133093"))?.query(&[("language", "ro")]))).await?;
+        let response = self
+            .request(cx, || {
+                Ok(cx.get(&format!("{BASE}/search/imdbid/0133093"))?.query(&[("language", "ro")]))
+            })
+            .await?;
         Ok(format!("The API answered {}", response.status()))
     }
 }

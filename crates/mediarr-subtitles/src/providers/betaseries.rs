@@ -27,7 +27,11 @@ impl BetaSeries {
 
     /// Asks the API; `None` when it says the episode is not known.
     async fn ask(&self, cx: &Cx, path: &str, params: &[(&str, String)]) -> PResult<Option<Value>> {
-        let req = cx.get(&format!("{SERVER}{path}"))?.header("User-Agent", "Sub-Zero/2").query(params).timeout(Duration::from_secs(10));
+        let req = cx
+            .get(&format!("{SERVER}{path}"))?
+            .header("User-Agent", "Sub-Zero/2")
+            .query(params)
+            .timeout(Duration::from_secs(10));
         let response = cx.send_any(req).await?;
         let status = response.status();
         let text = response.text().await.map_err(|e| cx.transport_error(e))?;
@@ -36,12 +40,21 @@ impl BetaSeries {
             let code = value.get("errors").and_then(|e| e.get(0)).and_then(|e| jint(e, "code"));
             match code {
                 Some(4001) => return Ok(None),
-                Some(1001) => return Err(cx.err(ProviderErrorKind::Authentication, "the API key was refused")),
+                Some(1001) => {
+                    return Err(cx.err(ProviderErrorKind::Authentication, "the API key was refused"));
+                }
                 _ => {}
             }
         }
         if !status.is_success() {
-            return Err(cx.err(if status.is_server_error() { ProviderErrorKind::ServiceUnavailable } else { ProviderErrorKind::Other }, format!("answered {status}")));
+            return Err(cx.err(
+                if status.is_server_error() {
+                    ProviderErrorKind::ServiceUnavailable
+                } else {
+                    ProviderErrorKind::Other
+                },
+                format!("answered {status}"),
+            ));
         }
         if value.is_null() {
             return Err(cx.parse_error("the answer is not JSON"));
@@ -72,7 +85,12 @@ impl Provider for BetaSeries {
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let token = self.token(cx)?;
         let (result, matched) = if let Some(tvdb) = video.tvdb_id {
-            let params = [("key", token), ("thetvdb_id", tvdb.to_string()), ("v", "3.0".into()), ("subtitles", "1".into())];
+            let params = [
+                ("key", token),
+                ("thetvdb_id", tvdb.to_string()),
+                ("v", "3.0".into()),
+                ("subtitles", "1".into()),
+            ];
             (self.ask(cx, "episodes/display", &params).await?, "tvdb_id")
         } else if let Some(series) = video.series_tvdb_id {
             let params = [
@@ -136,13 +154,19 @@ impl Provider for BetaSeries {
             .filter(|m| !m.name.rsplit('/').next().unwrap_or_default().starts_with('.'))
             .collect();
         let group = found.data_str("group");
-        let chosen = members.iter().find(|m| !group.is_empty() && m.name.contains(&group)).or(members.first());
-        chosen.map(|m| m.data.clone()).ok_or_else(|| cx.err(ProviderErrorKind::Other, "the archive holds no subtitle"))
+        let chosen =
+            members.iter().find(|m| !group.is_empty() && m.name.contains(&group)).or(members.first());
+        chosen
+            .map(|m| m.data.clone())
+            .ok_or_else(|| cx.err(ProviderErrorKind::Other, "the archive holds no subtitle"))
     }
 
     async fn test(&self, cx: &Cx) -> PResult<String> {
         let token = self.token(cx)?;
-        match self.ask(cx, "shows/display", &[("key", token), ("thetvdb_id", "81189".into()), ("v", "3.0".into())]).await? {
+        match self
+            .ask(cx, "shows/display", &[("key", token), ("thetvdb_id", "81189".into()), ("v", "3.0".into())])
+            .await?
+        {
             Some(_) => Ok("The API key was accepted".into()),
             None => Ok("The API answered".into()),
         }

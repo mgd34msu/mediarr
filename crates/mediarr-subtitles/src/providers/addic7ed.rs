@@ -20,7 +20,8 @@ const SHOWS_CACHE: Duration = Duration::from_secs(7 * 24 * 3600);
 const MOVIE_CACHE: Duration = Duration::from_secs(7 * 24 * 3600);
 const DAY: u64 = 24 * 3600;
 
-const POSTS: &[&str] = &["^/dologin\\.php$", "^/createTask$", "^/getTaskResult$", "^/api/captcha$", "^/in\\.php$"];
+const POSTS: &[&str] =
+    &["^/dologin\\.php$", "^/createTask$", "^/getTaskResult$", "^/api/captcha$", "^/in\\.php$"];
 
 /// Addic7ed's own spelling of a language, as its tables show it.
 fn language(name: &str) -> Option<Language> {
@@ -60,7 +61,8 @@ fn now() -> u64 {
 
 impl Addic7ed {
     fn req(&self, cx: &Cx, method: mediarr_http::Method, url: &str, referer: &str) -> PResult<Req> {
-        let mut req = cx.request(method, url)?.browser().header("Referer", referer).timeout(Duration::from_secs(10));
+        let mut req =
+            cx.request(method, url)?.browser().header("Referer", referer).timeout(Duration::from_secs(10));
         let agent = cx.text("user_agent");
         if !agent.is_empty() {
             req = req.header("User-Agent", &agent);
@@ -114,13 +116,30 @@ impl Addic7ed {
                 ("remember".into(), "true".into()),
             ];
             if page.contains("g-recaptcha") || page.contains("grecaptcha") {
-                let key = [("g-recaptcha-response", r#"g-recaptcha.+?data-sitekey="(.+?)""#), ("recaptcha_response", r"grecaptcha.execute\('(.+?)',")]
-                    .into_iter()
-                    .find_map(|(field, pattern)| super::util::captured(&re(pattern), &page).map(|k| (field, k)));
-                let Some((field, site_key)) = key else { return Err(cx.err(ProviderErrorKind::Authentication, "the sign in page shows a captcha without a site key")) };
-                match captcha::solve(cx, Puzzle::Recaptcha { page_url: &login_page, site_key: &site_key, invisible: true }).await? {
+                let key = [
+                    ("g-recaptcha-response", r#"g-recaptcha.+?data-sitekey="(.+?)""#),
+                    ("recaptcha_response", r"grecaptcha.execute\('(.+?)',"),
+                ]
+                .into_iter()
+                .find_map(|(field, pattern)| super::util::captured(&re(pattern), &page).map(|k| (field, k)));
+                let Some((field, site_key)) = key else {
+                    return Err(cx.err(
+                        ProviderErrorKind::Authentication,
+                        "the sign in page shows a captcha without a site key",
+                    ));
+                };
+                match captcha::solve(
+                    cx,
+                    Puzzle::Recaptcha { page_url: &login_page, site_key: &site_key, invisible: true },
+                )
+                .await?
+                {
                     Some(answer) => form.push((field.to_string(), answer)),
-                    None if tries >= 3 => return Err(cx.err(ProviderErrorKind::Authentication, "Addic7ed: Couldn't solve captcha!")),
+                    None if tries >= 3 => {
+                        return Err(
+                            cx.err(ProviderErrorKind::Authentication, "Addic7ed: Couldn't solve captcha!")
+                        );
+                    }
                     None => {
                         tokio::time::sleep(Duration::from_secs(4)).await;
                         continue;
@@ -128,18 +147,31 @@ impl Addic7ed {
                 }
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
-            let response = cx.send_any(self.req(cx, mediarr_http::Method::POST, &format!("{SERVER}dologin.php"), &login_page)?.form(&form)).await?;
+            let response = cx
+                .send_any(
+                    self.req(cx, mediarr_http::Method::POST, &format!("{SERVER}dologin.php"), &login_page)?
+                        .form(&form),
+                )
+                .await?;
             let landed = response.url().path().to_string();
             let body = response.text().await.unwrap_or_default();
             if body.contains("relax, slow down") {
-                return Err(cx.err(ProviderErrorKind::TooManyRequests, format!("Addic7ed asks {user} to slow down")));
+                return Err(
+                    cx.err(ProviderErrorKind::TooManyRequests, format!("Addic7ed asks {user} to slow down"))
+                );
             }
             if body.contains("Wrong password") || body.contains("doesn't exist") {
-                return Err(cx.err(ProviderErrorKind::Authentication, format!("Addic7ed refused the sign in of {user}")));
+                return Err(cx.err(
+                    ProviderErrorKind::Authentication,
+                    format!("Addic7ed refused the sign in of {user}"),
+                ));
             }
             if landed.ends_with("dologin.php") || landed.ends_with("login.php") {
                 if tries > 3 {
-                    return Err(cx.err(ProviderErrorKind::Authentication, format!("Addic7ed refused the sign in of {user}")));
+                    return Err(cx.err(
+                        ProviderErrorKind::Authentication,
+                        format!("Addic7ed refused the sign in of {user}"),
+                    ));
                 }
                 tokio::time::sleep(Duration::from_secs(4)).await;
                 continue;
@@ -166,7 +198,9 @@ impl Addic7ed {
             let html = parse_html(&page);
             let mut ids: Vec<(String, i64)> = Vec::new();
             for a in doc_all(&html, "td > h3 > a[href^=\"/show/\"]") {
-                let Some(id) = attr(a, "href").and_then(|h| h.get(6..).and_then(|i| i.parse().ok())) else { continue };
+                let Some(id) = attr(a, "href").and_then(|h| h.get(6..).and_then(|i| i.parse().ok())) else {
+                    continue;
+                };
                 let name = clean(&text(a));
                 if let Some(c) = re(r"^(.+?) (\d{4})$").captures(&name) {
                     let base = c[1].to_string();
@@ -186,7 +220,15 @@ impl Addic7ed {
     }
 
     async fn show_id(&self, cx: &Cx, series: &str, year: Option<i32>) -> PResult<Option<i64>> {
-        let looks: Vec<String> = [series.to_string(), series.replace('.', ""), series.replace('&', "and"), series.replace("and", "&")].iter().map(|s| clean(s)).collect();
+        let looks: Vec<String> = [
+            series.to_string(),
+            series.replace('.', ""),
+            series.replace('&', "and"),
+            series.replace("and", "&"),
+        ]
+        .iter()
+        .map(|s| clean(s))
+        .collect();
         let find = |ids: &[(String, i64)]| {
             for look in &looks {
                 if let Some(y) = year
@@ -243,7 +285,15 @@ impl Addic7ed {
         Ok(id)
     }
 
-    fn found(video: &Video, lang: SubLang, page_link: String, download: String, version: &str, uploader: Option<String>, title: Option<&str>) -> Found {
+    fn found(
+        video: &Video,
+        lang: SubLang,
+        page_link: String,
+        download: String,
+        version: &str,
+        uploader: Option<String>,
+        title: Option<&str>,
+    ) -> Found {
         let mut matches = Vec::new();
         if video.is_episode() {
             matches.extend(["series", "season", "episode", "year"]);
@@ -256,16 +306,30 @@ impl Addic7ed {
             matches.extend(["title", "year"]);
         }
         let release = version.replace('+', ",");
-        let mut found = Found::new("addic7ed", download.clone(), lang).release(release.clone()).releases(release.split(',').map(|r| r.trim().to_string()).filter(|r| !r.is_empty())).link(page_link.clone()).matched(&matches).data(json!({ "download": download, "page": page_link }));
+        let mut found = Found::new("addic7ed", download.clone(), lang)
+            .release(release.clone())
+            .releases(release.split(',').map(|r| r.trim().to_string()).filter(|r| !r.is_empty()))
+            .link(page_link.clone())
+            .matched(&matches)
+            .data(json!({ "download": download, "page": page_link }));
         if let Some(u) = uploader {
             found = found.uploader(u);
         }
         found
     }
 
-    async fn episodes(&self, cx: &Cx, video: &Video, show: i64, languages: &[SubLang]) -> PResult<Vec<Found>> {
+    async fn episodes(
+        &self,
+        cx: &Cx,
+        video: &Video,
+        show: i64,
+        languages: &[SubLang],
+    ) -> PResult<Vec<Found>> {
         let season = video.season.unwrap_or(0);
-        let req = self.get(cx, &format!("{SERVER}ajax_loadShow.php"), &format!("{SERVER}show/{show}"))?.header("X-Requested-With", "XMLHttpRequest").query(&[("show", show.to_string()), ("season", season.to_string()), ("langs", "|".to_string())]);
+        let req = self
+            .get(cx, &format!("{SERVER}ajax_loadShow.php"), &format!("{SERVER}show/{show}"))?
+            .header("X-Requested-With", "XMLHttpRequest")
+            .query(&[("show", show.to_string()), ("season", season.to_string()), ("langs", "|".to_string())]);
         let response = cx.send(req).await?;
         if response.status().as_u16() == 304 {
             return Err(cx.err(ProviderErrorKind::TooManyRequests, "Addic7ed answered 304"));
@@ -284,12 +348,24 @@ impl Addic7ed {
             let Some(language) = language(&text(cells[3])) else { continue };
             let hi = !text(cells[6]).is_empty();
             let Some(lang) = super::util::asked_as(languages, &language, false, hi) else { continue };
-            let (Ok(s), Ok(e)) = (text(cells[0]).parse::<i32>(), text(cells[1]).parse::<i32>()) else { continue };
+            let (Ok(s), Ok(e)) = (text(cells[0]).parse::<i32>(), text(cells[1]).parse::<i32>()) else {
+                continue;
+            };
             if Some(s) != video.season || Some(e) != video.episode {
                 continue;
             }
-            let Some(page_link) = first(cells[2], "a").and_then(|a| attr(a, "href")).map(|h| format!("{SERVER}{}", h.trim_start_matches('/'))) else { continue };
-            let Some(download) = first(cells[9], "a").and_then(|a| attr(a, "href")).map(|h| h.trim_start_matches('/').to_string()) else { continue };
+            let Some(page_link) = first(cells[2], "a")
+                .and_then(|a| attr(a, "href"))
+                .map(|h| format!("{SERVER}{}", h.trim_start_matches('/')))
+            else {
+                continue;
+            };
+            let Some(download) = first(cells[9], "a")
+                .and_then(|a| attr(a, "href"))
+                .map(|h| h.trim_start_matches('/').to_string())
+            else {
+                continue;
+            };
             let title = text(cells[2]);
             out.push(Self::found(video, lang, page_link, download, &text(cells[4]), None, Some(&title)));
         }
@@ -298,7 +374,8 @@ impl Addic7ed {
 
     async fn movie(&self, cx: &Cx, video: &Video, movie: &str, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let page_link = format!("{SERVER}movie/{movie}");
-        let response = cx.send(self.get(cx, &page_link, SERVER)?.header("X-Requested-With", "XMLHttpRequest")).await?;
+        let response =
+            cx.send(self.get(cx, &page_link, SERVER)?.header("X-Requested-With", "XMLHttpRequest")).await?;
         if response.status().as_u16() == 304 {
             return Err(cx.err(ProviderErrorKind::TooManyRequests, "Addic7ed answered 304"));
         }
@@ -309,22 +386,43 @@ impl Addic7ed {
             if first(table, "td.NewsTitle").is_none() {
                 continue;
             }
-            let Some(language) = first(table, "td.language").map(text).and_then(|l| language(&l)) else { continue };
-            let status = first(table, "td.language").and_then(|l| l.next_siblings().filter_map(scraper::ElementRef::wrap).find(|e| e.value().name() == "td")).map(text).unwrap_or_default();
+            let Some(language) = first(table, "td.language").map(text).and_then(|l| language(&l)) else {
+                continue;
+            };
+            let status = first(table, "td.language")
+                .and_then(|l| {
+                    l.next_siblings().filter_map(scraper::ElementRef::wrap).find(|e| e.value().name() == "td")
+                })
+                .map(text)
+                .unwrap_or_default();
             if status.contains('%') {
                 continue;
             }
-            let hi = all(table, "img").into_iter().any(|i| attr(i, "src").is_some_and(|s| s.ends_with("hi.jpg")));
+            let hi =
+                all(table, "img").into_iter().any(|i| attr(i, "src").is_some_and(|s| s.ends_with("hi.jpg")));
             let Some(lang) = super::util::asked_as(languages, &language, false, hi) else { continue };
             let version = first(table, "td.NewsTitle").map(text).and_then(|t| {
                 let rest = t.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
                 super::util::captured(&re(r"(.+),.+"), &rest)
             });
-            let Some(download) = all(table, "a[href]").into_iter().filter_map(|a| attr(a, "href")).find(|h| h.starts_with("/original/") || h.starts_with("/updated/")).map(|h| h.trim_start_matches('/').to_string()) else {
+            let Some(download) = all(table, "a[href]")
+                .into_iter()
+                .filter_map(|a| attr(a, "href"))
+                .find(|h| h.starts_with("/original/") || h.starts_with("/updated/"))
+                .map(|h| h.trim_start_matches('/').to_string())
+            else {
                 continue;
             };
             let uploader = first(table, "a[href^=\"/user/\"]").map(text).filter(|u| !u.is_empty());
-            out.push(Self::found(video, lang, page_link.clone(), download, version.as_deref().unwrap_or_default(), uploader, None));
+            out.push(Self::found(
+                video,
+                lang,
+                page_link.clone(),
+                download,
+                version.as_deref().unwrap_or_default(),
+                uploader,
+                None,
+            ));
         }
         Ok(out)
     }
@@ -332,7 +430,13 @@ impl Addic7ed {
     /// The downloads of the last day, oldest first.
     async fn downloads(&self, cx: &Cx) -> Vec<u64> {
         let cutoff = now().saturating_sub(DAY);
-        cx.recall("downloads").await.unwrap_or_default().split(',').filter_map(|t| t.parse::<u64>().ok()).filter(|t| *t > cutoff).collect()
+        cx.recall("downloads")
+            .await
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|t| t.parse::<u64>().ok())
+            .filter(|t| *t > cutoff)
+            .collect()
     }
 }
 
@@ -381,15 +485,31 @@ impl Provider for Addic7ed {
         let cap = if cx.flag("vip") { 80 } else { 40 };
         let mut done = self.downloads(cx).await;
         if done.len() >= cap {
-            return Err(cx.err(ProviderErrorKind::DownloadLimitExceeded, format!("Addic7ed: Downloads per day exceeded ({cap})")));
+            return Err(cx.err(
+                ProviderErrorKind::DownloadLimitExceeded,
+                format!("Addic7ed: Downloads per day exceeded ({cap})"),
+            ));
         }
-        let response = cx.send(self.get(cx, &format!("{SERVER}{}", found.data_str("download")), &found.data_str("page"))?).await?;
+        let response = cx
+            .send(self.get(
+                cx,
+                &format!("{SERVER}{}", found.data_str("download")),
+                &found.data_str("page"),
+            )?)
+            .await?;
         if response.status().as_u16() == 304 {
             return Err(cx.err(ProviderErrorKind::TooManyRequests, "Addic7ed answered 304"));
         }
-        let html = response.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/html"));
+        let html = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|t| t.starts_with("text/html"));
         if html {
-            return Err(cx.err(ProviderErrorKind::DownloadLimitExceeded, "Addic7ed answered a page instead of the subtitle"));
+            return Err(cx.err(
+                ProviderErrorKind::DownloadLimitExceeded,
+                "Addic7ed answered a page instead of the subtitle",
+            ));
         }
         let bytes = response.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec();
         if bytes.is_empty() {

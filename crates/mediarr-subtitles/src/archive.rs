@@ -62,13 +62,15 @@ fn collect(bytes: &[u8], prefix: &str, depth: u8, out: &mut Vec<Member>) -> Resu
     let mut found: Vec<Member> = Vec::new();
     match kind {
         Kind::Zip => {
-            let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("cannot open the ZIP archive: {e}"))?;
+            let mut zip = zip::ZipArchive::new(Cursor::new(bytes))
+                .map_err(|e| format!("cannot open the ZIP archive: {e}"))?;
             for i in 0..zip.len() {
                 let Ok(file) = zip.by_index(i) else { continue };
                 if file.is_dir() {
                     continue;
                 }
-                let name = zip_name(file.name_raw()).unwrap_or_else(|| file.name().map(|n| n.to_string()).unwrap_or_default());
+                let name = zip_name(file.name_raw())
+                    .unwrap_or_else(|| file.name().map(|n| n.to_string()).unwrap_or_default());
                 let mut data = Vec::new();
                 if file.take(MEMBER_LIMIT).read_to_end(&mut data).is_ok() {
                     found.push(Member { name, data });
@@ -76,7 +78,8 @@ fn collect(bytes: &[u8], prefix: &str, depth: u8, out: &mut Vec<Member>) -> Resu
             }
         }
         Kind::Rar => {
-            let archive = rars::ArchiveReader::read(bytes).map_err(|e| format!("cannot open the RAR archive: {e}"))?;
+            let archive =
+                rars::ArchiveReader::read(bytes).map_err(|e| format!("cannot open the RAR archive: {e}"))?;
             for (index, member) in archive.members().enumerate() {
                 if member.meta.is_directory {
                     continue;
@@ -87,8 +90,9 @@ fn collect(bytes: &[u8], prefix: &str, depth: u8, out: &mut Vec<Member>) -> Resu
             }
         }
         Kind::SevenZip => {
-            let mut reader = sevenz_rust2::ArchiveReader::new(Cursor::new(bytes), sevenz_rust2::Password::empty())
-                .map_err(|e| format!("cannot open the 7-Zip archive: {e}"))?;
+            let mut reader =
+                sevenz_rust2::ArchiveReader::new(Cursor::new(bytes), sevenz_rust2::Password::empty())
+                    .map_err(|e| format!("cannot open the 7-Zip archive: {e}"))?;
             reader
                 .for_each_entries(|entry, read| {
                     if !entry.is_directory() {

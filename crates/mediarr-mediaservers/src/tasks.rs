@@ -64,4 +64,3 @@ impl CommandHandler for SyncCommand {
         }
     }
 }
-

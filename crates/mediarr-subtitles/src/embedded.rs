@@ -77,10 +77,7 @@ pub fn is_text(codec: &str) -> bool {
 
 fn tag<'a>(stream: &'a Value, name: &str) -> &'a str {
     let tags = &stream["tags"];
-    tags.get(name)
-        .or_else(|| tags.get(name.to_uppercase()))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
+    tags.get(name).or_else(|| tags.get(name.to_uppercase())).and_then(Value::as_str).unwrap_or_default()
 }
 
 fn hms(text: &str) -> Option<f64> {
@@ -101,7 +98,8 @@ pub async fn probe(fs: &Fs, ffprobe: &Path, path: &Path) -> Result<Probe, String
     if !output.success() {
         return Err(format!("ffprobe failed: {}", output.stderr_text().trim()));
     }
-    let data: Value = serde_json::from_slice(&output.stdout).map_err(|e| format!("ffprobe said something unreadable: {e}"))?;
+    let data: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("ffprobe said something unreadable: {e}"))?;
     let mut probe = Probe {
         duration: data["format"]["duration"].as_str().and_then(|d| d.parse().ok()),
         ..Probe::default()
@@ -113,7 +111,8 @@ pub async fn probe(fs: &Fs, ffprobe: &Path, path: &Path) -> Result<Probe, String
                 if stream["disposition"]["attached_pic"].as_i64() == Some(1) {
                     continue;
                 }
-                let rate = stream["avg_frame_rate"].as_str().or(stream["r_frame_rate"].as_str()).unwrap_or_default();
+                let rate =
+                    stream["avg_frame_rate"].as_str().or(stream["r_frame_rate"].as_str()).unwrap_or_default();
                 if let Some((n, d)) = rate.split_once('/')
                     && let (Ok(n), Ok(d)) = (n.parse::<f64>(), d.parse::<f64>())
                     && d > 0.0
@@ -187,7 +186,9 @@ pub fn stream_language(stream: &Stream, fallback: Option<Language>) -> Option<Su
     let title = stream.title.to_lowercase();
     let language = if matches!(stream.language.as_str(), "chi" | "zho" | "zh") || ietf.starts_with("zh") {
         let traditional = ["zh-hant", "zh-tw", "hant", "zh-hk", "zh-mo"].iter().any(|m| ietf.contains(m))
-            || ["traditional", "big5", "繁", "zht", "cantonese", "hong kong"].iter().any(|m| title.contains(m));
+            || ["traditional", "big5", "繁", "zht", "cantonese", "hong kong"]
+                .iter()
+                .any(|m| title.contains(m));
         Language::from_code2(if traditional { "zt" } else { "zh" })
     } else if stream.language.is_empty() || stream.language == "und" {
         fallback
@@ -212,7 +213,14 @@ pub fn output_format(codec: &str) -> (&'static str, &'static str) {
 }
 
 /// Takes a text subtitle track out of a media file, through ffmpeg's standard output.
-pub async fn extract(fs: &Fs, ffmpeg: &Path, path: &Path, index: i32, codec: &str, timeout: Duration) -> Result<Vec<u8>, String> {
+pub async fn extract(
+    fs: &Fs,
+    ffmpeg: &Path,
+    path: &Path,
+    index: i32,
+    codec: &str,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
     if !is_text(codec) {
         return Err(format!("{codec} subtitles are pictures; only text subtitles can be taken out"));
     }
@@ -220,7 +228,13 @@ pub async fn extract(fs: &Fs, ffmpeg: &Path, path: &Path, index: i32, codec: &st
     let program = Program::new()
         .args(["-nostdin", "-hide_banner", "-v", "error", "-i"])
         .arg(path.as_os_str())
-        .args(["-map".to_string(), format!("0:{index}"), "-f".to_string(), format.to_string(), "pipe:1".to_string()])
+        .args([
+            "-map".to_string(),
+            format!("0:{index}"),
+            "-f".to_string(),
+            format.to_string(),
+            "pipe:1".to_string(),
+        ])
         .timeout(timeout);
     let output = fs.run_program(ffmpeg, program).await.map_err(|e| format!("ffmpeg did not run: {e}"))?;
     if !output.success() || output.stdout.is_empty() {
@@ -244,7 +258,21 @@ pub async fn speech_energy(
     let program = Program::new()
         .args(["-nostdin", "-hide_banner", "-v", "error", "-i"])
         .arg(path.as_os_str())
-        .args(["-map", &map, "-vn", "-sn", "-af", "highpass=f=150,lowpass=f=900", "-ac", "1", "-ar", "2000", "-f", "s16le", "pipe:1"])
+        .args([
+            "-map",
+            &map,
+            "-vn",
+            "-sn",
+            "-af",
+            "highpass=f=150,lowpass=f=900",
+            "-ac",
+            "1",
+            "-ar",
+            "2000",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ])
         .timeout(timeout);
     let output = fs.run_program(ffmpeg, program).await.map_err(|e| format!("ffmpeg did not run: {e}"))?;
     if !output.success() {
@@ -264,7 +292,10 @@ pub async fn speech_energy(
 
 /// Leaves out tracks that are likely incomplete: shorter than 80% of the file, or with less
 /// than a third of the events of the fullest track in the same language. Forced tracks stay.
-pub fn drop_incomplete(streams: Vec<(Stream, SubLang)>, file_duration: Option<f64>) -> Vec<(Stream, SubLang)> {
+pub fn drop_incomplete(
+    streams: Vec<(Stream, SubLang)>,
+    file_duration: Option<f64>,
+) -> Vec<(Stream, SubLang)> {
     let most = |code: &str| {
         streams
             .iter()

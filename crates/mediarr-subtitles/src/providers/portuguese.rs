@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::util::{all, attr, doc_all, doc_first, first, fix_line_ending, framerate_equal, jarr, jstr, parse_html, re, set_cookies, text};
+use super::util::{
+    all, attr, doc_all, doc_first, first, fix_line_ending, framerate_equal, jarr, jstr, parse_html, re,
+    set_cookies, text,
+};
 use super::{BOTH, Cx, Found, PResult, Provider, ProviderInfo, SubtitleProviderField as F};
 use crate::archive;
 use crate::error::ProviderErrorKind;
@@ -12,7 +15,9 @@ use crate::language::{Language, SubLang};
 use crate::video::{Video, sanitize, sanitize_release_group};
 
 fn subtitle_or_archive(cx: &Cx, bytes: Vec<u8>, what: &str) -> PResult<Vec<u8>> {
-    if archive::kind(&bytes).is_some() || crate::format::is_valid(&crate::format::encoding::decode(&bytes, None).0) {
+    if archive::kind(&bytes).is_some()
+        || crate::format::is_valid(&crate::format::encoding::decode(&bytes, None).0)
+    {
         Ok(bytes)
     } else {
         Err(cx.err(ProviderErrorKind::Other, format!("{what} :: unidentified archive type")))
@@ -40,7 +45,10 @@ impl LegendasDivx {
 
     fn blocked_or_throttled(&self, cx: &Cx, page: &str, status: mediarr_http::StatusCode) -> ProviderError {
         if page.to_lowercase().contains("bloqueado") {
-            cx.err(ProviderErrorKind::IpAddressBlocked, "LegendasDivx.pt :: Your IP is blocked on this server.")
+            cx.err(
+                ProviderErrorKind::IpAddressBlocked,
+                "LegendasDivx.pt :: Your IP is blocked on this server.",
+            )
         } else {
             cx.err(ProviderErrorKind::TooManyRequests, format!("Legendasdivx.pt :: HTTP Error {status}"))
         }
@@ -63,21 +71,30 @@ impl LegendasDivx {
         }
         let mut form: Vec<(String, String)> = {
             let html = parse_html(&page);
-            doc_all(&html, "input").into_iter().filter_map(|i| Some((attr(i, "name")?, attr(i, "value").unwrap_or_default()))).collect()
+            doc_all(&html, "input")
+                .into_iter()
+                .filter_map(|i| Some((attr(i, "name")?, attr(i, "value").unwrap_or_default())))
+                .collect()
         };
         form.retain(|(k, _)| k != "username" && k != "password");
         form.push(("username".into(), user));
         form.push(("password".into(), pass));
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let response = cx.send_any(self.req(cx, mediarr_http::Method::POST, DIVX_LOGIN, DIVX)?.form(&form)).await?;
+        let response =
+            cx.send_any(self.req(cx, mediarr_http::Method::POST, DIVX_LOGIN, DIVX)?.form(&form)).await?;
         let status = response.status();
-        let user_cookie = set_cookies(&response).into_iter().find(|(k, v)| k.starts_with("phpbb") && k.ends_with("_u") && !v.is_empty() && v != "1");
+        let user_cookie = set_cookies(&response)
+            .into_iter()
+            .find(|(k, v)| k.starts_with("phpbb") && k.ends_with("_u") && !v.is_empty() && v != "1");
         let page = response.text().await.map_err(|e| cx.transport_error(e))?;
         if !status.is_success() {
             return Err(self.blocked_or_throttled(cx, &page, status));
         }
         if user_cookie.is_none() && !page.contains("mode=logout") {
-            return Err(cx.err(ProviderErrorKind::Authentication, "Legendasdivx.pt :: Login rejected, check your credentials"));
+            return Err(cx.err(
+                ProviderErrorKind::Authentication,
+                "Legendasdivx.pt :: Login rejected, check your credentials",
+            ));
         }
         cx.remember("signed_in", "1").await;
         Ok(())
@@ -87,7 +104,9 @@ impl LegendasDivx {
     async fn page(&self, cx: &Cx, url: &str) -> PResult<(String, bool)> {
         for attempt in 0..2 {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            let response = cx.send_any(self.req(cx, mediarr_http::Method::GET, url, &format!("{DIVX}/index.php"))?).await?;
+            let response = cx
+                .send_any(self.req(cx, mediarr_http::Method::GET, url, &format!("{DIVX}/index.php"))?)
+                .await?;
             let status = response.status();
             let moved = response.url().path() != "/modules.php";
             let page = response.text().await.map_err(|e| cx.transport_error(e))?;
@@ -99,10 +118,14 @@ impl LegendasDivx {
                 self.login(cx, true).await?;
                 continue;
             }
-            let limit = re(r"<!--pesquisas: (\d*)-->").captures(&page).and_then(|c| c[1].parse::<i64>().ok()).is_some_and(|n| n >= SAFE_SEARCH_LIMIT);
+            let limit = re(r"<!--pesquisas: (\d*)-->")
+                .captures(&page)
+                .and_then(|c| c[1].parse::<i64>().ok())
+                .is_some_and(|n| n >= SAFE_SEARCH_LIMIT);
             return Ok((page, limit));
         }
-        Err(cx.err(ProviderErrorKind::Authentication, "Legendasdivx.pt :: the search keeps asking to sign in"))
+        Err(cx
+            .err(ProviderErrorKind::Authentication, "Legendasdivx.pt :: the search keeps asking to sign in"))
     }
 
     fn boxes(&self, cx: &Cx, video: &Video, page: &str, languages: &[SubLang]) -> Vec<Found> {
@@ -116,10 +139,18 @@ impl LegendasDivx {
             let tds = all(sub_box, "td");
             for th in &ths {
                 // The value cell is the one after the heading.
-                let next = th.next_siblings().filter_map(scraper::ElementRef::wrap).find(|e| e.value().name() == "td").or_else(|| tds.first().copied());
+                let next = th
+                    .next_siblings()
+                    .filter_map(scraper::ElementRef::wrap)
+                    .find(|e| e.value().name() == "td")
+                    .or_else(|| tds.first().copied());
                 match text(*th).as_str() {
                     "Idioma:" => {
-                        let src = next.and_then(|n| first(n, "img")).and_then(|i| attr(i, "src")).unwrap_or_default().to_lowercase();
+                        let src = next
+                            .and_then(|n| first(n, "img"))
+                            .and_then(|i| attr(i, "src"))
+                            .unwrap_or_default()
+                            .to_lowercase();
                         language = if src.contains("brazil") {
                             Language::from_code2("pb")
                         } else if src.contains("portugal") {
@@ -134,8 +165,12 @@ impl LegendasDivx {
             }
             let Some(language) = language else { continue };
             let Some(lang) = super::util::asked_as(languages, &language, false, false) else { continue };
-            let description = first(sub_box, "td.td_desc.brd_up").map(|d| d.text().collect::<String>()).unwrap_or_default();
-            let Some(href) = first(sub_box, "div.sub_footer a.sub_download").and_then(|a| attr(a, "href")) else { continue };
+            let description =
+                first(sub_box, "td.td_desc.brd_up").map(|d| d.text().collect::<String>()).unwrap_or_default();
+            let Some(href) = first(sub_box, "div.sub_footer a.sub_download").and_then(|a| attr(a, "href"))
+            else {
+                continue;
+            };
             let link = format!("{DIVX}/modules.php{href}");
             let uploader = first(sub_box, "div.sub_header a").map(text).unwrap_or_else(|| "anonymous".into());
             let fps = frame_rate.parse::<f64>().ok();
@@ -170,13 +205,32 @@ impl LegendasDivx {
                     matches.extend(["series", "series_imdb_id", "season", "episode"]);
                 }
             }
-            if video.release_group.as_deref().is_some_and(|g| sanitize_release_group(&description).contains(&sanitize_release_group(g))) {
+            if video
+                .release_group
+                .as_deref()
+                .is_some_and(|g| sanitize_release_group(&description).contains(&sanitize_release_group(g)))
+            {
                 matches.push("release_group");
             }
-            let id = url::Url::parse(&link).ok().and_then(|u| u.query_pairs().find(|(k, _)| k == "lid").map(|(_, v)| v.to_string())).unwrap_or_else(|| {
-                format!("legendasdivx_{}_{}_{uploader}", video.imdb_id.clone().unwrap_or_default(), description.trim())
-            });
-            out.push(Found::new("legendasdivx", id, lang).release(description.trim().to_string()).link(link.clone()).uploader(uploader).matched(&matches).fps(fps).data(json!({ "url": link })));
+            let id = url::Url::parse(&link)
+                .ok()
+                .and_then(|u| u.query_pairs().find(|(k, _)| k == "lid").map(|(_, v)| v.to_string()))
+                .unwrap_or_else(|| {
+                    format!(
+                        "legendasdivx_{}_{}_{uploader}",
+                        video.imdb_id.clone().unwrap_or_default(),
+                        description.trim()
+                    )
+                });
+            out.push(
+                Found::new("legendasdivx", id, lang)
+                    .release(description.trim().to_string())
+                    .link(link.clone())
+                    .uploader(uploader)
+                    .matched(&matches)
+                    .fps(fps)
+                    .data(json!({ "url": link })),
+            );
         }
         out
     }
@@ -191,7 +245,11 @@ impl Provider for LegendasDivx {
             .describe("Legendas para filmes")
             .languages(&["pt", "pb"])
             .kinds(BOTH)
-            .fields(vec![F::text("username", "Username"), F::password("password", "Password"), F::switch("skip_wrong_fps", "Skip Wrong FPS", false)])
+            .fields(vec![
+                F::text("username", "Username"),
+                F::password("password", "Password"),
+                F::switch("skip_wrong_fps", "Skip Wrong FPS", false),
+            ])
             .read_posts(&["^/forum/ucp\\.php$"])
     }
 
@@ -207,15 +265,34 @@ impl Provider for LegendasDivx {
             filter_key = "idioma";
             "&faz=pesquisa_episodio".to_string()
         } else {
-            super::util::encode(&format!("\"{}\" S{:02}E{:02}", video.title, video.season.unwrap_or(0), video.episode.unwrap_or(0)).to_lowercase()).replace('+', "%20")
+            super::util::encode(
+                &format!(
+                    "\"{}\" S{:02}E{:02}",
+                    video.title,
+                    video.season.unwrap_or(0),
+                    video.episode.unwrap_or(0)
+                )
+                .to_lowercase(),
+            )
+            .replace('+', "%20")
         };
         let mut out = Vec::new();
         for lang in languages.iter().filter(|l| matches!(l.language.code2, "pt" | "pb")) {
             let code = if lang.language.code2 == "pb" { 29 } else { 28 };
             let q = format!("{query}&{filter_key}={code}");
-            let (season, episode) = if video.is_movie() { (String::new(), String::new()) } else { (video.season.unwrap_or(0).to_string(), video.episode.unwrap_or(0).to_string()) };
-            let imdb = if video.is_movie() { String::new() } else { video.series_imdb_id.clone().unwrap_or_default().replace("tt", "") };
-            let url = format!("{DIVX}/modules.php?name=Downloads&file=jz&d_op={d_op}&op={op}&query={q}&temporada={season}&episodio={episode}&imdb={imdb}");
+            let (season, episode) = if video.is_movie() {
+                (String::new(), String::new())
+            } else {
+                (video.season.unwrap_or(0).to_string(), video.episode.unwrap_or(0).to_string())
+            };
+            let imdb = if video.is_movie() {
+                String::new()
+            } else {
+                video.series_imdb_id.clone().unwrap_or_default().replace("tt", "")
+            };
+            let url = format!(
+                "{DIVX}/modules.php?name=Downloads&file=jz&d_op={d_op}&op={op}&query={q}&temporada={season}&episodio={episode}&imdb={imdb}"
+            );
             let (mut page, mut limit) = self.page(cx, &url).await?;
             if page.contains("A legenda não foi encontrada") {
                 if video.is_movie() {
@@ -227,11 +304,20 @@ impl Provider for LegendasDivx {
                 }
             }
             if limit {
-                return Err(cx.err(ProviderErrorKind::SearchLimitReached, "LegendasDivx.pt :: You've reached maximum number of search for the day."));
+                return Err(cx.err(
+                    ProviderErrorKind::SearchLimitReached,
+                    "LegendasDivx.pt :: You've reached maximum number of search for the day.",
+                ));
             }
             let found_count = {
                 let html = parse_html(&page);
-                doc_first(&html, "div.pager_bar").and_then(|p| re(r"\((.*?) encontradas\)").captures(&text(p)).and_then(|c| c[1].parse::<usize>().ok())).unwrap_or(0)
+                doc_first(&html, "div.pager_bar")
+                    .and_then(|p| {
+                        re(r"\((.*?) encontradas\)")
+                            .captures(&text(p))
+                            .and_then(|c| c[1].parse::<usize>().ok())
+                    })
+                    .unwrap_or(0)
             };
             let pages = (found_count / 10 + 1).min(6);
             out.extend(self.boxes(cx, video, &page, languages));
@@ -247,15 +333,26 @@ impl Provider for LegendasDivx {
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         self.login(cx, false).await?;
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let response = cx.send_any(self.req(cx, mediarr_http::Method::GET, &found.data_str("url"), &format!("{DIVX}/index.php"))?).await?;
+        let response = cx
+            .send_any(self.req(
+                cx,
+                mediarr_http::Method::GET,
+                &found.data_str("url"),
+                &format!("{DIVX}/index.php"),
+            )?)
+            .await?;
         let status = response.status();
         let bytes = response.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec();
         if !status.is_success() {
             return Err(self.blocked_or_throttled(cx, &String::from_utf8_lossy(&bytes), status));
         }
         if archive::kind(&bytes).is_none() {
-            if String::from_utf8_lossy(&bytes).to_lowercase().contains("limite de downloads diário atingido") {
-                return Err(cx.err(ProviderErrorKind::DownloadLimitExceeded, "Legendasdivx.pt :: Daily download limit reached!"));
+            if String::from_utf8_lossy(&bytes).to_lowercase().contains("limite de downloads diário atingido")
+            {
+                return Err(cx.err(
+                    ProviderErrorKind::DownloadLimitExceeded,
+                    "Legendasdivx.pt :: Daily download limit reached!",
+                ));
             }
             return Err(cx.parse_error("Legendasdivx.pt :: the download is not an archive"));
         }
@@ -279,9 +376,14 @@ impl LegendasNet {
         if user.is_empty() || pass.is_empty() {
             return Err(cx.config_error("the username and the password are needed"));
         }
-        let req = cx.post(&format!("{LEGENDAS_NET}login"))?.header("User-Agent", "Sub-Zero/2").header("Accept", "*/*").json(&json!({ "email": user, "password": pass }));
+        let req = cx
+            .post(&format!("{LEGENDAS_NET}login"))?
+            .header("User-Agent", "Sub-Zero/2")
+            .header("Accept", "*/*")
+            .json(&json!({ "email": user, "password": pass }));
         let response = self.checked(cx, req, Call::Login).await?;
-        let body: Value = serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?).map_err(|e| cx.parse_error(e))?;
+        let body: Value = serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?)
+            .map_err(|e| cx.parse_error(e))?;
         let token = jstr(&body, "access_token");
         if token.is_empty() {
             return Err(cx.config_error("Access token not found in login response"));
@@ -298,9 +400,13 @@ impl LegendasNet {
                     return match response.status().as_u16() {
                         200 => Ok(response),
                         404 => Err(cx.err(ProviderErrorKind::Other, "Endpoint not found")),
-                        429 if call == Call::Download => Err(cx.err(ProviderErrorKind::DownloadLimitExceeded, "Daily download limit exceeded")),
+                        429 if call == Call::Download => Err(
+                            cx.err(ProviderErrorKind::DownloadLimitExceeded, "Daily download limit exceeded")
+                        ),
                         429 => Err(cx.err(ProviderErrorKind::ApiThrottled, "Too many requests")),
-                        401 | 403 if call == Call::Login => Err(cx.config_error("Invalid username or password")),
+                        401 | 403 if call == Call::Login => {
+                            Err(cx.config_error("Invalid username or password"))
+                        }
                         401 | 403 => {
                             cx.forget("token").await;
                             Err(cx.err(ProviderErrorKind::Authentication, "Invalid access token"))
@@ -316,17 +422,29 @@ impl LegendasNet {
     }
 
     /// A call with the bearer token; an expired token is renewed once.
-    async fn authorized(&self, cx: &Cx, url: &str, params: &[(&str, String)], call: Call) -> PResult<mediarr_http::Response> {
+    async fn authorized(
+        &self,
+        cx: &Cx,
+        url: &str,
+        params: &[(&str, String)],
+        call: Call,
+    ) -> PResult<mediarr_http::Response> {
         let mut fresh = false;
         loop {
             let token = self.token(cx, fresh).await?;
-            let req = cx.get(url)?.header("User-Agent", "Sub-Zero/2").header("Authorization", &format!("Bearer {token}")).query(params);
+            let req = cx
+                .get(url)?
+                .header("User-Agent", "Sub-Zero/2")
+                .header("Authorization", &format!("Bearer {token}"))
+                .query(params);
             match self.checked(cx, req, call).await {
                 Err(e) if e.kind == ProviderErrorKind::Authentication && !fresh => {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     fresh = true;
                 }
-                Err(e) if e.kind == ProviderErrorKind::Authentication => return Err(cx.config_error("Invalid access token")),
+                Err(e) if e.kind == ProviderErrorKind::Authentication => {
+                    return Err(cx.config_error("Invalid access token"));
+                }
                 other => return other,
             }
         }
@@ -372,8 +490,11 @@ impl Provider for LegendasNet {
             format!("{LEGENDAS_NET}search/movie")
         };
         let response = self.authorized(cx, &url, &params, Call::Search).await?;
-        let result: Value = serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?).map_err(|e| cx.parse_error(e))?;
-        if result.get("success").is_some_and(|v| v == &json!(false)) || result.get("status").is_some_and(|v| v == &json!(false)) {
+        let result: Value = serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?)
+            .map_err(|e| cx.parse_error(e))?;
+        if result.get("success").is_some_and(|v| v == &json!(false))
+            || result.get("status").is_some_and(|v| v == &json!(false))
+        {
             return Ok(Vec::new());
         }
         let pb = Language::from_code2("pb");
@@ -389,7 +510,8 @@ impl Provider for LegendasNet {
                 Some(Value::String(s)) => s.clone(),
                 _ => continue,
             };
-            let tmdb = item.get("tmdb_id").map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_default();
+            let tmdb =
+                item.get("tmdb_id").map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_default();
             let (page, matches) = if video.is_episode() {
                 let mut m = vec!["series", "series_imdb_id"];
                 if item.get("season").and_then(Value::as_i64).map(|s| s as i32) == video.season {
@@ -400,7 +522,10 @@ impl Provider for LegendasNet {
                 }
                 (format!("https://legendas.net/tv_legenda?movie_id={tmdb}&legenda_id={id}"), m)
             } else {
-                (format!("https://legendas.net/legenda?movie_id={tmdb}&legenda_id={id}"), vec!["title", "imdb_id"])
+                (
+                    format!("https://legendas.net/legenda?movie_id={tmdb}&legenda_id={id}"),
+                    vec!["title", "imdb_id"],
+                )
             };
             out.push(
                 Found::new("legendasnet", id, lang)
@@ -415,12 +540,16 @@ impl Provider for LegendasNet {
     }
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
-        let url = url::Url::parse("https://legendas.net").and_then(|b| b.join(&found.data_str("path"))).map_err(|e| cx.parse_error(e))?;
+        let url = url::Url::parse("https://legendas.net")
+            .and_then(|b| b.join(&found.data_str("path")))
+            .map_err(|e| cx.parse_error(e))?;
         let response = self.authorized(cx, url.as_str(), &[], Call::Download).await?;
         let bytes = response.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec();
         if archive::kind(&bytes).is_some() {
             let first = archive::members(&bytes).map_err(|e| cx.parse_error(e))?.into_iter().next();
-            return first.map(|m| fix_line_ending(m.data)).ok_or_else(|| cx.parse_error("the archive is empty"));
+            return first
+                .map(|m| fix_line_ending(m.data))
+                .ok_or_else(|| cx.parse_error("the archive is empty"));
         }
         Ok(fix_line_ending(bytes))
     }
@@ -452,12 +581,25 @@ impl Pipocas {
             return Err(cx.config_error("Pipocas.tv :: username/password not configured"));
         }
         let page = cx.text_of(self.req(cx, mediarr_http::Method::GET, &format!("{PIPOCAS}/login"))?).await?;
-        let Some(token) = super::util::captured(&re(r#"(?i)<meta name="csrf-token" content="(.+?)">"#), &page) else {
-            return Err(cx.err(ProviderErrorKind::ServiceUnavailable, "Pipocas.tv :: unable to find CSRF token on login page"));
+        let Some(token) =
+            super::util::captured(&re(r#"(?i)<meta name="csrf-token" content="(.+?)">"#), &page)
+        else {
+            return Err(cx.err(
+                ProviderErrorKind::ServiceUnavailable,
+                "Pipocas.tv :: unable to find CSRF token on login page",
+            ));
         };
-        let page = cx.text_of(self.req(cx, mediarr_http::Method::POST, &format!("{PIPOCAS}/login"))?.form(&[("username", user.as_str()), ("password", pass.as_str()), ("_token", token.as_str())])).await?;
+        let page = cx
+            .text_of(self.req(cx, mediarr_http::Method::POST, &format!("{PIPOCAS}/login"))?.form(&[
+                ("username", user.as_str()),
+                ("password", pass.as_str()),
+                ("_token", token.as_str()),
+            ]))
+            .await?;
         if page.contains("Cria uma conta") {
-            return Err(cx.err(ProviderErrorKind::Authentication, "Pipocas.tv :: login failed, check credentials"));
+            return Err(
+                cx.err(ProviderErrorKind::Authentication, "Pipocas.tv :: login failed, check credentials")
+            );
         }
         cx.remember("signed_in", "1").await;
         Ok(())
@@ -496,10 +638,20 @@ impl Provider for Pipocas {
                 _ => continue,
             };
             tokio::time::sleep(Duration::from_secs(5)).await;
-            let page = cx.text_of(self.req(cx, mediarr_http::Method::GET, &format!("{PIPOCAS}/legendas"))?.query(&[("t", "rel"), ("l", site), ("page", "1"), ("s", query.as_str())])).await?;
+            let page = cx
+                .text_of(self.req(cx, mediarr_http::Method::GET, &format!("{PIPOCAS}/legendas"))?.query(&[
+                    ("t", "rel"),
+                    ("l", site),
+                    ("page", "1"),
+                    ("s", query.as_str()),
+                ]))
+                .await?;
             if page.contains("Cria uma conta") {
                 cx.forget("signed_in").await;
-                return Err(cx.err(ProviderErrorKind::Authentication, "Pipocas.tv :: not authenticated during search"));
+                return Err(cx.err(
+                    ProviderErrorKind::Authentication,
+                    "Pipocas.tv :: not authenticated during search",
+                ));
             }
             let details: Vec<String> = {
                 let html = parse_html(&page);
@@ -515,10 +667,25 @@ impl Provider for Pipocas {
                 let parsed = {
                     let html = parse_html(&page);
                     let release = doc_first(&html, "h3.title span.font-normal").map(text).unwrap_or_default();
-                    let sub_id = doc_all(&html, "a[href]").into_iter().find_map(|a| super::util::captured(&re(r#"/legendas/download/([^"']+)"#), &attr(a, "href").unwrap_or_default()));
-                    let hits = doc_first(&html, "span.hits.hits-pd div").and_then(|d| text(d).parse::<i64>().ok()).unwrap_or(0);
-                    let uploader = doc_all(&html, "span[style]").into_iter().find(|s| re(r"color:\s*#[0-9A-Fa-f]{3,6}").is_match(&attr(*s, "style").unwrap_or_default())).map(text);
-                    let rating = doc_first(&html, "h2.mt-3.text-center").and_then(|h| super::util::captured(&re(r"(\d+)\s*/\s*\d+"), &text(h))).and_then(|r| r.parse::<i64>().ok()).unwrap_or(0);
+                    let sub_id = doc_all(&html, "a[href]").into_iter().find_map(|a| {
+                        super::util::captured(
+                            &re(r#"/legendas/download/([^"']+)"#),
+                            &attr(a, "href").unwrap_or_default(),
+                        )
+                    });
+                    let hits = doc_first(&html, "span.hits.hits-pd div")
+                        .and_then(|d| text(d).parse::<i64>().ok())
+                        .unwrap_or(0);
+                    let uploader = doc_all(&html, "span[style]")
+                        .into_iter()
+                        .find(|s| {
+                            re(r"color:\s*#[0-9A-Fa-f]{3,6}").is_match(&attr(*s, "style").unwrap_or_default())
+                        })
+                        .map(text);
+                    let rating = doc_first(&html, "h2.mt-3.text-center")
+                        .and_then(|h| super::util::captured(&re(r"(\d+)\s*/\s*\d+"), &text(h)))
+                        .and_then(|r| r.parse::<i64>().ok())
+                        .unwrap_or(0);
                     sub_id.map(|id| (release, id, hits, uploader, rating))
                 };
                 let Some((release, id, hits, uploader, rating)) = parsed else { continue };
@@ -560,13 +727,22 @@ impl Provider for Pipocas {
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         self.login(cx, false).await?;
-        let bytes = cx.bytes_of(self.req(cx, mediarr_http::Method::GET, &found.data_str("url"))?.timeout(Duration::from_secs(10))).await?;
+        let bytes = cx
+            .bytes_of(
+                self.req(cx, mediarr_http::Method::GET, &found.data_str("url"))?
+                    .timeout(Duration::from_secs(10)),
+            )
+            .await?;
         if bytes.is_empty() {
-            return Err(cx.err(ProviderErrorKind::ServiceUnavailable, "Pipocas.tv :: empty download response"));
+            return Err(
+                cx.err(ProviderErrorKind::ServiceUnavailable, "Pipocas.tv :: empty download response")
+            );
         }
         if archive::kind(&bytes).is_none() && String::from_utf8_lossy(&bytes).contains("Cria uma conta") {
             cx.forget("signed_in").await;
-            return Err(cx.err(ProviderErrorKind::Authentication, "Pipocas.tv :: not authenticated during download"));
+            return Err(
+                cx.err(ProviderErrorKind::Authentication, "Pipocas.tv :: not authenticated during download")
+            );
         }
         subtitle_or_archive(cx, bytes, "Pipocas.tv")
     }

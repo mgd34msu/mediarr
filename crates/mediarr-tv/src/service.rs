@@ -331,14 +331,19 @@ impl SeriesService {
         }
         let series = self.fetch(&request.source, &request.id, Mode::Normal).await?;
         if let Some(existing) = self.existing(&series).await? {
-            return Err(Error::Conflict(format!("{} is already in the library (title {existing})", series.title)));
+            return Err(Error::Conflict(format!(
+                "{} is already in the library (title {existing})",
+                series.title
+            )));
         }
         let options = if request.options.is_object() { request.options.clone() } else { json!({}) };
         let series_type = options
             .get("seriesType")
             .and_then(Value::as_str)
             .and_then(SeriesType::parse)
-            .or_else(|| request.version_data.get("seriesType").and_then(Value::as_str).and_then(SeriesType::parse))
+            .or_else(|| {
+                request.version_data.get("seriesType").and_then(Value::as_str).and_then(SeriesType::parse)
+            })
             .unwrap_or_default();
         let monitor = MonitorType::of(&options);
         let folder = match &request.folder {
@@ -378,10 +383,7 @@ impl SeriesService {
             data: title_data,
             items: data::new_items(&series, series_type == SeriesType::Anime),
             versions: vec![NewVersion {
-                name: request
-                    .version_name
-                    .clone()
-                    .unwrap_or_else(|| descriptor.default_version_name.clone()),
+                name: request.version_name.clone().unwrap_or_else(|| descriptor.default_version_name.clone()),
                 root_folder_id: request.root_folder_id,
                 folder: Some(folder),
                 profile_id: request.profile_id,
@@ -402,13 +404,17 @@ impl SeriesService {
             if let Some(parts) = options.get("monitoredParts").and_then(Value::as_array) {
                 let seasons = data::seasons(&detail);
                 for part in parts {
-                    let (Some(number), Some(monitored)) =
-                        (part.get("number").and_then(Value::as_i64), part.get("monitored").and_then(Value::as_bool))
-                    else {
+                    let (Some(number), Some(monitored)) = (
+                        part.get("number").and_then(Value::as_i64),
+                        part.get("monitored").and_then(Value::as_bool),
+                    ) else {
                         continue;
                     };
                     if let Some(season) = seasons.iter().find(|s| s.number == Some(number as i32)) {
-                        self.core.library().set_items_monitored(version.id, &[season.id], monitored, true).await?;
+                        self.core
+                            .library()
+                            .set_items_monitored(version.id, &[season.id], monitored, true)
+                            .await?;
                     }
                 }
             }
@@ -478,7 +484,9 @@ impl SeriesService {
                 MonitorType::Future => episode.season > 0 && air.is_none_or(|a| a >= now),
                 MonitorType::Missing => episode.season > 0 && !has_file.contains(&episode.item.id),
                 MonitorType::Existing => episode.season > 0 && has_file.contains(&episode.item.id),
-                MonitorType::Pilot => episode.season > 0 && episode.season == first_season && episode.number == 1,
+                MonitorType::Pilot => {
+                    episode.season > 0 && episode.season == first_season && episode.number == 1
+                }
                 MonitorType::FirstSeason => episode.season > 0 && episode.season == first_season,
                 MonitorType::LastSeason => episode.season > 0 && episode.season == last_season,
                 MonitorType::Recent => {
@@ -516,7 +524,8 @@ impl SeriesService {
             let monitored = if number > 0
                 && number == last_season
                 && (monitor == MonitorType::All
-                    || (monitor == MonitorType::Future && matches!(status.as_str(), "continuing" | "upcoming")))
+                    || (monitor == MonitorType::Future
+                        && matches!(status.as_str(), "continuing" | "upcoming")))
             {
                 true
             } else if number == first_season && monitor == MonitorType::Pilot {
@@ -703,7 +712,9 @@ impl SeriesService {
                 .and_then(|f| by_foreign.get(&f.to_lowercase()))
                 .copied()
                 .filter(|i| !taken.contains(i))
-                .or_else(|| by_place.get(&(episode.season, episode.number)).copied().filter(|i| !taken.contains(i)));
+                .or_else(|| {
+                    by_place.get(&(episode.season, episode.number)).copied().filter(|i| !taken.contains(i))
+                });
             let Some(index) = found else {
                 added.entry(episode.season).or_default().push(episode);
                 continue;
@@ -724,7 +735,9 @@ impl SeriesService {
                 id: current.item.id,
                 parent_id: parent.filter(|p| Some(*p) != current.item.parent_id),
                 number: (current.number != episode.number).then_some(Some(episode.number)),
-                name: Some(episode.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "TBA".into())),
+                name: Some(
+                    episode.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "TBA".into()),
+                ),
                 foreign_id: (current.item.foreign_id != foreign).then(|| foreign.clone()),
                 data: Some(new_data),
             });
@@ -849,7 +862,11 @@ impl SeriesService {
         if data::text(&title.data, "status").as_deref() != Some("ended") {
             return true;
         }
-        episodes.iter().filter_map(|e| e.air_date_utc()).max().is_some_and(|last| last > now - Duration::days(30))
+        episodes
+            .iter()
+            .filter_map(|e| e.air_date_utc())
+            .max()
+            .is_some_and(|last| last > now - Duration::days(30))
     }
 
     /// Deletes a series from the library.
@@ -857,7 +874,8 @@ impl SeriesService {
         self.core.events().allow_change()?;
         let detail = self.detail(title_id).await?;
         let info =
-            mediarr_import::announce::title_info(&self.core, &detail.title, detail.title.versions.first()).await;
+            mediarr_import::announce::title_info(&self.core, &detail.title, detail.title.versions.first())
+                .await;
         let mut size = 0;
         for version in &detail.title.versions {
             size += self.core.files().of_version(version.id).await?.iter().map(|f| f.size).sum::<i64>();
@@ -871,10 +889,16 @@ impl SeriesService {
         if options.add_import_exclusion
             && let Some(lists) = self.core.service::<mediarr_importlists::ImportLists>()
         {
-            lists.add_exclusion(MEDIA_TYPE, &detail.title.links, &detail.title.name, detail.title.year).await?;
+            lists
+                .add_exclusion(MEDIA_TYPE, &detail.title.links, &detail.title.name, detail.title.year)
+                .await?;
         }
         self.core.library().delete_title(title_id).await?;
-        self.core.events().announce(Body::TitleDelete { title: info, deleted_files: options.delete_files, size });
+        self.core.events().announce(Body::TitleDelete {
+            title: info,
+            deleted_files: options.delete_files,
+            size,
+        });
         tracing::info!(series = %detail.title.name, files = options.delete_files, "deleted a series");
         Ok(())
     }
@@ -887,7 +911,10 @@ impl SeriesService {
         }
         let mut data = detail.title.data.clone();
         data["seriesType"] = json!(series_type.as_str());
-        self.core.library().update_title(title_id, TitleChange { data: Some(data), ..Default::default() }).await?;
+        self.core
+            .library()
+            .update_title(title_id, TitleChange { data: Some(data), ..Default::default() })
+            .await?;
         Ok(())
     }
 
@@ -978,14 +1005,23 @@ impl SeriesService {
                 .map(|v| v.id)
                 .collect();
             if versions.is_empty() {
-                return Err(Error::invalid(format!("version {:?} is not of series {}", entry.version_id, entry.title_id)));
+                return Err(Error::invalid(format!(
+                    "version {:?} is not of series {}",
+                    entry.version_id, entry.title_id
+                )));
             }
             for version_id in &versions {
                 if let Some(monitored) = entry.monitored {
-                    library.update_version(*version_id, VersionChange { monitored: Some(monitored), ..Default::default() }).await?;
+                    library
+                        .update_version(
+                            *version_id,
+                            VersionChange { monitored: Some(monitored), ..Default::default() },
+                        )
+                        .await?;
                 }
                 for season in &entry.seasons {
-                    let Some(item) = data::seasons(&detail).into_iter().find(|s| s.number == Some(season.season_number))
+                    let Some(item) =
+                        data::seasons(&detail).into_iter().find(|s| s.number == Some(season.season_number))
                     else {
                         return Err(Error::invalid(format!(
                             "{} has no season {}",
@@ -1025,8 +1061,11 @@ impl SeriesService {
             return Err(Error::invalid("that root folder is not for series"));
         }
         let listed = self.core.root_folders().list_with(Some(MEDIA_TYPE), true).await?;
-        let folders =
-            listed.into_iter().find(|r| r.id == root_folder_id).map(|r| r.unmapped_folders).unwrap_or_default();
+        let folders = listed
+            .into_iter()
+            .find(|r| r.id == root_folder_id)
+            .map(|r| r.unmapped_folders)
+            .unwrap_or_default();
         let gateway = self.gateway()?;
         let mut links: HashMap<(String, String), i64> = HashMap::new();
         for scheme in ["tvdb", "tmdb", "tvmaze"] {

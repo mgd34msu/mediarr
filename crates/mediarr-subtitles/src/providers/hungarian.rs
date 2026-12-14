@@ -31,7 +31,10 @@ fn hosszupuska_naming(title: &str) -> String {
 #[async_trait::async_trait]
 impl Provider for Hosszupuska {
     fn info(&self) -> ProviderInfo {
-        ProviderInfo::new("hosszupuska", "Hosszupuska", "http://hosszupuskasub.com").describe("Hungarian Subtitles Provider").languages(&["hu", "en"]).kinds(EPISODES)
+        ProviderInfo::new("hosszupuska", "Hosszupuska", "http://hosszupuskasub.com")
+            .describe("Hungarian Subtitles Provider")
+            .languages(&["hu", "en"])
+            .kinds(EPISODES)
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
@@ -40,7 +43,9 @@ impl Provider for Hosszupuska {
             "{HOSSZUPUSKA}sorozatok.php?cim={}&evad={season:02}&resz={episode:02}&nyelvtipus=%25&x=24&y=8",
             video.title.replace(' ', "+")
         );
-        let bytes = cx.bytes_of(cx.get(&url)?.header("User-Agent", "Sub-Zero/2").timeout(Duration::from_secs(10))).await?;
+        let bytes = cx
+            .bytes_of(cx.get(&url)?.header("User-Agent", "Sub-Zero/2").timeout(Duration::from_secs(10)))
+            .await?;
         let page = match std::str::from_utf8(&bytes) {
             Ok(s) => s.to_string(),
             Err(_) => encoding_rs::WINDOWS_1250.decode(&bytes).0.into_owned(),
@@ -65,37 +70,60 @@ impl Provider for Hosszupuska {
                 let (english, year, version) = match parens {
                     1 => {
                         let parts: Vec<&str> = episode_re.split(&name_text).collect();
-                        (parts.get(1).map(|s| s.to_string()), None, name_text.split('(').nth(1).and_then(|v| v.split(')').next()).map(str::to_string))
+                        (
+                            parts.get(1).map(|s| s.to_string()),
+                            None,
+                            name_text.split('(').nth(1).and_then(|v| v.split(')').next()).map(str::to_string),
+                        )
                     }
                     2 => {
-                        let year = re(r"\((\d{4})\)").captures(name_text.trim()).and_then(|c| c[1].parse::<i32>().ok());
+                        let year = re(r"\((\d{4})\)")
+                            .captures(name_text.trim())
+                            .and_then(|c| c[1].parse::<i32>().ok());
                         let before = name_text.split('(').next().unwrap_or_default();
                         let name = episode_re.split(before).next().map(str::to_string);
-                        (name, year, name_text.split('(').nth(2).and_then(|v| v.split(')').next()).map(str::to_string))
+                        (
+                            name,
+                            year,
+                            name_text.split('(').nth(2).and_then(|v| v.split(')').next()).map(str::to_string),
+                        )
                     }
                     _ => (None, None, None),
                 };
-                let Some(english) = english.map(|e| e.trim().to_string()).filter(|e| !e.is_empty()) else { continue };
+                let Some(english) = english.map(|e| e.trim().to_string()).filter(|e| !e.is_empty()) else {
+                    continue;
+                };
                 let bold = first(*name_cell, "b").map(text).unwrap_or_default();
-                let sub_season = super::util::captured(&re(r"s(\d{1,2})"), &bold).and_then(|s| s.parse::<i32>().ok());
-                let sub_episode = super::util::captured(&re(r"e(\d{1,2})"), &bold).and_then(|e| e.parse::<i32>().ok());
+                let sub_season =
+                    super::util::captured(&re(r"s(\d{1,2})"), &bold).and_then(|s| s.parse::<i32>().ok());
+                let sub_episode =
+                    super::util::captured(&re(r"e(\d{1,2})"), &bold).and_then(|e| e.parse::<i32>().ok());
                 if sub_season != Some(season) || sub_episode != Some(episode) {
                     continue;
                 }
-                let flag = cells.get(2).and_then(|c| first(*c, "img")).and_then(|i| attr(i, "src")).and_then(|s| s.split('/').nth(1).map(str::to_string));
+                let flag = cells
+                    .get(2)
+                    .and_then(|c| first(*c, "img"))
+                    .and_then(|i| attr(i, "src"))
+                    .and_then(|s| s.split('/').nth(1).map(str::to_string));
                 let code = match flag.as_deref() {
                     Some("1.gif") => "hu",
                     Some("2.gif") => "en",
                     _ => continue,
                 };
                 let Some(lang) = asked(languages, code) else { continue };
-                let Some(href) = cells.get(6).and_then(|c| first(*c, "a")).and_then(|a| attr(a, "href")) else { continue };
+                let Some(href) = cells.get(6).and_then(|c| first(*c, "a")).and_then(|a| attr(a, "href"))
+                else {
+                    continue;
+                };
                 let link = super::util::absolute(HOSSZUPUSKA, &href);
-                let id = href.split('=').nth(1).and_then(|s| s.split('.').next()).unwrap_or(&href).to_string();
+                let id =
+                    href.split('=').nth(1).and_then(|s| s.split('.').next()).unwrap_or(&href).to_string();
                 let version = version.unwrap_or_default();
                 let releases: Vec<String> = version.split(',').map(|s| s.trim().to_string()).collect();
                 let mut matches = vec!["season", "episode"];
-                let named = sanitize(&english) == sanitize(&hosszupuska_naming(&video.title)) || sanitize(&english) == sanitize(&video.title);
+                let named = sanitize(&english) == sanitize(&hosszupuska_naming(&video.title))
+                    || sanitize(&english) == sanitize(&video.title);
                 if named {
                     matches.push("series");
                 }
@@ -107,14 +135,26 @@ impl Provider for Hosszupuska {
                 {
                     matches.push("release_group");
                 }
-                out.push(Found::new("hosszupuska", id, lang).releases(releases).link(link.clone()).matched(&matches).data(json!({ "url": link })));
+                out.push(
+                    Found::new("hosszupuska", id, lang)
+                        .releases(releases)
+                        .link(link.clone())
+                        .matched(&matches)
+                        .data(json!({ "url": link })),
+                );
             }
         }
         Ok(out)
     }
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
-        let bytes = cx.bytes_of(cx.get(&found.data_str("url"))?.header("User-Agent", "Sub-Zero/2").timeout(Duration::from_secs(10))).await?;
+        let bytes = cx
+            .bytes_of(
+                cx.get(&found.data_str("url"))?
+                    .header("User-Agent", "Sub-Zero/2")
+                    .timeout(Duration::from_secs(10)),
+            )
+            .await?;
         if archive::kind(&bytes).is_none() {
             return Err(cx.err(ProviderErrorKind::Other, "Unidentified archive type"));
         }
@@ -164,22 +204,44 @@ struct Item {
 
 impl SuperSubtitles {
     fn req(&self, cx: &Cx, url: &str) -> PResult<super::Req> {
-        Ok(cx.get(url)?.browser().header("Referer", "https://www.feliratok.eu/index.php").timeout(Duration::from_secs(30)))
+        Ok(cx
+            .get(url)?
+            .browser()
+            .header("Referer", "https://www.feliratok.eu/index.php")
+            .timeout(Duration::from_secs(30)))
     }
 
     async fn imdb_of(&self, cx: &Cx, id: &str) -> PResult<Option<String>> {
-        let page = cx.text_of(self.req(cx, &format!("{FELIRATOK}index.php?tipus=adatlap&azon=a_{id}"))?).await?;
+        let page =
+            cx.text_of(self.req(cx, &format!("{FELIRATOK}index.php?tipus=adatlap&azon=a_{id}"))?).await?;
         let html = parse_html(&page);
-        Ok(doc_all(&html, "a").into_iter().map(|a| a.html()).find(|h| h.contains("imdb.com")).map(|h| super::util::captured(&re(r#"www\.imdb\.com/title/(.*?)/""#), &h).unwrap_or_default()))
+        Ok(doc_all(&html, "a")
+            .into_iter()
+            .map(|a| a.html())
+            .find(|h| h.contains("imdb.com"))
+            .map(|h| super::util::captured(&re(r#"www\.imdb\.com/title/(.*?)/""#), &h).unwrap_or_default()))
     }
 
-    async fn series_id(&self, cx: &Cx, term: &str, year: Option<i32>, original: &str) -> PResult<Option<String>> {
-        let response = cx.send_any(self.req(cx, &format!("{FELIRATOK}index.php?term={term}&nyelv=0&action=autoname"))?).await?;
-        let Ok(results) = serde_json::from_str::<Value>(&response.text().await.map_err(|e| cx.transport_error(e))?) else { return Ok(None) };
+    async fn series_id(
+        &self,
+        cx: &Cx,
+        term: &str,
+        year: Option<i32>,
+        original: &str,
+    ) -> PResult<Option<String>> {
+        let response = cx
+            .send_any(self.req(cx, &format!("{FELIRATOK}index.php?term={term}&nyelv=0&action=autoname"))?)
+            .await?;
+        let Ok(results) =
+            serde_json::from_str::<Value>(&response.text().await.map_err(|e| cx.transport_error(e))?)
+        else {
+            return Ok(None);
+        };
         let wanted = sanitize(&original.replace("& ", ""));
         for result in results.as_array().map(Vec::as_slice).unwrap_or_default() {
             let name = super::util::jstr(result, "name");
-            let result_year = super::util::captured(&re(r"\((\d{4})\)"), &name).and_then(|y| y.parse::<i32>().ok());
+            let result_year =
+                super::util::captured(&re(r"\((\d{4})\)"), &name).and_then(|y| y.parse::<i32>().ok());
             let Some(title) = super::util::captured(&re(r"^(.*)\(\d{4}\)"), &name) else { continue };
             let id = match result.get("ID") {
                 Some(Value::Number(n)) => n.to_string(),
@@ -191,7 +253,9 @@ impl SuperSubtitles {
                 if candidate.is_empty() {
                     continue;
                 }
-                if sanitize(&candidate) == wanted && (year.is_none() || (result_year.is_some() && result_year == year)) {
+                if sanitize(&candidate) == wanted
+                    && (year.is_none() || (result_year.is_some() && result_year == year))
+                {
                     return Ok(Some(id));
                 }
             }
@@ -201,29 +265,53 @@ impl SuperSubtitles {
 
     /// The subtitles of a season (and episode) from the site's XBMC listing: those of the
     /// episode and the season packs.
-    async fn listing(&self, cx: &Cx, series: &str, season: i32, episode: Option<i32>, wanted_episode: i32) -> PResult<(Vec<Item>, Vec<Item>)> {
+    async fn listing(
+        &self,
+        cx: &Cx,
+        series: &str,
+        season: i32,
+        episode: Option<i32>,
+        wanted_episode: i32,
+    ) -> PResult<(Vec<Item>, Vec<Item>)> {
         let mut url = format!("{FELIRATOK}index.php?action=xbmc&sid={series}&ev={season}");
         if let Some(e) = episode {
             url = format!("{url}&rtol={e}");
         }
         let response = cx.send_any(self.req(cx, &url)?).await?;
-        let results: Value = serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?).unwrap_or(Value::Null);
+        let results: Value = serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?)
+            .unwrap_or(Value::Null);
         let mut singles: BTreeMap<String, Item> = BTreeMap::new();
         let mut packs: BTreeMap<String, Item> = BTreeMap::new();
         for result in results.as_object().into_iter().flat_map(|o| o.values()) {
-            let id = result.get("felirat").map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_default();
-            let caps = re(r"^(.*)\s(?:-\s\d+x\d+|(\(Season\s\d+\)))?\s\((.*)\)$").captures(&super::util::jstr(result, "nev")).map(|c| {
-                (c.get(1).map(|m| m.as_str().to_string()).unwrap_or_default(), c.get(3).map(|m| m.as_str().to_string()).unwrap_or_default())
-            });
+            let id = result
+                .get("felirat")
+                .map(|v| v.to_string().trim_matches('"').to_string())
+                .unwrap_or_default();
+            let caps = re(r"^(.*)\s(?:-\s\d+x\d+|(\(Season\s\d+\)))?\s\((.*)\)$")
+                .captures(&super::util::jstr(result, "nev"))
+                .map(|c| {
+                    (
+                        c.get(1).map(|m| m.as_str().to_string()).unwrap_or_default(),
+                        c.get(3).map(|m| m.as_str().to_string()).unwrap_or_default(),
+                    )
+                });
             let (name, release) = caps.unwrap_or_default();
-            let pack = result.get("evadpakk").map(|v| v.to_string().trim_matches('"') != "0" && v != &json!(false)).unwrap_or(false);
+            let pack = result
+                .get("evadpakk")
+                .map(|v| v.to_string().trim_matches('"') != "0" && v != &json!(false))
+                .unwrap_or(false);
             let target = if pack { &mut packs } else { &mut singles };
             if let Some(existing) = target.get_mut(&id) {
                 existing.releases.push(release);
                 continue;
             }
             let Some(lang) = feliratok_language(&super::util::jstr(result, "language")) else { continue };
-            let num = |k: &str| result.get(k).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).map(|n| n as i32);
+            let num = |k: &str| {
+                result
+                    .get(k)
+                    .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                    .map(|n| n as i32)
+            };
             target.insert(
                 id.clone(),
                 Item {
@@ -245,7 +333,10 @@ impl SuperSubtitles {
     }
 
     async fn films(&self, cx: &Cx, title: &str) -> PResult<Vec<Item>> {
-        let url = format!("{FELIRATOK}index.php?search={}&soriSorszam=&nyelv=&tab=film", super::util::encode(title));
+        let url = format!(
+            "{FELIRATOK}index.php?search={}&soriSorszam=&nyelv=&tab=film",
+            super::util::encode(title)
+        );
         let page = cx.text_of(self.req(cx, &url)?).await?;
         let mut items = {
             let html = parse_html(&page);
@@ -255,22 +346,31 @@ impl SuperSubtitles {
                 if i <= 1 || !row.html().contains("vilagit") {
                     continue;
                 }
-                let english = first(row, "div.eredeti").map(|d| d.text().collect::<String>()).unwrap_or_default();
+                let english =
+                    first(row, "div.eredeti").map(|d| d.text().collect::<String>()).unwrap_or_default();
                 let english_trim = english.trim().to_string();
-                let year = super::util::captured(&re(r"\(((?:19|20)\d{2})\)"), &english_trim).and_then(|y| y.parse::<i32>().ok());
+                let year = super::util::captured(&re(r"\(((?:19|20)\d{2})\)"), &english_trim)
+                    .and_then(|y| y.parse::<i32>().ok());
                 let name = english_trim.split(" (").next().unwrap_or_default().replace("&amp;", "&");
                 let version = if english.split('(').count() > 1 {
-                    english.rsplit_once('(').map(|(_, v)| v.split(')').next().unwrap_or_default().to_string()).unwrap_or_default()
+                    english
+                        .rsplit_once('(')
+                        .map(|(_, v)| v.split(')').next().unwrap_or_default().to_string())
+                        .unwrap_or_default()
                 } else {
                     "n/a".into()
                 };
-                let Some(lang) = first(row, "small").map(text).and_then(|l| feliratok_language(&l)) else { continue };
+                let Some(lang) = first(row, "small").map(text).and_then(|l| feliratok_language(&l)) else {
+                    continue;
+                };
                 let Some(href) = all(row, "a").last().and_then(|a| attr(*a, "href")) else { continue };
                 let link = format!("{FELIRATOK}{}", href.trim_start_matches('/'));
-                let forced = first(row, "div.magyar").is_some_and(|d| text(d).contains("szinkronoshoz")) || link.contains("forced");
+                let forced = first(row, "div.magyar").is_some_and(|d| text(d).contains("szinkronoshoz"))
+                    || link.contains("forced");
                 let id = super::util::captured(&re(r"felirat=([^&]*)"), &href).unwrap_or_default();
                 let cells: Vec<_> = row.children().filter_map(scraper::ElementRef::wrap).collect();
-                let uploader = cells.get(3).map(|c| c.text().collect::<String>().trim().to_string()).unwrap_or_default();
+                let uploader =
+                    cells.get(3).map(|c| c.text().collect::<String>().trim().to_string()).unwrap_or_default();
                 items.push(Item {
                     id,
                     name,
@@ -297,7 +397,10 @@ impl SuperSubtitles {
 #[async_trait::async_trait]
 impl Provider for SuperSubtitles {
     fn info(&self) -> ProviderInfo {
-        ProviderInfo::new("supersubtitles", "SuperSubtitles", "https://www.feliratok.eu").describe("Hungarian Subtitles Provider").languages(&["hu", "en"]).kinds(BOTH)
+        ProviderInfo::new("supersubtitles", "SuperSubtitles", "https://www.feliratok.eu")
+            .describe("Hungarian Subtitles Provider")
+            .languages(&["hu", "en"])
+            .kinds(BOTH)
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
@@ -315,7 +418,11 @@ impl Provider for SuperSubtitles {
             }
             let Some(id) = id else { return Ok(Vec::new()) };
             let (singles, _) = self.listing(cx, &id, season, Some(episode), episode).await?;
-            let mut list = if singles.is_empty() { self.listing(cx, &id, season, None, episode).await?.1 } else { singles };
+            let mut list = if singles.is_empty() {
+                self.listing(cx, &id, season, None, episode).await?.1
+            } else {
+                singles
+            };
             let mut imdb = None;
             for item in &mut list {
                 if imdb.is_none() {
@@ -336,7 +443,9 @@ impl Provider for SuperSubtitles {
         tokio::time::sleep(Duration::from_secs(2)).await;
         let mut out = Vec::new();
         for item in items {
-            let Some(lang) = super::util::asked_as(languages, &item.lang, item.forced, false) else { continue };
+            let Some(lang) = super::util::asked_as(languages, &item.lang, item.forced, false) else {
+                continue;
+            };
             let mut matches: Vec<&str> = Vec::new();
             if video.is_episode() {
                 if sanitize(&item.name) == sanitize(&video.title) {

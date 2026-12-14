@@ -15,10 +15,11 @@ use crate::video::Video;
 pub struct SubsDump;
 
 const CODES: &[&str] = &[
-    "ara", "aze", "bel", "ben", "bos", "bul", "cat", "ces", "dan", "deu", "ell", "eng", "epo", "est", "eus", "fas", "fin", "fra", "heb", "hin", "hrv",
-    "hun", "hye", "ind", "isl", "ita", "jpn", "kal", "kan", "kat", "khm", "kin", "kor", "kur", "lav", "lit", "mal", "mkd", "mni", "mon", "msa", "mya",
-    "nep", "nld", "nor", "pan", "pol", "por", "pus", "ron", "rus", "sin", "slk", "slv", "som", "spa", "sqi", "srp", "sun", "swa", "swe", "tam", "tel",
-    "tgl", "tha", "tur", "ukr", "urd", "vie", "yor", "zho",
+    "ara", "aze", "bel", "ben", "bos", "bul", "cat", "ces", "dan", "deu", "ell", "eng", "epo", "est", "eus",
+    "fas", "fin", "fra", "heb", "hin", "hrv", "hun", "hye", "ind", "isl", "ita", "jpn", "kal", "kan", "kat",
+    "khm", "kin", "kor", "kur", "lav", "lit", "mal", "mkd", "mni", "mon", "msa", "mya", "nep", "nld", "nor",
+    "pan", "pol", "por", "pus", "ron", "rus", "sin", "slk", "slv", "som", "spa", "sqi", "srp", "sun", "swa",
+    "swe", "tam", "tel", "tgl", "tha", "tur", "ukr", "urd", "vie", "yor", "zho",
 ];
 
 fn code_of(language: &Language) -> Option<String> {
@@ -34,25 +35,39 @@ impl SubsDump {
         if base.is_empty() {
             return Err(cx.config_error("the SubsDump base URL is required"));
         }
-        let parsed = url::Url::parse(&base).map_err(|_| cx.config_error("the SubsDump base URL must begin with http:// or https://"))?;
+        let parsed = url::Url::parse(&base)
+            .map_err(|_| cx.config_error("the SubsDump base URL must begin with http:// or https://"))?;
         if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
             return Err(cx.config_error("the SubsDump base URL must begin with http:// or https://"));
         }
-        if !parsed.username().is_empty() || parsed.password().is_some() || parsed.query().is_some() || parsed.fragment().is_some() {
-            return Err(cx.config_error("the SubsDump base URL cannot contain credentials, a query, or a fragment"));
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(
+                cx.config_error("the SubsDump base URL cannot contain credentials, a query, or a fragment")
+            );
         }
         Ok(base.trim_end_matches('/').to_string())
     }
 
     async fn fetch(&self, cx: &Cx, path: &str, params: &[(&str, String)], timeout: u64) -> PResult<Vec<u8>> {
-        let mut req = cx.get(&format!("{}{path}", self.base(cx)?))?.header("Accept", "application/json").header("User-Agent", "Bazarr SubsDump").query(params).timeout(Duration::from_secs(timeout));
+        let mut req = cx
+            .get(&format!("{}{path}", self.base(cx)?))?
+            .header("Accept", "application/json")
+            .header("User-Agent", "Bazarr SubsDump")
+            .query(params)
+            .timeout(Duration::from_secs(timeout));
         let key = cx.text("api_key");
         if !key.is_empty() {
             req = req.header("X-API-Key", &key);
         }
         let response = cx.send_any(req).await?;
         match response.status().as_u16() {
-            401 | 403 => return Err(cx.err(ProviderErrorKind::Authentication, "SubsDump rejected the API key")),
+            401 | 403 => {
+                return Err(cx.err(ProviderErrorKind::Authentication, "SubsDump rejected the API key"));
+            }
             503 => return Err(cx.err(ProviderErrorKind::ServiceUnavailable, "SubsDump is not ready")),
             200 => {}
             other => return Err(cx.err(ProviderErrorKind::Other, format!("SubsDump returned HTTP {other}"))),
@@ -65,7 +80,8 @@ impl SubsDump {
         if bytes.len() > 2 * 1024 * 1024 {
             return Err(cx.err(ProviderErrorKind::Other, "the SubsDump response exceeded the size limit"));
         }
-        let value: Value = serde_json::from_slice(&bytes).map_err(|_| cx.parse_error("SubsDump returned malformed JSON"))?;
+        let value: Value =
+            serde_json::from_slice(&bytes).map_err(|_| cx.parse_error("SubsDump returned malformed JSON"))?;
         if !value.is_object() {
             return Err(cx.parse_error("SubsDump returned an unexpected response"));
         }
@@ -82,14 +98,17 @@ impl SubsDump {
             return None;
         }
         let links = record.get("links")?;
-        (jstr(links, "page") == format!("/subtitles/{id}") && jstr(links, "content") == format!("/api/v1/subtitles/{id}/content")).then_some(id)
+        (jstr(links, "page") == format!("/subtitles/{id}")
+            && jstr(links, "content") == format!("/api/v1/subtitles/{id}/content"))
+        .then_some(id)
     }
 }
 
 #[async_trait::async_trait]
 impl Provider for SubsDump {
     fn info(&self) -> ProviderInfo {
-        let mut codes: Vec<&'static str> = CODES.iter().filter_map(|c| Language::from_code3(c)).map(|l| l.code2).collect();
+        let mut codes: Vec<&'static str> =
+            CODES.iter().filter_map(|c| Language::from_code3(c)).map(|l| l.code2).collect();
         codes.push("pb");
         ProviderInfo::new("subsdump", "SubsDump", "https://github.com/D3lphi3r/SubsDump")
             .describe("Connect to a self-hosted SubsDump instance for fast subtitle search and downloads from your local Subscene archive.")
@@ -105,7 +124,8 @@ impl Provider for SubsDump {
         let mut out = Vec::new();
         for language in super::util::asked_languages(languages) {
             let Some(code) = code_of(&language) else { continue };
-            let mut params: Vec<(&str, String)> = vec![("language", code.clone()), ("per_page", "100".into())];
+            let mut params: Vec<(&str, String)> =
+                vec![("language", code.clone()), ("per_page", "100".into())];
             if let Some(scene) = video.scene_name.as_deref().filter(|s| !s.is_empty()) {
                 params.push(("release", scene.chars().take(512).collect()));
             }
@@ -114,7 +134,12 @@ impl Provider for SubsDump {
                 if let Some(imdb) = &video.series_imdb_id {
                     format!("/api/v1/series/{imdb}/seasons/{s}/episodes/{e}/subtitles")
                 } else {
-                    params.extend([("title", video.title.clone()), ("media_type", "episode".into()), ("season", s.to_string()), ("episode", e.to_string())]);
+                    params.extend([
+                        ("title", video.title.clone()),
+                        ("media_type", "episode".into()),
+                        ("season", s.to_string()),
+                        ("episode", e.to_string()),
+                    ]);
                     "/api/v1/subtitles".into()
                 }
             } else {
@@ -129,7 +154,10 @@ impl Provider for SubsDump {
                 }
             };
             let payload = self.json(cx, &path, &params, 30).await?;
-            let records = payload.get("subtitles").and_then(|s| s.as_array()).ok_or_else(|| cx.parse_error("the SubsDump response is missing subtitles"))?;
+            let records = payload
+                .get("subtitles")
+                .and_then(|s| s.as_array())
+                .ok_or_else(|| cx.parse_error("the SubsDump response is missing subtitles"))?;
             for record in records {
                 let Some(id) = Self::valid(record, &code) else { continue };
                 let hi = jbool(record, "hearing_impaired");
@@ -155,7 +183,8 @@ impl Provider for SubsDump {
                         matches.push("year");
                     }
                 }
-                let releases: Vec<String> = jarr(record, "releases").iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
+                let releases: Vec<String> =
+                    jarr(record, "releases").iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
                 out.push(
                     Found::new("subsdump", id.to_string(), lang)
                         .releases(releases)

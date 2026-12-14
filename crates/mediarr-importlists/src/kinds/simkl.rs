@@ -76,7 +76,8 @@ fn parse(answer: &Value, kind: ListKind) -> Vec<ListItem> {
     let mut push = |props: &Value| {
         let ids = &props["ids"];
         let item = ListItem {
-            others: Default::default(), parts: Vec::new(),
+            others: Default::default(),
+            parts: Vec::new(),
             tmdb_id: int(&ids["tmdb"]).filter(|id| *id > 0),
             imdb_id: Some(string(&ids["imdb"])).filter(|id| !id.is_empty()),
             title: string(&props["title"]),
@@ -137,7 +138,8 @@ impl Source for Simkl {
                 let kind = match (anime, cx.kind) {
                     (true, _) => "anime",
                     (false, ListKind::Series) => "tv_shows",
-                    (false, ListKind::Movie) => "movies",
+                    // Simkl serves no music; its lists are never offered for it.
+                    (false, ListKind::Movie | ListKind::Music) => "movies",
                 };
                 let at = DateTime::parse_from_rfc3339(&string(&activity[kind]["all"]))
                     .map(|d| d.with_timezone(&Utc));

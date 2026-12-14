@@ -18,26 +18,106 @@ pub struct WhisperAi;
 
 /// The languages Whisper knows: two-letter code, three-letter code, name.
 const LANGUAGES: &[(&str, &str, &str)] = &[
-    ("en", "eng", "English"), ("zh", "zho", "Chinese"), ("de", "deu", "German"), ("es", "spa", "Spanish"), ("ru", "rus", "Russian"),
-    ("ko", "kor", "Korean"), ("fr", "fra", "French"), ("ja", "jpn", "Japanese"), ("pt", "por", "Portuguese"), ("tr", "tur", "Turkish"),
-    ("pl", "pol", "Polish"), ("ca", "cat", "Catalan"), ("nl", "nld", "Dutch"), ("ar", "ara", "Arabic"), ("sv", "swe", "Swedish"),
-    ("it", "ita", "Italian"), ("id", "ind", "Indonesian"), ("hi", "hin", "Hindi"), ("fi", "fin", "Finnish"), ("vi", "vie", "Vietnamese"),
-    ("he", "heb", "Hebrew"), ("uk", "ukr", "Ukrainian"), ("el", "ell", "Greek"), ("ms", "msa", "Malay"), ("cs", "ces", "Czech"),
-    ("ro", "ron", "Romanian"), ("da", "dan", "Danish"), ("hu", "hun", "Hungarian"), ("ta", "tam", "Tamil"), ("no", "nor", "Norwegian"),
-    ("th", "tha", "Thai"), ("ur", "urd", "Urdu"), ("hr", "hrv", "Croatian"), ("bg", "bul", "Bulgarian"), ("lt", "lit", "Lithuanian"),
-    ("la", "lat", "Latin"), ("mi", "mri", "Maori"), ("ml", "mal", "Malayalam"), ("cy", "cym", "Welsh"), ("sk", "slk", "Slovak"),
-    ("te", "tel", "Telugu"), ("fa", "fas", "Persian"), ("lv", "lav", "Latvian"), ("bn", "ben", "Bengali"), ("sr", "srp", "Serbian"),
-    ("az", "aze", "Azerbaijani"), ("sl", "slv", "Slovenian"), ("kn", "kan", "Kannada"), ("et", "est", "Estonian"), ("mk", "mkd", "Macedonian"),
-    ("br", "bre", "Breton"), ("eu", "eus", "Basque"), ("is", "isl", "Icelandic"), ("hy", "hye", "Armenian"), ("ne", "nep", "Nepali"),
-    ("mn", "mon", "Mongolian"), ("bs", "bos", "Bosnian"), ("kk", "kaz", "Kazakh"), ("sq", "sqi", "Albanian"), ("sw", "swa", "Swahili"),
-    ("gl", "glg", "Galician"), ("mr", "mar", "Marathi"), ("pa", "pan", "Punjabi"), ("si", "sin", "Sinhala"), ("km", "khm", "Khmer"),
-    ("sn", "sna", "Shona"), ("yo", "yor", "Yoruba"), ("so", "som", "Somali"), ("af", "afr", "Afrikaans"), ("oc", "oci", "Occitan"),
-    ("ka", "kat", "Georgian"), ("be", "bel", "Belarusian"), ("tg", "tgk", "Tajik"), ("sd", "snd", "Sindhi"), ("gu", "guj", "Gujarati"),
-    ("am", "amh", "Amharic"), ("yi", "yid", "Yiddish"), ("lo", "lao", "Lao"), ("uz", "uzb", "Uzbek"), ("fo", "fao", "Faroese"),
-    ("ht", "hat", "Haitian Creole"), ("ps", "pus", "Pashto"), ("tk", "tuk", "Turkmen"), ("nn", "nno", "Nynorsk"), ("mt", "mlt", "Maltese"),
-    ("sa", "san", "Sanskrit"), ("lb", "ltz", "Luxembourgish"), ("my", "mya", "Myanmar"), ("bo", "bod", "Tibetan"), ("tl", "tgl", "Tagalog"),
-    ("mg", "mlg", "Malagasy"), ("as", "asm", "Assamese"), ("tt", "tat", "Tatar"), ("haw", "haw", "Hawaiian"), ("ln", "lin", "Lingala"),
-    ("ha", "hau", "Hausa"), ("ba", "bak", "Bashkir"), ("jw", "jav", "Javanese"), ("su", "sun", "Sundanese"), ("gsw", "gsw", "Swiss German"),
+    ("en", "eng", "English"),
+    ("zh", "zho", "Chinese"),
+    ("de", "deu", "German"),
+    ("es", "spa", "Spanish"),
+    ("ru", "rus", "Russian"),
+    ("ko", "kor", "Korean"),
+    ("fr", "fra", "French"),
+    ("ja", "jpn", "Japanese"),
+    ("pt", "por", "Portuguese"),
+    ("tr", "tur", "Turkish"),
+    ("pl", "pol", "Polish"),
+    ("ca", "cat", "Catalan"),
+    ("nl", "nld", "Dutch"),
+    ("ar", "ara", "Arabic"),
+    ("sv", "swe", "Swedish"),
+    ("it", "ita", "Italian"),
+    ("id", "ind", "Indonesian"),
+    ("hi", "hin", "Hindi"),
+    ("fi", "fin", "Finnish"),
+    ("vi", "vie", "Vietnamese"),
+    ("he", "heb", "Hebrew"),
+    ("uk", "ukr", "Ukrainian"),
+    ("el", "ell", "Greek"),
+    ("ms", "msa", "Malay"),
+    ("cs", "ces", "Czech"),
+    ("ro", "ron", "Romanian"),
+    ("da", "dan", "Danish"),
+    ("hu", "hun", "Hungarian"),
+    ("ta", "tam", "Tamil"),
+    ("no", "nor", "Norwegian"),
+    ("th", "tha", "Thai"),
+    ("ur", "urd", "Urdu"),
+    ("hr", "hrv", "Croatian"),
+    ("bg", "bul", "Bulgarian"),
+    ("lt", "lit", "Lithuanian"),
+    ("la", "lat", "Latin"),
+    ("mi", "mri", "Maori"),
+    ("ml", "mal", "Malayalam"),
+    ("cy", "cym", "Welsh"),
+    ("sk", "slk", "Slovak"),
+    ("te", "tel", "Telugu"),
+    ("fa", "fas", "Persian"),
+    ("lv", "lav", "Latvian"),
+    ("bn", "ben", "Bengali"),
+    ("sr", "srp", "Serbian"),
+    ("az", "aze", "Azerbaijani"),
+    ("sl", "slv", "Slovenian"),
+    ("kn", "kan", "Kannada"),
+    ("et", "est", "Estonian"),
+    ("mk", "mkd", "Macedonian"),
+    ("br", "bre", "Breton"),
+    ("eu", "eus", "Basque"),
+    ("is", "isl", "Icelandic"),
+    ("hy", "hye", "Armenian"),
+    ("ne", "nep", "Nepali"),
+    ("mn", "mon", "Mongolian"),
+    ("bs", "bos", "Bosnian"),
+    ("kk", "kaz", "Kazakh"),
+    ("sq", "sqi", "Albanian"),
+    ("sw", "swa", "Swahili"),
+    ("gl", "glg", "Galician"),
+    ("mr", "mar", "Marathi"),
+    ("pa", "pan", "Punjabi"),
+    ("si", "sin", "Sinhala"),
+    ("km", "khm", "Khmer"),
+    ("sn", "sna", "Shona"),
+    ("yo", "yor", "Yoruba"),
+    ("so", "som", "Somali"),
+    ("af", "afr", "Afrikaans"),
+    ("oc", "oci", "Occitan"),
+    ("ka", "kat", "Georgian"),
+    ("be", "bel", "Belarusian"),
+    ("tg", "tgk", "Tajik"),
+    ("sd", "snd", "Sindhi"),
+    ("gu", "guj", "Gujarati"),
+    ("am", "amh", "Amharic"),
+    ("yi", "yid", "Yiddish"),
+    ("lo", "lao", "Lao"),
+    ("uz", "uzb", "Uzbek"),
+    ("fo", "fao", "Faroese"),
+    ("ht", "hat", "Haitian Creole"),
+    ("ps", "pus", "Pashto"),
+    ("tk", "tuk", "Turkmen"),
+    ("nn", "nno", "Nynorsk"),
+    ("mt", "mlt", "Maltese"),
+    ("sa", "san", "Sanskrit"),
+    ("lb", "ltz", "Luxembourgish"),
+    ("my", "mya", "Myanmar"),
+    ("bo", "bod", "Tibetan"),
+    ("tl", "tgl", "Tagalog"),
+    ("mg", "mlg", "Malagasy"),
+    ("as", "asm", "Assamese"),
+    ("tt", "tat", "Tatar"),
+    ("haw", "haw", "Hawaiian"),
+    ("ln", "lin", "Lingala"),
+    ("ha", "hau", "Hausa"),
+    ("ba", "bak", "Bashkir"),
+    ("jw", "jav", "Javanese"),
+    ("su", "sun", "Sundanese"),
+    ("gsw", "gsw", "Swiss German"),
 ];
 
 fn name_of(code3: &str) -> &'static str {
@@ -83,14 +163,27 @@ impl WhisperAi {
     }
 
     fn timeouts(&self, cx: &Cx) -> Duration {
-        Duration::from_secs(cx.number("timeout", 3600.0).max(1.0) as u64 + cx.number("response", 5.0).max(1.0) as u64)
+        Duration::from_secs(
+            cx.number("timeout", 3600.0).max(1.0) as u64 + cx.number("response", 5.0).max(1.0) as u64,
+        )
     }
 
     /// How late the audio track starts (milliseconds), from its first packet.
     async fn audio_delay(&self, cx: &Cx, video: &Video, language: Option<&str>) -> i64 {
         let Some(ffprobe) = &cx.tools.ffprobe else { return 0 };
         let program = Program::new()
-            .args(["-v", "error", "-select_streams", "a", "-read_intervals", "%+30", "-show_entries", "format=start_time:stream=index:stream_tags=language:packet=stream_index,pts_time", "-of", "json"])
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "a",
+                "-read_intervals",
+                "%+30",
+                "-show_entries",
+                "format=start_time:stream=index:stream_tags=language:packet=stream_index,pts_time",
+                "-of",
+                "json",
+            ])
             .arg(video.path.as_os_str())
             .timeout(Duration::from_secs(120));
         let Ok(output) = cx.fs.run_reader(ffprobe, program).await else { return 0 };
@@ -104,13 +197,18 @@ impl WhisperAi {
         let mut target = first["index"].as_i64();
         if let Some(lang) = language {
             let short: String = lang.chars().take(2).collect::<String>().to_lowercase();
-            if let Some(s) = streams.iter().find(|s| s["tags"]["language"].as_str().unwrap_or("und").to_lowercase().contains(&short)) {
+            if let Some(s) = streams
+                .iter()
+                .find(|s| s["tags"]["language"].as_str().unwrap_or("und").to_lowercase().contains(&short))
+            {
                 target = s["index"].as_i64();
             }
         }
         for packet in data["packets"].as_array().map(Vec::as_slice).unwrap_or_default() {
             if packet["stream_index"].as_i64() == target {
-                let Some(pts) = packet["pts_time"].as_str().and_then(|p| p.parse::<f64>().ok()) else { return 0 };
+                let Some(pts) = packet["pts_time"].as_str().and_then(|p| p.parse::<f64>().ok()) else {
+                    return 0;
+                };
                 let delay = ((pts - start) * 1000.0) as i64;
                 return if delay.abs() > 30_000 { 0 } else { delay };
             }
@@ -120,7 +218,8 @@ impl WhisperAi {
 
     /// The audio as 16 kHz mono PCM, its start lined up with the video.
     async fn encode_audio(&self, cx: &Cx, video: &Video, language: Option<&str>) -> PResult<Vec<u8>> {
-        let ffmpeg = cx.tools.ffmpeg.clone().ok_or_else(|| cx.config_error("ffmpeg is needed and was not found"))?;
+        let ffmpeg =
+            cx.tools.ffmpeg.clone().ok_or_else(|| cx.config_error("ffmpeg is needed and was not found"))?;
         let delay = self.audio_delay(cx, video, language).await;
         let mut filter = "aresample=async=1".to_string();
         if delay > 20 {
@@ -131,10 +230,16 @@ impl WhisperAi {
         let mut map = "0:a:0".to_string();
         if let (Some(lang), Some(ffprobe)) = (language, &cx.tools.ffprobe) {
             let code = Language::from_code3(lang).map(|l| l.code3b).unwrap_or(lang);
-            let program = Program::new().args(["-v", "error", "-print_format", "json", "-show_streams"]).arg(video.path.as_os_str()).timeout(Duration::from_secs(120));
+            let program = Program::new()
+                .args(["-v", "error", "-print_format", "json", "-show_streams"])
+                .arg(video.path.as_os_str())
+                .timeout(Duration::from_secs(120));
             if let Ok(output) = cx.fs.run_reader(ffprobe, program).await
                 && let Ok(data) = serde_json::from_slice::<Value>(&output.stdout)
-                && let Some(stream) = data["streams"].as_array().and_then(|s| s.iter().find(|s| s["codec_type"] == "audio" && s["tags"]["language"].as_str() == Some(code)))
+                && let Some(stream) = data["streams"].as_array().and_then(|s| {
+                    s.iter()
+                        .find(|s| s["codec_type"] == "audio" && s["tags"]["language"].as_str() == Some(code))
+                })
                 && let Some(index) = stream["index"].as_i64()
             {
                 map = format!("0:{index}");
@@ -143,23 +248,55 @@ impl WhisperAi {
         let program = Program::new()
             .args(["-nostdin", "-threads", "0", "-i"])
             .arg(video.path.as_os_str())
-            .args(["-f", "s16le", "-acodec", "pcm_s16le", "-ac", "1", "-ar", "16000", "-af", &filter, "-map", &map, "-"])
+            .args([
+                "-f",
+                "s16le",
+                "-acodec",
+                "pcm_s16le",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-af",
+                &filter,
+                "-map",
+                &map,
+                "-",
+            ])
             .timeout(Duration::from_secs(3600));
-        let output = cx.fs.run_program(&ffmpeg, program).await.map_err(|e| cx.err(ProviderErrorKind::Other, format!("ffmpeg did not run: {e}")))?;
+        let output = cx
+            .fs
+            .run_program(&ffmpeg, program)
+            .await
+            .map_err(|e| cx.err(ProviderErrorKind::Other, format!("ffmpeg did not run: {e}")))?;
         if !output.success() || output.stdout.is_empty() {
-            return Err(cx.err(ProviderErrorKind::Other, format!("ffmpeg could not decode the audio: {}", output.stderr_text().trim())));
+            return Err(cx.err(
+                ProviderErrorKind::Other,
+                format!("ffmpeg could not decode the audio: {}", output.stderr_text().trim()),
+            ));
         }
         Ok(output.stdout)
     }
 
-    async fn post_audio(&self, cx: &Cx, path: &str, params: &[(&str, String)], audio: &[u8], video: &Video) -> PResult<mediarr_http::Response> {
+    async fn post_audio(
+        &self,
+        cx: &Cx,
+        path: &str,
+        params: &[(&str, String)],
+        audio: &[u8],
+        video: &Video,
+    ) -> PResult<mediarr_http::Response> {
         let mut query = params.to_vec();
         query.push(("encode", "false".into()));
         if cx.flag("pass_video_name") {
             query.push(("video_file", video.path.to_string_lossy().into_owned()));
         }
         let (content_type, body) = multipart(audio);
-        let req = cx.post(&format!("{}{path}", self.endpoint(cx)?))?.query(&query).body(&content_type, body).timeout(self.timeouts(cx));
+        let req = cx
+            .post(&format!("{}{path}", self.endpoint(cx)?))?
+            .query(&query)
+            .body(&content_type, body)
+            .timeout(self.timeouts(cx));
         cx.send(req).await
     }
 
@@ -170,7 +307,8 @@ impl WhisperAi {
         }
         let audio = self.encode_audio(cx, video, None).await?;
         let response = self.post_audio(cx, "/detect-language", &[], &audio, video).await?;
-        let results: Value = serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?).unwrap_or(Value::Null);
+        let results: Value = serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?)
+            .unwrap_or(Value::Null);
         let code = jstr(&results, "language_code");
         if code.is_empty() || code == "und" {
             return Ok(None);
@@ -186,16 +324,29 @@ impl WhisperAi {
 #[async_trait::async_trait]
 impl Provider for WhisperAi {
     fn info(&self) -> ProviderInfo {
-        let codes: Vec<&'static str> = LANGUAGES.iter().filter_map(|(c, _, n)| language_of(c, n)).map(|l| l.code2).collect();
+        let codes: Vec<&'static str> =
+            LANGUAGES.iter().filter_map(|(c, _, n)| language_of(c, n)).map(|l| l.code2).collect();
         ProviderInfo::new("whisperai", "Whisper", "")
             .describe("AI Generated Subtitles powered by Whisper")
             .languages(&codes)
             .kinds(BOTH)
             .fields(vec![
-                F::text("endpoint", "Whisper ASR Docker Endpoint").with_default(json!("http://127.0.0.1:9000")),
+                F::text("endpoint", "Whisper ASR Docker Endpoint")
+                    .with_default(json!("http://127.0.0.1:9000")),
                 F::number("response", "Connection/response timeout in seconds", 5),
                 F::number("timeout", "Transcription/translation timeout in seconds", 3600),
-                F::select("loglevel", "Logging level", &[("DEBUG", "DEBUG"), ("INFO", "INFO"), ("WARNING", "WARNING"), ("ERROR", "ERROR"), ("CRITICAL", "CRITICAL")], "INFO"),
+                F::select(
+                    "loglevel",
+                    "Logging level",
+                    &[
+                        ("DEBUG", "DEBUG"),
+                        ("INFO", "INFO"),
+                        ("WARNING", "WARNING"),
+                        ("ERROR", "ERROR"),
+                        ("CRITICAL", "CRITICAL"),
+                    ],
+                    "INFO",
+                ),
                 F::switch("pass_video_name", "Pass video filename to Whisper (for logging)", false),
             ])
             .required(&["endpoint"])
@@ -237,7 +388,8 @@ impl Provider for WhisperAi {
                 continue;
             }
             let release = format!("{task} {} audio -> {} SRT", name_of(&audio), name_of(wanted));
-            let matches: &[&str] = if video.is_episode() { &["series", "season", "episode"] } else { &["title", "year"] };
+            let matches: &[&str] =
+                if video.is_episode() { &["series", "season", "episode"] } else { &["title", "year"] };
             let mut found = Found::new("whisperai", format!("{}_{task}_{}", video.file_name(), lang.language.code2), SubLang::plain(lang.language))
                 .release(release)
                 .matched(matches)
@@ -263,14 +415,32 @@ impl Provider for WhisperAi {
                 task = "transcribe".into();
                 "en".into()
             }
-            None => return Err(cx.err(ProviderErrorKind::Other, format!("Whisper does not know the audio language {audio_language}"))),
+            None => {
+                return Err(cx.err(
+                    ProviderErrorKind::Other,
+                    format!("Whisper does not know the audio language {audio_language}"),
+                ));
+            }
         };
-        let response = self.post_audio(cx, "/asr", &[("task", task), ("language", input), ("output", "srt".into())], &audio, &video).await?;
+        let response = self
+            .post_audio(
+                cx,
+                "/asr",
+                &[("task", task), ("language", input), ("output", "srt".into())],
+                &audio,
+                &video,
+            )
+            .await?;
         Ok(response.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec())
     }
 
     async fn test(&self, cx: &Cx) -> PResult<String> {
-        let response = cx.send_any(cx.get(&self.endpoint(cx)?)?.timeout(Duration::from_secs(cx.number("response", 5.0).max(1.0) as u64))).await?;
+        let response = cx
+            .send_any(
+                cx.get(&self.endpoint(cx)?)?
+                    .timeout(Duration::from_secs(cx.number("response", 5.0).max(1.0) as u64)),
+            )
+            .await?;
         Ok(format!("The Whisper web service answered {}", response.status()))
     }
 }

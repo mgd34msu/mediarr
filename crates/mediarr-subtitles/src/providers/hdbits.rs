@@ -37,7 +37,11 @@ impl HdBits {
     }
 
     async fn post(&self, cx: &Cx, path: &str, body: Value) -> PResult<Value> {
-        let req = cx.post(&format!("https://hdbits.org/api/{path}"))?.header("User-Agent", "Bazarr").json(&body).timeout(Duration::from_secs(30));
+        let req = cx
+            .post(&format!("https://hdbits.org/api/{path}"))?
+            .header("User-Agent", "Bazarr")
+            .json(&body)
+            .timeout(Duration::from_secs(30));
         let text = cx.text_of(req).await?;
         Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
     }
@@ -59,7 +63,8 @@ impl Provider for HdBits {
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let mut body = self.credentials(cx)?;
         let (matches, episode): (&[&str], Option<i32>) = if video.is_movie() {
-            body["imdb"] = json!({ "id": video.imdb_id.as_deref().unwrap_or_default().trim_start_matches("tt") });
+            body["imdb"] =
+                json!({ "id": video.imdb_id.as_deref().unwrap_or_default().trim_start_matches("tt") });
             (&["imdb_id", "title", "year"], None)
         } else {
             body["tvdb"] = json!({ "id": video.series_tvdb_id, "season": video.season });
@@ -95,7 +100,12 @@ impl Provider for HdBits {
                     }
                 }
                 let sid = jstr(sub, "id");
-                out.push(Found::new("hdbits", format!("hdbits_{sid}"), lang).release(title).matched(matches).data(json!({ "id": sid, "filename": filename })));
+                out.push(
+                    Found::new("hdbits", format!("hdbits_{sid}"), lang)
+                        .release(title)
+                        .matched(matches)
+                        .data(json!({ "id": sid, "filename": filename })),
+                );
             }
         }
         Ok(out)
@@ -106,7 +116,10 @@ impl Provider for HdBits {
         if key.is_empty() {
             return Err(cx.config_error("the passkey is needed"));
         }
-        let req = cx.get("https://hdbits.org/getdox.php")?.header("User-Agent", "Bazarr").query(&[("id", found.data_str("id")), ("passkey", key)]);
+        let req = cx
+            .get("https://hdbits.org/getdox.php")?
+            .header("User-Agent", "Bazarr")
+            .query(&[("id", found.data_str("id")), ("passkey", key)]);
         let bytes = cx.bytes_of(req).await?;
         if bytes.is_empty() {
             return Err(cx.err(ProviderErrorKind::Other, "the download was empty"));
@@ -120,7 +133,10 @@ impl Provider for HdBits {
         let answer = self.post(cx, "torrents", body).await?;
         match answer.get("status").and_then(|s| s.as_i64()) {
             Some(0) | None => Ok("HDBits accepted the username and passkey".into()),
-            Some(code) => Err(cx.err(ProviderErrorKind::Authentication, format!("HDBits answered status {code}: {}", jstr(&answer, "message")))),
+            Some(code) => Err(cx.err(
+                ProviderErrorKind::Authentication,
+                format!("HDBits answered status {code}: {}", jstr(&answer, "message")),
+            )),
         }
     }
 }

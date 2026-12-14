@@ -18,10 +18,12 @@ const SERVER: &str = "https://www.subtitlecat.com/";
 const MAX_DETAIL_PAGES: usize = 5;
 const MAX_SEARCH_TITLES: usize = 3;
 const CODES: &[&str] = &[
-    "af", "ak", "sq", "am", "ar", "hy", "az", "eu", "be", "bn", "bs", "bg", "ca", "ny", "zh", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "fy", "gl", "ka", "de",
-    "el", "gu", "ht", "ha", "he", "hi", "hu", "is", "ig", "id", "ga", "it", "ja", "jv", "kn", "kk", "km", "rw", "ko", "ku", "ky", "lo", "la", "lv", "ln", "lt", "lg",
-    "lb", "mk", "mg", "ms", "ml", "mt", "mi", "mr", "mn", "my", "ne", "no", "or", "om", "ps", "fa", "pl", "pt", "pa", "ro", "ru", "sr", "si", "sk", "sl", "so", "es",
-    "su", "sw", "sv", "tg", "ta", "te", "th", "tr", "uk", "ur", "uz", "vi", "cy", "xh", "yo", "zu",
+    "af", "ak", "sq", "am", "ar", "hy", "az", "eu", "be", "bn", "bs", "bg", "ca", "ny", "zh", "hr", "cs",
+    "da", "nl", "en", "et", "fi", "fr", "fy", "gl", "ka", "de", "el", "gu", "ht", "ha", "he", "hi", "hu",
+    "is", "ig", "id", "ga", "it", "ja", "jv", "kn", "kk", "km", "rw", "ko", "ku", "ky", "lo", "la", "lv",
+    "ln", "lt", "lg", "lb", "mk", "mg", "ms", "ml", "mt", "mi", "mr", "mn", "my", "ne", "no", "or", "om",
+    "ps", "fa", "pl", "pt", "pa", "ro", "ru", "sr", "si", "sk", "sl", "so", "es", "su", "sw", "sv", "tg",
+    "ta", "te", "th", "tr", "uk", "ur", "uz", "vi", "cy", "xh", "yo", "zu",
 ];
 
 fn normalize(title: &str) -> String {
@@ -29,11 +31,13 @@ fn normalize(title: &str) -> String {
 }
 
 fn overlap(candidate: &str, target: &str) -> f64 {
-    let target: std::collections::HashSet<String> = normalize(target).split_whitespace().map(str::to_string).collect();
+    let target: std::collections::HashSet<String> =
+        normalize(target).split_whitespace().map(str::to_string).collect();
     if target.is_empty() {
         return 1.0;
     }
-    let candidate: std::collections::HashSet<String> = normalize(candidate).split_whitespace().map(str::to_string).collect();
+    let candidate: std::collections::HashSet<String> =
+        normalize(candidate).split_whitespace().map(str::to_string).collect();
     candidate.intersection(&target).count() as f64 / target.len() as f64
 }
 
@@ -57,12 +61,18 @@ fn candidate_fits(release: &str, video: &Video, target: &str) -> bool {
 
 impl SubtitleCat {
     fn req(&self, cx: &Cx, url: &str) -> PResult<super::Req> {
-        Ok(cx.get(url)?.browser().header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8").header("Accept-Language", "en-US,en;q=0.5").timeout(Duration::from_secs(15)))
+        Ok(cx
+            .get(url)?
+            .browser()
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.5")
+            .timeout(Duration::from_secs(15)))
     }
 
     /// The results of a search: release name, page and the language it was translated from.
     async fn results(&self, cx: &Cx, query: &str) -> PResult<Vec<(String, String, Option<Language>)>> {
-        let page = cx.text_of(self.req(cx, &format!("{SERVER}index.php"))?.query(&[("search", query)])).await?;
+        let page =
+            cx.text_of(self.req(cx, &format!("{SERVER}index.php"))?.query(&[("search", query)])).await?;
         let html = parse_html(&page);
         let source = re(r"(?i)\(translated from ([^)]+)\)");
         Ok(doc_all(&html, "table.sub-table tbody tr")
@@ -73,9 +83,11 @@ impl SubtitleCat {
                 if !href.starts_with("subs/") {
                     return None;
                 }
-                let cell = link.ancestors().filter_map(scraper::ElementRef::wrap).find(|e| e.value().name() == "td");
+                let cell =
+                    link.ancestors().filter_map(scraper::ElementRef::wrap).find(|e| e.value().name() == "td");
                 let cell_text = cell.map(|c| c.text().collect::<Vec<_>>().join(" ")).unwrap_or_default();
-                let from = super::util::captured(&source, &cell_text).and_then(|n| Language::from_name(n.trim()));
+                let from =
+                    super::util::captured(&source, &cell_text).and_then(|n| Language::from_name(n.trim()));
                 Some((super::util::text(link), href, from))
             })
             .collect())
@@ -89,7 +101,11 @@ impl Provider for SubtitleCat {
             .describe("Subtitles from subtitlecat.com")
             .languages(CODES)
             .kinds(BOTH)
-            .fields(vec![F::switch("include_machine_translated", "Include machine translated subtitles", false)])
+            .fields(vec![F::switch(
+                "include_machine_translated",
+                "Include machine translated subtitles",
+                false,
+            )])
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
@@ -122,7 +138,9 @@ impl Provider for SubtitleCat {
             candidates = fallback;
         }
         if !include_machine {
-            candidates.retain(|c| c.2.as_ref().is_none_or(|l| languages.iter().any(|w| w.language.code3 == l.code3)));
+            candidates.retain(|c| {
+                c.2.as_ref().is_none_or(|l| languages.iter().any(|w| w.language.code3 == l.code3))
+            });
         }
         candidates.truncate(MAX_DETAIL_PAGES);
         let mut out = Vec::new();
@@ -131,18 +149,36 @@ impl Provider for SubtitleCat {
             let Ok(page) = cx.text_of(self.req(cx, &detail)?).await else { continue };
             let html = parse_html(&page);
             for single in doc_all(&html, "div.sub-single") {
-                let Some(link) = super::util::all(single, "a[id]").into_iter().find(|a| attr(*a, "id").is_some_and(|i| i.starts_with("download_"))) else { continue };
+                let Some(link) = super::util::all(single, "a[id]")
+                    .into_iter()
+                    .find(|a| attr(*a, "id").is_some_and(|i| i.starts_with("download_")))
+                else {
+                    continue;
+                };
                 let code = attr(link, "id").unwrap_or_default().trim_start_matches("download_").to_string();
-                let Some(language) = Language::from_code2(code.trim().to_lowercase().split('-').next().unwrap_or_default()) else { continue };
+                let Some(language) =
+                    Language::from_code2(code.trim().to_lowercase().split('-').next().unwrap_or_default())
+                else {
+                    continue;
+                };
                 let Some(lang) = super::util::asked_as(languages, &language, false, false) else { continue };
                 let machine = source.as_ref().is_some_and(|s| s.code3 != language.code3);
                 if machine && !include_machine {
                     continue;
                 }
                 let Some(href) = attr(link, "href").filter(|h| !h.is_empty()) else { continue };
-                let download = if href.starts_with("http") { href } else { format!("{SERVER}{}", href.trim_start_matches('/')) };
+                let download = if href.starts_with("http") {
+                    href
+                } else {
+                    format!("{SERVER}{}", href.trim_start_matches('/'))
+                };
                 let shown = if machine { format!("{release} [machine translated]") } else { release.clone() };
-                let mut found = Found::new("subtitlecat", format!("{href}-{code}", href = href_id(&detail)), lang).release(shown).release(release.clone()).link(detail.clone()).data(json!({ "url": download }));
+                let mut found =
+                    Found::new("subtitlecat", format!("{href}-{code}", href = href_id(&detail)), lang)
+                        .release(shown)
+                        .release(release.clone())
+                        .link(detail.clone())
+                        .data(json!({ "url": download }));
                 found.machine = machine;
                 out.push(found);
             }

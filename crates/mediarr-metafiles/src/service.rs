@@ -312,7 +312,7 @@ impl MetadataFiles {
         }
         let facts = Facts::of(title, self.tag_labels(title).await);
         // What each media file holds, for a title made of items that files hold.
-        let contents = if kind == MetadataKind::Series {
+        let contents = if matches!(kind, MetadataKind::Series | MetadataKind::Music) {
             Contents::of(&inner.library.get_title(title.id).await?.items, &media)
         } else {
             Contents::default()
@@ -346,17 +346,30 @@ impl MetadataFiles {
                     if !claimed.insert((one.consumer, plan.relative_path.clone())) {
                         continue;
                     }
-                    if let Err(error) = self.write_file_image(title, version, one.consumer, file, &plan, &extras).await
+                    if let Err(error) =
+                        self.write_file_image(title, version, one.consumer, file, &plan, &extras).await
                     {
                         tracing::warn!(%error, picture = %plan.url, consumer = one.consumer.name(), "a picture could not be written");
                     }
                 }
             }
-            if let Some(rendered) = one.consumer.title_metadata(&one.settings, kind, &facts, &media, &contents)
+            if let Some(rendered) =
+                one.consumer.title_metadata(&one.settings, kind, &facts, &media, &contents)
                 && claimed.insert((one.consumer, rendered.relative_path.clone()))
-                && let Err(error) = self.write_title_metadata(title, version, one.consumer, rendered, &extras).await
+                && let Err(error) =
+                    self.write_title_metadata(title, version, one.consumer, rendered, &extras).await
             {
                 tracing::warn!(%error, title = title.id, consumer = one.consumer.name(), "a metadata file of the title could not be written");
+            }
+            for rendered in one.consumer.group_metadata(&one.settings, kind, &facts, &contents) {
+                if !claimed.insert((one.consumer, rendered.relative_path.clone())) {
+                    continue;
+                }
+                if let Err(error) =
+                    self.write_title_metadata(title, version, one.consumer, rendered, &extras).await
+                {
+                    tracing::warn!(%error, title = title.id, consumer = one.consumer.name(), "a metadata file of an album could not be written");
+                }
             }
             for plan in one.consumer.images(&one.settings, kind, &facts, &folder_name, &contents) {
                 if !claimed.insert((one.consumer, plan.relative_path.clone())) {
@@ -544,7 +557,8 @@ impl MetadataFiles {
                 return Ok(());
             }
         }
-        if existing.is_some_and(|e| e.relative_path == plan.relative_path) && inner.fs.exists(Path::new(&target)).await
+        if existing.is_some_and(|e| e.relative_path == plan.relative_path)
+            && inner.fs.exists(Path::new(&target)).await
         {
             return Ok(());
         }

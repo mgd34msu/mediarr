@@ -62,11 +62,15 @@ impl SubFormat {
             return Some(Self::Vtt);
         }
         if head.contains("[Script Info]") || head.contains("[V4+ Styles]") || head.contains("[Events]") {
-            return Some(if head.contains("[V4 Styles]") || head.contains("ScriptType: v4.00\n") && !head.contains("v4.00+") {
-                Self::Ssa
-            } else {
-                Self::Ass
-            });
+            return Some(
+                if head.contains("[V4 Styles]")
+                    || head.contains("ScriptType: v4.00\n") && !head.contains("v4.00+")
+                {
+                    Self::Ssa
+                } else {
+                    Self::Ass
+                },
+            );
         }
         if SRT_TIME.is_match(&head) {
             return Some(Self::Srt);
@@ -128,8 +132,10 @@ pub struct SubDoc {
 }
 
 static SRT_TIME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(\d{1,3}):(\d{1,2}):(\d{1,2})[,.:](\d{1,3})\s*-->\s*(\d{1,3}):(\d{1,2}):(\d{1,2})[,.:](\d{1,3})")
-        .unwrap_or_else(|e| panic!("{e}"))
+    Regex::new(
+        r"(\d{1,3}):(\d{1,2}):(\d{1,2})[,.:](\d{1,3})\s*-->\s*(\d{1,3}):(\d{1,2}):(\d{1,2})[,.:](\d{1,3})",
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
 });
 static VTT_TIME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:(\d{1,3}):)?(\d{1,2}):(\d{1,2})[.,](\d{1,3})\s*-->\s*(?:(\d{1,3}):)?(\d{1,2}):(\d{1,2})[.,](\d{1,3})")
@@ -143,9 +149,11 @@ static TMP_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\d{1,2}):(\d{2}):(\d{2})[:=](.*)$").unwrap_or_else(|e| panic!("{e}")));
 static HTML_TAG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)</?([a-z]+)(?:[^>]*)>").unwrap_or_else(|e| panic!("{e}")));
-static ASS_BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^}]*\}").unwrap_or_else(|e| panic!("{e}")));
+static ASS_BLOCK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\{[^}]*\}").unwrap_or_else(|e| panic!("{e}")));
 static FONT_COLOR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)<font[^>]*color\s*=\s*["']?#?([0-9a-f]{6}|[a-z]+)["']?[^>]*>"#).unwrap_or_else(|e| panic!("{e}"))
+    Regex::new(r#"(?i)<font[^>]*color\s*=\s*["']?#?([0-9a-f]{6}|[a-z]+)["']?[^>]*>"#)
+        .unwrap_or_else(|e| panic!("{e}"))
 });
 
 /// Text without HTML-like tags and ASS override blocks.
@@ -216,8 +224,10 @@ fn named_color(name: &str) -> Option<&'static str> {
     })
 }
 
-static ASS_TAG_SPLIT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\\(i|b|u|s)([01])|\\c&H([0-9A-Fa-f]{6})&|\\c(?:&|\b)|\\1c&H([0-9A-Fa-f]{6})&").unwrap_or_else(|e| panic!("{e}")));
+static ASS_TAG_SPLIT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\\(i|b|u|s)([01])|\\c&H([0-9A-Fa-f]{6})&|\\c(?:&|\b)|\\1c&H([0-9A-Fa-f]{6})&")
+        .unwrap_or_else(|e| panic!("{e}"))
+});
 
 /// ASS override tags to SubRip markup: italic, bold, underline, strike-out and colour.
 fn ass_to_html(text: &str) -> String {
@@ -259,7 +269,14 @@ fn ass_to_html(text: &str) -> String {
 
 impl SubDoc {
     pub fn new(format: SubFormat) -> Self {
-        Self { format, info: Vec::new(), styles: String::new(), extra: String::new(), events: Vec::new(), fps: 23.976 }
+        Self {
+            format,
+            info: Vec::new(),
+            styles: String::new(),
+            extra: String::new(),
+            events: Vec::new(),
+            fps: 23.976,
+        }
     }
 
     /// Reads a subtitle from its text. `fps` is for frame-based formats.
@@ -393,14 +410,22 @@ impl SubDoc {
                         _ => continue,
                     };
                     if format.is_empty() {
-                        format = ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
-                            .iter()
-                            .map(|s| s.to_string())
-                            .collect();
+                        format = [
+                            "layer", "start", "end", "style", "name", "marginl", "marginr", "marginv",
+                            "effect", "text",
+                        ]
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect();
                     }
                     let fields: Vec<&str> = rest.splitn(format.len(), ',').collect();
                     let get = |name: &str| {
-                        format.iter().position(|f| f == name).and_then(|i| fields.get(i)).map(|s| s.trim()).unwrap_or("")
+                        format
+                            .iter()
+                            .position(|f| f == name)
+                            .and_then(|i| fields.get(i))
+                            .map(|s| s.trim())
+                            .unwrap_or("")
                     };
                     let time = |t: &str| {
                         let parts: Vec<&str> = t.split([':', '.']).collect();
@@ -496,7 +521,13 @@ impl SubDoc {
         for (i, (start, body)) in parsed.iter().enumerate() {
             let next = parsed.get(i + 1).map(|p| p.0).unwrap_or(start + 4000);
             let end = (*start + 1000 + body.chars().count() as i64 * 60).min(next).max(start + 500);
-            self.events.push(Event { start: *start, end, text: body.clone(), style: "Default".into(), ..Event::default() });
+            self.events.push(Event {
+                start: *start,
+                end,
+                text: body.clone(),
+                style: "Default".into(),
+                ..Event::default()
+            });
         }
     }
 
@@ -577,7 +608,9 @@ impl SubDoc {
         }
         out.push_str("[Events]\n");
         if ssa {
-            out.push_str("Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
+            out.push_str(
+                "Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+            );
         } else {
             out.push_str("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
         }
@@ -619,7 +652,13 @@ impl SubDoc {
     fn write_mpl2(&self) -> String {
         let mut out = String::new();
         for e in self.shown() {
-            let _ = writeln!(out, "[{}][{}]{}", e.start / 100, e.end / 100, strip_tags(&e.text).replace('\n', "|"));
+            let _ = writeln!(
+                out,
+                "[{}][{}]{}",
+                e.start / 100,
+                e.end / 100,
+                strip_tags(&e.text).replace('\n', "|")
+            );
         }
         out
     }
@@ -628,7 +667,14 @@ impl SubDoc {
         let mut out = String::new();
         for e in self.shown() {
             let s = e.start / 1000;
-            let _ = writeln!(out, "{:02}:{:02}:{:02}:{}", s / 3600, s / 60 % 60, s % 60, strip_tags(&e.text).replace('\n', "|"));
+            let _ = writeln!(
+                out,
+                "{:02}:{:02}:{:02}:{}",
+                s / 3600,
+                s / 60 % 60,
+                s % 60,
+                strip_tags(&e.text).replace('\n', "|")
+            );
         }
         out
     }

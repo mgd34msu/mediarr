@@ -26,7 +26,9 @@ fn now() -> f64 {
 
 fn reset_at(response: &mediarr_http::Response) -> Option<f64> {
     let value = response.headers().get("X-RateLimit-Reset")?.to_str().ok()?;
-    chrono::DateTime::parse_from_rfc3339(&value.replace('Z', "+00:00")).ok().map(|d| d.timestamp_millis() as f64 / 1000.0)
+    chrono::DateTime::parse_from_rfc3339(&value.replace('Z', "+00:00"))
+        .ok()
+        .map(|d| d.timestamp_millis() as f64 / 1000.0)
 }
 
 fn is_hi(item: &Value) -> bool {
@@ -34,10 +36,15 @@ fn is_hi(item: &Value) -> bool {
         return true;
     }
     let comment = jstr(item, "commentary").to_lowercase();
-    if ["hi remove", "non hi", "nonhi", "non-hi", "non-sdh", "non sdh", "nonsdh", "sdh remove"].iter().any(|t| comment.contains(t)) {
+    if ["hi remove", "non hi", "nonhi", "non-hi", "non-sdh", "non sdh", "nonsdh", "sdh remove"]
+        .iter()
+        .any(|t| comment.contains(t))
+    {
         return false;
     }
-    ["_hi_", " hi ", ".hi.", "hi ", " hi", "sdh", "𝓢𝓓𝓗", "_cc_", " cc ", ".cc.", "closed caption"].iter().any(|t| comment.contains(t))
+    ["_hi_", " hi ", ".hi.", "hi ", " hi", "sdh", "𝓢𝓓𝓗", "_cc_", " cc ", ".cc.", "closed caption"]
+        .iter()
+        .any(|t| comment.contains(t))
 }
 
 fn is_forced(item: &Value) -> bool {
@@ -50,7 +57,11 @@ fn is_forced(item: &Value) -> bool {
 
 fn uploader(item: &Value) -> String {
     let id = item.get("uploaderId");
-    jarr(item, "contributors").iter().find(|c| c.get("id") == id).map(|c| jstr(c, "displayname")).unwrap_or_default()
+    jarr(item, "contributors")
+        .iter()
+        .find(|c| c.get("id") == id)
+        .map(|c| jstr(c, "displayname"))
+        .unwrap_or_default()
 }
 
 impl SubSource {
@@ -71,7 +82,10 @@ impl SubSource {
         let at = now();
         let blocked = self.state(cx, "blocked_until").await;
         if blocked - at > MAX_INLINE_WAIT {
-            return Err(cx.err(ProviderErrorKind::TooManyRequests, format!("the rate limit is exceeded, blocked for {} more seconds", (blocked - at).ceil())));
+            return Err(cx.err(
+                ProviderErrorKind::TooManyRequests,
+                format!("the rate limit is exceeded, blocked for {} more seconds", (blocked - at).ceil()),
+            ));
         }
         let slot = at.max(self.state(cx, "last_sent").await + self.state(cx, "interval").await).max(blocked);
         cx.remember("last_sent", slot.to_string()).await;
@@ -82,7 +96,14 @@ impl SubSource {
     }
 
     async fn record(&self, cx: &Cx, response: &mediarr_http::Response) {
-        let Some(remaining) = response.headers().get("X-RateLimit-Remaining").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok()) else { return };
+        let Some(remaining) = response
+            .headers()
+            .get("X-RateLimit-Remaining")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<i64>().ok())
+        else {
+            return;
+        };
         let Some(reset) = reset_at(response) else { return };
         if remaining <= 0 {
             let blocked = self.state(cx, "blocked_until").await.max(reset);
@@ -100,7 +121,15 @@ impl SubSource {
             let mut response = None;
             for attempt in 0..3 {
                 self.throttle(cx).await?;
-                match cx.send_any(build()?.header("User-Agent", "Sub-Zero/2").header("X-API-Key", &key).timeout(Duration::from_secs(30))).await {
+                match cx
+                    .send_any(
+                        build()?
+                            .header("User-Agent", "Sub-Zero/2")
+                            .header("X-API-Key", &key)
+                            .timeout(Duration::from_secs(30)),
+                    )
+                    .await
+                {
                     Ok(r) => {
                         response = Some(r);
                         break;
@@ -115,7 +144,11 @@ impl SubSource {
             if status == 429 {
                 let delay = reset_at(&response).map(|r| r - now());
                 let body = response.text().await.unwrap_or_default();
-                let delay = delay.or_else(|| serde_json::from_str::<Value>(&body).ok().and_then(|v| v.get("retryAfter").and_then(|r| r.as_f64())));
+                let delay = delay.or_else(|| {
+                    serde_json::from_str::<Value>(&body)
+                        .ok()
+                        .and_then(|v| v.get("retryAfter").and_then(|r| r.as_f64()))
+                });
                 let wait = delay.map(|d| d.ceil().max(1.0));
                 if let Some(wait) = wait {
                     let blocked = self.state(cx, "blocked_until").await.max(now() + wait);
@@ -141,7 +174,9 @@ impl SubSource {
         let bytes = self.checked(cx, build).await?;
         let value: Value = serde_json::from_slice(&bytes).map_err(|e| cx.parse_error(e))?;
         if value.get("success") == Some(&Value::Bool(false)) {
-            return Err(cx.err(ProviderErrorKind::Other, format!("SubSource answered unsuccessfully to {what}")));
+            return Err(
+                cx.err(ProviderErrorKind::Other, format!("SubSource answered unsuccessfully to {what}"))
+            );
         }
         Ok(value)
     }
@@ -157,14 +192,21 @@ impl SubSource {
             if let Some(s) = season {
                 params.push(("season", s.to_string()));
             }
-            let value = self.payload(cx, || Ok(cx.get(&format!("{SERVER}movies/search"))?.query(&params)), &format!("a title search for {}", video.title)).await?;
+            let value = self
+                .payload(
+                    cx,
+                    || Ok(cx.get(&format!("{SERVER}movies/search"))?.query(&params)),
+                    &format!("a title search for {}", video.title),
+                )
+                .await?;
             Ok::<Vec<Value>, super::ProviderError>(jarr(&value, "data").to_vec())
         };
         let mut results = search(vec![("searchType", "imdb".into()), ("imdb", imdb.into())]).await?;
         if results.is_empty() {
             results = search(vec![("searchType", "text".into()), ("q", video.title.to_lowercase())]).await?;
         }
-        let titles: Vec<String> = video.titles().iter().map(|t| t.to_lowercase()).filter(|t| !t.is_empty()).collect();
+        let titles: Vec<String> =
+            video.titles().iter().map(|t| t.to_lowercase()).filter(|t| !t.is_empty()).collect();
         for result in results {
             if result.get("title").is_none() || result.get("releaseYear").is_none() {
                 continue;
@@ -206,7 +248,11 @@ impl Provider for SubSource {
         let imdb = if video.is_episode() { video.series_imdb_id.clone() } else { video.imdb_id.clone() };
         let Some(imdb) = imdb else { return Ok(Vec::new()) };
         let Some(title_id) = self.title_id(cx, video, &imdb).await? else { return Ok(Vec::new()) };
-        let mut names: Vec<String> = languages.iter().filter_map(|l| to_subsource(l.language.code2)).map(|n| n.to_lowercase()).collect();
+        let mut names: Vec<String> = languages
+            .iter()
+            .filter_map(|l| to_subsource(l.language.code2))
+            .map(|n| n.to_lowercase())
+            .collect();
         names.sort();
         names.dedup();
         if names.is_empty() {
@@ -215,12 +261,23 @@ impl Provider for SubSource {
         let mut out = Vec::new();
         let mut page = 1;
         loop {
-            let mut params: Vec<(&str, String)> = vec![("language", names.join(",")), ("limit", "100".into()), ("page", page.to_string()), ("movieId", title_id.to_string())];
+            let mut params: Vec<(&str, String)> = vec![
+                ("language", names.join(",")),
+                ("limit", "100".into()),
+                ("page", page.to_string()),
+                ("movieId", title_id.to_string()),
+            ];
             if video.is_episode() {
                 params.push(("seasonNumber", video.season.unwrap_or(0).to_string()));
                 params.push(("episodeNumber", video.episode.unwrap_or(0).to_string()));
             }
-            let result = self.payload(cx, || Ok(cx.get(&format!("{SERVER}subtitles"))?.query(&params)), &format!("a subtitles search on page {page}")).await?;
+            let result = self
+                .payload(
+                    cx,
+                    || Ok(cx.get(&format!("{SERVER}subtitles"))?.query(&params)),
+                    &format!("a subtitles search on page {page}"),
+                )
+                .await?;
             let data = jarr(&result, "data");
             for item in data {
                 let name = jstr(item, "language");
@@ -228,15 +285,19 @@ impl Provider for SubSource {
                 if let Some(first) = capitalized.get(0..1) {
                     capitalized = format!("{}{}", first.to_uppercase(), &capitalized[1..]);
                 }
-                let Some(language) = from_subsource(&capitalized).and_then(Language::from_code2) else { continue };
+                let Some(language) = from_subsource(&capitalized).and_then(Language::from_code2) else {
+                    continue;
+                };
                 let (forced, hi) = (is_forced(item), is_hi(item));
-                let variants: Vec<&SubLang> = languages.iter().filter(|l| l.language.code2 == language.code2).collect();
+                let variants: Vec<&SubLang> =
+                    languages.iter().filter(|l| l.language.code2 == language.code2).collect();
                 let accepted = variants.iter().any(|v| v.forced == forced && !(v.hi && !hi));
                 if !accepted {
                     continue;
                 }
                 let Some(lang) = asked_as(languages, &language, forced, hi) else { continue };
-                let releases: Vec<String> = jarr(item, "releaseInfo").iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
+                let releases: Vec<String> =
+                    jarr(item, "releaseInfo").iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
                 let mut matches = Vec::new();
                 if video.is_episode() {
                     let (mut season, mut episode) = (None, None);
@@ -290,7 +351,16 @@ impl Provider for SubSource {
     }
 
     async fn test(&self, cx: &Cx) -> PResult<String> {
-        self.payload(cx, || Ok(cx.get(&format!("{SERVER}movies/search"))?.query(&[("searchType", "imdb"), ("imdb", "tt0133093")])), "a test search").await?;
+        self.payload(
+            cx,
+            || {
+                Ok(cx
+                    .get(&format!("{SERVER}movies/search"))?
+                    .query(&[("searchType", "imdb"), ("imdb", "tt0133093")]))
+            },
+            "a test search",
+        )
+        .await?;
         Ok("The API key was accepted".into())
     }
 }

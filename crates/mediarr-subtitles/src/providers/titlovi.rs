@@ -53,7 +53,9 @@ fn naming(title: &str) -> String {
 impl Titlovi {
     /// The sign-in token and user id, kept until the expiry the API gives.
     async fn token(&self, cx: &Cx, fresh: bool) -> PResult<(String, String)> {
-        if !fresh && let Some(saved) = cx.recall("token").await.and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+        if !fresh
+            && let Some(saved) = cx.recall("token").await.and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        {
             let expires = chrono::DateTime::parse_from_rfc3339(&jstr(&saved, "expires")).ok();
             if expires.is_some_and(|e| e > chrono::Utc::now()) {
                 return Ok((jstr(&saved, "token"), jstr(&saved, "user")));
@@ -63,27 +65,57 @@ impl Titlovi {
         if user.is_empty() || pass.is_empty() {
             return Err(cx.config_error("Username and password must be specified"));
         }
-        let req = cx.post(&format!("{API}/gettoken"))?.browser().query(&[("username", user.as_str()), ("password", pass.as_str()), ("json", "True")]);
+        let req = cx.post(&format!("{API}/gettoken"))?.browser().query(&[
+            ("username", user.as_str()),
+            ("password", pass.as_str()),
+            ("json", "True"),
+        ]);
         let response = cx.send_any(req).await?;
         match response.status().as_u16() {
             200 => {}
-            401 => return Err(cx.err(ProviderErrorKind::Authentication, "API login returned 403 Forbidden. Account not verified/API disabled.")),
-            s => return Err(cx.err(ProviderErrorKind::ServiceUnavailable, format!("Titlovi sign-in returned HTTP {s}"))),
+            401 => {
+                return Err(cx.err(
+                    ProviderErrorKind::Authentication,
+                    "API login returned 403 Forbidden. Account not verified/API disabled.",
+                ));
+            }
+            s => {
+                return Err(cx.err(
+                    ProviderErrorKind::ServiceUnavailable,
+                    format!("Titlovi sign-in returned HTTP {s}"),
+                ));
+            }
         }
-        let body: Value = serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?).map_err(|e| cx.parse_error(e))?;
+        let body: Value = serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?)
+            .map_err(|e| cx.parse_error(e))?;
         let token = jstr(&body, "Token");
-        let user_id = body.get("UserId").map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_default();
+        let user_id =
+            body.get("UserId").map(|v| v.to_string().trim_matches('"').to_string()).unwrap_or_default();
         let expires = jstr(&body, "ExpirationDate");
         let expires = chrono::DateTime::parse_from_rfc3339(&expires)
             .map(|d| d.with_timezone(&chrono::Utc))
-            .or_else(|_| chrono::NaiveDateTime::parse_from_str(&expires, "%Y-%m-%dT%H:%M:%S%.f").map(|d| d.and_utc()))
+            .or_else(|_| {
+                chrono::NaiveDateTime::parse_from_str(&expires, "%Y-%m-%dT%H:%M:%S%.f").map(|d| d.and_utc())
+            })
             .unwrap_or_else(|_| chrono::Utc::now() + chrono::Duration::hours(1));
-        cx.remember("token", json!({ "token": token, "user": user_id, "expires": expires.to_rfc3339() }).to_string()).await;
+        cx.remember(
+            "token",
+            json!({ "token": token, "user": user_id, "expires": expires.to_rfc3339() }).to_string(),
+        )
+        .await;
         Ok((token, user_id))
     }
 
     async fn page(&self, cx: &Cx, params: &[(&str, String)]) -> PResult<Value> {
-        let key = format!("search:{}", params.iter().filter(|(k, _)| *k != "token" && *k != "userid").map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&"));
+        let key = format!(
+            "search:{}",
+            params
+                .iter()
+                .filter(|(k, _)| *k != "token" && *k != "userid")
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("&")
+        );
         if let Some(saved) = cx.recall_fresh(&key, CACHE).await.and_then(|t| serde_json::from_str(&t).ok()) {
             return Ok(saved);
         }
@@ -93,7 +125,10 @@ impl Titlovi {
             429 => return Err(cx.err(ProviderErrorKind::TooManyRequests, "Too many requests")),
             401 => {
                 cx.forget("token").await;
-                return Err(cx.err(ProviderErrorKind::Authentication, "API search returned 403 Forbidden. Account not verified/API disabled."));
+                return Err(cx.err(
+                    ProviderErrorKind::Authentication,
+                    "API search returned 403 Forbidden. Account not verified/API disabled.",
+                ));
             }
             s => return Err(cx.err(ProviderErrorKind::Other, format!("Titlovi search returned HTTP {s}"))),
         }
@@ -116,7 +151,12 @@ impl Provider for Titlovi {
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
-        let langs: Vec<&str> = languages.iter().filter_map(|l| to_titlovi(l.language.code2)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let langs: Vec<&str> = languages
+            .iter()
+            .filter_map(|l| to_titlovi(l.language.code2))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
         if langs.is_empty() {
             return Ok(Vec::new());
         }
@@ -212,10 +252,16 @@ impl Provider for Titlovi {
     }
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
-        let response = cx.send_any(cx.get(&found.data_str("url"))?.browser().timeout(Duration::from_secs(10))).await?;
+        let response =
+            cx.send_any(cx.get(&found.data_str("url"))?.browser().timeout(Duration::from_secs(10))).await?;
         match response.status().as_u16() {
             429 => return Err(cx.err(ProviderErrorKind::TooManyRequests, "Too many requests")),
-            401 => return Err(cx.err(ProviderErrorKind::Authentication, "API download returned 403 Forbidden. Account not verified/API disabled.")),
+            401 => {
+                return Err(cx.err(
+                    ProviderErrorKind::Authentication,
+                    "API download returned 403 Forbidden. Account not verified/API disabled.",
+                ));
+            }
             s if !(200..300).contains(&s) => return Err(cx.status_error(response.status(), response).await),
             _ => {}
         }
@@ -228,7 +274,10 @@ impl Provider for Titlovi {
         }
         let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
         if members.len() > 1 && found.data.get("pack").and_then(Value::as_bool) == Some(true) {
-            let (s, e) = (found.data.get("season").and_then(Value::as_i64).unwrap_or(0), found.data.get("episode").and_then(Value::as_i64).unwrap_or(0));
+            let (s, e) = (
+                found.data.get("season").and_then(Value::as_i64).unwrap_or(0),
+                found.data.get("episode").and_then(Value::as_i64).unwrap_or(0),
+            );
             let (a, b) = (format!("{s:02}x{e:02}"), format!("s{s:02}e{e:02}"));
             return members
                 .into_iter()

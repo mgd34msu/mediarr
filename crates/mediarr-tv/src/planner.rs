@@ -127,9 +127,8 @@ pub fn episodes_of(
                 origin = Some("scene");
                 continue;
             }
-            let by_scene = scene
-                .then(|| episodes.iter().find(|e| e.scene_absolute() == Some(*absolute)))
-                .flatten();
+            let by_scene =
+                scene.then(|| episodes.iter().find(|e| e.scene_absolute() == Some(*absolute))).flatten();
             if let Some(e) = by_scene {
                 found.push(e.item.id);
                 origin = Some("scene");
@@ -191,14 +190,10 @@ pub fn episodes_of(
         && let Some(tokens) = parsed.release_tokens.as_deref()
     {
         let tokens = clean(tokens);
-        if let Some(e) = episodes
-            .iter()
-            .filter(|e| e.season == 0)
-            .find(|e| {
-                let name = clean(&e.item.name);
-                !name.is_empty() && tokens.contains(&name)
-            })
-        {
+        if let Some(e) = episodes.iter().filter(|e| e.season == 0).find(|e| {
+            let name = clean(&e.item.name);
+            !name.is_empty() && tokens.contains(&name)
+        }) {
             return Ok((vec![e.item.id], None));
         }
     }
@@ -247,7 +242,12 @@ fn season_names(title: &Title, season: i32) -> Vec<String> {
 }
 
 impl SeriesPlanner {
-    fn episode_query(&self, detail: &TitleDetail, e: &EpisodeView<'_>, interactive: bool) -> Vec<SearchQuery> {
+    fn episode_query(
+        &self,
+        detail: &TitleDetail,
+        e: &EpisodeView<'_>,
+        interactive: bool,
+    ) -> Vec<SearchQuery> {
         let title = &detail.title;
         let scene = scene::uses_scene_numbering(detail);
         let series_type = SeriesType::of(title);
@@ -333,7 +333,10 @@ impl SeriesPlanner {
         if series_type == SeriesType::Anime {
             // Anime batches are rare; the episodes are searched one by one too.
             out.extend(
-                members.iter().take(MOST_SINGLE_SEARCHES).flat_map(|e| self.episode_query(detail, e, interactive)),
+                members
+                    .iter()
+                    .take(MOST_SINGLE_SEARCHES)
+                    .flat_map(|e| self.episode_query(detail, e, interactive)),
             );
         }
         out
@@ -368,7 +371,9 @@ impl SearchPlanner for SeriesPlanner {
         for id in asked {
             match detail.items.iter().find(|i| i.id == *id) {
                 Some(item) if item.kind == "season" => {
-                    out.extend(episodes.iter().filter(|e| e.item.parent_id == Some(item.id)).map(|e| e.item.id));
+                    out.extend(
+                        episodes.iter().filter(|e| e.item.parent_id == Some(item.id)).map(|e| e.item.id),
+                    );
                 }
                 Some(_) => out.push(*id),
                 None => {}
@@ -383,17 +388,22 @@ impl SearchPlanner for SeriesPlanner {
         let series_type = SeriesType::of(&detail.title);
         let episodes = data::episodes(detail);
         let chosen: Vec<&EpisodeView<'_>> = episodes.iter().filter(|e| asked.contains(&e.item.id)).collect();
-        let seasons: std::collections::BTreeSet<i32> = chosen.iter().map(|e| search_season(e, scene)).collect();
+        let seasons: std::collections::BTreeSet<i32> =
+            chosen.iter().map(|e| search_season(e, scene)).collect();
         Some(match (chosen.as_slice(), seasons.len()) {
             ([], _) => SearchScope::Title,
             // Daily episodes are found by their date, which no scope says.
             (_, _) if series_type == SeriesType::Daily => SearchScope::Title,
-            ([_], _) if series_type == SeriesType::Anime => SearchScope::AnimeEpisode { is_season_search: false },
+            ([_], _) if series_type == SeriesType::Anime => {
+                SearchScope::AnimeEpisode { is_season_search: false }
+            }
             ([e], _) if e.season > 0 => SearchScope::Episode {
                 season_number: search_season(e, scene),
                 episode_number: search_number(e, scene),
             },
-            (_, 1) if series_type == SeriesType::Anime => SearchScope::AnimeEpisode { is_season_search: true },
+            (_, 1) if series_type == SeriesType::Anime => {
+                SearchScope::AnimeEpisode { is_season_search: true }
+            }
             (_, 1) => SearchScope::Season { season_number: seasons.into_iter().next().unwrap_or(0) },
             _ => SearchScope::Title,
         })
@@ -443,7 +453,8 @@ impl SearchPlanner for SeriesPlanner {
         }
         if episode.is_multi_season {
             // The decision engine says why; the release holds every episode it can tell.
-            let found: Vec<i64> = data::episodes(detail).iter().filter(|e| e.season > 0).map(|e| e.item.id).collect();
+            let found: Vec<i64> =
+                data::episodes(detail).iter().filter(|e| e.season > 0).map(|e| e.item.id).collect();
             return Some(Ok((found, None)));
         }
         Some(episodes_of(detail, episode))

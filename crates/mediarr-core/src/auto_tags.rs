@@ -27,6 +27,8 @@ pub const AUTO_TAG_RESOURCE: &str = "autoTag";
 pub enum AutoTagCondition {
     GenreSpecification,
     KeywordSpecification,
+    /// The metadata profile of an artist (upstream Lidarr's).
+    MetadataProfileSpecification,
     MonitoredSpecification,
     OriginalLanguageSpecification,
     QualityProfileSpecification,
@@ -40,9 +42,10 @@ pub enum AutoTagCondition {
 }
 
 impl AutoTagCondition {
-    pub const ALL: [AutoTagCondition; 12] = [
+    pub const ALL: [AutoTagCondition; 13] = [
         AutoTagCondition::GenreSpecification,
         AutoTagCondition::KeywordSpecification,
+        AutoTagCondition::MetadataProfileSpecification,
         AutoTagCondition::MonitoredSpecification,
         AutoTagCondition::OriginalLanguageSpecification,
         AutoTagCondition::QualityProfileSpecification,
@@ -59,6 +62,7 @@ impl AutoTagCondition {
         match self {
             AutoTagCondition::GenreSpecification => "Genre",
             AutoTagCondition::KeywordSpecification => "Keyword",
+            AutoTagCondition::MetadataProfileSpecification => "Metadata Profile",
             AutoTagCondition::MonitoredSpecification => "Monitored",
             AutoTagCondition::OriginalLanguageSpecification => "Original Language",
             AutoTagCondition::QualityProfileSpecification => "Quality Profile",
@@ -82,7 +86,9 @@ impl AutoTagCondition {
             | AutoTagCondition::SeriesTypeSpecification
             | AutoTagCondition::StatusSpecification
             | AutoTagCondition::StudioSpecification => "texts",
-            AutoTagCondition::QualityProfileSpecification | AutoTagCondition::TagSpecification => "ids",
+            AutoTagCondition::QualityProfileSpecification
+            | AutoTagCondition::MetadataProfileSpecification
+            | AutoTagCondition::TagSpecification => "ids",
             AutoTagCondition::RootFolderSpecification => "paths",
             AutoTagCondition::RuntimeSpecification | AutoTagCondition::YearSpecification => "range",
             AutoTagCondition::MonitoredSpecification => "none",
@@ -237,6 +243,10 @@ fn holds(spec: &AutoTagSpecification, title: &Title, root_paths: &[(i64, String)
         AutoTagCondition::TagSpecification => {
             let wanted = numbers(&spec.value);
             title.tags.iter().any(|t| wanted.contains(t))
+        }
+        AutoTagCondition::MetadataProfileSpecification => {
+            let wanted = numbers(&spec.value);
+            title.data.get("metadataProfileId").and_then(Value::as_i64).is_some_and(|p| wanted.contains(&p))
         }
         AutoTagCondition::RootFolderSpecification => {
             let wanted = texts(&spec.value);

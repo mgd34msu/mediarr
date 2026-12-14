@@ -9,7 +9,9 @@ use utoipa::ToSchema;
 use crate::language::{Language, SubLang};
 
 /// Whether a profile item wants subtitles for the hearing impaired.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
+)]
 #[serde(rename_all = "camelCase")]
 #[schema(as = SubtitleHiMode)]
 pub enum HiMode {
@@ -229,7 +231,11 @@ impl Entry {
 
     /// What is searched for: the language with its marks.
     pub fn search_lang(&self) -> Option<SubLang> {
-        Some(SubLang { language: Language::from_code2(self.language)?, forced: self.forced, hi: self.hi == HiMode::Required })
+        Some(SubLang {
+            language: Language::from_code2(self.language)?,
+            forced: self.forced,
+            hi: self.hi == HiMode::Required,
+        })
     }
 
     /// `en`, `en:forced`, `en:hi`.
@@ -309,15 +315,23 @@ impl Requirements<'_> {
             desired.iter().filter(|d| !actual.contains(d) && !expanded.contains(d)).copied().collect();
         for item in actual {
             if item.hi == HiMode::Required && !item.forced && !non_hi.contains(item.language) {
-                missing.retain(|m| *m != Entry { language: item.language, forced: false, hi: HiMode::Normal });
+                missing
+                    .retain(|m| *m != Entry { language: item.language, forced: false, hi: HiMode::Normal });
             } else if item.hi == HiMode::Normal && !item.forced && non_hi.contains(item.language) {
-                missing.retain(|m| *m != Entry { language: item.language, forced: false, hi: HiMode::Excluded });
+                missing
+                    .retain(|m| *m != Entry { language: item.language, forced: false, hi: HiMode::Excluded });
             }
         }
         missing
     }
 
-    fn cutoff_met(&self, cutoff_items: &[SubtitleProfileItem], actual: &[Entry], expanded: &[Entry], non_hi: &BTreeSet<String>) -> bool {
+    fn cutoff_met(
+        &self,
+        cutoff_items: &[SubtitleProfileItem],
+        actual: &[Entry],
+        expanded: &[Entry],
+        non_hi: &BTreeSet<String>,
+    ) -> bool {
         for item in cutoff_items {
             let Some(language) = Language::from_code2(&item.language) else { continue };
             let wanted = Entry { language: language.code2, forced: item.forced, hi: item.hi };
@@ -330,9 +344,17 @@ impl Requirements<'_> {
                 || (wanted.hi == HiMode::Normal
                     && !wanted.forced
                     && !non_hi.contains(wanted.language)
-                    && actual.contains(&Entry { language: wanted.language, forced: false, hi: HiMode::Required }))
+                    && actual.contains(&Entry {
+                        language: wanted.language,
+                        forced: false,
+                        hi: HiMode::Required,
+                    }))
                 || (wanted.hi == HiMode::Excluded
-                    && actual.contains(&Entry { language: wanted.language, forced: wanted.forced, hi: HiMode::Normal }));
+                    && actual.contains(&Entry {
+                        language: wanted.language,
+                        forced: wanted.forced,
+                        hi: HiMode::Normal,
+                    }));
             if met {
                 return true;
             }
@@ -372,7 +394,9 @@ impl Requirements<'_> {
                     }
                     let each: Vec<bool> = entries
                         .iter()
-                        .map(|e| Self::unsatisfied(std::slice::from_ref(e), &actual, &expanded, &non_hi).is_empty())
+                        .map(|e| {
+                            Self::unsatisfied(std::slice::from_ref(e), &actual, &expanded, &non_hi).is_empty()
+                        })
                         .collect();
                     let ok = match group.operator {
                         GroupOperator::Or => each.iter().any(|b| *b),
@@ -428,7 +452,11 @@ pub fn release_allowed(release: &str, must_contain: &[String], must_not_contain:
         return true;
     }
     let found = |p: &String| {
-        regex::RegexBuilder::new(p).case_insensitive(true).build().map(|r| r.is_match(release)).unwrap_or(false)
+        regex::RegexBuilder::new(p)
+            .case_insensitive(true)
+            .build()
+            .map(|r| r.is_match(release))
+            .unwrap_or(false)
     };
     !must_not_contain.iter().any(found) && must_contain.iter().all(found)
 }

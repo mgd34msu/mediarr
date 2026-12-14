@@ -1,0 +1,588 @@
+//! Which release of an artist a group of audio files is, and which track each file holds
+//! (upstream Lidarr's `IdentificationService`, `CandidateService`, `DistanceCalculator`,
+//! `Distance` and `Munkres`, themselves after beets).
+//!
+//! Every candidate release is scored against the files: the files are paired with the
+//! release's tracks so that the sum of their distances is least (the Hungarian method), and
+//! the release's distance adds the artist, the album title, the number of discs, the year,
+//! the country, the label, the identifiers in the tags, the paired tracks, and the tracks
+//! missing on either side. The release at the least distance is the match.
+
+use std::collections::{BTreeMap, HashMap};
+
+use mediarr_core::media::library::{Item, TitleDetail};
+use unicode_normalization::UnicodeNormalization;
+
+use crate::data;
+use crate::tags::FileTags;
+
+/// Upstream's thresholds: an album further than this from its files is not imported
+/// automatically, nor is one with a track further than the track threshold.
+pub const ALBUM_THRESHOLD: f64 = 0.20;
+pub const TRACK_THRESHOLD: f64 = 0.40;
+
+/// Countries preferred when the files say none (upstream `PreferredCountries`).
+const PREFERRED_COUNTRIES: [&str; 4] = ["US", "GB", "XE", "XW"];
+
+/// Names that mean no artist in particular.
+const VARIOUS_ARTIST_NAMES: [&str; 4] = ["various artists", "various", "va", "unknown"];
+
+/// Weights of the parts of a distance (upstream's, from beets' defaults).
+fn weight(key: &str) -> f64 {
+    match key {
+        "source" => 2.0,
+        "artist" | "album" | "track_title" => 3.0,
+        "media_count" | "media_format" | "year" | "track_index" => 1.0,
+        "country" | "label" | "catalog_number" | "album_disambiguation" => 0.5,
+        "album_id" => 5.0,
+        "tracks" | "track_artist" | "track_length" => 2.0,
+        "missing_tracks" => 0.6,
+        "unmatched_tracks" => 0.9,
+        "recording_id" => 10.0,
+        _ => 1.0,
+    }
+}
+
+/// A distance made of penalties, each between 0 and 1, by what they are about.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Distance {
+    penalties: BTreeMap<&'static str, Vec<f64>>,
+}
+
+/// Lower case, without accents, letters and digits only.
+pub fn clean(text: &str) -> String {
+    text.nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+fn levenshtein(a: &[char], b: &[char]) -> usize {
+    if a.is_empty() {
+        return b.len();
+    }
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    let mut current = vec![0; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        current[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            current[j + 1] = (previous[j + 1] + 1).min(current[j] + 1).min(previous[j] + cost);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[b.len()]
+}
+
+/// How alike two texts are, from 0 to 1 (upstream's `LevenshteinCoefficient`).
+pub fn similarity(a: &str, b: &str) -> f64 {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let longest = a.len().max(b.len());
+    if longest == 0 {
+        return 1.0;
+    }
+    1.0 - levenshtein(&a, &b) as f64 / longest as f64
+}
+
+impl Distance {
+    pub fn add(&mut self, key: &'static str, value: f64) {
+        self.penalties.entry(key).or_default().push(value);
+    }
+
+    pub fn add_ratio(&mut self, key: &'static str, value: f64, target: f64) {
+        let value = if target > 0.0 { value.clamp(0.0, target) / target } else { 0.0 };
+        self.add(key, value);
+    }
+
+    pub fn add_number(&mut self, key: &'static str, value: i64, target: i64) {
+        let diff = (value - target).unsigned_abs();
+        if diff == 0 {
+            self.add(key, 0.0);
+        }
+        for _ in 0..diff {
+            self.add(key, 1.0);
+        }
+    }
+
+    pub fn add_string(&mut self, key: &'static str, value: &str, target: &str) {
+        let value = clean(value);
+        let target = clean(target);
+        match (value.is_empty(), target.is_empty()) {
+            (true, false) => self.add(key, 1.0),
+            (true, true) => self.add(key, 0.0),
+            _ => self.add(key, 1.0 - similarity(&value, &target)),
+        }
+    }
+
+    pub fn add_bool(&mut self, key: &'static str, expr: bool) {
+        self.add(key, if expr { 1.0 } else { 0.0 });
+    }
+
+    pub fn add_equality(&mut self, key: &'static str, value: &str, options: &[String]) {
+        self.add_bool(key, !options.iter().any(|o| o.eq_ignore_ascii_case(value)));
+    }
+
+    /// The first of `options` that `values` holds decides: the earlier, the nearer.
+    pub fn add_priority(&mut self, key: &'static str, values: &[String], options: &[&str]) {
+        for (i, option) in options.iter().enumerate() {
+            if values.iter().any(|v| v.eq_ignore_ascii_case(option)) {
+                self.add(key, i as f64 / options.len() as f64);
+                return;
+            }
+        }
+        self.add(key, 1.0);
+    }
+
+    fn max_of(&self, skip: &[&str]) -> f64 {
+        self.penalties
+            .iter()
+            .filter(|(k, _)| !skip.contains(k))
+            .map(|(k, v)| v.len() as f64 * weight(k))
+            .sum()
+    }
+
+    fn raw_of(&self, skip: &[&str]) -> f64 {
+        self.penalties
+            .iter()
+            .filter(|(k, _)| !skip.contains(k))
+            .map(|(k, v)| v.iter().sum::<f64>() * weight(k))
+            .sum()
+    }
+
+    /// The distance from 0, the same, to 1.
+    pub fn normalized(&self) -> f64 {
+        self.normalized_excluding(&[])
+    }
+
+    pub fn normalized_excluding(&self, skip: &[&str]) -> f64 {
+        let max = self.max_of(skip);
+        if max > 0.0 { self.raw_of(skip) / max } else { 0.0 }
+    }
+
+    /// What made the distance, as upstream lists it: `[album, track title]`.
+    pub fn reasons(&self) -> String {
+        let keys: Vec<String> = self
+            .penalties
+            .iter()
+            .filter(|(_, v)| v.iter().any(|p| *p > 0.0))
+            .map(|(k, _)| k.replace('_', " "))
+            .collect();
+        if keys.is_empty() { String::new() } else { format!("[{}]", keys.join(", ")) }
+    }
+}
+
+/// One file of a group as identification sees it.
+#[derive(Debug, Clone, Default)]
+pub struct LocalTrack {
+    pub tags: FileTags,
+    /// Recordings AcoustID says the file is, when it was fingerprinted.
+    pub acoustid: Option<Vec<String>>,
+}
+
+/// A track of a candidate release.
+#[derive(Debug, Clone)]
+pub struct CandidateTrack<'a> {
+    pub item: &'a Item,
+    pub absolute: i32,
+    pub medium: i32,
+    pub duration: Option<i64>,
+    pub recording: Option<String>,
+}
+
+/// A release that the files may be.
+#[derive(Debug, Clone)]
+pub struct Candidate<'a> {
+    pub album: &'a Item,
+    pub release: &'a Item,
+    pub tracks: Vec<CandidateTrack<'a>>,
+}
+
+/// The pairing of files with the tracks of a release.
+#[derive(Debug, Clone, Default)]
+pub struct TrackMapping {
+    /// By file index: the track paired with it and their distance.
+    pub mapping: BTreeMap<usize, (i64, Distance)>,
+    /// Files paired with no track.
+    pub local_extra: Vec<usize>,
+    /// Tracks paired with no file.
+    pub release_extra: Vec<i64>,
+}
+
+/// The best release for a group of files.
+#[derive(Debug, Clone)]
+pub struct Match {
+    pub album_id: i64,
+    pub release_id: i64,
+    pub distance: Distance,
+    pub mapping: TrackMapping,
+}
+
+fn most_common<T: Clone + Ord, F: Fn(&LocalTrack) -> Option<T>>(locals: &[LocalTrack], get: F) -> Option<T> {
+    let mut counts: BTreeMap<T, usize> = BTreeMap::new();
+    for local in locals {
+        if let Some(value) = get(local) {
+            *counts.entry(value).or_default() += 1;
+        }
+    }
+    counts.into_iter().max_by_key(|(_, n)| *n).map(|(v, _)| v)
+}
+
+fn nonempty(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// The candidate releases of an artist: every release of the albums given, or else those
+/// the tags point at, or else the albums whose title is near the one in the tags, or else
+/// every release (upstream `CandidateService.GetDbCandidatesFromTags`).
+pub fn candidates<'a>(
+    detail: &'a TitleDetail,
+    locals: &[LocalTrack],
+    albums_given: &[i64],
+    release_given: Option<i64>,
+) -> Vec<Candidate<'a>> {
+    let all_albums = data::albums(detail);
+    let releases_of = |album: &'a Item| -> Vec<Candidate<'a>> {
+        data::releases_of(detail, album.id)
+            .into_iter()
+            .map(|release| Candidate { album, release, tracks: candidate_tracks(detail, release) })
+            .filter(|c| !c.tracks.is_empty())
+            .collect()
+    };
+    if let Some(release_id) = release_given
+        && let Some(release) = detail.items.iter().find(|i| i.id == release_id && i.kind == "release")
+        && let Some(album) = data::parent(detail, release)
+    {
+        return vec![Candidate { album, release, tracks: candidate_tracks(detail, release) }];
+    }
+    if !albums_given.is_empty() {
+        return all_albums
+            .iter()
+            .filter(|a| albums_given.contains(&a.id))
+            .flat_map(|a| releases_of(a))
+            .collect();
+    }
+    // By the release in the tags.
+    if let Some(release_mbid) =
+        most_common(locals, |l| nonempty(&l.tags.release_mbid).map(|s| s.to_lowercase()))
+        && let Some(release) = detail
+            .items
+            .iter()
+            .find(|i| i.kind == "release" && i.foreign_id.as_deref() == Some(release_mbid.as_str()))
+        && let Some(album) = data::parent(detail, release)
+    {
+        return vec![Candidate { album, release, tracks: candidate_tracks(detail, release) }];
+    }
+    // By the release group in the tags.
+    if let Some(group) =
+        most_common(locals, |l| nonempty(&l.tags.release_group_mbid).map(|s| s.to_lowercase()))
+        && let Some(album) = all_albums.iter().find(|a| a.foreign_id.as_deref() == Some(group.as_str()))
+    {
+        let found = releases_of(album);
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    // By the album title in the tags.
+    if let Some(title) = most_common(locals, |l| nonempty(&l.tags.album)) {
+        let wanted = clean(&title);
+        let mut near: Vec<(f64, &Item)> = all_albums
+            .iter()
+            .map(|a| (similarity(&clean(&a.name), &wanted), *a))
+            .filter(|(score, _)| *score >= 0.7)
+            .collect();
+        near.sort_by(|a, b| b.0.total_cmp(&a.0));
+        if !near.is_empty() {
+            return near.into_iter().take(5).flat_map(|(_, a)| releases_of(a)).collect();
+        }
+    }
+    all_albums.iter().flat_map(|a| releases_of(a)).collect()
+}
+
+fn candidate_tracks<'a>(detail: &'a TitleDetail, release: &Item) -> Vec<CandidateTrack<'a>> {
+    data::tracks_of(detail, release.id)
+        .into_iter()
+        .map(|item| CandidateTrack {
+            item,
+            absolute: item.number.unwrap_or(0),
+            medium: data::medium_of(item),
+            duration: data::duration_of(item),
+            recording: data::text(&item.data, "recordingId").map(|r| r.to_lowercase()),
+        })
+        .collect()
+}
+
+/// Upstream `TrackDistance`.
+pub fn track_distance(
+    local: &LocalTrack,
+    track: &CandidateTrack<'_>,
+    total_number: i32,
+    with_artist: bool,
+) -> Distance {
+    let mut dist = Distance::default();
+    if let Some(length) = track.duration.filter(|d| *d > 0)
+        && local.tags.duration > 0.0
+    {
+        let diff = (local.tags.duration - length as f64).abs() - 10.0;
+        dist.add_ratio("track_length", diff, 30.0);
+    }
+    dist.add_string("track_title", &local.tags.clean_title(), &track.item.name);
+    if with_artist
+        && !local.tags.artist.trim().is_empty()
+        && !VARIOUS_ARTIST_NAMES.iter().any(|v| v.eq_ignore_ascii_case(local.tags.artist.trim()))
+    {
+        let credit = data::text(&track.item.data, "artistCredit").unwrap_or_default();
+        dist.add_string("track_artist", &local.tags.artist, &credit);
+    }
+    let number = local.tags.track_number;
+    if number > 0 && track.absolute > 0 {
+        let number = i32::try_from(number).unwrap_or(0);
+        let on_medium = data::medium_position(track.item);
+        dist.add_bool(
+            "track_index",
+            number != track.absolute && number != total_number && number != on_medium,
+        );
+    }
+    if let Some(recording) = nonempty(&local.tags.recording_mbid) {
+        dist.add_bool("recording_id", Some(recording.to_lowercase()) != track.recording);
+    }
+    if let Some(found) = &local.acoustid {
+        dist.add_bool("recording_id", !track.recording.as_ref().is_some_and(|r| found.contains(r)));
+    }
+    dist
+}
+
+/// The number of a track counted over the whole release (upstream `GetTotalTrackNumber`).
+fn total_number(track: &CandidateTrack<'_>, all: &[CandidateTrack<'_>]) -> i32 {
+    let before = all.iter().filter(|t| t.medium < track.medium).count();
+    data::medium_position(track.item) + i32::try_from(before).unwrap_or(0)
+}
+
+/// Pairs files with tracks at the least total distance (upstream `MapReleaseTracks`).
+pub fn map_tracks(locals: &[LocalTrack], tracks: &[CandidateTrack<'_>]) -> TrackMapping {
+    let mut distances: Vec<Vec<Distance>> = Vec::with_capacity(locals.len());
+    let mut costs: Vec<Vec<f64>> = Vec::with_capacity(locals.len());
+    for local in locals {
+        let row: Vec<Distance> =
+            tracks.iter().map(|t| track_distance(local, t, total_number(t, tracks), false)).collect();
+        costs.push(row.iter().map(Distance::normalized).collect());
+        distances.push(row);
+    }
+    let pairs = munkres(&costs);
+    let mut mapping = TrackMapping::default();
+    for (row, col) in pairs {
+        mapping.mapping.insert(row, (tracks[col].item.id, distances[row][col].clone()));
+    }
+    mapping.local_extra = (0..locals.len()).filter(|i| !mapping.mapping.contains_key(i)).collect();
+    let paired: Vec<i64> = mapping.mapping.values().map(|(t, _)| *t).collect();
+    mapping.release_extra = tracks.iter().map(|t| t.item.id).filter(|id| !paired.contains(id)).collect();
+    mapping
+}
+
+/// Upstream `AlbumReleaseDistance`. `present` are tracks of the release that already have a
+/// file, which are not missing.
+pub fn release_distance(
+    detail: &TitleDetail,
+    locals: &[LocalTrack],
+    candidate: &Candidate<'_>,
+    mapping: &TrackMapping,
+    present: &[i64],
+) -> Distance {
+    let mut dist = Distance::default();
+    let album = candidate.album;
+    let release = candidate.release;
+    let various = data::strings(&album.data, "artistMbIds").iter().any(|id| id == data::VARIOUS_ARTISTS);
+    if !various {
+        let artist = most_common(locals, |l| nonempty(l.tags.album_artist_or_artist())).unwrap_or_default();
+        dist.add_string("artist", &artist, &detail.title.name);
+    }
+    let title = most_common(locals, |l| nonempty(&l.tags.album)).unwrap_or_default();
+    dist.add_string("album", &title, &album.name);
+    let media = data::naming_media(release);
+    let disc_count = most_common(locals, |l| (l.tags.disc_total > 0).then_some(l.tags.disc_total))
+        .or_else(|| locals.iter().map(|l| l.tags.disc_number).max())
+        .unwrap_or(0);
+    if disc_count > 0 {
+        dist.add_number("media_count", i64::from(disc_count), media.len() as i64);
+    }
+    if media.iter().any(|m| m.format == "Unknown") {
+        dist.add("media_format", 1.0);
+    }
+    let local_year = most_common(locals, |l| (l.tags.year > 0).then_some(l.tags.year)).unwrap_or(0);
+    let album_year =
+        data::release_date(album).map(|d| d.format("%Y").to_string()).and_then(|y| y.parse::<i32>().ok());
+    let release_year = data::moment(&release.data, "releaseDate")
+        .map(|d| d.format("%Y").to_string())
+        .and_then(|y| y.parse::<i32>().ok());
+    if local_year > 0 && (album_year.is_some() || release_year.is_some()) {
+        if Some(local_year) == album_year || Some(local_year) == release_year {
+            dist.add("year", 0.0);
+        } else {
+            let remote = album_year.or(release_year).unwrap_or(0);
+            let this_year: i32 = chrono::Utc::now().format("%Y").to_string().parse().unwrap_or(remote);
+            dist.add_ratio(
+                "year",
+                f64::from((local_year - remote).abs()),
+                f64::from((this_year - remote).abs()),
+            );
+        }
+    }
+    let countries = data::strings(&release.data, "countries");
+    let country = most_common(locals, |l| nonempty(&l.tags.country));
+    if countries.is_empty() {
+        dist.add("country", 1.0);
+    } else {
+        match country {
+            Some(country) => dist.add_equality("country", &country, &countries),
+            None => dist.add_priority("country", &countries, &PREFERRED_COUNTRIES),
+        }
+    }
+    if let Some(label) = most_common(locals, |l| nonempty(&l.tags.label)) {
+        dist.add_equality("label", &label, &data::strings(&release.data, "labels"));
+    }
+    if let Some(catalog) = most_common(locals, |l| nonempty(&l.tags.catalog_number)) {
+        dist.add_equality("catalog_number", &catalog, &data::strings(&release.data, "catalogNumbers"));
+    }
+    if let Some(disambiguation) = most_common(locals, |l| nonempty(&l.tags.disambiguation)) {
+        dist.add_string(
+            "album_disambiguation",
+            &disambiguation,
+            &data::text(&release.data, "disambiguation").unwrap_or_default(),
+        );
+    }
+    if let Some(release_mbid) =
+        most_common(locals, |l| nonempty(&l.tags.release_mbid).map(|s| s.to_lowercase()))
+    {
+        dist.add_bool("album_id", release.foreign_id.as_deref() != Some(release_mbid.as_str()));
+    }
+    for (_, track_dist) in mapping.mapping.values() {
+        dist.add("tracks", track_dist.normalized());
+    }
+    for _ in mapping.release_extra.iter().filter(|t| !present.contains(t)).take(locals.len()) {
+        dist.add("missing_tracks", 1.0);
+    }
+    for _ in mapping.local_extra.iter().take(locals.len()) {
+        dist.add("unmatched_tracks", 1.0);
+    }
+    dist
+}
+
+/// The release nearest to the files (upstream `GetBestRelease`). `present` gives, by
+/// release, the tracks already having a file.
+pub fn best_release(
+    detail: &TitleDetail,
+    locals: &[LocalTrack],
+    candidates: &[Candidate<'_>],
+    present: &HashMap<i64, Vec<i64>>,
+) -> Option<Match> {
+    let mut best: Option<Match> = None;
+    let mut best_distance = f64::MAX;
+    for candidate in candidates {
+        let mapping = map_tracks(locals, &candidate.tracks);
+        let have = present.get(&candidate.release.id).map(Vec::as_slice).unwrap_or(&[]);
+        let distance = release_distance(detail, locals, candidate, &mapping, have);
+        let value = distance.normalized();
+        if value < best_distance {
+            best_distance = value;
+            best = Some(Match {
+                album_id: candidate.album.id,
+                release_id: candidate.release.id,
+                distance,
+                mapping,
+            });
+            if value == 0.0 {
+                break;
+            }
+        }
+    }
+    best
+}
+
+/// Whether a match is poor enough that fingerprints may improve it (upstream
+/// `ShouldFingerprint`).
+pub fn should_fingerprint(found: &Match) -> bool {
+    let worst = found.mapping.mapping.values().map(|(_, d)| d.normalized()).fold(0.0, f64::max);
+    found.distance.normalized() > 0.15
+        || !found.mapping.local_extra.is_empty()
+        || !found.mapping.release_extra.is_empty()
+        || worst > 0.40
+}
+
+/// The assignment of rows to columns of `costs` at the least total cost; rows and columns
+/// beyond the smaller side stay unassigned (the Hungarian method, as upstream's `Munkres`).
+pub fn munkres(costs: &[Vec<f64>]) -> Vec<(usize, usize)> {
+    let rows = costs.len();
+    let cols = costs.first().map(Vec::len).unwrap_or(0);
+    if rows == 0 || cols == 0 {
+        return Vec::new();
+    }
+    // Work on a square matrix with rows <= cols by transposing when needed.
+    let transposed = rows > cols;
+    let (n, m) = if transposed { (cols, rows) } else { (rows, cols) };
+    let cost = |i: usize, j: usize| -> f64 { if transposed { costs[j][i] } else { costs[i][j] } };
+    // Jonker-Volgenant style potentials (1-indexed).
+    let mut u = vec![0.0f64; n + 1];
+    let mut v = vec![0.0f64; m + 1];
+    let mut p = vec![0usize; m + 1];
+    let mut way = vec![0usize; m + 1];
+    for i in 1..=n {
+        p[0] = i;
+        let mut j0 = 0usize;
+        let mut minv = vec![f64::INFINITY; m + 1];
+        let mut used = vec![false; m + 1];
+        loop {
+            used[j0] = true;
+            let i0 = p[j0];
+            let mut delta = f64::INFINITY;
+            let mut j1 = 0usize;
+            for j in 1..=m {
+                if used[j] {
+                    continue;
+                }
+                let current = cost(i0 - 1, j - 1) - u[i0] - v[j];
+                if current < minv[j] {
+                    minv[j] = current;
+                    way[j] = j0;
+                }
+                if minv[j] < delta {
+                    delta = minv[j];
+                    j1 = j;
+                }
+            }
+            if j1 == 0 {
+                break;
+            }
+            for j in 0..=m {
+                if used[j] {
+                    u[p[j]] += delta;
+                    v[j] -= delta;
+                } else {
+                    minv[j] -= delta;
+                }
+            }
+            j0 = j1;
+            if p[j0] == 0 {
+                break;
+            }
+        }
+        loop {
+            let j1 = way[j0];
+            p[j0] = p[j1];
+            j0 = j1;
+            if j0 == 0 {
+                break;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (j, assigned) in p.iter().enumerate().skip(1) {
+        if *assigned != 0 {
+            let (row, col) = (assigned - 1, j - 1);
+            out.push(if transposed { (col, row) } else { (row, col) });
+        }
+    }
+    out.sort_unstable();
+    out
+}

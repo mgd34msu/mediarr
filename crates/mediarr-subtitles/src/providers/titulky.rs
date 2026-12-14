@@ -46,11 +46,19 @@ impl Titulky {
         if user.is_empty() || pass.is_empty() {
             return Err(cx.config_error("Username and password must be specified!"));
         }
-        let response = cx.send_any(self.req(cx, mediarr_http::Method::POST, SERVER, SERVER)?.form(&[("LoginName", user.as_str()), ("LoginPassword", pass.as_str())])).await?;
+        let response = cx
+            .send_any(
+                self.req(cx, mediarr_http::Method::POST, SERVER, SERVER)?
+                    .form(&[("LoginName", user.as_str()), ("LoginPassword", pass.as_str())]),
+            )
+            .await?;
         match message(response.url()) {
             Some((kind, text)) if kind == "i" => {
                 if text.to_lowercase().contains("omezené") {
-                    return Err(cx.err(ProviderErrorKind::Authentication, "V.I.P. account is required for this provider to work!"));
+                    return Err(cx.err(
+                        ProviderErrorKind::Authentication,
+                        "V.I.P. account is required for this provider to work!",
+                    ));
                 }
                 cx.remember("signed_in", "1").await;
                 Ok(())
@@ -75,10 +83,16 @@ impl Titulky {
                 if lower.contains("omezené") {
                     return Err(cx.err(ProviderErrorKind::Authentication, "V.I.P. status expired."));
                 }
-                return Err(cx.err(ProviderErrorKind::Other, format!("Got redirected from {url} to an error page with message: \"{text}\"")));
+                return Err(cx.err(
+                    ProviderErrorKind::Other,
+                    format!("Got redirected from {url} to an error page with message: \"{text}\""),
+                ));
             }
             if response.status().as_u16() == 429 {
-                return Err(cx.err(ProviderErrorKind::TooManyRequests, "Titulky.com: Too many requests, sleeping for 60 seconds."));
+                return Err(cx.err(
+                    ProviderErrorKind::TooManyRequests,
+                    "Titulky.com: Too many requests, sleeping for 60 seconds.",
+                ));
             }
             return Ok(response);
         }
@@ -88,7 +102,10 @@ impl Titulky {
     async fn page(&self, cx: &Cx, url: &str) -> PResult<String> {
         let response = self.get(cx, url, SERVER).await?;
         if response.status().as_u16() != 200 {
-            return Err(cx.err(ProviderErrorKind::Other, format!("Fetch failed with status code {}", response.status())));
+            return Err(cx.err(
+                ProviderErrorKind::Other,
+                format!("Fetch failed with status code {}", response.status()),
+            ));
         }
         let page = response.text().await.map_err(|e| cx.transport_error(e))?;
         if page.is_empty() {
@@ -107,10 +124,17 @@ impl Titulky {
             let html = parse_html(&page);
             doc_all(&html, "div.ulozil")
                 .into_iter()
-                .find(|d| d.children().filter_map(scraper::ElementRef::wrap).any(|c| c.value().name() == "img" && attr(c, "src").as_deref() == Some("img/ico/Movieroll.png")))
+                .find(|d| {
+                    d.children().filter_map(scraper::ElementRef::wrap).any(|c| {
+                        c.value().name() == "img"
+                            && attr(c, "src").as_deref() == Some("img/ico/Movieroll.png")
+                    })
+                })
                 .and_then(|d| {
                     let words: Vec<String> = text(d).split_whitespace().map(str::to_string).collect();
-                    (words.len() >= 2 && words[1].eq_ignore_ascii_case("fps")).then(|| words[0].replace(',', ".")).and_then(|f| f.parse::<f64>().ok())
+                    (words.len() >= 2 && words[1].eq_ignore_ascii_case("fps"))
+                        .then(|| words[0].replace(',', "."))
+                        .and_then(|f| f.parse::<f64>().ok())
                 })
         };
         cx.remember_fresh(&key, fps.map(|f| f.to_string()).unwrap_or_default()).await;
@@ -147,8 +171,11 @@ impl Provider for Titulky {
         let imdb = if video.is_episode() { video.series_imdb_id.clone() } else { video.imdb_id.clone() };
         let Some(imdb) = imdb else { return Ok(Vec::new()) };
         self.login(cx, false).await?;
-        let (season, episode) = if video.is_episode() { (video.season.unwrap_or(0), video.episode.unwrap_or(0)) } else { (0, 0) };
-        let page = self.page(cx, &format!("{SERVER}/?action=serial&step={season}&id={}", imdb.trim_start_matches("tt"))).await?;
+        let (season, episode) =
+            if video.is_episode() { (video.season.unwrap_or(0), video.episode.unwrap_or(0)) } else { (0, 0) };
+        let page = self
+            .page(cx, &format!("{SERVER}/?action=serial&step={season}&id={}", imdb.trim_start_matches("tt")))
+            .await?;
         let approved_only = cx.flag("approved_only");
         let rows: Vec<Row> = {
             let html = parse_html(&page);
@@ -160,14 +187,20 @@ impl Provider for Titulky {
                 let classes: Vec<&str> = classes.split_whitespace().collect();
                 if let Some(h5) = first(row, "h5") {
                     let n = text(h5).trim().trim_end_matches('.').to_string();
-                    last = Some(if n.is_empty() { 0 } else { n.parse().map_err(|_| cx.parse_error("Could not parse episode number!"))? });
+                    last = Some(if n.is_empty() {
+                        0
+                    } else {
+                        n.parse().map_err(|_| cx.parse_error("Could not parse episode number!"))?
+                    });
                     continue;
                 }
                 if !(classes.contains(&"pbl1") || classes.contains(&"pbl0")) {
                     continue;
                 }
                 let Some(anchor) = first(row, "a") else { continue };
-                let Some(number) = last else { return Err(cx.parse_error("Previous episode number missing, can't parse.")) };
+                let Some(number) = last else {
+                    return Err(cx.parse_error("Previous episode number missing, can't parse."));
+                };
                 if number != episode {
                     continue;
                 }
@@ -177,9 +210,12 @@ impl Provider for Titulky {
                 }
                 let href = attr(anchor, "href").unwrap_or_default();
                 let details = format!("{SERVER}{}", href.get(1..).unwrap_or_default());
-                let Some(id) = super::util::captured(&super::util::re(r"id=(\d+)"), &details) else { continue };
+                let Some(id) = super::util::captured(&super::util::re(r"id=(\d+)"), &details) else {
+                    continue;
+                };
                 let approved = classes.contains(&"pbl1");
-                let uploader = row.children().filter_map(scraper::ElementRef::wrap).nth(2).map(text).unwrap_or_default();
+                let uploader =
+                    row.children().filter_map(scraper::ElementRef::wrap).nth(2).map(text).unwrap_or_default();
                 let cz = !all(row, "img[src*='flag-CZ']").is_empty();
                 let sk = !all(row, "img[src*='flag-SK']").is_empty();
                 let language = match (cz, sk) {
@@ -237,14 +273,20 @@ impl Provider for Titulky {
         self.login(cx, false).await?;
         let response = self.get(cx, &found.data_str("url"), &found.data_str("page")).await?;
         if !response.status().is_success() {
-            return Err(cx.err(ProviderErrorKind::Other, format!("An error occured during the download request to {}", found.data_str("url"))));
+            return Err(cx.err(
+                ProviderErrorKind::Other,
+                format!("An error occured during the download request to {}", found.data_str("url")),
+            ));
         }
         let bytes = response.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec();
         if archive::kind(&bytes).is_some() {
             let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
             let subs = members.iter().filter(|m| archive::is_subtitle_name(&m.name)).count();
             if subs == 0 && members.len() == 1 {
-                return Err(cx.err(ProviderErrorKind::DownloadLimitExceeded, "Subtitles download limit has been exceeded"));
+                return Err(cx.err(
+                    ProviderErrorKind::DownloadLimitExceeded,
+                    "Subtitles download limit has been exceeded",
+                ));
             }
             if subs == 0 {
                 return Err(cx.err(ProviderErrorKind::Other, "No subtitles provided from titulky"));

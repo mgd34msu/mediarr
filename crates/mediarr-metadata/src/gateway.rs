@@ -383,6 +383,37 @@ impl Gateway {
         session.json(crate::cache::Class::Search, ask).await
     }
 
+    /// The MusicBrainz recordings an audio fingerprint is, from AcoustID with the user's own
+    /// key. `duration` is the length of the fingerprinted file in seconds.
+    pub async fn acoustid(
+        &self,
+        fingerprint: &str,
+        duration: u32,
+    ) -> Result<Vec<crate::providers::acoustid::AcoustIdMatch>> {
+        let duration = duration.to_string();
+        let found = self
+            .provider_json(
+                crate::providers::acoustid::ID,
+                &format!("{}/lookup", crate::providers::acoustid::API),
+                &[
+                    ("meta", "recordingids"),
+                    ("format", "json"),
+                    ("duration", &duration),
+                    ("fingerprint", fingerprint),
+                ],
+                &[],
+                &[],
+                crate::fetch::Mode::Normal,
+            )
+            .await?;
+        crate::providers::acoustid::matches(&found)
+    }
+
+    /// Whether the user gave an AcoustID key.
+    pub fn has_acoustid_key(&self) -> bool {
+        self.provider(crate::providers::acoustid::ID).is_ok_and(|status| status.configured)
+    }
+
     /// One POST of a provider's API, signed with the user's key and never cached.
     pub async fn provider_post_json(
         &self,

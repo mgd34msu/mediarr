@@ -1,7 +1,9 @@
 //! The words of a notification, said once for every target that sends text: its title, its
 //! line of text and the pages it links to.
 
-use mediarr_core::announce::{Announcement, AnnouncementKind, Body, DeleteReason, Image, ItemInfo, TitleInfo};
+use mediarr_core::announce::{
+    Announcement, AnnouncementKind, Body, DeleteReason, Image, ItemInfo, TitleInfo,
+};
 
 use crate::model::AppInfo;
 use crate::usage::NotificationUse;
@@ -77,7 +79,12 @@ pub fn items_text(items: &[ItemInfo]) -> String {
 
 /// The line of text of a release of some items of a title: `Name - 1x01 - Pilot [HDTV-720p]`;
 /// of a whole title, the [`release_line`].
-pub fn items_release_line(title: &TitleInfo, items: &[ItemInfo], quality: Option<&str>, version: i32) -> String {
+pub fn items_release_line(
+    title: &TitleInfo,
+    items: &[ItemInfo],
+    quality: Option<&str>,
+    version: i32,
+) -> String {
     if items.is_empty() {
         return release_line(title, quality, version);
     }
@@ -191,12 +198,52 @@ pub fn describe(announcement: &Announcement, usage: &NotificationUse, app: &AppI
         Body::ApplicationUpdate { message, .. } => ("Application Updated".to_string(), message.clone()),
         Body::ImportComplete { title, items, files, release, .. } => {
             let (quality, version) = match (release, files.first()) {
-                (Some(release), _) if release.quality.is_some() => (release.quality.as_deref(), release.quality_version),
+                (Some(release), _) if release.quality.is_some() => {
+                    (release.quality.as_deref(), release.quality_version)
+                }
                 (_, Some(file)) => (file.quality.as_deref(), file.quality_version),
                 _ => (None, 1),
             };
             ("Import Complete".to_string(), items_release_line(title, items, quality, version))
         }
+        Body::ItemDelete { title, items, deleted_files, .. } => (
+            format!("{} Deleted", item_label(items)),
+            format!(
+                "{} - {} - {}",
+                title.name,
+                items.iter().map(|i| i.name.clone()).collect::<Vec<_>>().join(", "),
+                deleted_text(usage, *deleted_files)
+            ),
+        ),
+        Body::Retag { title, file, changes, .. } => (
+            "Track File Tags Updated".to_string(),
+            format!(
+                "{} - {}: {}",
+                title.name,
+                file.relative_path,
+                changes
+                    .iter()
+                    .map(|c| format!("{}: {} -> {}", c.field, c.old, c.new))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        ),
+        Body::DownloadFailure { title, release, message, .. } => (
+            "Download Failed".to_string(),
+            match title {
+                Some(title) => format!("{} - {}: {message}", title.name, release.title),
+                None => format!("{}: {message}", release.title),
+            },
+        ),
+        Body::ImportFailure { title, release, messages, source_path, .. } => (
+            "Import Failed".to_string(),
+            format!(
+                "{}{}: {}",
+                title.as_ref().map(|t| format!("{} - ", t.name)).unwrap_or_default(),
+                release.as_ref().map(|r| r.title.clone()).unwrap_or_else(|| source_path.clone()),
+                messages.join("; ")
+            ),
+        ),
         Body::ManualInteractionRequired { title, release, .. } => (
             "Manual Interaction".to_string(),
             match title {
@@ -210,6 +257,16 @@ pub fn describe(announcement: &Announcement, usage: &NotificationUse, app: &AppI
         ),
     };
     Note { kind, branded: format!("{} - {title}", app.name), title, body }
+}
+
+/// What the items an announcement is about are, by their kind: `Album`.
+fn item_label(items: &[mediarr_core::announce::ItemInfo]) -> String {
+    let kind = items.first().map(|i| i.kind.as_str()).unwrap_or("item");
+    let mut chars = kind.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => "Item".into(),
+    }
 }
 
 /// The reason a file was deleted, as upstream writes it.

@@ -1374,15 +1374,16 @@ impl Library {
             let (key, value) = filter
                 .split_once(':')
                 .ok_or_else(|| Error::invalid("a filter is written <field>:<value>, such as status:ended"))?;
-            let field = descriptor
-                .title_fields
-                .iter()
-                .find(|f| f.key == key && f.sortable)
-                .ok_or_else(|| Error::invalid(format!("{key} is not a field titles can be filtered by")))?;
+            let field =
+                descriptor.title_fields.iter().find(|f| f.key == key && f.sortable).ok_or_else(|| {
+                    Error::invalid(format!("{key} is not a field titles can be filtered by"))
+                })?;
             let typed = match field.kind {
                 fields::DataKind::Integer => value.trim().parse::<i64>().map(serde_json::Value::from).ok(),
                 fields::DataKind::Boolean => value.trim().parse::<bool>().map(serde_json::Value::from).ok(),
-                fields::DataKind::Text | fields::DataKind::Date => Some(serde_json::Value::String(value.to_string())),
+                fields::DataKind::Text | fields::DataKind::Date => {
+                    Some(serde_json::Value::String(value.to_string()))
+                }
             };
             let bytes = typed
                 .and_then(|v| field.sort_value(&v))

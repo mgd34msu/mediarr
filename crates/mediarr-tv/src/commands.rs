@@ -215,7 +215,10 @@ impl CommandHandler for BulkMoveSeries {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let target = std::path::Path::new(root).join(name).display().to_string();
-                pipeline.move_version(id, version.id, &target, move_files).await.map_err(|e| e.to_string())?;
+                pipeline
+                    .move_version(id, version.id, &target, move_files)
+                    .await
+                    .map_err(|e| e.to_string())?;
                 moved += 1;
             }
         }
@@ -249,14 +252,17 @@ impl CommandHandler for SeriesSearch {
             for version in &detail.title.versions {
                 // One search per monitored season with aired episodes, as upstream does.
                 for season in data::seasons(&detail).iter().filter(|s| s.monitored_in.contains(&version.id)) {
-                    let aired = data::episodes(&detail)
-                        .iter()
-                        .any(|e| e.item.parent_id == Some(season.id) && e.monitored_in(version.id) && e.has_aired(now));
+                    let aired = data::episodes(&detail).iter().any(|e| {
+                        e.item.parent_id == Some(season.id) && e.monitored_in(version.id) && e.has_aired(now)
+                    });
                     if !aired {
                         continue;
                     }
-                    let request =
-                        SearchRequest { title_id: *id, version_id: Some(version.id), item_ids: vec![season.id] };
+                    let request = SearchRequest {
+                        title_id: *id,
+                        version_id: Some(version.id),
+                        item_ids: vec![season.id],
+                    };
                     match search.automatic(&request, source(ctx)).await {
                         Ok(result) => grabbed += result.grabbed.len(),
                         Err(error) if wanted.len() == 1 => return Err(error.to_string()),
@@ -300,9 +306,12 @@ impl CommandHandler for SeasonSearch {
             .ok_or_else(|| format!("{} has no season {number}", detail.title.name))?;
         let search = search(&self.0)?;
         let mut grabbed = 0;
-        for version in detail.title.versions.iter().filter(|v| v.monitored || ctx.trigger == Trigger::Manual) {
-            let request = SearchRequest { title_id: id, version_id: Some(version.id), item_ids: vec![season.id] };
-            grabbed += search.automatic(&request, source(ctx)).await.map_err(|e| e.to_string())?.grabbed.len();
+        for version in detail.title.versions.iter().filter(|v| v.monitored || ctx.trigger == Trigger::Manual)
+        {
+            let request =
+                SearchRequest { title_id: id, version_id: Some(version.id), item_ids: vec![season.id] };
+            grabbed +=
+                search.automatic(&request, source(ctx)).await.map_err(|e| e.to_string())?.grabbed.len();
         }
         Ok(Some(format!("Searched for season {number} of {}, grabbed {grabbed}", detail.title.name)))
     }
@@ -373,7 +382,12 @@ impl CommandHandler for WantedSearch {
         let user = ctx.trigger == Trigger::Manual;
         let titles = series_ids(&body);
         pipeline(&self.core)?
-            .search_wanted_of(MEDIA_TYPE, self.cutoff, user, (!titles.is_empty()).then_some(titles.as_slice()))
+            .search_wanted_of(
+                MEDIA_TYPE,
+                self.cutoff,
+                user,
+                (!titles.is_empty()).then_some(titles.as_slice()),
+            )
             .await
             .map(Some)
             .map_err(|e| e.to_string())

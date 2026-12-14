@@ -47,11 +47,17 @@ pub const ANILIST: Implementation = Implementation {
         let mut fields =
             vec![Field::text("username", "Username", "The AniList user whose list is read.", "").required()];
         for (key, label, _, default) in LIST_STATUSES {
-            fields.push(Field::checkbox(key, label, "Read the entries of the list with this status.", *default));
+            fields.push(Field::checkbox(
+                key,
+                label,
+                "Read the entries of the list with this status.",
+                *default,
+            ));
         }
         for (key, label, _) in MEDIA_STATUSES {
             fields.push(
-                Field::checkbox(key, label, "Read the anime that are this far along their airing.", true).advanced(),
+                Field::checkbox(key, label, "Read the anime that are this far along their airing.", true)
+                    .advanced(),
             );
         }
         fields
@@ -95,24 +101,34 @@ impl Source for AniList {
                 "query": QUERY,
                 "variables": { "user": text(s, "username"), "page": page, "statuses": statuses },
             });
-            let (status, answer) =
-                cx.post_json(API, &[("accept", "application/json"), ("content-type", "application/json")], &body).await?;
+            let (status, answer) = cx
+                .post_json(
+                    API,
+                    &[("accept", "application/json"), ("content-type", "application/json")],
+                    &body,
+                )
+                .await?;
             if !status.is_success() {
                 let said = answer["errors"][0]["message"].as_str().unwrap_or("").to_string();
-                return Err(Error::fetch(format!("AniList answered with {status}{}", if said.is_empty() { String::new() } else { format!(": {said}") })));
+                return Err(Error::fetch(format!(
+                    "AniList answered with {status}{}",
+                    if said.is_empty() { String::new() } else { format!(": {said}") }
+                )));
             }
             let entries = answer["data"]["Page"]["mediaList"].as_array().cloned().unwrap_or_default();
             for entry in &entries {
                 let media = &entry["media"];
                 // Films are not series.
-                if string(&media["format"]) == "MOVIE" || !airing.contains(&string(&media["status"]).as_str()) {
+                if string(&media["format"]) == "MOVIE" || !airing.contains(&string(&media["status"]).as_str())
+                {
                     continue;
                 }
-                let title = [&media["title"]["userPreferred"], &media["title"]["english"], &media["title"]["romaji"]]
-                    .into_iter()
-                    .map(string)
-                    .find(|t| !t.is_empty())
-                    .unwrap_or_default();
+                let title =
+                    [&media["title"]["userPreferred"], &media["title"]["english"], &media["title"]["romaji"]]
+                        .into_iter()
+                        .map(string)
+                        .find(|t| !t.is_empty())
+                        .unwrap_or_default();
                 let item = ListItem {
                     title,
                     year: int(&media["startDate"]["year"]).map(|y| y as i32),
@@ -124,7 +140,9 @@ impl Source for AniList {
                     items.push(item);
                 }
             }
-            if answer["data"]["Page"]["pageInfo"]["hasNextPage"].as_bool() != Some(true) || items.len() >= MAX_ITEMS {
+            if answer["data"]["Page"]["pageInfo"]["hasNextPage"].as_bool() != Some(true)
+                || items.len() >= MAX_ITEMS
+            {
                 break;
             }
         }

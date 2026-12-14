@@ -38,7 +38,11 @@ impl AltyaziDb {
             403 => return Err(cx.err(ProviderErrorKind::ApiThrottled, "the request was refused with 403")),
             429 => return Err(cx.err(ProviderErrorKind::ApiThrottled, "the API's rate limit was hit")),
             400..=499 => return Ok(Answer::Rejected),
-            500.. => return Err(cx.err(ProviderErrorKind::ServiceUnavailable, format!("the service answered {status}"))),
+            500.. => {
+                return Err(
+                    cx.err(ProviderErrorKind::ServiceUnavailable, format!("the service answered {status}"))
+                );
+            }
             _ => {}
         }
         let bytes = response.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec();
@@ -61,7 +65,9 @@ impl AltyaziDb {
             let payload = match self.checked(cx, req, true).await {
                 Ok(Answer::Json(v)) => v,
                 Ok(_) => break,
-                Err(e) if matches!(e.kind, ProviderErrorKind::Connection | ProviderErrorKind::Timeout) => break,
+                Err(e) if matches!(e.kind, ProviderErrorKind::Connection | ProviderErrorKind::Timeout) => {
+                    break;
+                }
                 Err(e) => return Err(e),
             };
             if payload.get("success") == Some(&Value::Bool(false)) {
@@ -71,7 +77,11 @@ impl AltyaziDb {
                 Some(Value::Array(list)) => items.extend(list.iter().cloned()),
                 Some(Value::Object(_)) => {
                     let data = &payload["data"];
-                    let list = if !jarr(data, "subtitles").is_empty() { jarr(data, "subtitles") } else { jarr(data, "results") };
+                    let list = if !jarr(data, "subtitles").is_empty() {
+                        jarr(data, "subtitles")
+                    } else {
+                        jarr(data, "results")
+                    };
                     items.extend(list.iter().cloned());
                 }
                 _ => {}
@@ -85,7 +95,13 @@ impl AltyaziDb {
         Ok(items)
     }
 
-    fn found(item: &Value, code: &str, video: &Video, languages: &[SubLang], matched_id: bool) -> Option<Found> {
+    fn found(
+        item: &Value,
+        code: &str,
+        video: &Video,
+        languages: &[SubLang],
+        matched_id: bool,
+    ) -> Option<Found> {
         let id = match item.get("id") {
             Some(Value::Null) | None => return None,
             Some(_) => jstr(item, "id"),
@@ -145,7 +161,8 @@ impl AltyaziDb {
         } else {
             matches.push("title");
         }
-        let mut releases: Vec<String> = jarr(item, "releases").iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
+        let mut releases: Vec<String> =
+            jarr(item, "releases").iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
         releases.extend(jarr(item, "versions").iter().map(|v| jstr(v, "file")).filter(|f| !f.is_empty()));
         let mut link = jstr(item, "download_url");
         if link.is_empty() {
@@ -158,7 +175,8 @@ impl AltyaziDb {
         if uploader.is_empty() {
             uploader = jstr(item, "uploader");
         }
-        let fps = item.get("fps").and_then(|f| f.as_f64().or_else(|| f.as_str().and_then(|s| s.parse().ok())));
+        let fps =
+            item.get("fps").and_then(|f| f.as_f64().or_else(|| f.as_str().and_then(|s| s.parse().ok())));
         Some(
             Found::new("altyazidb", id.clone(), lang)
                 .releases(releases)
@@ -185,7 +203,8 @@ impl Provider for AltyaziDb {
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
-        let mut codes: Vec<&str> = languages.iter().map(|l| l.language.code2).filter(|c| matches!(*c, "tr" | "en")).collect();
+        let mut codes: Vec<&str> =
+            languages.iter().map(|l| l.language.code2).filter(|c| matches!(*c, "tr" | "en")).collect();
         codes.sort();
         codes.dedup();
         if codes.is_empty() {

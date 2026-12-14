@@ -18,8 +18,26 @@ pub struct Subf2m;
 const BASE: &str = "https://subf2m.co";
 
 const SEASONS: [&str; 20] = [
-    "First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth", "Tenth", "Eleventh", "Twelfth", "Thirteenth", "Fourteenth", "Fifteenth", "Sixteenth",
-    "Seventeenth", "Eighteenth", "Nineteenth", "Twentieth",
+    "First",
+    "Second",
+    "Third",
+    "Fourth",
+    "Fifth",
+    "Sixth",
+    "Seventh",
+    "Eighth",
+    "Ninth",
+    "Tenth",
+    "Eleventh",
+    "Twelfth",
+    "Thirteenth",
+    "Fourteenth",
+    "Fifteenth",
+    "Sixteenth",
+    "Seventeenth",
+    "Eighteenth",
+    "Nineteenth",
+    "Twentieth",
 ];
 
 /// The site's language paths and the languages they hold.
@@ -103,9 +121,14 @@ impl Subf2m {
     }
 
     async fn results(&self, cx: &Cx, query: &str) -> PResult<Vec<(String, String)>> {
-        let page = self.page(cx, &format!("{BASE}/subtitles/searchbytitle?query={}&l=", super::util::encode(query))).await?;
+        let page = self
+            .page(cx, &format!("{BASE}/subtitles/searchbytitle?query={}&l=", super::util::encode(query)))
+            .await?;
         let html = parse_html(&page);
-        Ok(doc_all(&html, "li div.title a").into_iter().map(|a| (text(a), attr(a, "href").unwrap_or_default())).collect())
+        Ok(doc_all(&html, "li div.title a")
+            .into_iter()
+            .map(|a| (text(a), attr(a, "href").unwrap_or_default()))
+            .collect())
     }
 
     fn best(mut results: Vec<(String, f64)>) -> Vec<String> {
@@ -134,8 +157,16 @@ impl Subf2m {
         Ok(Self::best(results))
     }
 
-    async fn search_season(&self, cx: &Cx, title: &str, season: i32, year: Option<i32>) -> PResult<Vec<String>> {
-        let Some(ordinal) = usize::try_from(season - 1).ok().and_then(|i| SEASONS.get(i)) else { return Ok(Vec::new()) };
+    async fn search_season(
+        &self,
+        cx: &Cx,
+        title: &str,
+        season: i32,
+        year: Option<i32>,
+    ) -> PResult<Vec<String>> {
+        let Some(ordinal) = usize::try_from(season - 1).ok().and_then(|i| SEASONS.get(i)) else {
+            return Ok(Vec::new());
+        };
         let names = [ordinal.to_lowercase(), season.to_string()];
         let main = re(r"^(.+?)\s+[-\(]\s?(.*?)\s+(season|series)\)?(\s+\((\d{4})\))?$");
         let alt = re(r"(.+)\s(\d{1,2})(?:\s|$)");
@@ -153,14 +184,27 @@ impl Subf2m {
     }
 
     /// The subtitles of one title page in one language, if the page is the title's.
-    async fn subtitles(&self, cx: &Cx, video: &Video, path: &str, code: &str, lang: SubLang) -> PResult<Vec<Found>> {
-        let Some((language_path, _)) = LANGUAGES.iter().find(|(_, c)| *c == code) else { return Ok(Vec::new()) };
+    async fn subtitles(
+        &self,
+        cx: &Cx,
+        video: &Video,
+        path: &str,
+        code: &str,
+        lang: SubLang,
+    ) -> PResult<Vec<Found>> {
+        let Some((language_path, _)) = LANGUAGES.iter().find(|(_, c)| *c == code) else {
+            return Ok(Vec::new());
+        };
         let page = self.page(cx, &format!("{BASE}{path}/{language_path}")).await?;
         let html = parse_html(&page);
-        let imdb = if video.is_episode() { video.series_imdb_id.as_deref() } else { video.imdb_id.as_deref() };
-        let page_imdb = doc_first(&html, "#content > div.subtitles.byFilm > div.box.clearfix > div.top.left > div.header > h2 > a")
-            .and_then(|a| attr(a, "href"))
-            .and_then(|h| h.rsplit('/').next().map(|s| s.trim().to_string()));
+        let imdb =
+            if video.is_episode() { video.series_imdb_id.as_deref() } else { video.imdb_id.as_deref() };
+        let page_imdb = doc_first(
+            &html,
+            "#content > div.subtitles.byFilm > div.box.clearfix > div.top.left > div.header > h2 > a",
+        )
+        .and_then(|a| attr(a, "href"))
+        .and_then(|h| h.rsplit('/').next().map(|s| s.trim().to_string()));
         if let Some(found_imdb) = &page_imdb
             && Some(found_imdb.as_str()) != imdb
         {
@@ -169,13 +213,17 @@ impl Subf2m {
         let special = re(r"(?i)(season|s)\s*?(?P<x>\d{0,2})\s?[-−]\s?(?P<y>\d{0,2})");
         let mut out = Vec::new();
         for item in doc_all(&html, "li.item") {
-            let clean = item.text().collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+            let clean =
+                item.text().collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
             if clean.is_empty() {
                 continue;
             }
             if video.is_episode() {
                 let (season, episode) = (video.season.unwrap_or(0), video.episode.unwrap_or(0));
-                let (seasons, episodes): (Vec<i32>, Vec<i32>) = match special.captures(&clean).and_then(|c| Some((c["x"].parse::<i32>().ok()?, c["y"].parse::<i32>().ok()?))) {
+                let (seasons, episodes): (Vec<i32>, Vec<i32>) = match special
+                    .captures(&clean)
+                    .and_then(|c| Some((c["x"].parse::<i32>().ok()?, c["y"].parse::<i32>().ok()?)))
+                {
                     Some((x, y)) => (vec![x], vec![y]),
                     None => {
                         let guess = Guess::parse(ReleaseKind::Episode, &clean);
@@ -191,15 +239,32 @@ impl Subf2m {
                     continue;
                 }
             }
-            let mut releases: Vec<String> = first(item, "ul.scrolllist").map(|u| all(u, "li").into_iter().map(text).collect()).unwrap_or_default();
-            if let Some(comment) = first(item, "div.comment-col p").map(|p| text(p).replace('\n', " ").trim().to_string()) {
+            let mut releases: Vec<String> = first(item, "ul.scrolllist")
+                .map(|u| all(u, "li").into_iter().map(text).collect())
+                .unwrap_or_default();
+            if let Some(comment) =
+                first(item, "div.comment-col p").map(|p| text(p).replace('\n', " ").trim().to_string())
+            {
                 releases.push(comment);
             }
             releases.retain(|r| !r.is_empty());
-            let Some(href) = first(item, "a.download.icon-download").and_then(|a| attr(a, "href")) else { continue };
+            let Some(href) = first(item, "a.download.icon-download").and_then(|a| attr(a, "href")) else {
+                continue;
+            };
             let link = format!("{BASE}{href}");
-            let matched: &[&str] = if video.is_episode() { &["title", "series", "year", "season", "episode", "imdb_id"] } else { &["title", "year", "imdb_id"] };
-            out.push(Found::new("subf2m", link.clone(), lang).release(releases.join("\n")).releases(releases).link(link.clone()).matched(matched).data(json!({ "url": link })));
+            let matched: &[&str] = if video.is_episode() {
+                &["title", "series", "year", "season", "episode", "imdb_id"]
+            } else {
+                &["title", "year", "imdb_id"]
+            };
+            out.push(
+                Found::new("subf2m", link.clone(), lang)
+                    .release(releases.join("\n"))
+                    .releases(releases)
+                    .link(link.clone())
+                    .matched(matched)
+                    .data(json!({ "url": link })),
+            );
         }
         Ok(out)
     }
@@ -259,7 +324,10 @@ impl Provider for Subf2m {
             let html = parse_html(&page);
             doc_first(&html, "a[id='downloadButton']").and_then(|a| attr(a, "href"))
         };
-        let Some(button) = button else { return Err(cx.err(ProviderErrorKind::ApiThrottled, format!("Couldn't get download url from {page_link}"))) };
+        let Some(button) = button else {
+            return Err(cx
+                .err(ProviderErrorKind::ApiThrottled, format!("Couldn't get download url from {page_link}")));
+        };
         let bytes = cx.bytes_of(self.req(cx, &format!("{BASE}{button}"))?).await?;
         if crate::archive::kind(&bytes).is_none() {
             return Err(cx.err(ProviderErrorKind::ApiThrottled, format!("Invalid archive: {page_link}")));
@@ -267,4 +335,3 @@ impl Provider for Subf2m {
         Ok(bytes)
     }
 }
-

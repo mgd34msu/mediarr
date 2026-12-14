@@ -119,7 +119,7 @@ async fn failed(pipeline: &Pipeline, grab_id: i64, body: &Value) -> mediarr_core
     let Ok(detail) = pipeline.core().library().get_title(title_id).await else { return Ok(()) };
     let message = body.get("message").and_then(Value::as_str).unwrap_or("The download failed").to_string();
     let mut data = std::collections::BTreeMap::new();
-    data.insert("message".to_string(), message);
+    data.insert("message".to_string(), message.clone());
     if let Some(client) = &grab.client {
         data.insert("downloadClient".to_string(), client.clone());
         data.insert("downloadClientName".to_string(), client.clone());
@@ -146,5 +146,14 @@ async fn failed(pipeline: &Pipeline, grab_id: i64, body: &Value) -> mediarr_core
             data,
         })
         .await?;
+    // Upstream Lidarr's `DownloadFailedEvent` reaching the notifications.
+    let version = detail.title.versions.first();
+    let title = title_info(pipeline.core(), &detail.title, version).await;
+    pipeline.core().events().announce(Body::DownloadFailure {
+        title: Some(title),
+        items: item_infos(&detail.items, &grab.item_ids),
+        release: release_info(&grab, grab.quality.clone(), &[], 0),
+        message,
+    });
     Ok(())
 }

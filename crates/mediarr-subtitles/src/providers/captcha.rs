@@ -35,7 +35,10 @@ pub fn configured(cx: &Cx) -> bool {
     match cx.settings.captcha {
         CaptchaService::None => false,
         CaptchaService::AntiCaptcha => !cx.secrets.anti_captcha_key.is_empty(),
-        CaptchaService::DeathByCaptcha => !cx.secrets.death_by_captcha_username.is_empty() && !cx.secrets.death_by_captcha_password.is_empty(),
+        CaptchaService::DeathByCaptcha => {
+            !cx.secrets.death_by_captcha_username.is_empty()
+                && !cx.secrets.death_by_captcha_password.is_empty()
+        }
         CaptchaService::CaptchaAi => !cx.secrets.captchaai_key.is_empty(),
     }
 }
@@ -76,11 +79,18 @@ async fn anti_captcha(cx: &Cx, puzzle: &Puzzle<'_>) -> PResult<Option<String>> {
     const HOST: &str = "https://api.anti-captcha.com";
     let key = cx.secrets.anti_captcha_key.clone();
     let task = match puzzle {
-        Puzzle::Recaptcha { page_url, site_key, invisible } => json!({ "type": "RecaptchaV2TaskProxyless", "websiteURL": page_url, "websiteKey": site_key, "isInvisible": invisible }),
+        Puzzle::Recaptcha { page_url, site_key, invisible } => {
+            json!({ "type": "RecaptchaV2TaskProxyless", "websiteURL": page_url, "websiteKey": site_key, "isInvisible": invisible })
+        }
         Puzzle::Image(bytes) => json!({ "type": "ImageToTextTask", "body": b64(bytes) }),
     };
     for attempt in 0..TRIES {
-        let created = cx.json_of(cx.post(&format!("{HOST}/createTask"))?.json(&json!({ "clientKey": key, "task": task, "languagePool": "en" }))).await?;
+        let created = cx
+            .json_of(
+                cx.post(&format!("{HOST}/createTask"))?
+                    .json(&json!({ "clientKey": key, "task": task, "languagePool": "en" })),
+            )
+            .await?;
         if jint(&created, "errorId").unwrap_or(0) != 0 {
             match jstr(&created, "errorCode").as_str() {
                 "ERROR_ZERO_BALANCE" | "ERROR_KEY_DOES_NOT_EXIST" => return Ok(None),
@@ -88,14 +98,24 @@ async fn anti_captcha(cx: &Cx, puzzle: &Puzzle<'_>) -> PResult<Option<String>> {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     continue;
                 }
-                code => return Err(cx.err(ProviderErrorKind::Other, format!("anti-captcha.com: {code} {}", jstr(&created, "errorDescription")))),
+                code => {
+                    return Err(cx.err(
+                        ProviderErrorKind::Other,
+                        format!("anti-captcha.com: {code} {}", jstr(&created, "errorDescription")),
+                    ));
+                }
             }
         }
         let Some(task_id) = jint(&created, "taskId") else { return Ok(None) };
         let deadline = Instant::now() + TOKEN_TIMEOUT;
         while Instant::now() < deadline {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            let result = cx.json_of(cx.post(&format!("{HOST}/getTaskResult"))?.json(&json!({ "clientKey": key, "taskId": task_id }))).await?;
+            let result = cx
+                .json_of(
+                    cx.post(&format!("{HOST}/getTaskResult"))?
+                        .json(&json!({ "clientKey": key, "taskId": task_id })),
+                )
+                .await?;
             if jint(&result, "errorId").unwrap_or(0) != 0 {
                 break;
             }
@@ -115,7 +135,8 @@ async fn anti_captcha(cx: &Cx, puzzle: &Puzzle<'_>) -> PResult<Option<String>> {
 async fn death_by_captcha(cx: &Cx, puzzle: &Puzzle<'_>) -> PResult<Option<String>> {
     const API: &str = "http://api.dbcapi.me/api/captcha";
     const POLLS: [u64; 9] = [1, 1, 2, 3, 2, 2, 3, 2, 2];
-    let (user, pass) = (cx.secrets.death_by_captcha_username.clone(), cx.secrets.death_by_captcha_password.clone());
+    let (user, pass) =
+        (cx.secrets.death_by_captcha_username.clone(), cx.secrets.death_by_captcha_password.clone());
     let mut form: Vec<(&str, String)> = vec![("username", user), ("password", pass)];
     match puzzle {
         Puzzle::Recaptcha { page_url, site_key, .. } => {
@@ -125,10 +146,20 @@ async fn death_by_captcha(cx: &Cx, puzzle: &Puzzle<'_>) -> PResult<Option<String
         Puzzle::Image(bytes) => form.push(("captchafile", format!("base64:{}", b64(bytes)))),
     }
     for _ in 0..TRIES {
-        let mut job = cx.json_of(cx.post(API)?.header("Accept", "application/json").form(&form).timeout(Duration::from_secs(60))).await?;
+        let mut job = cx
+            .json_of(
+                cx.post(API)?
+                    .header("Accept", "application/json")
+                    .form(&form)
+                    .timeout(Duration::from_secs(60)),
+            )
+            .await?;
         let Some(id) = jint(&job, "captcha").filter(|id| *id > 0) else {
             if jint(&job, "status").unwrap_or(0) == 255 {
-                return Err(cx.err(ProviderErrorKind::Authentication, "deathbycaptcha.com refused the user name or password"));
+                return Err(cx.err(
+                    ProviderErrorKind::Authentication,
+                    "deathbycaptcha.com refused the user name or password",
+                ));
             }
             return Ok(None);
         };
@@ -137,7 +168,8 @@ async fn death_by_captcha(cx: &Cx, puzzle: &Puzzle<'_>) -> PResult<Option<String
         while jstr(&job, "text").is_empty() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_secs(*POLLS.get(poll).unwrap_or(&3))).await;
             poll += 1;
-            let pulled = cx.json_of(cx.get(&format!("{API}/{id}"))?.header("Accept", "application/json")).await?;
+            let pulled =
+                cx.json_of(cx.get(&format!("{API}/{id}"))?.header("Accept", "application/json")).await?;
             if jint(&pulled, "captcha") == Some(id) {
                 job = pulled;
             }
@@ -175,7 +207,9 @@ async fn captchaai(cx: &Cx, puzzle: &Puzzle<'_>) -> PResult<Option<String>> {
         };
         if jint(&created, "status") != Some(1) {
             match jstr(&created, "request").as_str() {
-                "ERROR_ZERO_BALANCE" | "ERROR_KEY_DOES_NOT_EXIST" | "ERROR_WRONG_USER_KEY" => return Ok(None),
+                "ERROR_ZERO_BALANCE" | "ERROR_KEY_DOES_NOT_EXIST" | "ERROR_WRONG_USER_KEY" => {
+                    return Ok(None);
+                }
                 "ERROR_NO_SLOT_AVAILABLE" => tokio::time::sleep(Duration::from_secs(5)).await,
                 _ if attempt + 1 >= TRIES => return Ok(None),
                 _ => {}
@@ -186,7 +220,14 @@ async fn captchaai(cx: &Cx, puzzle: &Puzzle<'_>) -> PResult<Option<String>> {
         let deadline = Instant::now() + TOKEN_TIMEOUT;
         while Instant::now() < deadline {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            let result = cx.json_of(cx.get(&format!("{HOST}/res.php"))?.query(&[("key", key.as_str()), ("action", "get"), ("id", job.as_str()), ("json", "1")])).await?;
+            let result = cx
+                .json_of(cx.get(&format!("{HOST}/res.php"))?.query(&[
+                    ("key", key.as_str()),
+                    ("action", "get"),
+                    ("id", job.as_str()),
+                    ("json", "1"),
+                ]))
+                .await?;
             if jint(&result, "status") == Some(1) {
                 return Ok(Some(jstr(&result, "request")).filter(|a| !a.is_empty()));
             }

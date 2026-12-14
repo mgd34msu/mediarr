@@ -18,7 +18,13 @@ impl MigrationName for Tables {
     }
 }
 
-async fn index(m: &SchemaManager<'_>, name: &str, table: &str, columns: &[&str], unique: bool) -> Result<(), DbErr> {
+async fn index(
+    m: &SchemaManager<'_>,
+    name: &str,
+    table: &str,
+    columns: &[&str],
+    unique: bool,
+) -> Result<(), DbErr> {
     let mut statement = Index::create();
     statement.name(name).table(Alias::new(table));
     for column in columns {
@@ -99,7 +105,14 @@ impl MigrationTrait for Tables {
                 .to_owned(),
         )
         .await?;
-        index(m, "ux_subtitle_wanted", "subtitle_wanted", &["media_file_id", "language", "forced", "hi"], true).await?;
+        index(
+            m,
+            "ux_subtitle_wanted",
+            "subtitle_wanted",
+            &["media_file_id", "language", "forced", "hi"],
+            true,
+        )
+        .await?;
         index(m, "ix_subtitle_wanted_title", "subtitle_wanted", &["title_id"], false).await?;
         m.create_table(
             Table::create()

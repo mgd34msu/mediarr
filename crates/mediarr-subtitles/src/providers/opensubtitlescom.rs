@@ -49,7 +49,9 @@ impl OpenSubtitlesCom {
     fn api_key(&self, cx: &Cx) -> PResult<String> {
         let key = cx.text("api_key");
         if key.is_empty() {
-            return Err(cx.config_error("an API consumer key is needed; create one at opensubtitles.com/consumers"));
+            return Err(
+                cx.config_error("an API consumer key is needed; create one at opensubtitles.com/consumers")
+            );
         }
         Ok(key)
     }
@@ -117,7 +119,9 @@ impl OpenSubtitlesCom {
             410 => Err(cx.err(ProviderErrorKind::Other, "the download link has expired")),
             429 => Err(cx.err(ProviderErrorKind::TooManyRequests, "too many requests")),
             502..=504 => Err(cx.err(ProviderErrorKind::ServiceUnavailable, format!("answered {status}"))),
-            _ => Err(cx.err(ProviderErrorKind::Other, format!("answered {status}: {}", jstr(&parsed, "message")))),
+            _ => Err(
+                cx.err(ProviderErrorKind::Other, format!("answered {status}: {}", jstr(&parsed, "message")))
+            ),
         }
     }
 
@@ -137,7 +141,9 @@ impl OpenSubtitlesCom {
         for item in jarr(&found, "data") {
             let attributes = &item["attributes"];
             let year = jint(attributes, "year").map(|y| y as i32);
-            if jstr(attributes, "title").to_lowercase() == title && (video.year.is_none() || video.year == year) {
+            if jstr(attributes, "title").to_lowercase() == title
+                && (video.year.is_none() || video.year == year)
+            {
                 return Ok(external_id(&jstr(item, "id")));
             }
         }
@@ -153,14 +159,24 @@ impl OpenSubtitlesCom {
 impl Provider for OpenSubtitlesCom {
     fn info(&self) -> ProviderInfo {
         ProviderInfo::new("opensubtitlescom", "OpenSubtitles.com", "https://www.opensubtitles.com")
-            .describe("Requires an account and an API consumer key. Free accounts download 20 subtitles a day")
+            .describe(
+                "Requires an account and an API consumer key. Free accounts download 20 subtitles a day",
+            )
             .fields(vec![
                 F::text("username", "Username"),
                 F::password("password", "Password"),
                 F::password("api_key", "API consumer key").help("Create one at opensubtitles.com/consumers"),
                 F::switch("use_hash", "Use hash", true),
-                F::switch("include_ai_translated", "Include AI translated subtitles in search results", false),
-                F::switch("include_machine_translated", "Include machine translated subtitles in search results", false),
+                F::switch(
+                    "include_ai_translated",
+                    "Include AI translated subtitles in search results",
+                    false,
+                ),
+                F::switch(
+                    "include_machine_translated",
+                    "Include machine translated subtitles in search results",
+                    false,
+                ),
             ])
             .hashes(&["opensubtitles"])
             .hash_verifiable()
@@ -173,11 +189,12 @@ impl Provider for OpenSubtitlesCom {
         let hash = if cx.flag("use_hash") { video.hashes.get("opensubtitles").cloned() } else { None };
         let imdb = video.imdb_id.as_deref().and_then(external_id);
         let series_imdb = video.series_imdb_id.as_deref().and_then(external_id);
-        let title_id = if (video.is_episode() && series_imdb.is_none()) || (video.is_movie() && imdb.is_none()) {
-            self.search_title(cx, video).await?
-        } else {
-            None
-        };
+        let title_id =
+            if (video.is_episode() && series_imdb.is_none()) || (video.is_movie() && imdb.is_none()) {
+                self.search_title(cx, video).await?
+            } else {
+                None
+            };
         let mut codes: Vec<String> = languages.iter().map(|l| to_os(&l.language).to_lowercase()).collect();
         codes.sort();
         codes.dedup();
@@ -230,7 +247,9 @@ impl Provider for OpenSubtitlesCom {
             if (all_forced && !forced) || (!any_forced && forced) {
                 continue;
             }
-            if (!include_ai && jbool(a, "ai_translated")) || (!include_machine && jbool(a, "machine_translated")) {
+            if (!include_ai && jbool(a, "ai_translated"))
+                || (!include_machine && jbool(a, "machine_translated"))
+            {
                 continue;
             }
             let Some(file) = jarr(a, "files").first() else { continue };
@@ -242,11 +261,12 @@ impl Provider for OpenSubtitlesCom {
             let imdb_match = jint(details, "parent_imdb_id").is_some_and(|p| Some(p as u64) == series_imdb)
                 || jint(details, "imdb_id").is_some_and(|p| Some(p as u64) == imdb);
             let hi = jbool(a, "hearing_impaired");
-            let mut found = Found::new(self.info().key, jstr(file, "file_id"), SubLang::new(language, forced, hi))
-                .release(jstr(a, "release"))
-                .link(jstr(a, "url"))
-                .uploader(jstr(&a["uploader"], "name"))
-                .data(json!({"file_id": jint(file, "file_id")}));
+            let mut found =
+                Found::new(self.info().key, jstr(file, "file_id"), SubLang::new(language, forced, hi))
+                    .release(jstr(a, "release"))
+                    .link(jstr(a, "url"))
+                    .uploader(jstr(&a["uploader"], "name"))
+                    .data(json!({"file_id": jint(file, "file_id")}));
             found.hash_verifiable = true;
             found.hi_verifiable = true;
             found.machine = jbool(a, "ai_translated") || jbool(a, "machine_translated");
@@ -315,4 +335,3 @@ impl Provider for OpenSubtitlesCom {
         ))
     }
 }
-

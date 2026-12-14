@@ -1,0 +1,430 @@
+//! The tags of audio files (upstream Lidarr's `AudioTag` and `AudioTagService`): reading
+//! them from FLAC, MP3 (ID3), M4A/MP4, Ogg Vorbis, Opus, WavPack, APE and WMA files, the
+//! audio properties beside them, and writing the library's metadata into them.
+//!
+//! Files are read through the filesystem gate and tags are written by building the whole
+//! new file in memory and putting it in place through the gate, so that safe mode keeps
+//! every file as it is.
+
+use std::io::Cursor;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use lofty::config::{ParseOptions, WriteOptions};
+use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
+use lofty::picture::{Picture, PictureType};
+use lofty::probe::Probe;
+use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
+use mediarr_core::media_info::MediaInfo;
+use mediarr_core::{Core, Error, Result};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+/// What the tags and the audio properties of a file say.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FileTags {
+    pub title: String,
+    pub artist: String,
+    pub album_artist: String,
+    pub album: String,
+    pub track_number: u32,
+    pub track_total: u32,
+    pub disc_number: u32,
+    pub disc_total: u32,
+    pub year: i32,
+    /// The release date as written, `2001-05-14` or a part of it.
+    pub date: String,
+    pub original_date: String,
+    /// ISO 3166 code of the country of the release.
+    pub country: String,
+    pub label: String,
+    pub catalog_number: String,
+    pub disambiguation: String,
+    pub media_format: String,
+    pub genres: Vec<String>,
+    pub comment: String,
+    pub recording_mbid: String,
+    pub track_mbid: String,
+    pub release_mbid: String,
+    pub release_group_mbid: String,
+    pub artist_mbid: String,
+    pub album_artist_mbid: String,
+    /// Seconds.
+    pub duration: f64,
+    /// Kilobits a second.
+    pub bitrate: i32,
+    pub sample_rate: i32,
+    pub bit_depth: i32,
+    pub channels: i32,
+    /// The codec, in the words quality is parsed from: `FLAC`, `MP3`, `ALAC`...
+    pub codec: String,
+    /// The kind of file: `Flac`, `Mpeg`, `Mp4`...
+    pub file_type: String,
+    /// Kinds of tag the file carries: `ID3v2`, `VorbisComments`...
+    pub tag_types: Vec<String>,
+    /// The file carries a front cover picture.
+    pub has_cover: bool,
+}
+
+static FEATURING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\s*(?:[\(\[]\s*)?\b(?:feat\.?|ft\.|featuring)\s+[^\)\]]*[\)\]]?\s*$")
+        .expect("a fixed pattern")
+});
+static LEADING_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:(\d)[-.](\d{1,2})|(\d{1,3}))(?:\s*[-._)]\s*|\s+)(.*)$").expect("a fixed pattern")
+});
+
+impl FileTags {
+    /// The title without the artists it features, which MusicBrainz never writes in a
+    /// track's title (upstream `CleanTitle`).
+    pub fn clean_title(&self) -> String {
+        FEATURING.replace(&self.title, "").trim().to_string()
+    }
+
+    pub fn album_artist_or_artist(&self) -> &str {
+        if self.album_artist.trim().is_empty() { &self.artist } else { &self.album_artist }
+    }
+
+    /// Fills in from the file's name what the tags do not say (upstream's
+    /// `AggregateFilenameInfo` and the parsing of a track's name): `01 - Title`,
+    /// `1-02 Title`, `Artist - Album - 03 - Title`.
+    pub fn fill_from_name(&mut self, path: &Path, folder_album: Option<(&str, &str)>) {
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let stem = stem.replace('_', " ");
+        let parts: Vec<&str> = stem.split(" - ").map(str::trim).filter(|p| !p.is_empty()).collect();
+        let mut rest = stem.trim().to_string();
+        // `Artist - Album - 03 - Title`
+        if let Some(index) = parts.iter().position(|p| p.chars().all(|c| c.is_ascii_digit()) && p.len() <= 3)
+            && index + 1 < parts.len()
+        {
+            if self.track_number == 0 {
+                self.track_number = parts[index].parse().unwrap_or(0);
+            }
+            if index >= 1 && self.artist.is_empty() {
+                self.artist = parts[0].to_string();
+            }
+            if index >= 2 && self.album.is_empty() {
+                self.album = parts[1].to_string();
+            }
+            rest = parts[index + 1..].join(" - ");
+        } else if let Some(found) = LEADING_NUMBER.captures(&stem) {
+            match (found.get(1), found.get(2), found.get(3)) {
+                (Some(disc), Some(track), _) => {
+                    if self.disc_number == 0 {
+                        self.disc_number = disc.as_str().parse().unwrap_or(0);
+                    }
+                    if self.track_number == 0 {
+                        self.track_number = track.as_str().parse().unwrap_or(0);
+                    }
+                }
+                (_, _, Some(track)) if self.track_number == 0 => {
+                    self.track_number = track.as_str().parse().unwrap_or(0);
+                }
+                _ => {}
+            }
+            rest = found.get(4).map(|m| m.as_str().to_string()).unwrap_or_default();
+        }
+        if self.title.trim().is_empty() {
+            self.title = rest.trim().to_string();
+        }
+        if let Some((artist, album)) = folder_album {
+            if self.artist.trim().is_empty() && self.album_artist.trim().is_empty() {
+                self.artist = artist.to_string();
+            }
+            if self.album.trim().is_empty() {
+                self.album = album.to_string();
+            }
+        }
+    }
+
+    /// What media analysis would say of the file, from its audio properties.
+    pub fn media_info(&self) -> MediaInfo {
+        MediaInfo {
+            schema_revision: mediarr_core::media_info::SCHEMA_REVISION,
+            container: Some(self.file_type.clone()).filter(|t| !t.is_empty()),
+            audio_format: Some(self.codec.clone()).filter(|c| !c.is_empty()),
+            audio_codec: Some(self.codec.clone()).filter(|c| !c.is_empty()),
+            audio_bitrate: (self.bitrate > 0).then(|| i64::from(self.bitrate) * 1000),
+            audio_channels: (self.channels > 0).then(|| f64::from(self.channels)),
+            audio_stream_count: 1,
+            audio_sample_rate: (self.sample_rate > 0).then_some(self.sample_rate),
+            audio_bits_per_sample: (self.bit_depth > 0).then_some(self.bit_depth),
+            run_time: (self.duration > 0.0).then_some(self.duration),
+            ..MediaInfo::default()
+        }
+    }
+}
+
+fn codec_of(file_type: FileType, bit_depth: i32) -> &'static str {
+    match file_type {
+        FileType::Flac => "FLAC",
+        FileType::Mpeg => "MP3",
+        FileType::Mp4 => {
+            if bit_depth > 0 {
+                "ALAC"
+            } else {
+                "AAC"
+            }
+        }
+        FileType::Aac => "AAC",
+        FileType::Vorbis => "OGG",
+        FileType::Opus => "Opus Version 1 Audio",
+        FileType::Speex => "OGG",
+        FileType::WavPack => "WavPack",
+        FileType::Ape => "monkey's audio",
+        FileType::Wav => "WAV",
+        FileType::Aiff => "PCM",
+        _ => "",
+    }
+}
+
+fn text_of(tag: &Tag, key: ItemKey) -> String {
+    tag.get_string(key).map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+fn year_of(date: &str) -> i32 {
+    date.get(..4).and_then(|y| y.parse().ok()).filter(|y| (1000..=9999).contains(y)).unwrap_or(0)
+}
+
+/// Reads the tags of an audio file in memory.
+pub fn read_bytes(bytes: Vec<u8>) -> std::result::Result<FileTags, String> {
+    let probe = Probe::new(Cursor::new(bytes))
+        .options(ParseOptions::new())
+        .guess_file_type()
+        .map_err(|e| format!("the file could not be read: {e}"))?;
+    let tagged = probe.read().map_err(|e| format!("the file could not be read: {e}"))?;
+    Ok(tags_of(&tagged))
+}
+
+fn tags_of(tagged: &TaggedFile) -> FileTags {
+    let properties = tagged.properties();
+    let bit_depth = properties.bit_depth().map(i32::from).unwrap_or(0);
+    let mut out = FileTags {
+        duration: properties.duration().as_secs_f64(),
+        bitrate: properties.audio_bitrate().and_then(|b| i32::try_from(b).ok()).unwrap_or(0),
+        sample_rate: properties.sample_rate().and_then(|b| i32::try_from(b).ok()).unwrap_or(0),
+        bit_depth,
+        channels: properties.channels().map(i32::from).unwrap_or(0),
+        codec: codec_of(tagged.file_type(), bit_depth).to_string(),
+        file_type: format!("{:?}", tagged.file_type()),
+        tag_types: tagged.tags().iter().map(|t| format!("{:?}", t.tag_type())).collect(),
+        has_cover: tagged.tags().iter().any(|t| {
+            t.pictures().iter().any(|p| matches!(p.pic_type(), PictureType::CoverFront | PictureType::Other))
+        }),
+        ..FileTags::default()
+    };
+    let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else { return out };
+    out.title = tag.title().map(|t| t.trim().to_string()).unwrap_or_default();
+    out.artist = tag.artist().map(|t| t.trim().to_string()).unwrap_or_default();
+    out.album = tag.album().map(|t| t.trim().to_string()).unwrap_or_default();
+    out.album_artist = text_of(tag, ItemKey::AlbumArtist);
+    out.track_number = tag.track().unwrap_or(0);
+    out.track_total = tag.track_total().unwrap_or(0);
+    out.disc_number = tag.disk().unwrap_or(0);
+    out.disc_total = tag.disk_total().unwrap_or(0);
+    out.date = [ItemKey::ReleaseDate, ItemKey::RecordingDate, ItemKey::Year]
+        .into_iter()
+        .map(|k| text_of(tag, k))
+        .find(|d| !d.is_empty())
+        .unwrap_or_default();
+    out.original_date = text_of(tag, ItemKey::OriginalReleaseDate);
+    out.year = year_of(&out.date);
+    out.country = text_of(tag, ItemKey::ReleaseCountry);
+    out.label = text_of(tag, ItemKey::Label);
+    out.catalog_number = text_of(tag, ItemKey::CatalogNumber);
+    out.media_format = text_of(tag, ItemKey::OriginalMediaType);
+    out.comment = tag.comment().map(|t| t.trim().to_string()).unwrap_or_default();
+    out.genres = tag.genre().map(|g| vec![g.trim().to_string()]).unwrap_or_default();
+    out.recording_mbid = text_of(tag, ItemKey::MusicBrainzRecordingId);
+    out.track_mbid = text_of(tag, ItemKey::MusicBrainzTrackId);
+    out.release_mbid = text_of(tag, ItemKey::MusicBrainzReleaseId);
+    out.release_group_mbid = text_of(tag, ItemKey::MusicBrainzReleaseGroupId);
+    out.artist_mbid = text_of(tag, ItemKey::MusicBrainzArtistId);
+    out.album_artist_mbid = text_of(tag, ItemKey::MusicBrainzReleaseArtistId);
+    out
+}
+
+/// Reads the tags of an audio file through the filesystem gate.
+pub async fn read(core: &Core, path: &Path) -> Result<FileTags> {
+    let bytes = core.fs().read(path).await?;
+    tokio::task::spawn_blocking(move || read_bytes(bytes))
+        .await
+        .map_err(|e| Error::Internal(format!("the tags could not be read: {e}")))?
+        .map_err(Error::invalid)
+}
+
+/// The tags the library writes into a file (upstream `AudioTag` built from a track).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TagValues {
+    pub title: String,
+    pub artist: String,
+    pub album_artist: String,
+    pub album: String,
+    pub track_number: u32,
+    pub track_total: u32,
+    pub disc_number: u32,
+    pub disc_total: u32,
+    pub date: String,
+    pub original_date: String,
+    pub year: i32,
+    pub country: String,
+    pub label: String,
+    pub catalog_number: String,
+    pub media_format: String,
+    pub genres: Vec<String>,
+    pub recording_mbid: String,
+    pub track_mbid: String,
+    pub release_mbid: String,
+    pub release_group_mbid: String,
+    pub artist_mbid: String,
+    pub album_artist_mbid: String,
+    pub release_type: String,
+}
+
+/// One difference between what a file's tags say and what the library would write.
+pub type TagDifference = mediarr_core::announce::TagChange;
+
+fn number_text(n: u32) -> String {
+    if n == 0 { String::new() } else { n.to_string() }
+}
+
+/// What would change in a file's tags (upstream `AudioTag.Diff`).
+pub fn differences(current: &FileTags, wanted: &TagValues) -> Vec<TagDifference> {
+    let pairs: Vec<(&str, String, String)> = vec![
+        ("Title", current.title.clone(), wanted.title.clone()),
+        ("Artist", current.artist.clone(), wanted.artist.clone()),
+        ("Album Artist", current.album_artist.clone(), wanted.album_artist.clone()),
+        ("Album", current.album.clone(), wanted.album.clone()),
+        ("Track Number", number_text(current.track_number), number_text(wanted.track_number)),
+        ("Track Count", number_text(current.track_total), number_text(wanted.track_total)),
+        ("Disc Number", number_text(current.disc_number), number_text(wanted.disc_number)),
+        ("Disc Count", number_text(current.disc_total), number_text(wanted.disc_total)),
+        ("Date", current.date.clone(), wanted.date.clone()),
+        ("Original Date", current.original_date.clone(), wanted.original_date.clone()),
+        ("Country", current.country.clone(), wanted.country.clone()),
+        ("Label", current.label.clone(), wanted.label.clone()),
+        ("Catalog Number", current.catalog_number.clone(), wanted.catalog_number.clone()),
+        ("Media", current.media_format.clone(), wanted.media_format.clone()),
+        ("Genres", current.genres.join("; "), wanted.genres.join("; ")),
+        ("MusicBrainz Recording Id", current.recording_mbid.clone(), wanted.recording_mbid.clone()),
+        ("MusicBrainz Track Id", current.track_mbid.clone(), wanted.track_mbid.clone()),
+        ("MusicBrainz Release Id", current.release_mbid.clone(), wanted.release_mbid.clone()),
+        (
+            "MusicBrainz Release Group Id",
+            current.release_group_mbid.clone(),
+            wanted.release_group_mbid.clone(),
+        ),
+        ("MusicBrainz Artist Id", current.artist_mbid.clone(), wanted.artist_mbid.clone()),
+        ("MusicBrainz Album Artist Id", current.album_artist_mbid.clone(), wanted.album_artist_mbid.clone()),
+    ];
+    pairs
+        .into_iter()
+        .filter(|(_, old, new)| old.trim() != new.trim())
+        .map(|(field, old, new)| TagDifference { field: field.to_string(), old, new })
+        .collect()
+}
+
+fn set_text(tag: &mut Tag, key: ItemKey, value: &str) {
+    if value.trim().is_empty() {
+        tag.remove_key(key);
+    } else {
+        tag.insert_text(key, value.trim().to_string());
+    }
+}
+
+/// The file in memory with `wanted` written into its tags; with `scrub`, the tags it
+/// carried before are dropped first (upstream's `ScrubAudioTags`); with `cover`, that
+/// picture becomes its front cover (upstream's `EmbedCoverArt`).
+pub fn write_bytes(
+    bytes: Vec<u8>,
+    wanted: &TagValues,
+    scrub: bool,
+    cover: Option<Vec<u8>>,
+) -> std::result::Result<Vec<u8>, String> {
+    let probe = Probe::new(Cursor::new(bytes.clone()))
+        .options(ParseOptions::new())
+        .guess_file_type()
+        .map_err(|e| format!("the file could not be read: {e}"))?;
+    let mut tagged = probe.read().map_err(|e| format!("the file could not be read: {e}"))?;
+    let primary = tagged.primary_tag_type();
+    let mut cursor = Cursor::new(bytes);
+    if scrub {
+        for tag_type in tagged.tags().iter().map(|t| t.tag_type()).collect::<Vec<_>>() {
+            tag_type
+                .remove_from(&mut cursor, WriteOptions::default())
+                .map_err(|e| format!("the old tags could not be removed: {e}"))?;
+            cursor.set_position(0);
+        }
+        tagged.clear();
+    }
+    let mut tag = tagged.tag(primary).cloned().unwrap_or_else(|| Tag::new(primary));
+    tag.set_title(wanted.title.clone());
+    tag.set_artist(wanted.artist.clone());
+    tag.set_album(wanted.album.clone());
+    set_text(&mut tag, ItemKey::AlbumArtist, &wanted.album_artist);
+    if wanted.track_number > 0 {
+        tag.set_track(wanted.track_number);
+    }
+    if wanted.track_total > 0 {
+        tag.set_track_total(wanted.track_total);
+    }
+    if wanted.disc_number > 0 {
+        tag.set_disk(wanted.disc_number);
+    }
+    if wanted.disc_total > 0 {
+        tag.set_disk_total(wanted.disc_total);
+    }
+    set_text(&mut tag, ItemKey::RecordingDate, &wanted.date);
+    set_text(&mut tag, ItemKey::ReleaseDate, &wanted.date);
+    set_text(&mut tag, ItemKey::Year, &if wanted.year > 0 { wanted.year.to_string() } else { String::new() });
+    set_text(&mut tag, ItemKey::OriginalReleaseDate, &wanted.original_date);
+    set_text(&mut tag, ItemKey::ReleaseCountry, &wanted.country);
+    set_text(&mut tag, ItemKey::Label, &wanted.label);
+    set_text(&mut tag, ItemKey::CatalogNumber, &wanted.catalog_number);
+    set_text(&mut tag, ItemKey::OriginalMediaType, &wanted.media_format);
+    set_text(&mut tag, ItemKey::Genre, &wanted.genres.join("; "));
+    set_text(&mut tag, ItemKey::MusicBrainzRecordingId, &wanted.recording_mbid);
+    set_text(&mut tag, ItemKey::MusicBrainzTrackId, &wanted.track_mbid);
+    set_text(&mut tag, ItemKey::MusicBrainzReleaseId, &wanted.release_mbid);
+    set_text(&mut tag, ItemKey::MusicBrainzReleaseGroupId, &wanted.release_group_mbid);
+    set_text(&mut tag, ItemKey::MusicBrainzArtistId, &wanted.artist_mbid);
+    set_text(&mut tag, ItemKey::MusicBrainzReleaseArtistId, &wanted.album_artist_mbid);
+    set_text(&mut tag, ItemKey::MusicBrainzReleaseType, &wanted.release_type);
+    if let Some(cover) = cover {
+        match Picture::from_reader(&mut Cursor::new(cover)) {
+            Ok(mut picture) => {
+                picture.set_pic_type(PictureType::CoverFront);
+                tag.remove_picture_type(PictureType::CoverFront);
+                tag.push_picture(picture);
+            }
+            Err(error) => tracing::debug!(%error, "the cover is not a picture a tag can hold"),
+        }
+    }
+    cursor.set_position(0);
+    tag.save_to(&mut cursor, WriteOptions::default())
+        .map_err(|e| format!("the tags could not be written: {e}"))?;
+    Ok(cursor.into_inner())
+}
+
+/// Writes tags into a file through the filesystem gate: the new file is built in memory and
+/// put in place at once.
+pub async fn write(
+    core: &Core,
+    path: &Path,
+    wanted: &TagValues,
+    scrub: bool,
+    cover: Option<Vec<u8>>,
+) -> Result<()> {
+    core.events().allow_change()?;
+    let bytes = core.fs().read(path).await?;
+    let wanted = wanted.clone();
+    let written = tokio::task::spawn_blocking(move || write_bytes(bytes, &wanted, scrub, cover))
+        .await
+        .map_err(|e| Error::Internal(format!("the tags could not be written: {e}")))?
+        .map_err(Error::invalid)?;
+    core.fs().write_atomic(path, written).await?;
+    Ok(())
+}

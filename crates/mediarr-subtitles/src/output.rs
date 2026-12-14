@@ -26,7 +26,12 @@ pub fn folder_for(video: &Path, settings: &SubtitleSettings) -> PathBuf {
 
 /// The file a subtitle of a video is written as: `<video name>.<language>[.forced|.hi].<ext>`.
 /// With `single_language` the language is left out.
-pub fn subtitle_path(video: &Path, lang: &SubLang, format: SubFormat, settings: &SubtitleSettings) -> PathBuf {
+pub fn subtitle_path(
+    video: &Path,
+    lang: &SubLang,
+    format: SubFormat,
+    settings: &SubtitleSettings,
+) -> PathBuf {
     let stem = video.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut name = stem;
     if !settings.single_language {
@@ -191,7 +196,9 @@ pub async fn post_process(fs: &Fs, settings: &SubtitleSettings, vars: &PostVars)
     let path = if program.contains('/') {
         PathBuf::from(program)
     } else {
-        crate::embedded::find_program(fs, "", program).await.ok_or_else(|| format!("{program} was not found"))?
+        crate::embedded::find_program(fs, "", program)
+            .await
+            .ok_or_else(|| format!("{program} was not found"))?
     };
     let spec = Program::new()
         .args(rest.iter().cloned())
@@ -232,7 +239,14 @@ impl WebhookAction {
 fn basic_auth(username: &str, password: &str) -> Option<String> {
     use base64::Engine;
     (!username.trim().is_empty() && !password.trim().is_empty()).then(|| {
-        format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", username.trim(), password.trim())))
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(format!(
+                "{}:{}",
+                username.trim(),
+                password.trim()
+            ))
+        )
     })
 }
 
@@ -281,7 +295,11 @@ pub async fn call_webhook(
 }
 
 /// Checks the webhook: its `/stats` page for an autopulse trigger address, else the address.
-pub async fn test_webhook(http: &HttpClient, settings: &SubtitleSettings, secrets: &SubtitleSecrets) -> Result<String, String> {
+pub async fn test_webhook(
+    http: &HttpClient,
+    settings: &SubtitleSettings,
+    secrets: &SubtitleSecrets,
+) -> Result<String, String> {
     let url = settings.external_webhook.url.trim();
     if url.is_empty() {
         return Err("no webhook address is set".into());

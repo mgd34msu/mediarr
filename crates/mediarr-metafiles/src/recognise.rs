@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 pub static XBMC_IMAGES: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:poster|banner|fanart|clearart|discart|keyart|landscape|logo|backdrop|clearlogo)\.(?:png|jpe?g)")
+    Regex::new(r"(?i)^(?:poster|banner|fanart|clearart|discart|keyart|landscape|logo|backdrop|clearlogo|cover|disc)\.(?:png|jpe?g)")
         .expect("a valid pattern")
 });
 

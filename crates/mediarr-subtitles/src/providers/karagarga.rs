@@ -38,7 +38,9 @@ impl Karagarga {
         if f_pass.is_empty() {
             f_pass = pass.clone();
         }
-        let main = self.req(cx, mediarr_http::Method::POST, &format!("{BASE}/takelogin.php"))?.form(&[("username", user.as_str()), ("password", pass.as_str())]);
+        let main = self
+            .req(cx, mediarr_http::Method::POST, &format!("{BASE}/takelogin.php"))?
+            .form(&[("username", user.as_str()), ("password", pass.as_str())]);
         let response = cx.send_any(main).await?;
         let page = response.text().await.unwrap_or_default();
         if page.contains("takelogin.php") || page.to_lowercase().contains("login failed") {
@@ -65,7 +67,10 @@ impl Karagarga {
     }
 
     async fn cached_get(&self, cx: &Cx, url: &str, params: &[(&str, String)]) -> PResult<String> {
-        let key = format!("page:{url}?{}", params.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&"));
+        let key = format!(
+            "page:{url}?{}",
+            params.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&")
+        );
         if let Some(page) = cx.recall_fresh(&key, CACHE).await {
             return Ok(page);
         }
@@ -87,15 +92,29 @@ impl Karagarga {
         for post in doc_all(&html, "div.post.entry-content") {
             for potential in all(post, "p, li.attachment, div") {
                 let Some(downloads) = first(potential, "span.desc.lighter") else { continue };
-                let Some(count) = text(downloads).split_whitespace().next().and_then(|n| n.trim().parse::<i64>().ok()) else { continue };
-                let Some(item) = all(potential, "a").into_iter().find(|a| first(*a, "strong").is_some()) else { continue };
+                let Some(count) =
+                    text(downloads).split_whitespace().next().and_then(|n| n.trim().parse::<i64>().ok())
+                else {
+                    continue;
+                };
+                let Some(item) = all(potential, "a").into_iter().find(|a| first(*a, "strong").is_some())
+                else {
+                    continue;
+                };
                 let release = first(item, "strong").map(text).unwrap_or_default();
                 let Some(href) = attr(item, "href").filter(|h| !h.is_empty()) else { continue };
                 if seen.contains(&href) {
                     continue;
                 }
                 seen.push(href.clone());
-                out.push((count, Found::new("karagarga", href.clone(), lang).release(release).link(href.clone()).matched(&["title", "year"]).data(json!({ "url": href }))));
+                out.push((
+                    count,
+                    Found::new("karagarga", href.clone(), lang)
+                        .release(release)
+                        .link(href.clone())
+                        .matched(&["title", "year"])
+                        .data(json!({ "url": href })),
+                ));
             }
         }
         Ok(out)
@@ -122,7 +141,13 @@ impl Provider for Karagarga {
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let Some(lang) = asked(languages, "en") else { return Ok(Vec::new()) };
         self.login(cx).await?;
-        let page = self.cached_get(cx, &format!("{BASE}/pots.php"), &[("search", video.title.clone()), ("status", "completed".into())]).await?;
+        let page = self
+            .cached_get(
+                cx,
+                &format!("{BASE}/pots.php"),
+                &[("search", video.title.clone()), ("status", "completed".into())],
+            )
+            .await?;
         let urls: Vec<String> = {
             let html = parse_html(&page);
             let Some(table) = doc_first(&html, "table[cellspacing=\"5\"]") else { return Ok(Vec::new()) };

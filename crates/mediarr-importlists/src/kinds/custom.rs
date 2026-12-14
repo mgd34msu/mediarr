@@ -1,6 +1,7 @@
 //! A custom list: an address that answers with a JSON list of movies, each with its TMDb id
 //! (`id`, as TMDb writes it, or `tmdbId`), optionally an IMDb id; or of series, each with
-//! its TVDB id (`tvdbId`), as upstream Sonarr's custom lists.
+//! its TVDB id (`tvdbId`), as upstream Sonarr's custom lists; or of artists, each with its
+//! MusicBrainz id (`MusicBrainzId`), as upstream Lidarr's.
 
 use serde_json::Value;
 
@@ -25,12 +26,12 @@ pub const CUSTOM: Implementation = Implementation {
 pub const SERIES: Implementation = Implementation {
     id: "CustomImport",
     name: "Custom List",
-    description: "An address that gives a JSON list of series with their TVDB ids.",
+    description: "An address that gives a JSON list of series with their TVDB ids, or of artists with their MusicBrainz ids.",
     info_url: "https://wiki.servarr.com/sonarr/settings#import-lists",
     list_type: ListType::Advanced,
     min_refresh: hours(6),
-    serves: &[ListKind::Series],
-    fields: || vec![Field::text("baseUrl", "List URL", "The address of the series list.", "").required()],
+    serves: &[ListKind::Series, ListKind::Music],
+    fields: || vec![Field::text("baseUrl", "List URL", "The address of the list.", "").required()],
     source: || Box::new(CustomSeries),
 };
 
@@ -48,6 +49,17 @@ impl Source for CustomSeries {
         let answer = cx.json(text(s, "baseUrl"), &[("accept", "application/json")]).await?;
         let entries =
             answer.as_array().ok_or_else(|| Error::fetch("the address did not answer with a JSON list"))?;
+        if cx.kind == ListKind::Music {
+            let items = entries
+                .iter()
+                .filter_map(|entry| {
+                    let id = entry["MusicBrainzId"].as_str().or(entry["musicBrainzId"].as_str())?;
+                    let item = ListItem::artist(&string(&entry["artistName"]), Some(id));
+                    item.others.contains_key("musicbrainz").then_some(item)
+                })
+                .collect();
+            return Ok(Fetched::of(util::capped(items, MAX_ITEMS)));
+        }
         let items = entries
             .iter()
             .filter_map(|entry| {
@@ -92,7 +104,8 @@ impl Source for Custom {
                 let imdb = util::imdb_id(&string(&entry["imdb_id"]))
                     .or_else(|| util::imdb_id(&string(&entry["imdbId"])));
                 let item = ListItem {
-                    others: Default::default(), parts: Vec::new(),
+                    others: Default::default(),
+                    parts: Vec::new(),
                     tmdb_id: tmdb,
                     imdb_id: imdb,
                     title: string(&entry["title"]),

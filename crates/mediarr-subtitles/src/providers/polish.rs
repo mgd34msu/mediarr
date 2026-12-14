@@ -37,7 +37,14 @@ impl NapiProjekt {
         for attempt in 0..3 {
             match cx.bytes_of(req.clone()).await {
                 Ok(b) => return Ok(b),
-                Err(e) if matches!(e.kind, ProviderErrorKind::Configuration | ProviderErrorKind::Authentication) => return Err(e),
+                Err(e)
+                    if matches!(
+                        e.kind,
+                        ProviderErrorKind::Configuration | ProviderErrorKind::Authentication
+                    ) =>
+                {
+                    return Err(e);
+                }
                 Err(e) => last = Some(e),
             }
             if attempt < 2 {
@@ -50,8 +57,18 @@ impl NapiProjekt {
     /// The subtitle kept under a hash, if there is one.
     async fn by_hash(&self, cx: &Cx, hash: &str) -> PResult<Option<Vec<u8>>> {
         let Some(second) = subhash(hash) else { return Ok(None) };
-        let params = [("v", "dreambox"), ("kolejka", "false"), ("nick", ""), ("pass", ""), ("napios", "Linux"), ("l", "PL"), ("f", hash), ("t", second.as_str())];
-        let bytes = self.retry(cx, cx.get(NAPI_UNIT)?.query(&params).timeout(Duration::from_secs(10))).await?;
+        let params = [
+            ("v", "dreambox"),
+            ("kolejka", "false"),
+            ("nick", ""),
+            ("pass", ""),
+            ("napios", "Linux"),
+            ("l", "PL"),
+            ("f", hash),
+            ("t", second.as_str()),
+        ];
+        let bytes =
+            self.retry(cx, cx.get(NAPI_UNIT)?.query(&params).timeout(Duration::from_secs(10))).await?;
         Ok((!bytes.starts_with(b"NPc0")).then_some(bytes))
     }
 
@@ -63,16 +80,28 @@ impl NapiProjekt {
             ("queryYear", video.year.map(|y| y.to_string()).unwrap_or_default()),
             ("associate", String::new()),
         ];
-        let bytes = self.retry(cx, cx.post("https://www.napiprojekt.pl/ajax/search_catalog.php")?.form(&form)).await?;
+        let bytes = self
+            .retry(cx, cx.post("https://www.napiprojekt.pl/ajax/search_catalog.php")?.form(&form))
+            .await?;
         let page = String::from_utf8_lossy(&bytes).into_owned();
         let html = parse_html(&page);
-        let imdb = if video.is_episode() { video.series_imdb_id.as_deref() } else { video.imdb_id.as_deref() };
-        let slug = |a: scraper::ElementRef| attr(a, "href").map(|h| h.strip_prefix("napisy-").unwrap_or(&h).to_string());
+        let imdb =
+            if video.is_episode() { video.series_imdb_id.as_deref() } else { video.imdb_id.as_deref() };
+        let slug = |a: scraper::ElementRef| {
+            attr(a, "href").map(|h| h.strip_prefix("napisy-").unwrap_or(&h).to_string())
+        };
         if let Some(imdb) = imdb {
             for entry in doc_all(&html, "div.greyBoxCatcher") {
-                let hit = all(entry, "a[href]").into_iter().any(|a| attr(a, "href").is_some_and(|h| h.starts_with(&format!("https://www.imdb.com/title/{imdb}"))));
+                let hit = all(entry, "a[href]").into_iter().any(|a| {
+                    attr(a, "href")
+                        .is_some_and(|h| h.starts_with(&format!("https://www.imdb.com/title/{imdb}")))
+                });
                 if hit && let Some(s) = first(entry, "a.movieTitleCat[href]").and_then(slug) {
-                    let matches = if video.is_episode() { vec!["series", "year", "series_imdb_id"] } else { vec!["title", "year", "imdb_id"] };
+                    let matches = if video.is_episode() {
+                        vec!["series", "year", "series_imdb_id"]
+                    } else {
+                        vec!["title", "year", "imdb_id"]
+                    };
                     return Ok(Some((s, matches)));
                 }
             }
@@ -110,13 +139,19 @@ impl Provider for NapiProjekt {
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let Some(lang) = asked(languages, "pl") else { return Ok(Vec::new()) };
-        let (hash_only, only_authors, only_real_names) = (cx.flag("hash_only"), cx.flag("only_authors"), cx.flag("only_real_names"));
+        let (hash_only, only_authors, only_real_names) =
+            (cx.flag("hash_only"), cx.flag("only_authors"), cx.flag("only_real_names"));
         let mut out = Vec::new();
         if (hash_only || !(only_authors || only_real_names))
             && let Some(hash) = video.hashes.get("napiprojekt")
             && self.by_hash(cx, hash).await?.is_some()
         {
-            out.push(Found::new("napiprojekt", hash.clone(), lang).release(hash.clone()).matched(&["hash"]).data(json!({ "hash": hash })));
+            out.push(
+                Found::new("napiprojekt", hash.clone(), lang)
+                    .release(hash.clone())
+                    .matched(&["hash"])
+                    .data(json!({ "hash": hash })),
+            );
         }
         if hash_only {
             return Ok(out);
@@ -126,29 +161,50 @@ impl Provider for NapiProjekt {
             (true, Some(s), Some(e)) => format!("-s{s:02}e{e:02}"),
             _ => String::new(),
         };
-        let bytes = self.retry(cx, cx.get(&format!("https://www.napiprojekt.pl/napisy1,7,0-dla-{slug}{episode}"))?).await?;
+        let bytes = self
+            .retry(cx, cx.get(&format!("https://www.napiprojekt.pl/napisy1,7,0-dla-{slug}{episode}"))?)
+            .await?;
         let page = String::from_utf8_lossy(&bytes).into_owned();
         let html = parse_html(&page);
-        let machine = ["brak", "automat", "si", "chatgpt", "ai", "robot", "maszynowe", "tłumaczenie maszynowe"];
+        let machine =
+            ["brak", "automat", "si", "chatgpt", "ai", "robot", "maszynowe", "tłumaczenie maszynowe"];
         for row in doc_all(&html, "tr[title]") {
             let tooltip = attr(row, "title").unwrap_or_default();
             for link in all(row, "a.tableA[href]") {
-                let hash = attr(link, "href").unwrap_or_default().trim_start_matches("napiprojekt:").to_string();
-                let cells: Vec<String> = all(row, "p").into_iter().map(|p| p.text().next().unwrap_or_default().trim().to_string()).collect();
+                let hash =
+                    attr(link, "href").unwrap_or_default().trim_start_matches("napiprojekt:").to_string();
+                let cells: Vec<String> = all(row, "p")
+                    .into_iter()
+                    .map(|p| p.text().next().unwrap_or_default().trim().to_string())
+                    .collect();
                 let cell = |i: usize| cells.get(i).cloned().unwrap_or_default();
                 let mut author = cell(4);
                 if author.is_empty() {
-                    author = super::util::captured(&re(r"<b>Autor:</b> (.*?)\("), &tooltip).map(|a| a.trim().to_string()).unwrap_or_default();
+                    author = super::util::captured(&re(r"<b>Autor:</b> (.*?)\("), &tooltip)
+                        .map(|a| a.trim().to_string())
+                        .unwrap_or_default();
                 }
                 if only_authors && machine.contains(&author.to_lowercase().as_str()) {
                     continue;
                 }
-                if only_real_names && !(re(r"^(?:.*[A-Z]){2}").is_match(&author) && re(r"[a-z]").is_match(&author) || re(r"^\w+\s\w+$").is_match(&author)) {
+                if only_real_names
+                    && !(re(r"^(?:.*[A-Z]){2}").is_match(&author) && re(r"[a-z]").is_match(&author)
+                        || re(r"^\w+\s\w+$").is_match(&author))
+                {
                     continue;
                 }
-                let resolution = super::util::captured(&re(r"<b>Video rozdzielczość:</b> (.*?)<"), &tooltip).unwrap_or_default();
-                let fps = super::util::captured(&re(r"<b>Video FPS:</b> (.*?)<"), &tooltip).unwrap_or_default();
-                let info = format!("Autor: {author} | {} | {} | {} | {} | {}", resolution.trim(), fps.trim(), cell(1), cell(5), cell(3));
+                let resolution = super::util::captured(&re(r"<b>Video rozdzielczość:</b> (.*?)<"), &tooltip)
+                    .unwrap_or_default();
+                let fps =
+                    super::util::captured(&re(r"<b>Video FPS:</b> (.*?)<"), &tooltip).unwrap_or_default();
+                let info = format!(
+                    "Autor: {author} | {} | {} | {} | {} | {}",
+                    resolution.trim(),
+                    fps.trim(),
+                    cell(1),
+                    cell(5),
+                    cell(3)
+                );
                 let mut m = matches.clone();
                 if !episode.is_empty() {
                     m.extend(["season", "episode"]);
@@ -156,14 +212,23 @@ impl Provider for NapiProjekt {
                 if out.iter().any(|f: &Found| f.id == hash) {
                     continue;
                 }
-                out.push(Found::new("napiprojekt", hash.clone(), lang).release(info).uploader(author).matched(&m).fps(fps.trim().parse().ok()).data(json!({ "hash": hash })));
+                out.push(
+                    Found::new("napiprojekt", hash.clone(), lang)
+                        .release(info)
+                        .uploader(author)
+                        .matched(&m)
+                        .fps(fps.trim().parse().ok())
+                        .data(json!({ "hash": hash })),
+                );
             }
         }
         Ok(out)
     }
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
-        self.by_hash(cx, &found.data_str("hash")).await?.ok_or_else(|| cx.err(ProviderErrorKind::Other, "NapiProjekt has no subtitle under this hash"))
+        self.by_hash(cx, &found.data_str("hash"))
+            .await?
+            .ok_or_else(|| cx.err(ProviderErrorKind::Other, "NapiProjekt has no subtitle under this hash"))
     }
 }
 
@@ -183,8 +248,23 @@ impl Napisy24 {
         }
         let size = video.size.to_string();
         let name = video.file_name();
-        let form = [("postAction", "CheckSub"), ("ua", user.as_str()), ("ap", pass.as_str()), ("fs", size.as_str()), ("fh", hash), ("fn", name.as_str()), ("n24pref", "1")];
-        let bytes = cx.bytes_of(cx.post(NAPISY24)?.header("User-Agent", "Subliminal/2.1").form(&form).timeout(Duration::from_secs(10))).await?;
+        let form = [
+            ("postAction", "CheckSub"),
+            ("ua", user.as_str()),
+            ("ap", pass.as_str()),
+            ("fs", size.as_str()),
+            ("fh", hash),
+            ("fn", name.as_str()),
+            ("n24pref", "1"),
+        ];
+        let bytes = cx
+            .bytes_of(
+                cx.post(NAPISY24)?
+                    .header("User-Agent", "Subliminal/2.1")
+                    .form(&form)
+                    .timeout(Duration::from_secs(10)),
+            )
+            .await?;
         let split = bytes.windows(2).position(|w| w == b"||");
         let (head, body) = match split {
             Some(i) => (&bytes[..i], &bytes[i + 2..]),
@@ -200,7 +280,8 @@ impl Napisy24 {
         if head.get(..4) != Some("OK-2") {
             return Ok(None);
         }
-        let info: std::collections::HashMap<&str, &str> = head.split('|').skip(1).filter_map(|p| p.split_once(':')).collect();
+        let info: std::collections::HashMap<&str, &str> =
+            head.split('|').skip(1).filter_map(|p| p.split_once(':')).collect();
         let imdb = info.get("imdb").map(|i| format!("tt{i:0>7}")).unwrap_or_default();
         let member = archive::members(body).map_err(|e| cx.parse_error(e))?.into_iter().next();
         let Some(member) = member else { return Ok(None) };
@@ -230,7 +311,11 @@ impl Provider for Napisy24 {
         if video.imdb_id.as_deref() == Some(imdb.as_str()) {
             matches.push("imdb_id");
         }
-        Ok(vec![Found::new("napisy24", hash.clone(), lang).matched(&matches).data(json!({ "hash": hash, "size": video.size, "name": video.file_name() }))])
+        Ok(vec![
+            Found::new("napisy24", hash.clone(), lang)
+                .matched(&matches)
+                .data(json!({ "hash": hash, "size": video.size, "name": video.file_name() })),
+        ])
     }
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
@@ -240,6 +325,9 @@ impl Provider for Napisy24 {
             ..Video::default()
         };
         let hash = found.data_str("hash");
-        self.query(cx, &video, &hash).await?.map(|(_, content)| content).ok_or_else(|| cx.err(ProviderErrorKind::Other, "Napisy24 no longer has this subtitle"))
+        self.query(cx, &video, &hash)
+            .await?
+            .map(|(_, content)| content)
+            .ok_or_else(|| cx.err(ProviderErrorKind::Other, "Napisy24 no longer has this subtitle"))
     }
 }

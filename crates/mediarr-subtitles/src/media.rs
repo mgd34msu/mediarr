@@ -209,7 +209,12 @@ impl LibraryFiles {
     }
 
     async fn tag_labels(&self) -> std::collections::HashMap<i64, String> {
-        self.core.tags().list().await.map(|tags| tags.into_iter().map(|t| (t.id, t.label)).collect()).unwrap_or_default()
+        self.core
+            .tags()
+            .list()
+            .await
+            .map(|tags| tags.into_iter().map(|t| (t.id, t.label)).collect())
+            .unwrap_or_default()
     }
 
     fn describe(
@@ -268,7 +273,10 @@ impl LibraryFiles {
             scene_name: file.scene_name.clone(),
             release_group: file.release_group.clone(),
             edition: file.edition.clone(),
-            audio_languages: info.map(|i| i.audio_languages.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| file.languages.clone()),
+            audio_languages: info
+                .map(|i| i.audio_languages.clone())
+                .filter(|l| !l.is_empty())
+                .unwrap_or_else(|| file.languages.clone()),
             resolution: info.and_then(|i| resolution_of(i.width, i.height)),
             video_codec: info.and_then(|i| i.video_codec.clone().or(i.video_format.clone())),
             audio_codec: info.and_then(|i| i.audio_codec.clone().or(i.audio_format.clone())),
@@ -307,8 +315,13 @@ impl LibraryFiles {
                     media.absolute_episode =
                         data_int(&first.data, &["absoluteEpisodeNumber", "absoluteNumber"]).map(|n| n as i32);
                     media.imdb_id = data_str(&first.data, &["imdbId"]);
-                    media.tvdb_id = data_int(&first.data, &["tvdbId"])
-                        .or_else(|| first.foreign_id.as_deref().and_then(|f| f.strip_prefix("tvdb:")).and_then(|n| n.parse().ok()));
+                    media.tvdb_id = data_int(&first.data, &["tvdbId"]).or_else(|| {
+                        first
+                            .foreign_id
+                            .as_deref()
+                            .and_then(|f| f.strip_prefix("tvdb:"))
+                            .and_then(|n| n.parse().ok())
+                    });
                     media.tmdb_id = data_int(&first.data, &["tmdbId"]);
                     media.anidb_episode_id = data_int(&first.data, &["anidbId", "anidbEpisodeId"]);
                 }
@@ -322,14 +335,21 @@ impl LibraryFiles {
     /// web address.
     async fn info_url(&self, title_id: i64, scene_name: Option<&str>) -> Option<String> {
         let scene = scene_name.filter(|s| !s.trim().is_empty())?;
-        let grabs = self.core.history().of_title(title_id, Some(mediarr_core::history::HistoryEventType::Grabbed)).await.ok()?;
-        grabs
-            .iter()
-            .filter(|g| g.source_title.eq_ignore_ascii_case(scene))
-            .find_map(|g| g.data.get("guid").filter(|u| u.starts_with("http://") || u.starts_with("https://")).cloned())
+        let grabs = self
+            .core
+            .history()
+            .of_title(title_id, Some(mediarr_core::history::HistoryEventType::Grabbed))
+            .await
+            .ok()?;
+        grabs.iter().filter(|g| g.source_title.eq_ignore_ascii_case(scene)).find_map(|g| {
+            g.data.get("guid").filter(|u| u.starts_with("http://") || u.starts_with("https://")).cloned()
+        })
     }
 
-    async fn of_detail(&self, title_id: i64) -> crate::Result<Option<(mediarr_core::media::library::TitleDetail, MediaKind)>> {
+    async fn of_detail(
+        &self,
+        title_id: i64,
+    ) -> crate::Result<Option<(mediarr_core::media::library::TitleDetail, MediaKind)>> {
         let detail = match self.core.library().get_title(title_id).await {
             Ok(detail) => detail,
             Err(mediarr_core::Error::NotFound(_)) => return Ok(None),

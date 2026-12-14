@@ -101,7 +101,9 @@ fn names_of(mappings: &Mappings, tvdb: i64) -> Vec<Value> {
         let Some(name) = entry.name.as_ref().filter(|n| !n.trim().is_empty()) else { continue };
         let season = if entry.absolute { None } else { entry.tvdb_season };
         if seen.insert((name.to_lowercase(), season)) {
-            out.push(json!({ "title": name, "season": season, "source": "anime-lists", "anidb": entry.anidb }));
+            out.push(
+                json!({ "title": name, "season": season, "source": "anime-lists", "anidb": entry.anidb }),
+            );
         }
     }
     out
@@ -149,7 +151,9 @@ pub async fn apply(core: &Core, title_id: i64, mappings: &Mappings) -> Result<bo
         title_data["sceneNames"] = names;
         title_data["animeMappings"] = anime;
         title_data["useSceneNumbering"] = json!(numbered);
-        core.library().update_title(title_id, TitleChange { data: Some(title_data), ..Default::default() }).await?;
+        core.library()
+            .update_title(title_id, TitleChange { data: Some(title_data), ..Default::default() })
+            .await?;
         changed = true;
     }
     let episodes = data::episodes(&detail);
@@ -205,10 +209,12 @@ fn scene_numbers(episodes: &[EpisodeView<'_>], mappings: &[SceneNumber]) -> Hash
         return out;
     }
     for mapping in mappings {
-        if mapping.scene_season == 0 && mapping.scene_episode == 0 && mapping.scene_absolute.unwrap_or(0) == 0 {
+        if mapping.scene_season == 0 && mapping.scene_episode == 0 && mapping.scene_absolute.unwrap_or(0) == 0
+        {
             continue;
         }
-        let Some(episode) = episodes.iter().find(|e| e.season == mapping.season && e.number == mapping.episode)
+        let Some(episode) =
+            episodes.iter().find(|e| e.season == mapping.season && e.number == mapping.episode)
         else {
             continue;
         };
@@ -226,11 +232,8 @@ fn scene_numbers(episodes: &[EpisodeView<'_>], mappings: &[SceneNumber]) -> Hash
     if !any_scene {
         return out;
     }
-    let mapped_seasons: HashSet<i32> = episodes
-        .iter()
-        .filter(|e| e.season != 0 && out.contains_key(&e.item.id))
-        .map(|e| e.season)
-        .collect();
+    let mapped_seasons: HashSet<i32> =
+        episodes.iter().filter(|e| e.season != 0 && out.contains_key(&e.item.id)).map(|e| e.season).collect();
     let mut scene_episodes: HashMap<i32, HashSet<i32>> = HashMap::new();
     let mut first_tvdb: BTreeMap<i32, i32> = BTreeMap::new();
     for m in mappings {
@@ -255,7 +258,8 @@ fn scene_numbers(episodes: &[EpisodeView<'_>], mappings: &[SceneNumber]) -> Hash
     for episode in episodes.iter().filter(|e| unverified.contains(&e.item.id)) {
         let mut found = Found { unverified: true, ..Default::default() };
         if episode.season >= last_tvdb_season {
-            let in_season: Vec<&SceneNumber> = mappings.iter().filter(|m| m.season == episode.season).collect();
+            let in_season: Vec<&SceneNumber> =
+                mappings.iter().filter(|m| m.season == episode.season).collect();
             if in_season.iter().any(|m| m.episode >= episode.number) {
                 out.insert(episode.item.id, found);
                 continue;
@@ -282,7 +286,12 @@ fn scene_numbers(episodes: &[EpisodeView<'_>], mappings: &[SceneNumber]) -> Hash
 }
 
 /// Sets the scene numbers of an episode by hand, or takes them back to what the scene says.
-pub async fn set_override(core: &Core, title_id: i64, episode_id: i64, numbers: &SceneOverride) -> Result<()> {
+pub async fn set_override(
+    core: &Core,
+    title_id: i64,
+    episode_id: i64,
+    numbers: &SceneOverride,
+) -> Result<()> {
     let detail = core.library().get_title(title_id).await?;
     if detail.title.media_type != MEDIA_TYPE {
         return Err(Error::invalid("that title is not a series"));
@@ -321,7 +330,9 @@ pub async fn set_override(core: &Core, title_id: i64, episode_id: i64, numbers: 
             object.insert("sceneAbsoluteNumber".into(), json!(absolute));
         }
     }
-    core.library().update_items(title_id, &[ItemChange { id: episode_id, data: Some(next), ..Default::default() }]).await?;
+    core.library()
+        .update_items(title_id, &[ItemChange { id: episode_id, data: Some(next), ..Default::default() }])
+        .await?;
     if clear && let Err(error) = update_title(core, title_id).await {
         tracing::debug!(%error, "the scene numbering of a series could not be read again");
     }
@@ -373,7 +384,10 @@ pub fn anime_mappings(title: &mediarr_core::media::library::Title) -> Vec<AnimeM
             list.iter()
                 .map(|m| AnimeMapping {
                     name: m.get("name").and_then(Value::as_str).map(str::to_string),
-                    tvdb_season: m.get("tvdbSeason").and_then(Value::as_i64).and_then(|s| i32::try_from(s).ok()),
+                    tvdb_season: m
+                        .get("tvdbSeason")
+                        .and_then(Value::as_i64)
+                        .and_then(|s| i32::try_from(s).ok()),
                     absolute: m.get("absolute").and_then(Value::as_bool).unwrap_or(false),
                     episode_offset: m
                         .get("episodeOffset")

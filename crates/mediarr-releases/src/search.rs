@@ -705,7 +705,8 @@ impl ReleaseSearch {
         let parsed = parser::parse(ctx.kind, &title);
         let indexer = candidate_indexer(&resource, known.get(&resource.indexer_id));
         let languages = languages_of(&parsed, &resource);
-        let mapped = match planner.and_then(|p| p.map_items(detail, scope, asked, &parsed, &resource.release)) {
+        let mapped = match planner.and_then(|p| p.map_items(detail, scope, asked, &parsed, &resource.release))
+        {
             Some(mapped) => mapped,
             None => map_items(ctx.kind, detail, scope, asked, &parsed, &resource).map(|items| (items, None)),
         };

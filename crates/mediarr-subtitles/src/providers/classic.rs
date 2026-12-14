@@ -36,19 +36,36 @@ impl Provider for Shooter {
         for (code, shooter) in [("en", "eng"), ("zh", "chn")] {
             let Some(lang) = asked(languages, code) else { continue };
             let name = video.file_name();
-            let req = cx.post(SHOOTER)?.header("User-Agent", "Subliminal/2.1").query(&[("filehash", hash.as_str()), ("pathinfo", name.as_str()), ("format", "json"), ("lang", shooter)]).timeout(Duration::from_secs(10));
+            let req = cx
+                .post(SHOOTER)?
+                .header("User-Agent", "Subliminal/2.1")
+                .query(&[
+                    ("filehash", hash.as_str()),
+                    ("pathinfo", name.as_str()),
+                    ("format", "json"),
+                    ("lang", shooter),
+                ])
+                .timeout(Duration::from_secs(10));
             let bytes = cx.bytes_of(req).await?;
             if bytes == b"\xff" {
                 continue;
             }
             let results: Value = serde_json::from_slice(&bytes).map_err(|e| cx.parse_error(e))?;
             for result in results.as_array().map(Vec::as_slice).unwrap_or_default() {
-                for file in result.get("Files").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
+                for file in
+                    result.get("Files").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
+                {
                     let link = super::util::jstr(file, "Link");
                     if link.is_empty() {
                         continue;
                     }
-                    out.push(Found::new("shooter", link.clone(), lang).release(hash.clone()).link(link.clone()).matched(&["hash"]).data(json!({ "url": link })));
+                    out.push(
+                        Found::new("shooter", link.clone(), lang)
+                            .release(hash.clone())
+                            .link(link.clone())
+                            .matched(&["hash"])
+                            .data(json!({ "url": link })),
+                    );
                 }
             }
         }
@@ -56,7 +73,14 @@ impl Provider for Shooter {
     }
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
-        Ok(fix_line_ending(cx.bytes_of(cx.get(&found.data_str("url"))?.header("User-Agent", "Subliminal/2.1").timeout(Duration::from_secs(10))).await?))
+        Ok(fix_line_ending(
+            cx.bytes_of(
+                cx.get(&found.data_str("url"))?
+                    .header("User-Agent", "Subliminal/2.1")
+                    .timeout(Duration::from_secs(10)),
+            )
+            .await?,
+        ))
     }
 }
 
@@ -98,9 +122,20 @@ impl TvSubtitles {
             doc_all(&html, "a[href^=\"tvshow-\"]")
                 .into_iter()
                 .filter_map(|a| {
-                    let id = super::util::captured(&re(r"^tvshow-(\d+)-\d+\.html$"), &attr(a, "href")?)?.parse().ok()?;
-                    let td = a.ancestors().filter_map(scraper::ElementRef::wrap).find(|e| e.value().name() == "td")?;
-                    let year = td.next_siblings().filter_map(scraper::ElementRef::wrap).filter(|e| e.value().name() == "td").last().and_then(|c| super::util::captured(&re(r"^\s*(\d{4})"), &text(c))).and_then(|y| y.parse().ok());
+                    let id = super::util::captured(&re(r"^tvshow-(\d+)-\d+\.html$"), &attr(a, "href")?)?
+                        .parse()
+                        .ok()?;
+                    let td = a
+                        .ancestors()
+                        .filter_map(scraper::ElementRef::wrap)
+                        .find(|e| e.value().name() == "td")?;
+                    let year = td
+                        .next_siblings()
+                        .filter_map(scraper::ElementRef::wrap)
+                        .filter(|e| e.value().name() == "td")
+                        .last()
+                        .and_then(|c| super::util::captured(&re(r"^\s*(\d{4})"), &text(c)))
+                        .and_then(|y| y.parse().ok());
                     Some((text(a), id, year))
                 })
                 .collect()
@@ -121,7 +156,11 @@ impl TvSubtitles {
             if base != wanted && sanitize(&name) != wanted {
                 continue;
             }
-            let show_year = caps.as_ref().and_then(|c| c.name("year")).and_then(|y| y.as_str().parse::<i32>().ok()).or(first_year);
+            let show_year = caps
+                .as_ref()
+                .and_then(|c| c.name("year"))
+                .and_then(|y| y.as_str().parse::<i32>().ok())
+                .or(first_year);
             match year {
                 None => {
                     exact = Some(id);
@@ -151,7 +190,11 @@ impl TvSubtitles {
             let html = parse_html(&page);
             doc_all(&html, "table#table5 tr")
                 .into_iter()
-                .filter(|r| all(*r, "a[href]").iter().any(|a| re(r"^episode-\d+\.html$").is_match(&attr(*a, "href").unwrap_or_default())))
+                .filter(|r| {
+                    all(*r, "a[href]")
+                        .iter()
+                        .any(|a| re(r"^episode-\d+\.html$").is_match(&attr(*a, "href").unwrap_or_default()))
+                })
                 .filter_map(|r| {
                     let cells = all(r, "td");
                     let episode = text(*cells.first()?).split('x').nth(1)?.trim().parse().ok()?;
@@ -172,7 +215,10 @@ impl TvSubtitles {
 impl Provider for TvSubtitles {
     fn info(&self) -> ProviderInfo {
         ProviderInfo::new("tvsubtitles", "TVSubtitles", "http://www.tvsubtitles.net")
-            .languages(&["pb", "ar", "bg", "cs", "da", "de", "el", "en", "fi", "fr", "hu", "it", "ja", "ko", "nl", "pl", "pt", "ro", "ru", "es", "sv", "tr", "uk", "zh"])
+            .languages(&[
+                "pb", "ar", "bg", "cs", "da", "de", "el", "en", "fi", "fr", "hu", "it", "ja", "ko", "nl",
+                "pl", "pt", "ro", "ru", "es", "sv", "tr", "uk", "zh",
+            ])
             .kinds(EPISODES)
     }
 
@@ -187,15 +233,27 @@ impl Provider for TvSubtitles {
         }
         let Some((show, series)) = found else { return Ok(Vec::new()) };
         let ids = self.episode_ids(cx, show, season).await?;
-        let Some((_, episode_id)) = ids.into_iter().find(|(e, _)| *e == episode) else { return Ok(Vec::new()) };
+        let Some((_, episode_id)) = ids.into_iter().find(|(e, _)| *e == episode) else {
+            return Ok(Vec::new());
+        };
         let page = self.page(cx, &format!("episode-{episode_id}.html")).await?;
         let html = parse_html(&page);
         let mut out = Vec::new();
         for row in doc_all(&html, ".subtitlen") {
-            let Some(code) = first(row, "h5 img").and_then(|i| attr(i, "src")).and_then(|s| s.get(13..s.len().saturating_sub(4)).map(str::to_string)) else { continue };
+            let Some(code) = first(row, "h5 img")
+                .and_then(|i| attr(i, "src"))
+                .and_then(|s| s.get(13..s.len().saturating_sub(4)).map(str::to_string))
+            else {
+                continue;
+            };
             let Some(language) = tvsubtitles_language(&code) else { continue };
             let Some(lang) = super::util::asked_as(languages, &language, false, false) else { continue };
-            let Some(id) = row.parent().and_then(scraper::ElementRef::wrap).and_then(|p| attr(p, "href")).and_then(|h| h.get(10..h.len().checked_sub(5)?).and_then(|i| i.parse::<i64>().ok())) else {
+            let Some(id) = row
+                .parent()
+                .and_then(scraper::ElementRef::wrap)
+                .and_then(|p| attr(p, "href"))
+                .and_then(|h| h.get(10..h.len().checked_sub(5)?).and_then(|i| i.parse::<i64>().ok()))
+            else {
                 continue;
             };
             let rip = first(row, "p[title=\"rip\"]").map(text).filter(|t| !t.is_empty());
@@ -212,7 +270,8 @@ impl Provider for TvSubtitles {
             {
                 matches.push("release_group");
             }
-            let shown = format!("{}, {}", rip.clone().unwrap_or_default(), release.clone().unwrap_or_default());
+            let shown =
+                format!("{}, {}", rip.clone().unwrap_or_default(), release.clone().unwrap_or_default());
             out.push(
                 Found::new("tvsubtitles", id.to_string(), lang)
                     .release(shown)
@@ -227,16 +286,27 @@ impl Provider for TvSubtitles {
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         let page = self.page(cx, &format!("download-{}.html", found.data_str("id"))).await?;
-        let parts: Vec<String> = re(r"s\d=\s'(.*?)';\n").captures_iter(&page).map(|c| c[1].to_string()).collect();
+        let parts: Vec<String> =
+            re(r"s\d=\s'(.*?)';\n").captures_iter(&page).map(|c| c[1].to_string()).collect();
         if parts.is_empty() {
             return Err(cx.err(ProviderErrorKind::Other, "Cannot get download link"));
         }
-        let bytes = cx.bytes_of(cx.get(&format!("{TVSUBTITLES}{}", parts.concat()))?.browser().timeout(Duration::from_secs(10))).await?;
+        let bytes = cx
+            .bytes_of(
+                cx.get(&format!("{TVSUBTITLES}{}", parts.concat()))?
+                    .browser()
+                    .timeout(Duration::from_secs(10)),
+            )
+            .await?;
         let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
         if members.len() > 1 {
             return Err(cx.err(ProviderErrorKind::Other, "More than one file to unzip"));
         }
-        members.into_iter().next().map(|m| fix_line_ending(m.data)).ok_or_else(|| cx.parse_error("the archive is empty"))
+        members
+            .into_iter()
+            .next()
+            .map(|m| fix_line_ending(m.data))
+            .ok_or_else(|| cx.parse_error("the archive is empty"))
     }
 }
 
@@ -296,12 +366,22 @@ fn letters(name: &str) -> String {
 impl Provider for YifySubtitles {
     fn info(&self) -> ProviderInfo {
         let codes: Vec<&'static str> = YIFY_LANGUAGES.iter().map(|(_, c)| *c).collect();
-        ProviderInfo::new("yifysubtitles", "YIFY Subtitles", YIFY).languages(&codes).kinds(MOVIES).hi_verifiable()
+        ProviderInfo::new("yifysubtitles", "YIFY Subtitles", YIFY)
+            .languages(&codes)
+            .kinds(MOVIES)
+            .hi_verifiable()
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let Some(imdb) = &video.imdb_id else { return Ok(Vec::new()) };
-        let response = cx.send_any(cx.get(&format!("{YIFY}/movie-imdb/{imdb}"))?.browser().header("Referer", YIFY).timeout(Duration::from_secs(10))).await?;
+        let response = cx
+            .send_any(
+                cx.get(&format!("{YIFY}/movie-imdb/{imdb}"))?
+                    .browser()
+                    .header("Referer", YIFY)
+                    .timeout(Duration::from_secs(10)),
+            )
+            .await?;
         let status = response.status().as_u16();
         if status == 404 {
             return Ok(Vec::new());
@@ -319,16 +399,27 @@ impl Provider for YifySubtitles {
             }
             let Ok(rating) = text(cells[0]).trim().parse::<i64>() else { continue };
             let target = letters(&text(cells[1]));
-            let Some((_, code)) = YIFY_LANGUAGES.iter().find(|(name, _)| letters(name) == target) else { continue };
+            let Some((_, code)) = YIFY_LANGUAGES.iter().find(|(name, _)| letters(name) == target) else {
+                continue;
+            };
             let Some(language) = Language::from_code2(code) else { continue };
             let hi = first(cells[3], "span.hi-subtitle").is_some();
             let Some(lang) = super::util::asked_as(languages, &language, false, hi) else { continue };
-            let release = re(r"^\s*subtitle ").replace(&cells[2].text().collect::<String>(), "").trim().replace('\n', ", ");
+            let release = re(r"^\s*subtitle ")
+                .replace(&cells[2].text().collect::<String>(), "")
+                .trim()
+                .replace('\n', ", ");
             let Some(href) = first(cells[2], "a").and_then(|a| attr(a, "href")) else { continue };
-            let link = url::Url::parse(YIFY).and_then(|b| b.join(&href)).map(|u| u.to_string()).unwrap_or(href);
+            let link =
+                url::Url::parse(YIFY).and_then(|b| b.join(&href)).map(|u| u.to_string()).unwrap_or(href);
             rated.push((
                 rating,
-                Found::new("yifysubtitles", link.clone(), lang).release(release).link(link.clone()).uploader(text(cells[4])).matched(&["imdb_id"]).data(json!({ "url": link })),
+                Found::new("yifysubtitles", link.clone(), lang)
+                    .release(release)
+                    .link(link.clone())
+                    .uploader(text(cells[4]))
+                    .matched(&["imdb_id"])
+                    .data(json!({ "url": link })),
             ));
         }
         rated.sort_by_key(|(r, _)| std::cmp::Reverse(*r));
@@ -342,15 +433,26 @@ impl Provider for YifySubtitles {
             let html = parse_html(&page);
             doc_first(&html, "a.download-subtitle").and_then(|a| attr(a, "href"))
         };
-        let Some(button) = button else { return Err(cx.err(ProviderErrorKind::Other, "the subtitle page has no download button")) };
+        let Some(button) = button else {
+            return Err(cx.err(ProviderErrorKind::Other, "the subtitle page has no download button"));
+        };
         let url = url::Url::parse(YIFY).and_then(|b| b.join(&button)).map_err(|e| cx.parse_error(e))?;
         let bytes = cx.bytes_of(cx.get(url.as_str())?.browser().header("Referer", &page_link)).await?;
         if !matches!(archive::kind(&bytes), Some(archive::Kind::Zip)) {
             return Err(cx.parse_error("the download is not a zip archive"));
         }
         let members = archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
-        let subs: Vec<&archive::Member> = members.iter().filter(|m| m.name.to_lowercase().ends_with(".srt") || m.name.to_lowercase().ends_with(".sub")).collect();
-        let valid = |m: &&archive::Member| crate::format::is_valid(&crate::format::encoding::decode(&m.data, None).0);
-        subs.iter().copied().find(valid).or(subs.first().copied()).map(|m| fix_line_ending(m.data.clone())).ok_or_else(|| cx.parse_error("the archive holds no subtitle"))
+        let subs: Vec<&archive::Member> = members
+            .iter()
+            .filter(|m| m.name.to_lowercase().ends_with(".srt") || m.name.to_lowercase().ends_with(".sub"))
+            .collect();
+        let valid =
+            |m: &&archive::Member| crate::format::is_valid(&crate::format::encoding::decode(&m.data, None).0);
+        subs.iter()
+            .copied()
+            .find(valid)
+            .or(subs.first().copied())
+            .map(|m| fix_line_ending(m.data.clone()))
+            .ok_or_else(|| cx.parse_error("the archive holds no subtitle"))
     }
 }

@@ -96,7 +96,10 @@ pub async fn get_settings(State(core): State<Core>) -> ApiResult<SubtitleSetting
         answers::Internal
     )
 )]
-pub async fn put_settings(State(core): State<Core>, Body(input): Body<SubtitleSettings>) -> ApiResult<SubtitleSettings> {
+pub async fn put_settings(
+    State(core): State<Core>,
+    Body(input): Body<SubtitleSettings>,
+) -> ApiResult<SubtitleSettings> {
     Ok(Json(service(&core)?.save_settings(input).await?))
 }
 
@@ -209,12 +212,16 @@ pub async fn test_lapse(
 
 /// The `payload` field of a `multipart/form-data` body.
 fn multipart_field(content_type: &str, body: &[u8], name: &str) -> Option<String> {
-    let boundary = content_type.split(';').map(str::trim).find_map(|p| p.strip_prefix("boundary="))?.trim_matches('"');
+    let boundary =
+        content_type.split(';').map(str::trim).find_map(|p| p.strip_prefix("boundary="))?.trim_matches('"');
     let delimiter = format!("--{boundary}");
     let text = String::from_utf8_lossy(body);
     for part in text.split(delimiter.as_str()) {
         let Some((head, value)) = part.split_once("\r\n\r\n") else { continue };
-        let named = head.lines().any(|l| l.to_ascii_lowercase().starts_with("content-disposition") && l.contains(&format!("name=\"{name}\"")));
+        let named = head.lines().any(|l| {
+            l.to_ascii_lowercase().starts_with("content-disposition")
+                && l.contains(&format!("name=\"{name}\""))
+        });
         if named {
             return Some(value.strip_suffix("\r\n").unwrap_or(value).to_string());
         }
@@ -244,8 +251,14 @@ pub async fn plex_webhook(
     headers: axum::http::HeaderMap,
     body: axum::body::Body,
 ) -> ApiResult<SubtitlePlexWebhookResult> {
-    let bytes = axum::body::to_bytes(body, 32 * 1024 * 1024).await.map_err(|_| ApiError::invalid("The webhook body could not be read"))?;
-    let content_type = headers.get(axum::http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    let bytes = axum::body::to_bytes(body, 32 * 1024 * 1024)
+        .await
+        .map_err(|_| ApiError::invalid("The webhook body could not be read"))?;
+    let content_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
     let payload = if content_type.starts_with("multipart/") {
         multipart_field(&content_type, &bytes, "payload")
     } else if content_type.starts_with("application/x-www-form-urlencoded") {
@@ -253,8 +266,11 @@ pub async fn plex_webhook(
     } else {
         Some(String::from_utf8_lossy(&bytes).into_owned())
     };
-    let Some(payload) = payload.filter(|p| !p.trim().is_empty()) else { return Err(ApiError::invalid("No payload found in request")) };
-    let payload: serde_json::Value = serde_json::from_str(&payload).map_err(|_| ApiError::invalid("Invalid JSON payload"))?;
+    let Some(payload) = payload.filter(|p| !p.trim().is_empty()) else {
+        return Err(ApiError::invalid("No payload found in request"));
+    };
+    let payload: serde_json::Value =
+        serde_json::from_str(&payload).map_err(|_| ApiError::invalid("Invalid JSON payload"))?;
     Ok(Json(service(&core)?.plex_webhook(&payload).await?))
 }
 
@@ -776,7 +792,10 @@ pub async fn extract(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult
     params(SubtitleWantedQuery),
     responses((status = 200, description = "A page of them", body = WantedPage), answers::Invalid, answers::Internal)
 )]
-pub async fn wanted(State(core): State<Core>, Query(query): Query<SubtitleWantedQuery>) -> ApiResult<Page<SubtitleWantedItem>> {
+pub async fn wanted(
+    State(core): State<Core>,
+    Query(query): Query<SubtitleWantedQuery>,
+) -> ApiResult<Page<SubtitleWantedItem>> {
     Ok(Json(service(&core)?.wanted(&query).await?))
 }
 
@@ -801,7 +820,10 @@ pub async fn wanted_count(State(core): State<Core>) -> ApiResult<SubtitleWantedC
     params(SubtitleHistoryQuery),
     responses((status = 200, description = "A page of it", body = HistoryPage), answers::Invalid, answers::Internal)
 )]
-pub async fn history(State(core): State<Core>, Query(query): Query<SubtitleHistoryQuery>) -> ApiResult<Page<SubtitleHistoryItem>> {
+pub async fn history(
+    State(core): State<Core>,
+    Query(query): Query<SubtitleHistoryQuery>,
+) -> ApiResult<Page<SubtitleHistoryItem>> {
     Ok(Json(service(&core)?.history(&query).await?))
 }
 
@@ -814,7 +836,10 @@ pub async fn history(State(core): State<Core>, Query(query): Query<SubtitleHisto
     params(SubtitleStatsQuery),
     responses((status = 200, description = "The statistics", body = SubtitleHistoryStats), answers::Internal)
 )]
-pub async fn history_stats(State(core): State<Core>, Query(query): Query<SubtitleStatsQuery>) -> ApiResult<SubtitleHistoryStats> {
+pub async fn history_stats(
+    State(core): State<Core>,
+    Query(query): Query<SubtitleStatsQuery>,
+) -> ApiResult<SubtitleHistoryStats> {
     Ok(Json(service(&core)?.history_stats(&query).await?))
 }
 
@@ -884,7 +909,10 @@ pub async fn clear_blacklist(State(core): State<Core>) -> Result<StatusCode, Api
     params(("id", description = "Id of the blacklist item")),
     responses((status = 204, description = "It is off the blacklist"), answers::OtherSite, answers::Conflict, answers::Internal)
 )]
-pub async fn remove_blacklisted(State(core): State<Core>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
+pub async fn remove_blacklisted(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
     service(&core)?.remove_blacklisted(Some(id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }

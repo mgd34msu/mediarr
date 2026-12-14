@@ -115,7 +115,8 @@ pub fn id_matches(video: &Video, imdb: bool, tvdb: bool) -> Vec<&'static str> {
 /// The season and episode numbers in a text like `S01E02`, `1x02`.
 pub fn season_episode(text: &str) -> Option<(i32, i32)> {
     static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)s(\d{1,3})[ ._-]*e(\d{1,4})|\b(\d{1,2})x(\d{1,3})\b").unwrap_or_else(|e| panic!("{e}"))
+        regex::Regex::new(r"(?i)s(\d{1,3})[ ._-]*e(\d{1,4})|\b(\d{1,2})x(\d{1,3})\b")
+            .unwrap_or_else(|e| panic!("{e}"))
     });
     let caps = RE.captures(text)?;
     let season = caps.get(1).or(caps.get(3))?.as_str().parse().ok()?;
@@ -131,7 +132,12 @@ pub fn year_in(text: &str) -> Option<i32> {
 }
 
 /// Matches on the series, season and episode, when the provider's ones are the video's.
-pub fn episode_matches(video: &Video, series: Option<&str>, season: Option<i32>, episode: Option<i32>) -> Vec<&'static str> {
+pub fn episode_matches(
+    video: &Video,
+    series: Option<&str>,
+    season: Option<i32>,
+    episode: Option<i32>,
+) -> Vec<&'static str> {
     let mut out = Vec::new();
     if video.is_episode() {
         if series.is_some_and(|s| same_title(video, s)) {
@@ -204,7 +210,8 @@ pub fn number_in(text: &str) -> Option<i64> {
 /// Whether a release name or comment says the subtitle is for the hearing impaired.
 pub fn says_hi(text: &str) -> bool {
     static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\b(hi|sdh|cc|hearing[ ._-]?impaired|closed[ ._-]?captions?)\b").unwrap_or_else(|e| panic!("{e}"))
+        regex::Regex::new(r"(?i)\b(hi|sdh|cc|hearing[ ._-]?impaired|closed[ ._-]?captions?)\b")
+            .unwrap_or_else(|e| panic!("{e}"))
     });
     RE.is_match(text)
 }
@@ -330,13 +337,15 @@ pub fn is_xz(bytes: &[u8]) -> bool {
 /// The bytes of an xz stream, unpacked.
 pub fn unxz(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
-    std::io::Read::read_to_end(&mut lzma_rust2::XzReader::new(bytes, true), &mut out).map_err(|e| format!("the xz stream could not be unpacked: {e}"))?;
+    std::io::Read::read_to_end(&mut lzma_rust2::XzReader::new(bytes, true), &mut out)
+        .map_err(|e| format!("the xz stream could not be unpacked: {e}"))?;
     Ok(out)
 }
 
 /// The share of `candidate`'s words that are also in `reference`.
 pub fn name_overlap(candidate: &str, reference: &str) -> f64 {
-    let split = |t: &str| -> std::collections::HashSet<String> { re(r"\W+").split(t).map(str::to_string).collect() };
+    let split =
+        |t: &str| -> std::collections::HashSet<String> { re(r"\W+").split(t).map(str::to_string).collect() };
     let (a, b) = (split(candidate), split(reference));
     if a.is_empty() || b.is_empty() {
         return 0.0;

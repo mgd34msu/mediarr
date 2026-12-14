@@ -425,12 +425,7 @@ impl EpisodeView<'_> {
 
 /// The season number of every season item, by id.
 pub fn season_numbers(detail: &TitleDetail) -> BTreeMap<i64, i32> {
-    detail
-        .items
-        .iter()
-        .filter(|i| i.kind == "season")
-        .map(|i| (i.id, i.number.unwrap_or(0)))
-        .collect()
+    detail.items.iter().filter(|i| i.kind == "season").map(|i| (i.id, i.number.unwrap_or(0))).collect()
 }
 
 /// Every episode of a series, in season and number order.
@@ -543,5 +538,10 @@ pub fn naming_episodes(detail: &TitleDetail, items: &[i64]) -> Vec<NamingEpisode
 
 /// The TVDB id of a series in the library.
 pub fn tvdb_id(title: &Title) -> Option<i64> {
-    title.links.get("tvdb").and_then(|v| v.parse().ok()).or_else(|| int(&title.data, "tvdbId")).filter(|v| *v > 0)
+    title
+        .links
+        .get("tvdb")
+        .and_then(|v| v.parse().ok())
+        .or_else(|| int(&title.data, "tvdbId"))
+        .filter(|v| *v > 0)
 }

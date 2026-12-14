@@ -4,6 +4,7 @@ import { QueryView } from "@/app/QueryView";
 import { TagPicker } from "@/app/TagPicker";
 import { releaseMediaTypesQuery } from "@/app/pages/releaseMediaTypes";
 import { qualityProfilesQuery } from "@/app/pages/settings/profiles/common";
+import { metadataProfilesQuery } from "@/app/pages/settings/profiles/MetadataProfiles";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { rootFoldersQuery, tagListQuery } from "@/lib/queries";
 import type { AutoTag, AutoTagConditionSchema, AutoTagInput, AutoTagSpecification, AutoTagsApplied } from "@/lib/shapes";
@@ -67,6 +68,12 @@ function ProfileChoices({ value, onChange }: { value: number[]; onChange: (value
   const lists = useQueries({ queries: (types.data ?? []).map((type) => qualityProfilesQuery(type.mediaType)) });
   const options = lists.flatMap((list, index) => (list.data ?? []).map((profile) => ({ value: String(profile.id), label: types.data && types.data.length > 1 ? `${profile.name} (${types.data[index]?.label ?? ""})` : profile.name })));
   return <Choices legend="Quality profiles" options={options} chosen={value.map(String)} onChange={(chosen) => onChange(chosen.map(Number))} />;
+}
+
+function MetadataProfileChoices({ value, onChange }: { value: number[]; onChange: (value: number[]) => void }) {
+  const profiles = useQuery(metadataProfilesQuery());
+  const options = (profiles.data ?? []).map((profile) => ({ value: String(profile.id), label: profile.name }));
+  return <Choices legend="Metadata profiles" options={options} chosen={value.map(String)} onChange={(chosen) => onChange(chosen.map(Number))} />;
 }
 
 function ValueInput({ kind, value, onChange }: { kind: string; value: unknown; onChange: (value: unknown) => void }) {
@@ -146,7 +153,8 @@ function SpecificationForm({ spec, kinds, onChange, onRemove }: { spec: AutoTagS
       {valueKind === "ids" && spec.implementation === "TagSpecification" ? (
         <TagPicker label="Tags" help={tags.data?.length === 0 ? undefined : "A title meets the condition when it has any of them."} value={asNumbers(spec.value)} onChange={(value) => onChange({ ...spec, value })} />
       ) : null}
-      {valueKind === "ids" && spec.implementation !== "TagSpecification" ? <ProfileChoices value={asNumbers(spec.value)} onChange={(value) => onChange({ ...spec, value })} /> : null}
+      {valueKind === "ids" && spec.implementation === "MetadataProfileSpecification" ? <MetadataProfileChoices value={asNumbers(spec.value)} onChange={(value) => onChange({ ...spec, value })} /> : null}
+      {valueKind === "ids" && spec.implementation === "QualityProfileSpecification" ? <ProfileChoices value={asNumbers(spec.value)} onChange={(value) => onChange({ ...spec, value })} /> : null}
       <ValueInput kind={valueKind} value={spec.value} onChange={(value) => onChange({ ...spec, value })} />
       <Switch label="Negate" help="The condition is met when the title does not match it." checked={spec.negate ?? false} onChange={(negate) => onChange({ ...spec, negate })} />
       <Switch label="Required" help="This condition must be met; of the others, one must." checked={spec.required ?? false} onChange={(required) => onChange({ ...spec, required })} />

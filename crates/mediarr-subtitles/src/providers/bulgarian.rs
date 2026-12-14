@@ -44,7 +44,11 @@ fn fix_naming(title: &str, episode: bool) -> String {
             ("Bill & Ted Face the Music", "Bill Ted Face the Music"),
         ]
     };
-    fixes.iter().find(|(from, _)| title.eq_ignore_ascii_case(from)).map(|(_, to)| to.to_string()).unwrap_or_else(|| title.to_string())
+    fixes
+        .iter()
+        .find(|(from, _)| title.eq_ignore_ascii_case(from))
+        .map(|(_, to)| to.to_string())
+        .unwrap_or_else(|| title.to_string())
 }
 
 fn ascii(text: &str) -> String {
@@ -73,9 +77,17 @@ fn stem_upper(name: &str) -> String {
 }
 
 /// Archive bytes kept between search and download.
-async fn archive_bytes(cx: &Cx, link: &str, fetch: impl std::future::Future<Output = PResult<Vec<u8>>>) -> PResult<Vec<u8>> {
+async fn archive_bytes(
+    cx: &Cx,
+    link: &str,
+    fetch: impl std::future::Future<Output = PResult<Vec<u8>>>,
+) -> PResult<Vec<u8>> {
     let key = format!("archive:{link}");
-    if let Some(b) = cx.recall_fresh(&key, ARCHIVE_CACHE).await.and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok()) {
+    if let Some(b) = cx
+        .recall_fresh(&key, ARCHIVE_CACHE)
+        .await
+        .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
+    {
         return Ok(b);
     }
     let bytes = fetch.await?;
@@ -92,7 +104,11 @@ fn subtitle_members(bytes: &[u8], allow_txt: bool) -> Vec<archive::Member> {
         .into_iter()
         .filter(|m| {
             let lower = m.name.to_lowercase();
-            lower.ends_with(".srt") || lower.ends_with(".sub") || (allow_txt && lower.ends_with(".txt") && !readme.is_match(m.name.rsplit('/').next().unwrap_or_default()))
+            lower.ends_with(".srt")
+                || lower.ends_with(".sub")
+                || (allow_txt
+                    && lower.ends_with(".txt")
+                    && !readme.is_match(m.name.rsplit('/').next().unwrap_or_default()))
         })
         .collect();
     members.sort_by(|a, b| a.name.cmp(&b.name));
@@ -100,14 +116,23 @@ fn subtitle_members(bytes: &[u8], allow_txt: bool) -> Vec<archive::Member> {
 }
 
 /// One find per subtitle file of a release's archive.
-fn finds(key: &str, listing: &Listing, members: &[archive::Member], lang: SubLang, video: &Video, single_needs_one_cd: bool) -> Vec<Found> {
+fn finds(
+    key: &str,
+    listing: &Listing,
+    members: &[archive::Member],
+    lang: SubLang,
+    video: &Video,
+    single_needs_one_cd: bool,
+) -> Vec<Found> {
     let single = members.len() == 1 && (!single_needs_one_cd || listing.num_cds == Some(1));
     let video_stem = stem_upper(&video.file_name());
     members
         .iter()
         .map(|m| {
             let mut matches: Vec<&str> = Vec::new();
-            if stem_upper(&m.name) == video_stem || (single && listing.notes.to_uppercase().contains(&video_stem)) {
+            if stem_upper(&m.name) == video_stem
+                || (single && listing.notes.to_uppercase().contains(&video_stem))
+            {
                 matches.push("hash");
             }
             if listing.year.is_some() && listing.year == video.year {
@@ -160,7 +185,10 @@ pub struct SubsSabBz;
 
 impl SubsSabBz {
     async fn fetch(&self, cx: &Cx, link: &str) -> PResult<Vec<u8>> {
-        archive_bytes(cx, link, async { cx.bytes_of(cx.get(link)?.browser().header("Referer", "http://subs.sab.bz/index.php?")).await }).await
+        archive_bytes(cx, link, async {
+            cx.bytes_of(cx.get(link)?.browser().header("Referer", "http://subs.sab.bz/index.php?")).await
+        })
+        .await
     }
 
     fn listings(page: &str, video: &Video) -> Vec<Listing> {
@@ -169,12 +197,28 @@ impl SubsSabBz {
         for row in doc_all(&html, "tr.subs-row").into_iter().take(25) {
             let Some(element) = first(row, "td.c2field a") else { continue };
             let Some(link) = attr(element, "href") else { continue };
-            let notes = re(r"ddrivetip\('<div.*/></div>(.*)','#[0-9]+'\)").replace(&attr(element, "onmouseover").unwrap_or_default(), "$1").to_string();
-            let year = element.next_sibling().and_then(|n| n.value().as_text().map(|t| t.trim().trim_matches(|c| c == '(' || c == ')' || c == ' ').to_string())).and_then(|y| y.parse().ok());
+            let notes = re(r"ddrivetip\('<div.*/></div>(.*)','#[0-9]+'\)")
+                .replace(&attr(element, "onmouseover").unwrap_or_default(), "$1")
+                .to_string();
+            let year = element
+                .next_sibling()
+                .and_then(|n| {
+                    n.value()
+                        .as_text()
+                        .map(|t| t.trim().trim_matches(|c| c == '(' || c == ')' || c == ' ').to_string())
+                })
+                .and_then(|y| y.parse().ok());
             let tds = all(row, "td");
             let cell = |i: usize| tds.get(i).map(|t| text(*t));
-            let imdb = tds.get(9).and_then(|t| first(*t, "a")).and_then(|a| attr(a, "href")).and_then(|h| re(r"imdb.com/title/(tt\d+)/?$").captures(&h).map(|c| c[1].to_string()));
-            let video_imdb = video.imdb_id.clone().or_else(|| if video.is_episode() { video.series_imdb_id.clone() } else { None });
+            let imdb = tds
+                .get(9)
+                .and_then(|t| first(*t, "a"))
+                .and_then(|a| attr(a, "href"))
+                .and_then(|h| re(r"imdb.com/title/(tt\d+)/?$").captures(&h).map(|c| c[1].to_string()));
+            let video_imdb = video
+                .imdb_id
+                .clone()
+                .or_else(|| if video.is_episode() { video.series_imdb_id.clone() } else { None });
             if let (Some(v), Some(i)) = (&video_imdb, &imdb)
                 && v != i
             {
@@ -199,13 +243,18 @@ impl SubsSabBz {
 #[async_trait::async_trait]
 impl Provider for SubsSabBz {
     fn info(&self) -> ProviderInfo {
-        ProviderInfo::new("subssabbz", "Subs.sab.bz", "http://subs.sab.bz").describe("Bulgarian Subtitles Provider").languages(&["bg", "en"]).kinds(BOTH).read_posts(&["^/index\\.php$"])
+        ProviderInfo::new("subssabbz", "Subs.sab.bz", "http://subs.sab.bz")
+            .describe("Bulgarian Subtitles Provider")
+            .languages(&["bg", "en"])
+            .kinds(BOTH)
+            .read_posts(&["^/index\\.php$"])
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let mut title = ascii(&sanitize(&fix_naming(&video.title, video.is_episode())));
         if title.is_empty() {
-            title = video.alternative_titles.iter().map(|t| ascii(t)).find(|t| !t.is_empty()).unwrap_or_default();
+            title =
+                video.alternative_titles.iter().map(|t| ascii(t)).find(|t| !t.is_empty()).unwrap_or_default();
         }
         if title.is_empty() {
             return Ok(Vec::new());
@@ -213,7 +262,11 @@ impl Provider for SubsSabBz {
         let mut out = Vec::new();
         for code in ["bg", "en"] {
             let Some(lang) = asked(languages, code) else { continue };
-            let year = if video.is_movie() { video.year.map(|y| y.to_string()).unwrap_or_default() } else { String::new() };
+            let year = if video.is_movie() {
+                video.year.map(|y| y.to_string()).unwrap_or_default()
+            } else {
+                String::new()
+            };
             let params = [
                 ("act", "search".to_string()),
                 ("movie", title.clone()),
@@ -224,7 +277,12 @@ impl Provider for SubsSabBz {
             ];
             let mut page = None;
             for attempt in 0..3 {
-                let req = cx.post("http://subs.sab.bz/index.php?")?.browser().header("Referer", "http://subs.sab.bz/").query(&params).timeout(Duration::from_secs(30));
+                let req = cx
+                    .post("http://subs.sab.bz/index.php?")?
+                    .browser()
+                    .header("Referer", "http://subs.sab.bz/")
+                    .query(&params)
+                    .timeout(Duration::from_secs(30));
                 let response = cx.send_any(req).await?;
                 if response.status().as_u16() == 403 && attempt < 2 {
                     tokio::time::sleep(Duration::from_secs(10)).await;
@@ -258,14 +316,21 @@ pub struct SubsUnacs;
 
 impl SubsUnacs {
     async fn fetch(&self, cx: &Cx, link: &str) -> PResult<Vec<u8>> {
-        archive_bytes(cx, link, async { cx.bytes_of(cx.get(link)?.browser().header("Referer", "https://subsunacs.net/search.php")).await }).await
+        archive_bytes(cx, link, async {
+            cx.bytes_of(cx.get(link)?.browser().header("Referer", "https://subsunacs.net/search.php")).await
+        })
+        .await
     }
 }
 
 #[async_trait::async_trait]
 impl Provider for SubsUnacs {
     fn info(&self) -> ProviderInfo {
-        ProviderInfo::new("subsunacs", "Subsunacs.net", "https://subsunacs.net").describe("Bulgarian Subtitles Provider").languages(&["bg", "en"]).kinds(BOTH).read_posts(&["^/search\\.php$"])
+        ProviderInfo::new("subsunacs", "Subsunacs.net", "https://subsunacs.net")
+            .describe("Bulgarian Subtitles Provider")
+            .languages(&["bg", "en"])
+            .kinds(BOTH)
+            .read_posts(&["^/search\\.php$"])
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
@@ -273,8 +338,16 @@ impl Provider for SubsUnacs {
         for code in ["bg", "en"] {
             let Some(lang) = asked(languages, code) else { continue };
             let title = sanitize(&fix_naming(&video.title, video.is_episode()));
-            let m = if video.is_episode() { format!("{title} {:02} {:02}", video.season.unwrap_or(0), video.episode.unwrap_or(0)) } else { title };
-            let y = if video.is_movie() { video.year.map(|y| y.to_string()).unwrap_or_default() } else { String::new() };
+            let m = if video.is_episode() {
+                format!("{title} {:02} {:02}", video.season.unwrap_or(0), video.episode.unwrap_or(0))
+            } else {
+                title
+            };
+            let y = if video.is_movie() {
+                video.year.map(|y| y.to_string()).unwrap_or_default()
+            } else {
+                String::new()
+            };
             let params = [
                 ("m", m),
                 ("l", if code == "en" { "1" } else { "0" }.to_string()),
@@ -288,7 +361,12 @@ impl Provider for SubsUnacs {
                 ("t", String::new()),
                 ("imdbcheck", "1".to_string()),
             ];
-            let req = cx.post("https://subsunacs.net/search.php")?.browser().header("Referer", "https://subsunacs.net/index.php").query(&params).timeout(Duration::from_secs(10));
+            let req = cx
+                .post("https://subsunacs.net/search.php")?
+                .browser()
+                .header("Referer", "https://subsunacs.net/index.php")
+                .query(&params)
+                .timeout(Duration::from_secs(10));
             let response = cx.send(req).await?;
             if response.status().as_u16() != 200 {
                 continue;
@@ -302,8 +380,14 @@ impl Provider for SubsUnacs {
                     .filter_map(|row| {
                         let element = first(row, "td.tdMovie a.tooltip")?;
                         let link = attr(element, "href")?;
-                        let notes = re(r#"(<img.*)(src=")(/)(.*.jpg">)"#).replace(&attr(element, "title").unwrap_or_default(), "").to_string();
-                        let year = first(row, "td.tdMovie span.smGray").map(text).and_then(|y| y.trim_matches(|c: char| c == '(' || c == ')' || c == '\u{a0}' || c == ' ').parse().ok());
+                        let notes = re(r#"(<img.*)(src=")(/)(.*.jpg">)"#)
+                            .replace(&attr(element, "title").unwrap_or_default(), "")
+                            .to_string();
+                        let year = first(row, "td.tdMovie span.smGray").map(text).and_then(|y| {
+                            y.trim_matches(|c: char| c == '(' || c == ')' || c == '\u{a0}' || c == ' ')
+                                .parse()
+                                .ok()
+                        });
                         let tds = all(row, "td");
                         let cell = |i: usize| tds.get(i).map(|t| text(*t));
                         Some(Listing {
@@ -386,7 +470,11 @@ impl Provider for YavkaNet {
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let imdb = if video.is_episode() { video.series_imdb_id.clone() } else { video.imdb_id.clone() };
         let Some(imdb) = imdb else { return Ok(Vec::new()) };
-        let Some(page) = self.page(cx, &format!("https://yavka.net/imdb/{imdb}"), Some("https://yavka.net/")).await? else { return Ok(Vec::new()) };
+        let Some(page) =
+            self.page(cx, &format!("https://yavka.net/imdb/{imdb}"), Some("https://yavka.net/")).await?
+        else {
+            return Ok(Vec::new());
+        };
         let listings: Vec<Listing> = {
             let html = parse_html(&page);
             let rows = doc_all(&html, "tr");
@@ -396,16 +484,28 @@ impl Provider for YavkaNet {
                 .filter_map(|row| {
                     let element = first(*row, "a.balon, a.selector")?;
                     let link = attr(element, "href")?;
-                    let notes = re(r"(?s)<p.*><img [A-z0-9='/\. :;#]*>(.*)</p>").replace(&attr(element, "content").unwrap_or_default(), "$1").to_string();
+                    let notes = re(r"(?s)<p.*><img [A-z0-9='/\. :;#]*>(.*)</p>")
+                        .replace(&attr(element, "content").unwrap_or_default(), "$1")
+                        .to_string();
                     let year = element
                         .next_siblings()
                         .filter_map(scraper::ElementRef::wrap)
                         .find(|e| e.value().name() == "span")
                         .map(text)
                         .and_then(|y| y.trim_matches(|c| c == '(' || c == ')').parse().ok());
-                    let fps = first(*row, "span[title=\"Кадри в секунда\"]").map(text).and_then(|f| f.trim().parse().ok());
+                    let fps = first(*row, "span[title=\"Кадри в секунда\"]")
+                        .map(text)
+                        .and_then(|f| f.trim().parse().ok());
                     let uploader = first(*row, "a.click").map(text);
-                    Some(Listing { link, title: text(element), notes, year, uploader, fps, ..Listing::default() })
+                    Some(Listing {
+                        link,
+                        title: text(element),
+                        notes,
+                        year,
+                        uploader,
+                        fps,
+                        ..Listing::default()
+                    })
                 })
                 .collect()
         };
@@ -418,7 +518,10 @@ impl Provider for YavkaNet {
                 let form: Option<Vec<(String, String)>> = {
                     let html = parse_html(&sub_page);
                     super::util::doc_first(&html, "form[method=\"POST\"]").map(|f| {
-                        all(f, "input").into_iter().filter_map(|i| Some((attr(i, "name")?, attr(i, "value").unwrap_or_default()))).collect()
+                        all(f, "input")
+                            .into_iter()
+                            .filter_map(|i| Some((attr(i, "name")?, attr(i, "value").unwrap_or_default())))
+                            .collect()
                     })
                 };
                 let Some(form) = form else { continue };
@@ -439,7 +542,11 @@ impl Provider for YavkaNet {
             .data
             .get("form")
             .and_then(|f| f.as_array())
-            .map(|f| f.iter().filter_map(|p| Some((p.get(0)?.as_str()?.to_string(), p.get(1)?.as_str()?.to_string()))).collect())
+            .map(|f| {
+                f.iter()
+                    .filter_map(|p| Some((p.get(0)?.as_str()?.to_string(), p.get(1)?.as_str()?.to_string())))
+                    .collect()
+            })
             .unwrap_or_default();
         let bytes = self.fetch(cx, &found.data_str("link"), &form).await?;
         member_named(cx, &bytes, &found.data_str("filename"))
@@ -472,7 +579,10 @@ const BAYFLIX: &str = "https://bayflix.sb";
 #[async_trait::async_trait]
 impl Provider for Bayflix {
     fn info(&self) -> ProviderInfo {
-        ProviderInfo::new("bayflix", "Bayflix", BAYFLIX).describe("Bulgarian Subtitles Provider").languages(&["bg"]).kinds(BOTH)
+        ProviderInfo::new("bayflix", "Bayflix", BAYFLIX)
+            .describe("Bulgarian Subtitles Provider")
+            .languages(&["bg"])
+            .kinds(BOTH)
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
@@ -499,7 +609,8 @@ impl Provider for Bayflix {
             let description = jstr(item, "description");
             if video.is_episode() {
                 let wanted = (video.season.unwrap_or(-1), video.episode.unwrap_or(-1));
-                let hit = releases.iter().any(|r| episode_tuple(r) == Some(wanted)) || description.lines().any(|l| episode_tuple(l) == Some(wanted));
+                let hit = releases.iter().any(|r| episode_tuple(r) == Some(wanted))
+                    || description.lines().any(|l| episode_tuple(l) == Some(wanted));
                 if !hit {
                     continue;
                 }
@@ -518,7 +629,12 @@ impl Provider for Bayflix {
                 matches.push("year");
             }
             let shown = if releases.is_empty() { vec![jstr(item, "title")] } else { releases };
-            let mut found = Found::new("bayflix", id, lang).releases(shown).link(link.clone()).matched(&matches).fps(fps).data(json!({ "url": link }));
+            let mut found = Found::new("bayflix", id, lang)
+                .releases(shown)
+                .link(link.clone())
+                .matched(&matches)
+                .fps(fps)
+                .data(json!({ "url": link }));
             found.releases.insert(0, jstr(item, "title"));
             out.push(found);
         }
@@ -527,7 +643,16 @@ impl Provider for Bayflix {
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         let url = found.data_str("url");
-        let bytes = archive_bytes(cx, &url, async { cx.bytes_of(cx.get(&url)?.browser().header("Referer", &format!("{BAYFLIX}/")).timeout(Duration::from_secs(30))).await }).await?;
+        let bytes = archive_bytes(cx, &url, async {
+            cx.bytes_of(
+                cx.get(&url)?
+                    .browser()
+                    .header("Referer", &format!("{BAYFLIX}/"))
+                    .timeout(Duration::from_secs(30)),
+            )
+            .await
+        })
+        .await?;
         if archive::kind(&bytes).is_none() {
             return Err(cx.parse_error("the download is not an archive"));
         }
@@ -543,13 +668,21 @@ const VLADOON: &str = "https://vladoon.mooo.com/subs";
 #[async_trait::async_trait]
 impl Provider for VladoonMooo {
     fn info(&self) -> ProviderInfo {
-        ProviderInfo::new("vladoonmooo", "Vladoon Mooo", VLADOON).describe("Bulgarian Subtitles Provider").languages(&["bg"]).kinds(BOTH)
+        ProviderInfo::new("vladoonmooo", "Vladoon Mooo", VLADOON)
+            .describe("Bulgarian Subtitles Provider")
+            .languages(&["bg"])
+            .kinds(BOTH)
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let Some(lang) = asked(languages, "bg") else { return Ok(Vec::new()) };
         let query = if video.is_episode() {
-            format!("{} S{:02}E{:02}", video.title.trim(), video.season.unwrap_or(0), video.episode.unwrap_or(0))
+            format!(
+                "{} S{:02}E{:02}",
+                video.title.trim(),
+                video.season.unwrap_or(0),
+                video.episode.unwrap_or(0)
+            )
         } else {
             video.title.trim().to_string()
         };
@@ -604,7 +737,9 @@ impl Provider for VladoonMooo {
             if title.is_empty() {
                 title = jstr(item, "title");
             }
-            let matched_imdb = !imdb.is_empty() && (video.imdb_id.as_deref() == Some(imdb.as_str()) || video.series_imdb_id.as_deref() == Some(imdb.as_str()));
+            let matched_imdb = !imdb.is_empty()
+                && (video.imdb_id.as_deref() == Some(imdb.as_str())
+                    || video.series_imdb_id.as_deref() == Some(imdb.as_str()));
             let link = format!("{VLADOON}/download/{id}");
             let shown = if releases.is_empty() { vec![title.clone()] } else { releases };
             let mut found = Found::new("vladoonmooo", id, lang)
@@ -621,7 +756,16 @@ impl Provider for VladoonMooo {
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         let url = found.data_str("url");
-        let bytes = archive_bytes(cx, &url, async { cx.bytes_of(cx.get(&url)?.browser().header("Referer", &format!("{VLADOON}/")).timeout(Duration::from_secs(30))).await }).await?;
+        let bytes = archive_bytes(cx, &url, async {
+            cx.bytes_of(
+                cx.get(&url)?
+                    .browser()
+                    .header("Referer", &format!("{VLADOON}/"))
+                    .timeout(Duration::from_secs(30)),
+            )
+            .await
+        })
+        .await?;
         if archive::kind(&bytes).is_none() {
             return Err(cx.parse_error("the download is not an archive"));
         }

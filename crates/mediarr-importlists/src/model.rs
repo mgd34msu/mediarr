@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub enum ListKind {
     Movie,
     Series,
+    Music,
 }
 
 impl ListKind {
@@ -34,6 +35,16 @@ impl ListKind {
                 ("pilot", "Pilot episode"),
                 ("none", "None"),
             ],
+            ListKind::Music => &[
+                ("all", "All albums"),
+                ("future", "Future albums"),
+                ("missing", "Missing albums"),
+                ("existing", "Existing albums"),
+                ("first", "Only the first album"),
+                ("latest", "Only the latest album"),
+                ("specificAlbum", "Only the albums the list names"),
+                ("none", "None"),
+            ],
         }
     }
 
@@ -42,11 +53,12 @@ impl ListKind {
     }
 
     /// The provider whose ids the titles of this kind are added by: TMDb for movies,
-    /// TheTVDB for series.
+    /// TheTVDB for series, MusicBrainz for artists.
     pub fn primary(self) -> &'static str {
         match self {
             ListKind::Movie => "tmdb",
             ListKind::Series => "tvdb",
+            ListKind::Music => "musicbrainz",
         }
     }
 
@@ -55,8 +67,24 @@ impl ListKind {
         match self {
             ListKind::Movie => "movies",
             ListKind::Series => "shows",
+            ListKind::Music => "artists",
         }
     }
+}
+
+/// The link a music list's item names its album by, when it knows the release group.
+pub const ALBUM_LINK: &str = "musicbrainzAlbum";
+/// The link a music list's item names its album by, when only the title is known.
+pub const ALBUM_TITLE: &str = "albumTitle";
+
+/// A MusicBrainz id, written the one way MusicBrainz writes them.
+pub fn mbid_of(text: &str) -> Option<String> {
+    let id = text.trim().to_ascii_lowercase();
+    let shaped = id.len() == 36
+        && id
+            .char_indices()
+            .all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() });
+    shaped.then_some(id)
 }
 
 /// A media type's declaration that it takes import lists, of this kind. Put into its
@@ -77,6 +105,8 @@ pub enum ListType {
     Trakt,
     Plex,
     Simkl,
+    LastFm,
+    Spotify,
     Other,
     Advanced,
 }
@@ -133,7 +163,11 @@ impl ListItem {
     }
 
     /// The item as the store keeps it: from its ids by provider.
-    pub fn from_links(links: &std::collections::HashMap<String, String>, title: String, year: Option<i32>) -> Self {
+    pub fn from_links(
+        links: &std::collections::HashMap<String, String>,
+        title: String,
+        year: Option<i32>,
+    ) -> Self {
         let mut others = BTreeMap::new();
         for (scheme, id) in links {
             if scheme != "tmdb" && scheme != "imdb" {
@@ -148,6 +182,38 @@ impl ListItem {
             others,
             parts: Vec::new(),
         }
+    }
+
+    /// An artist of a music list: its name, and its MusicBrainz id when the list knows it.
+    pub fn artist(name: &str, mbid: Option<&str>) -> Self {
+        let mut item = Self { title: name.trim().to_string(), ..Self::default() };
+        if let Some(id) = mbid.and_then(mbid_of) {
+            item.others.insert("musicbrainz".into(), id);
+        }
+        item
+    }
+
+    /// The album of an artist a music list names: its MusicBrainz release group id when the
+    /// list knows it, else its title. The artist is added with the albums lists name monitored.
+    pub fn with_album(mut self, title: &str, group: Option<&str>) -> Self {
+        match group.and_then(mbid_of) {
+            Some(id) => {
+                self.others.insert(ALBUM_LINK.into(), id);
+            }
+            None if !title.trim().is_empty() => {
+                self.others.insert(ALBUM_TITLE.into(), title.trim().to_string());
+            }
+            None => {}
+        }
+        self
+    }
+
+    /// The item with a text id at another provider (a Spotify id).
+    pub fn with_text(mut self, scheme: &str, id: &str) -> Self {
+        if !id.trim().is_empty() {
+            self.others.insert(scheme.to_string(), id.trim().to_string());
+        }
+        self
     }
 
     /// Whether the list said anything that tells the title apart.

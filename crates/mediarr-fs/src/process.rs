@@ -19,7 +19,7 @@ use std::time::Duration;
 use crate::{Fs, FsError, Mutation, Result};
 
 /// Names of programs that only read the files they are pointed at.
-const READERS: &[&str] = &["ffprobe", "ffprobe.exe", "mediainfo", "mediainfo.exe"];
+const READERS: &[&str] = &["ffprobe", "ffprobe.exe", "mediainfo", "mediainfo.exe", "fpcalc", "fpcalc.exe"];
 
 /// What a program printed and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]

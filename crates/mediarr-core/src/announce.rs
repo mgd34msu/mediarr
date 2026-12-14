@@ -45,10 +45,18 @@ pub enum AnnouncementKind {
     ImportComplete,
     /// A subtitle was downloaded, upgraded, uploaded or translated.
     SubtitleDownload,
+    /// An item below a title (an album) was removed from the library.
+    ItemDelete,
+    /// The tags inside a file were written.
+    Retag,
+    /// A download failed in its client.
+    DownloadFailure,
+    /// A download finished but some or all of its files could not be imported.
+    ImportFailure,
 }
 
 impl AnnouncementKind {
-    pub const ALL: [AnnouncementKind; 14] = [
+    pub const ALL: [AnnouncementKind; 18] = [
         AnnouncementKind::Grab,
         AnnouncementKind::Download,
         AnnouncementKind::Upgrade,
@@ -63,6 +71,10 @@ impl AnnouncementKind {
         AnnouncementKind::ManualInteractionRequired,
         AnnouncementKind::ImportComplete,
         AnnouncementKind::SubtitleDownload,
+        AnnouncementKind::ItemDelete,
+        AnnouncementKind::Retag,
+        AnnouncementKind::DownloadFailure,
+        AnnouncementKind::ImportFailure,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -81,6 +93,10 @@ impl AnnouncementKind {
             AnnouncementKind::ManualInteractionRequired => "manualInteractionRequired",
             AnnouncementKind::ImportComplete => "importComplete",
             AnnouncementKind::SubtitleDownload => "subtitleDownload",
+            AnnouncementKind::ItemDelete => "itemDelete",
+            AnnouncementKind::Retag => "retag",
+            AnnouncementKind::DownloadFailure => "downloadFailure",
+            AnnouncementKind::ImportFailure => "importFailure",
         }
     }
 }
@@ -343,6 +359,36 @@ pub enum Body {
     },
     #[serde(rename_all = "camelCase")]
     SubtitleDownload { title: TitleInfo, items: Vec<ItemInfo>, subtitle: SubtitleInfo },
+    /// Items below a title were removed: an album, with what was in it.
+    #[serde(rename_all = "camelCase")]
+    ItemDelete { title: TitleInfo, items: Vec<ItemInfo>, deleted_files: bool, size: i64 },
+    /// The tags inside a file were written, with what changed.
+    #[serde(rename_all = "camelCase")]
+    Retag { title: TitleInfo, items: Vec<ItemInfo>, file: FileInfo, changes: Vec<TagChange> },
+    /// A download failed in its client.
+    #[serde(rename_all = "camelCase")]
+    DownloadFailure { title: Option<TitleInfo>, items: Vec<ItemInfo>, release: ReleaseInfo, message: String },
+    /// Files of a finished download could not be imported.
+    #[serde(rename_all = "camelCase")]
+    ImportFailure {
+        title: Option<TitleInfo>,
+        items: Vec<ItemInfo>,
+        release: Option<ReleaseInfo>,
+        /// Why, one line a file.
+        messages: Vec<String>,
+        /// The folder or file of the download.
+        source_path: String,
+    },
+}
+
+/// One tag of a file that a retag changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = AudioTagChange)]
+pub struct TagChange {
+    pub field: String,
+    pub old: String,
+    pub new: String,
 }
 
 /// One thing that happened, to be told to whoever listens.
@@ -375,6 +421,10 @@ impl Announcement {
             Body::ManualInteractionRequired { .. } => AnnouncementKind::ManualInteractionRequired,
             Body::ImportComplete { .. } => AnnouncementKind::ImportComplete,
             Body::SubtitleDownload { .. } => AnnouncementKind::SubtitleDownload,
+            Body::ItemDelete { .. } => AnnouncementKind::ItemDelete,
+            Body::Retag { .. } => AnnouncementKind::Retag,
+            Body::DownloadFailure { .. } => AnnouncementKind::DownloadFailure,
+            Body::ImportFailure { .. } => AnnouncementKind::ImportFailure,
         }
     }
 
@@ -388,8 +438,12 @@ impl Announcement {
             | Body::TitleDelete { title, .. }
             | Body::FileDelete { title, .. }
             | Body::SubtitleDownload { title, .. }
-            | Body::ImportComplete { title, .. } => Some(title),
-            Body::ManualInteractionRequired { title, .. } => title.as_ref(),
+            | Body::ImportComplete { title, .. }
+            | Body::ItemDelete { title, .. }
+            | Body::Retag { title, .. } => Some(title),
+            Body::ManualInteractionRequired { title, .. }
+            | Body::DownloadFailure { title, .. }
+            | Body::ImportFailure { title, .. } => title.as_ref(),
             Body::HealthIssue { .. } | Body::HealthRestored { .. } | Body::ApplicationUpdate { .. } => None,
         }
     }

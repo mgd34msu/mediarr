@@ -251,26 +251,25 @@ impl Language {
 
     pub fn from_name(name: &str) -> Option<Language> {
         let name = name.trim();
-        all_languages()
-            .iter()
-            .copied()
-            .find(|l| l.name.eq_ignore_ascii_case(name))
-            .or_else(|| match name.to_ascii_lowercase().as_str() {
+        all_languages().iter().copied().find(|l| l.name.eq_ignore_ascii_case(name)).or_else(|| {
+            match name.to_ascii_lowercase().as_str() {
                 "chinese" | "chinese (simplified)" | "simplified chinese" => Language::from_code2("zh"),
                 "chinese (traditional)" | "traditional chinese" => Language::from_code2("zt"),
                 "brazilian" | "portuguese (brazilian)" | "brazilian portuguese" | "portuguese-br" => {
                     Language::from_code2("pb")
                 }
-                "spanish (latin america)" | "latin american spanish" | "spanish (latin american)" | "latino" => {
-                    Language::from_code2("ea")
-                }
+                "spanish (latin america)"
+                | "latin american spanish"
+                | "spanish (latin american)"
+                | "latino" => Language::from_code2("ea"),
                 "modern greek" | "greek (modern)" => Language::from_code2("el"),
                 "farsi" | "farsi/persian" => Language::from_code2("fa"),
                 "serbo-croatian" => Language::from_code2("sh"),
                 "norwegian bokmal" | "norwegian bokmål" => Language::from_code2("nb"),
                 "flemish" => Language::from_code2("nl"),
                 _ => None,
-            })
+            }
+        })
     }
 
     /// From an IETF tag (`pt-BR`, `zh-Hant`, `es-419`, `en`), a two- or three-letter code, or a
@@ -418,7 +417,8 @@ pub fn parse_file_name(video_stem: &str, file_name: &str) -> Option<SubLang> {
     let stem = video_stem.to_lowercase();
     let without_ext = lower.rsplit_once('.').map(|(head, _)| head).unwrap_or(&lower);
     let rest = without_ext.strip_prefix(&stem).unwrap_or(without_ext);
-    let tokens: Vec<&str> = rest.split(['.', '_', ' ', '[', ']', '(', ')']).filter(|t| !t.is_empty()).collect();
+    let tokens: Vec<&str> =
+        rest.split(['.', '_', ' ', '[', ']', '(', ')']).filter(|t| !t.is_empty()).collect();
     let mut forced = false;
     let mut hi = false;
     let mut language = None;
@@ -442,10 +442,35 @@ pub fn parse_file_name(video_stem: &str, file_name: &str) -> Option<SubLang> {
 
 /// The custom languages' many spellings in file names (Bazarr's `_extensions`).
 fn custom_suffix(token: &str) -> Option<Language> {
-    const TRADITIONAL: &[&str] =
-        &["cht", "tc", "zh-tw", "zht", "zh-hant", "zhhant", "zh_hant", "hant", "big5", "traditional", "繁體中文", "繁", "雙語"];
-    const SIMPLIFIED: &[&str] =
-        &["chs", "sc", "zhs", "zh-hans", "hans", "zh_hans", "zhhans", "gb", "simplified", "简体中文", "简", "双语"];
+    const TRADITIONAL: &[&str] = &[
+        "cht",
+        "tc",
+        "zh-tw",
+        "zht",
+        "zh-hant",
+        "zhhant",
+        "zh_hant",
+        "hant",
+        "big5",
+        "traditional",
+        "繁體中文",
+        "繁",
+        "雙語",
+    ];
+    const SIMPLIFIED: &[&str] = &[
+        "chs",
+        "sc",
+        "zhs",
+        "zh-hans",
+        "hans",
+        "zh_hans",
+        "zhhans",
+        "gb",
+        "simplified",
+        "简体中文",
+        "简",
+        "双语",
+    ];
     const BRAZIL: &[&str] = &["pt-br", "pob", "pb", "brazilian", "brasil", "brazil"];
     const LATINO: &[&str] = &["es-mx", "es-419", "spl", "ea", "latino", "latam"];
     if TRADITIONAL.contains(&token) {

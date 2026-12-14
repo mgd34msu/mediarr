@@ -61,6 +61,8 @@ pub struct Facts {
     pub imdb_id: Option<String>,
     pub tvdb_id: Option<String>,
     pub tvmaze_id: Option<String>,
+    /// The MusicBrainz id of an artist.
+    pub musicbrainz_id: Option<String>,
     /// The rating of the first source that has one, for writers that keep a single rating.
     pub rating: Option<Rating>,
     pub imdb: Option<Rating>,
@@ -159,6 +161,10 @@ fn rating_of(ratings: Option<&Value>, sources: &[&str]) -> Option<Rating> {
 /// The first rating that has votes, of whichever source.
 fn first_rating(ratings: Option<&Value>) -> Option<Rating> {
     match ratings? {
+        // One rating of its own (an artist's, an album's).
+        single @ Value::Object(map) if map.contains_key("value") => {
+            rating_from(single).filter(|r| r.votes > 0)
+        }
         Value::Array(items) => items.iter().filter_map(rating_from).find(|r| r.votes > 0),
         Value::Object(map) => map.values().filter_map(rating_from).find(|r| r.votes > 0),
         _ => None,
@@ -252,6 +258,7 @@ impl Facts {
             imdb_id,
             tvdb_id: link("tvdb").or_else(|| text(data.get("tvdbId"))),
             tvmaze_id: link("tvmaze").or_else(|| text(data.get("tvMazeId"))),
+            musicbrainz_id: link("musicbrainz").or_else(|| text(data.get("mbId"))),
             rating: first_rating(ratings),
             imdb: rating_of(ratings, &["imdb"]),
             tmdb: rating_of(ratings, &["tmdb", "themoviedb"]),
@@ -313,7 +320,18 @@ pub struct ItemFacts {
 /// An item that holds others (a season), as the writers use it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroupFacts {
+    pub id: i64,
     pub number: i32,
+    pub name: String,
+    /// `YYYY-MM-DD`: when an album came out.
+    pub release_date: Option<String>,
+    pub rating: Option<Rating>,
+    /// The MusicBrainz id of an album (its release group).
+    pub musicbrainz_id: Option<String>,
+    /// The MusicBrainz id of the release of an album its files are of.
+    pub release_id: Option<String>,
+    /// The label of that release.
+    pub label: Option<String>,
     pub pictures: Vec<Picture>,
     /// The folder below the version's folder its media files are in, when they are in one.
     pub folder: Option<String>,
@@ -364,10 +382,19 @@ impl Contents {
                 .map(|item| facts_of(item))
                 .collect();
             held.sort_by_key(|item| (item.parent_number, item.number));
-            let directory = file.relative_path.rfind('/').map(|slash| file.relative_path[..slash].to_string());
+            let directory =
+                file.relative_path.rfind('/').map(|slash| file.relative_path[..slash].to_string());
             for item in file.item_ids.iter().filter_map(|id| by_id.get(id)) {
-                if let (Some(parent), Some(directory)) = (item.parent_id, &directory) {
-                    folders.entry(parent).or_insert_with(|| directory.clone());
+                let Some(directory) = &directory else { continue };
+                // Every item above the one the file holds (a season; an album's release and the
+                // album) is in the folder all of its files share.
+                let mut above = item.parent_id;
+                while let Some(parent) = above {
+                    folders
+                        .entry(parent)
+                        .and_modify(|shared| *shared = common_folder(shared, directory))
+                        .or_insert_with(|| directory.clone());
+                    above = by_id.get(&parent).and_then(|p| p.parent_id);
                 }
             }
             if !held.is_empty() {
@@ -376,11 +403,36 @@ impl Contents {
         }
         let mut groups: Vec<GroupFacts> = items
             .iter()
-            .filter(|item| item.parent_id.is_none() && items.iter().any(|child| child.parent_id == Some(item.id)))
-            .map(|item| GroupFacts {
-                number: item.number.unwrap_or(0),
-                pictures: pictures(item.data.get("images")),
-                folder: folders.get(&item.id).cloned(),
+            .filter(|item| {
+                item.parent_id.is_none() && items.iter().any(|child| child.parent_id == Some(item.id))
+            })
+            .map(|item| {
+                // The release whose tracks files hold, else the first (an album's).
+                let children: Vec<&Item> = items.iter().filter(|c| c.parent_id == Some(item.id)).collect();
+                let held = |child: &&&Item| {
+                    items.iter().any(|t| {
+                        t.parent_id == Some(child.id) && media.iter().any(|f| f.item_ids.contains(&t.id))
+                    })
+                };
+                let release = children.iter().find(held).or(children.first()).filter(|c| c.kind == "release");
+                let label = release.and_then(|r| match r.data.get("labels") {
+                    Some(Value::Array(labels)) => {
+                        labels.iter().find_map(|l| text(Some(l)).or_else(|| text(l.get("name"))))
+                    }
+                    _ => None,
+                });
+                GroupFacts {
+                    id: item.id,
+                    number: item.number.unwrap_or(0),
+                    name: item.name.clone(),
+                    release_date: day(item.data.get("releaseDate")),
+                    rating: first_rating(item.data.get("ratings")),
+                    musicbrainz_id: musicbrainz(item.foreign_id.as_deref()),
+                    release_id: release.and_then(|r| musicbrainz(r.foreign_id.as_deref())),
+                    label,
+                    pictures: pictures(item.data.get("images")),
+                    folder: folders.get(&item.id).cloned(),
+                }
             })
             .collect();
         groups.sort_by_key(|group| group.number);
@@ -390,6 +442,17 @@ impl Contents {
     pub fn of_file(&self, file_id: i64) -> &[ItemFacts] {
         self.by_file.get(&file_id).map(Vec::as_slice).unwrap_or_default()
     }
+}
+
+/// The folder two folders share, relative to the version's folder.
+fn common_folder(a: &str, b: &str) -> String {
+    a.split('/').zip(b.split('/')).take_while(|(x, y)| x == y).map(|(x, _)| x).collect::<Vec<_>>().join("/")
+}
+
+/// The MusicBrainz id of a stored foreign id (`musicbrainz:<id>`).
+fn musicbrainz(foreign: Option<&str>) -> Option<String> {
+    let id = foreign?.strip_prefix("musicbrainz:").unwrap_or(foreign?);
+    (!id.trim().is_empty()).then(|| id.to_string())
 }
 
 static PUNCTUATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\w\s]").expect("a valid pattern"));

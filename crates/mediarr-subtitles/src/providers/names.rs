@@ -113,7 +113,8 @@ fn subsarr_name(name: &str) -> String {
     }
 }
 
-const SUBSARR_EXTRA: &[(&str, &str)] = &[("kinyarwanda", "rw"), ("punjabi", "pa"), ("sundanese", "su"), ("yoruba", "yo")];
+const SUBSARR_EXTRA: &[(&str, &str)] =
+    &[("kinyarwanda", "rw"), ("punjabi", "pa"), ("sundanese", "su"), ("yoruba", "yo")];
 
 pub fn to_subsarr(code2: &str) -> Option<String> {
     SUBSOURCE

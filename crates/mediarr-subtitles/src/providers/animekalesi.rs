@@ -57,12 +57,19 @@ impl AnimeKalesi {
 #[async_trait::async_trait]
 impl Provider for AnimeKalesi {
     fn info(&self) -> ProviderInfo {
-        ProviderInfo::new("animekalesi", "AnimeKalesi", SERVER).describe("Turkish Anime Series Subtitles Provider").languages(&["tr"]).kinds(EPISODES)
+        ProviderInfo::new("animekalesi", "AnimeKalesi", SERVER)
+            .describe("Turkish Anime Series Subtitles Provider")
+            .languages(&["tr"])
+            .kinds(EPISODES)
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let Some(lang) = asked(languages, "tr") else { return Ok(Vec::new()) };
-        let (Some(season), Some(episode)) = (video.season.filter(|s| *s > 0), video.episode.filter(|e| *e > 0)) else { return Ok(Vec::new()) };
+        let (Some(season), Some(episode)) =
+            (video.season.filter(|s| *s > 0), video.episode.filter(|e| *e > 0))
+        else {
+            return Ok(Vec::new());
+        };
         if video.title.is_empty() {
             return Ok(Vec::new());
         }
@@ -91,7 +98,9 @@ impl Provider for AnimeKalesi {
             exact.or_else(|| possible.into_iter().next())
         };
         let Some((series_title, series_url)) = series else { return Ok(Vec::new()) };
-        let episodes_page = self.page(cx, &format!("{SERVER}/{}", series_url.replace("bolumler-", "altyazib-")), true).await?;
+        let episodes_page = self
+            .page(cx, &format!("{SERVER}/{}", series_url.replace("bolumler-", "altyazib-")), true)
+            .await?;
         let episodes: Vec<(String, String)> = {
             let html = parse_html(&episodes_page);
             doc_all(&html, "td#ayazi_indir")
@@ -100,15 +109,18 @@ impl Provider for AnimeKalesi {
                 .filter_map(|a| {
                     let href = attr(a, "href")?;
                     let title = attr(a, "title").unwrap_or_default();
-                    (href.contains("indir_bolum-") && title.contains("Bölüm Türkçe Altyazısı")).then(|| (title, format!("{SERVER}/{href}")))
+                    (href.contains("indir_bolum-") && title.contains("Bölüm Türkçe Altyazısı"))
+                        .then(|| (title, format!("{SERVER}/{href}")))
                 })
                 .collect()
         };
         let mut out = Vec::new();
         for (title, link) in episodes {
-            let current_episode = re(r"(\d+)\.\s*Bölüm").captures(&title).and_then(|c| c[1].parse::<i32>().ok());
+            let current_episode =
+                re(r"(\d+)\.\s*Bölüm").captures(&title).and_then(|c| c[1].parse::<i32>().ok());
             let Some(current_episode) = current_episode else { continue };
-            let current_season = re(r"(\d+)\.\s*Sezon").captures(&title).and_then(|c| c[1].parse::<i32>().ok());
+            let current_season =
+                re(r"(\d+)\.\s*Sezon").captures(&title).and_then(|c| c[1].parse::<i32>().ok());
             let is_match = match current_season {
                 Some(s) => s == season && current_episode == episode,
                 None => match video.absolute_episode {
@@ -122,10 +134,17 @@ impl Provider for AnimeKalesi {
             let page = self.page(cx, &link, false).await?;
             let (download, uploader) = {
                 let html = parse_html(&page);
-                let download = doc_first(&html, "div#altyazi_indir a[href]").and_then(|a| attr(a, "href")).map(|h| format!("{SERVER}/{h}"));
-                let uploader = doc_all(&html, "strong").into_iter().find(|s| text(*s) == "Altyazı/Çeviri:").and_then(|s| {
-                    s.next_sibling().and_then(|n| n.value().as_text().map(|t| t.trim().to_string())).filter(|t| !t.is_empty())
-                });
+                let download = doc_first(&html, "div#altyazi_indir a[href]")
+                    .and_then(|a| attr(a, "href"))
+                    .map(|h| format!("{SERVER}/{h}"));
+                let uploader = doc_all(&html, "strong")
+                    .into_iter()
+                    .find(|s| text(*s) == "Altyazı/Çeviri:")
+                    .and_then(|s| {
+                        s.next_sibling()
+                            .and_then(|n| n.value().as_text().map(|t| t.trim().to_string()))
+                            .filter(|t| !t.is_empty())
+                    });
                 (download, uploader)
             };
             let Some(download) = download else { continue };
@@ -134,7 +153,9 @@ impl Provider for AnimeKalesi {
                 version = format!("{version} by {u}");
             }
             let mut matches = vec!["season", "episode"];
-            if video.titles().iter().any(|t| t.to_lowercase() == series_title.to_lowercase() || normalize(t) == normalize(&series_title)) {
+            if video.titles().iter().any(|t| {
+                t.to_lowercase() == series_title.to_lowercase() || normalize(t) == normalize(&series_title)
+            }) {
                 matches.push("series");
             }
             out.push(
@@ -150,14 +171,27 @@ impl Provider for AnimeKalesi {
     }
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
-        let bytes = cx.bytes_of(cx.get(&found.data_str("url"))?.browser().header("Referer", SERVER).timeout(Duration::from_secs(10))).await?;
+        let bytes = cx
+            .bytes_of(
+                cx.get(&found.data_str("url"))?
+                    .browser()
+                    .header("Referer", SERVER)
+                    .timeout(Duration::from_secs(10)),
+            )
+            .await?;
         if !bytes.starts_with(b"PK\x03\x04") {
             return Ok(super::util::fix_line_ending(bytes));
         }
         let members = crate::archive::members(&bytes).map_err(|e| cx.parse_error(e))?;
-        let subs: Vec<&crate::archive::Member> = members.iter().filter(|m| m.name.to_lowercase().ends_with(".srt") || m.name.to_lowercase().ends_with(".ass")).collect();
+        let subs: Vec<&crate::archive::Member> = members
+            .iter()
+            .filter(|m| m.name.to_lowercase().ends_with(".srt") || m.name.to_lowercase().ends_with(".ass"))
+            .collect();
         let version = found.data_str("version").to_lowercase();
-        let chosen = subs.iter().find(|m| subs.len() > 1 && m.name.to_lowercase().contains(&version)).or(subs.first());
-        chosen.map(|m| super::util::fix_line_ending(m.data.clone())).ok_or_else(|| cx.parse_error("the archive holds no subtitle"))
+        let chosen =
+            subs.iter().find(|m| subs.len() > 1 && m.name.to_lowercase().contains(&version)).or(subs.first());
+        chosen
+            .map(|m| super::util::fix_line_ending(m.data.clone()))
+            .ok_or_else(|| cx.parse_error("the archive holds no subtitle"))
     }
 }

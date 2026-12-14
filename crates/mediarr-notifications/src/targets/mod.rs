@@ -30,6 +30,7 @@ pub const KINDS: &[Kind] = &[
     push::SIGNAL,
     push::SIMPLEPUSH,
     services::SLACK,
+    media::SUBSONIC,
     media::SYNOLOGY,
     push::TELEGRAM,
     accounts::TRAKT,

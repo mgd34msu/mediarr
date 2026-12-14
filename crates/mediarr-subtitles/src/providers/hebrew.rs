@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::util::{all, asked, attr, doc_all, first, fix_line_ending, jarr, jstr, parse_html, set_cookie, text};
+use super::util::{
+    all, asked, attr, doc_all, first, fix_line_ending, jarr, jstr, parse_html, set_cookie, text,
+};
 use super::{BOTH, Cx, Found, PResult, Provider, ProviderInfo, SubtitleProviderField as F};
 use crate::archive;
 use crate::error::ProviderErrorKind;
@@ -30,17 +32,28 @@ async fn imdb_of(cx: &Cx, video: &Video, title: &str) -> PResult<Option<String>>
     let tmdb = match tmdb {
         Some(id) => Some(id),
         None => {
-            let mut params = vec![("api_key", TMDB_KEY.to_string()), ("query", title.replace('\'', "")), ("language", "en".into())];
+            let mut params = vec![
+                ("api_key", TMDB_KEY.to_string()),
+                ("query", title.replace('\'', "")),
+                ("language", "en".into()),
+            ];
             if let Some(y) = video.year {
                 params.push(("year", y.to_string()));
             }
-            let found = cx.json_of(cx.get(&format!("http://api.tmdb.org/3/search/{category}"))?.query(&params)).await?;
+            let found = cx
+                .json_of(cx.get(&format!("http://api.tmdb.org/3/search/{category}"))?.query(&params))
+                .await?;
             jarr(&found, "results").first().and_then(|r| r.get("id")).and_then(Value::as_i64)
         }
     };
     let Some(tmdb) = tmdb else { return Ok(None) };
     let suffix = if video.is_movie() { "" } else { "/external_ids" };
-    let details = cx.json_of(cx.get(&format!("http://api.tmdb.org/3/{category}/{tmdb}{suffix}"))?.query(&[("api_key", TMDB_KEY), ("language", "en")])).await?;
+    let details = cx
+        .json_of(
+            cx.get(&format!("http://api.tmdb.org/3/{category}/{tmdb}{suffix}"))?
+                .query(&[("api_key", TMDB_KEY), ("language", "en")]),
+        )
+        .await?;
     let imdb = jstr(&details, "imdb_id");
     cx.remember_fresh(&key, imdb.clone()).await;
     Ok(Some(imdb).filter(|i| !i.is_empty()))
@@ -73,9 +86,13 @@ const KTUVIT: &str = "https://www.ktuvit.me/";
 
 /// The object a Ktuvit service answers with, inside its `d` string.
 fn d_field(cx: &Cx, body: &str, what: &str) -> PResult<Value> {
-    let outer: Value = serde_json::from_str(body).map_err(|_| cx.parse_error(format!("Unable to parse JSON returned while getting {what}")))?;
-    let Some(inner) = outer.get("d").and_then(Value::as_str) else { return Err(cx.parse_error(format!("Incomplete JSON returned while getting {what}"))) };
-    serde_json::from_str(inner).map_err(|_| cx.parse_error(format!("Unable to parse JSON returned while getting {what}")))
+    let outer: Value = serde_json::from_str(body)
+        .map_err(|_| cx.parse_error(format!("Unable to parse JSON returned while getting {what}")))?;
+    let Some(inner) = outer.get("d").and_then(Value::as_str) else {
+        return Err(cx.parse_error(format!("Incomplete JSON returned while getting {what}")));
+    };
+    serde_json::from_str(inner)
+        .map_err(|_| cx.parse_error(format!("Unable to parse JSON returned while getting {what}")))
 }
 
 impl Ktuvit {
@@ -100,7 +117,9 @@ impl Ktuvit {
         if cx.recall("signed_in").await.is_some() {
             return Ok(true);
         }
-        let req = self.req(cx, mediarr_http::Method::POST, "Services/MembershipService.svc/Login")?.json(&json!({ "request": { "Email": email, "Password": password } }));
+        let req = self
+            .req(cx, mediarr_http::Method::POST, "Services/MembershipService.svc/Login")?
+            .json(&json!({ "request": { "Email": email, "Password": password } }));
         let response = cx.send_any(req).await?;
         let cookie = set_cookie(&response, "Login");
         let body = response.text().await.map_err(|e| cx.transport_error(e))?;
@@ -108,26 +127,44 @@ impl Ktuvit {
             return Ok(false);
         }
         let Ok(answer) = d_field(cx, &body, "Authentication to the provider") else {
-            return Err(cx.err(ProviderErrorKind::Authentication, format!("Error Logging in to Ktuvit Provider: {body}")));
+            return Err(cx.err(
+                ProviderErrorKind::Authentication,
+                format!("Error Logging in to Ktuvit Provider: {body}"),
+            ));
         };
         if answer.get("IsSuccess").and_then(Value::as_bool) != Some(true) {
             let message = answer.get("ErrorMessage").and_then(Value::as_str).unwrap_or("[None]");
-            return Err(cx.err(ProviderErrorKind::Authentication, format!("Error Logging in to Ktuvit Provider: {message}")));
+            return Err(cx.err(
+                ProviderErrorKind::Authentication,
+                format!("Error Logging in to Ktuvit Provider: {message}"),
+            ));
         }
         if cookie.is_none() {
-            return Err(cx.err(ProviderErrorKind::Authentication, "Login Failed, didn't receive valid cookie in response"));
+            return Err(cx.err(
+                ProviderErrorKind::Authentication,
+                "Login Failed, didn't receive valid cookie in response",
+            ));
         }
         cx.remember("signed_in", "1").await;
         Ok(true)
     }
 
     async fn films(&self, cx: &Cx, query: &Value) -> PResult<Vec<Value>> {
-        let response = cx.send(self.req(cx, mediarr_http::Method::POST, "Services/ContentProvider.svc/SearchPage_search")?.json(&json!({ "request": query }))).await?;
+        let response = cx
+            .send(
+                self.req(cx, mediarr_http::Method::POST, "Services/ContentProvider.svc/SearchPage_search")?
+                    .json(&json!({ "request": query })),
+            )
+            .await?;
         let body = response.text().await.map_err(|e| cx.transport_error(e))?;
         if body.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(d_field(cx, &body, "Films/Series Information")?.get("Films").and_then(Value::as_array).cloned().unwrap_or_default())
+        Ok(d_field(cx, &body, "Films/Series Information")?
+            .get("Films")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
     }
 
     /// The (release, subtitle id) rows of a page's subtitle table.
@@ -140,8 +177,20 @@ impl Ktuvit {
         rows.into_iter()
             .filter_map(|row| {
                 let cells = all(row, "td");
-                let release = cells.first().map(|c| c.text().collect::<String>().trim().split('\n').next().unwrap_or_default().trim().to_string())?;
-                let id = cells.get(5).and_then(|c| first(*c, &format!("[{id_attr}]"))).and_then(|e| attr(e, id_attr))?;
+                let release = cells.first().map(|c| {
+                    c.text()
+                        .collect::<String>()
+                        .trim()
+                        .split('\n')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string()
+                })?;
+                let id = cells
+                    .get(5)
+                    .and_then(|c| first(*c, &format!("[{id_attr}]")))
+                    .and_then(|e| attr(e, id_attr))?;
                 Some((release, id))
             })
             .collect()
@@ -156,7 +205,11 @@ impl Provider for Ktuvit {
             .languages(&["he"])
             .kinds(BOTH)
             .fields(vec![F::text("email", "Email"), F::text("hashed_password", "Hashed Password")])
-            .read_posts(&["^/Services/MembershipService\\.svc/Login$", "^/Services/ContentProvider\\.svc/SearchPage_search$", "^/Services/ContentProvider\\.svc/RequestSubtitleDownload$"])
+            .read_posts(&[
+                "^/Services/MembershipService\\.svc/Login$",
+                "^/Services/ContentProvider\\.svc/SearchPage_search$",
+                "^/Services/ContentProvider\\.svc/RequestSubtitleDownload$",
+            ])
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
@@ -187,10 +240,24 @@ impl Provider for Ktuvit {
                 let film_id = jstr(&film, "ID");
                 let page_link = format!("{KTUVIT}MovieInfo.aspx?ID={film_id}");
                 let rows = if video.is_movie() {
-                    let page = cx.text_of(self.req(cx, mediarr_http::Method::GET, &format!("MovieInfo.aspx?ID={film_id}"))?).await?;
-                    if page.len() < 10 { Vec::new() } else { Self::rows(&page, "table#subtitlesList tbody > tr", "data-subtitle-id") }
+                    let page = cx
+                        .text_of(self.req(
+                            cx,
+                            mediarr_http::Method::GET,
+                            &format!("MovieInfo.aspx?ID={film_id}"),
+                        )?)
+                        .await?;
+                    if page.len() < 10 {
+                        Vec::new()
+                    } else {
+                        Self::rows(&page, "table#subtitlesList tbody > tr", "data-subtitle-id")
+                    }
                 } else {
-                    let path = format!("Services/GetModuleAjax.ashx?moduleName=SubtitlesList&SeriesID={film_id}&Season={}&Episode={}", video.season.unwrap_or(0), video.episode.unwrap_or(0));
+                    let path = format!(
+                        "Services/GetModuleAjax.ashx?moduleName=SubtitlesList&SeriesID={film_id}&Season={}&Episode={}",
+                        video.season.unwrap_or(0),
+                        video.episode.unwrap_or(0)
+                    );
                     let page = cx.text_of(self.req(cx, mediarr_http::Method::GET, &path)?).await?;
                     if page.len() < 10 { Vec::new() } else { Self::rows(&page, "tr", "data-sub-id") }
                 };
@@ -198,7 +265,11 @@ impl Provider for Ktuvit {
                     let matches = hebrew_matches(video, &title, &imdb);
                     out.insert(
                         id.clone(),
-                        Found::new("ktuvit", id.clone(), lang).release(release).link(page_link.clone()).matched(&matches).data(json!({ "film": film_id, "id": id })),
+                        Found::new("ktuvit", id.clone(), lang)
+                            .release(release)
+                            .link(page_link.clone())
+                            .matched(&matches)
+                            .data(json!({ "film": film_id, "id": id })),
                     );
                 }
             }
@@ -212,15 +283,33 @@ impl Provider for Ktuvit {
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         self.login(cx).await?;
         let request = json!({ "request": { "FilmID": found.data_str("film"), "SubtitleID": found.data_str("id"), "FontSize": 0, "FontColor": "", "PredefinedLayout": -1 } });
-        let response = cx.send(self.req(cx, mediarr_http::Method::POST, "Services/ContentProvider.svc/RequestSubtitleDownload")?.json(&request)).await?;
+        let response = cx
+            .send(
+                self.req(
+                    cx,
+                    mediarr_http::Method::POST,
+                    "Services/ContentProvider.svc/RequestSubtitleDownload",
+                )?
+                .json(&request),
+            )
+            .await?;
         let body = response.text().await.map_err(|e| cx.transport_error(e))?;
         let identifier = jstr(&d_field(cx, &body, "DownloadIdentifier")?, "DownloadIdentifier");
         if identifier.is_empty() {
             return Err(cx.parse_error("Missing DownloadIdentifier"));
         }
-        let bytes = cx.bytes_of(self.req(cx, mediarr_http::Method::GET, &format!("Services/DownloadFile.ashx?DownloadIdentifier={identifier}"))?).await?;
+        let bytes = cx
+            .bytes_of(self.req(
+                cx,
+                mediarr_http::Method::GET,
+                &format!("Services/DownloadFile.ashx?DownloadIdentifier={identifier}"),
+            )?)
+            .await?;
         if bytes.is_empty() {
-            return Err(cx.err(ProviderErrorKind::Other, "Unable to download subtitle. No data returned from provider"));
+            return Err(cx.err(
+                ProviderErrorKind::Other,
+                "Unable to download subtitle. No data returned from provider",
+            ));
         }
         Ok(fix_line_ending(bytes))
     }
@@ -234,21 +323,29 @@ pub struct Wizdom;
 #[async_trait::async_trait]
 impl Provider for Wizdom {
     fn info(&self) -> ProviderInfo {
-        ProviderInfo::new("wizdom", "Wizdom", "https://wizdom.xyz").describe("Wizdom.xyz Subtitles Provider").languages(&["he"]).kinds(BOTH)
+        ProviderInfo::new("wizdom", "Wizdom", "https://wizdom.xyz")
+            .describe("Wizdom.xyz Subtitles Provider")
+            .languages(&["he"])
+            .kinds(BOTH)
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
         let Some(lang) = asked(languages, "he") else { return Ok(Vec::new()) };
         for title in video.titles() {
             let Some(imdb) = imdb_of(cx, video, &title).await? else { continue };
-            let response = cx.send_any(cx.get(&format!("https://wizdom.xyz/api/releases/{imdb}"))?.browser()).await?;
+            let response =
+                cx.send_any(cx.get(&format!("https://wizdom.xyz/api/releases/{imdb}"))?.browser()).await?;
             if response.status().as_u16() == 500 {
                 continue;
             }
             if !response.status().is_success() {
                 return Err(cx.status_error(response.status(), response).await);
             }
-            let Ok(results) = serde_json::from_str::<Value>(&response.text().await.map_err(|e| cx.transport_error(e))?) else { continue };
+            let Ok(results) =
+                serde_json::from_str::<Value>(&response.text().await.map_err(|e| cx.transport_error(e))?)
+            else {
+                continue;
+            };
             let subs = results.get("subs").cloned().unwrap_or(Value::Null);
             let list = if video.is_episode() {
                 let (season, episode) = (video.season.unwrap_or(0), video.episode.unwrap_or(0));
@@ -261,7 +358,8 @@ impl Provider for Wizdom {
             } else {
                 subs
             };
-            let page = format!("http://wizdom.xyz/{}/{imdb}", if video.is_movie() { "movies" } else { "series" });
+            let page =
+                format!("http://wizdom.xyz/{}/{imdb}", if video.is_movie() { "movies" } else { "series" });
             let mut out: BTreeMap<String, Found> = BTreeMap::new();
             for item in list.as_array().map(Vec::as_slice).unwrap_or_default() {
                 let id = match item.get("id") {
@@ -270,7 +368,14 @@ impl Provider for Wizdom {
                     _ => continue,
                 };
                 let matches = hebrew_matches(video, &title, &imdb);
-                out.insert(id.clone(), Found::new("wizdom", id.clone(), lang).release(jstr(item, "version")).link(page.clone()).matched(&matches).data(json!({ "id": id, "page": page })));
+                out.insert(
+                    id.clone(),
+                    Found::new("wizdom", id.clone(), lang)
+                        .release(jstr(item, "version"))
+                        .link(page.clone())
+                        .matched(&matches)
+                        .data(json!({ "id": id, "page": page })),
+                );
             }
             if !out.is_empty() {
                 return Ok(out.into_values().collect());
@@ -281,7 +386,14 @@ impl Provider for Wizdom {
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         let url = format!("http://wizdom.xyz/api/files/sub/{}", found.data_str("id"));
-        let bytes = cx.bytes_of(cx.get(&url)?.browser().header("Referer", &found.data_str("page")).timeout(Duration::from_secs(10))).await?;
+        let bytes = cx
+            .bytes_of(
+                cx.get(&url)?
+                    .browser()
+                    .header("Referer", &found.data_str("page"))
+                    .timeout(Duration::from_secs(10)),
+            )
+            .await?;
         if bytes.is_empty() {
             return Err(cx.err(ProviderErrorKind::Other, "the download is empty"));
         }
@@ -290,13 +402,16 @@ impl Provider for Wizdom {
             .into_iter()
             .filter(|m| m.name.ends_with(".srt") || m.name.ends_with(".sub"))
             .collect();
-        let valid = |m: &archive::Member| crate::format::is_valid(&crate::format::encoding::decode(&m.data, None).0);
+        let valid =
+            |m: &archive::Member| crate::format::is_valid(&crate::format::encoding::decode(&m.data, None).0);
         let chosen = match members.as_slice() {
             [] => None,
             [only] => Some(only),
             [first, second, ..] => Some(if valid(first) { first } else { second }),
         };
-        chosen.map(|m| fix_line_ending(m.data.clone())).ok_or_else(|| cx.parse_error("the archive holds no subtitle"))
+        chosen
+            .map(|m| fix_line_ending(m.data.clone()))
+            .ok_or_else(|| cx.parse_error("the archive holds no subtitle"))
     }
 }
 
@@ -310,7 +425,11 @@ const SUBSCENTER: &str = "http://www.subscenter.info/he/";
 #[async_trait::async_trait]
 impl Provider for SubsCenter {
     fn info(&self) -> ProviderInfo {
-        ProviderInfo::new("subscenter", "SubsCenter", "http://www.subscenter.info").describe("Hebrew Subtitles Provider").languages(&["he"]).kinds(BOTH).hi_verifiable()
+        ProviderInfo::new("subscenter", "SubsCenter", "http://www.subscenter.info")
+            .describe("Hebrew Subtitles Provider")
+            .languages(&["he"])
+            .kinds(BOTH)
+            .hi_verifiable()
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
@@ -319,36 +438,53 @@ impl Provider for SubsCenter {
         }
         let title = video.title.clone();
         let key = format!("titles:{title}");
-        let links: Vec<String> = match cx.recall_fresh(&key, SHOW_CACHE).await.and_then(|t| serde_json::from_str(&t).ok()) {
-            Some(l) => l,
-            None => {
-                let url = format!("{SUBSCENTER}subtitle/search/");
-                let response = cx.send(cx.get(&url)?.header("User-Agent", "Subliminal/2.1").query(&[("q", title.as_str())]).timeout(Duration::from_secs(10))).await?;
-                let landed = response.url().to_string();
-                let links = if response.url().path() != "/he/subtitle/search/" {
-                    vec![landed]
-                } else {
-                    let page = response.text().await.map_err(|e| cx.transport_error(e))?;
-                    let html = parse_html(&page);
-                    doc_all(&html, "#processes div.generalWindowTop a").into_iter().filter_map(|a| attr(a, "href")).collect()
-                };
-                if !links.is_empty() {
-                    cx.remember_fresh(&key, serde_json::to_string(&links).unwrap_or_default()).await;
+        let links: Vec<String> =
+            match cx.recall_fresh(&key, SHOW_CACHE).await.and_then(|t| serde_json::from_str(&t).ok()) {
+                Some(l) => l,
+                None => {
+                    let url = format!("{SUBSCENTER}subtitle/search/");
+                    let response = cx
+                        .send(
+                            cx.get(&url)?
+                                .header("User-Agent", "Subliminal/2.1")
+                                .query(&[("q", title.as_str())])
+                                .timeout(Duration::from_secs(10)),
+                        )
+                        .await?;
+                    let landed = response.url().to_string();
+                    let links = if response.url().path() != "/he/subtitle/search/" {
+                        vec![landed]
+                    } else {
+                        let page = response.text().await.map_err(|e| cx.transport_error(e))?;
+                        let html = parse_html(&page);
+                        doc_all(&html, "#processes div.generalWindowTop a")
+                            .into_iter()
+                            .filter_map(|a| attr(a, "href"))
+                            .collect()
+                    };
+                    if !links.is_empty() {
+                        cx.remember_fresh(&key, serde_json::to_string(&links).unwrap_or_default()).await;
+                    }
+                    links
                 }
-                links
-            }
-        };
+            };
         let mut url_titles: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for link in &links {
             let parts: Vec<&str> = link.split('/').collect();
             if parts.len() >= 3 {
-                url_titles.entry(parts[parts.len() - 3].to_string()).or_default().push(parts[parts.len() - 2].to_string());
+                url_titles
+                    .entry(parts[parts.len() - 3].to_string())
+                    .or_default()
+                    .push(parts[parts.len() - 2].to_string());
             }
         }
         let (url, page_link) = if video.is_episode() {
             let Some(name) = url_titles.get("series").and_then(|v| v.first()) else { return Ok(Vec::new()) };
             let (s, e) = (video.season.unwrap_or(0), video.episode.unwrap_or(0));
-            (format!("{SUBSCENTER}cst/data/series/sb/{name}/{s}/{e}/"), format!("{SUBSCENTER}subtitle/series/{name}/{s}/{e}/"))
+            (
+                format!("{SUBSCENTER}cst/data/series/sb/{name}/{s}/{e}/"),
+                format!("{SUBSCENTER}subtitle/series/{name}/{s}/{e}/"),
+            )
         } else {
             let Some(name) = url_titles.get("movie").and_then(|v| v.first()) else { return Ok(Vec::new()) };
             (format!("{SUBSCENTER}cst/data/movie/sb/{name}/"), format!("{SUBSCENTER}subtitle/movie/{name}/"))
@@ -360,8 +496,12 @@ impl Provider for SubsCenter {
                 for items in quality.as_object().into_iter().flat_map(|o| o.values()) {
                     for item in items.as_object().into_iter().flat_map(|o| o.values()) {
                         let Some(language) = crate::language::Language::from_code2(code) else { continue };
-                        let hi = item.get("hearing_impaired").is_some_and(|v| v.as_bool().unwrap_or(v.as_i64().unwrap_or(0) != 0));
-                        let Some(lang) = super::util::asked_as(languages, &language, false, hi) else { continue };
+                        let hi = item
+                            .get("hearing_impaired")
+                            .is_some_and(|v| v.as_bool().unwrap_or(v.as_i64().unwrap_or(0) != 0));
+                        let Some(lang) = super::util::asked_as(languages, &language, false, hi) else {
+                            continue;
+                        };
                         let id = match item.get("id") {
                             Some(Value::Number(n)) => n.to_string(),
                             Some(Value::String(s)) => s.clone(),
@@ -389,13 +529,18 @@ impl Provider for SubsCenter {
             .map(|(id, (lang, releases, mut data))| {
                 data["id"] = json!(id);
                 data["page"] = json!(page_link);
-                Found::new("subscenter", id, lang).releases(releases).link(page_link.clone()).matched(&matches).data(data)
+                Found::new("subscenter", id, lang)
+                    .releases(releases)
+                    .link(page_link.clone())
+                    .matched(&matches)
+                    .data(data)
             })
             .collect())
     }
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
-        let url = format!("{SUBSCENTER}subtitle/download/{}/{}/", found.data_str("code"), found.data_str("id"));
+        let url =
+            format!("{SUBSCENTER}subtitle/download/{}/{}/", found.data_str("code"), found.data_str("id"));
         let req = cx
             .get(&url)?
             .header("User-Agent", "Subliminal/2.1")
@@ -406,10 +551,18 @@ impl Provider for SubsCenter {
         if !matches!(archive::kind(&bytes), Some(archive::Kind::Zip)) {
             return Err(cx.err(ProviderErrorKind::DownloadLimitExceeded, "Daily limit exceeded"));
         }
-        let members: Vec<archive::Member> = archive::members(&bytes).map_err(|e| cx.parse_error(e))?.into_iter().filter(|m| !m.name.ends_with(".txt")).collect();
+        let members: Vec<archive::Member> = archive::members(&bytes)
+            .map_err(|e| cx.parse_error(e))?
+            .into_iter()
+            .filter(|m| !m.name.ends_with(".txt"))
+            .collect();
         if members.len() > 1 {
             return Err(cx.err(ProviderErrorKind::Other, "More than one file to unzip"));
         }
-        members.into_iter().next().map(|m| fix_line_ending(m.data)).ok_or_else(|| cx.parse_error("the archive is empty"))
+        members
+            .into_iter()
+            .next()
+            .map(|m| fix_line_ending(m.data))
+            .ok_or_else(|| cx.parse_error("the archive is empty"))
     }
 }

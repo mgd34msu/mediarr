@@ -132,7 +132,8 @@ impl ModId {
     }
 
     pub fn info(self) -> SubtitleModInfo {
-        let (name, description, advanced, args, languages): (&str, &str, bool, &[&str], &[&str]) = match self {
+        let (name, description, advanced, args, languages): (&str, &str, bool, &[&str], &[&str]) = match self
+        {
             ModId::RemoveHi => (
                 "Remove hearing impaired tags",
                 "Removes tags, text and characters meant for hearing impaired people",
@@ -154,13 +155,9 @@ impl ModId {
                 &[],
                 &[],
             ),
-            ModId::Common => (
-                "Basic common fixes",
-                "Fixes common whitespace and punctuation issues",
-                false,
-                &[],
-                &[],
-            ),
+            ModId::Common => {
+                ("Basic common fixes", "Fixes common whitespace and punctuation issues", false, &[], &[])
+            }
             ModId::FixUppercase => (
                 "Fix all-uppercase subtitles",
                 "Makes subtitles written in capitals only readable",
@@ -255,9 +252,13 @@ impl Mod {
             return None;
         }
         match id {
-            ModId::Color if !parsed.get("name").is_some_and(|n| COLORS.iter().any(|(c, _)| c == n)) => return None,
+            ModId::Color if !parsed.get("name").is_some_and(|n| COLORS.iter().any(|(c, _)| c == n)) => {
+                return None;
+            }
             ModId::ChangeFps | ModId::TwoPointFit
-                if ["from", "to"].iter().any(|k| parsed.get(*k).and_then(|v| v.parse::<f64>().ok()).is_none_or(|v| v <= 0.0)) =>
+                if ["from", "to"]
+                    .iter()
+                    .any(|k| parsed.get(*k).and_then(|v| v.parse::<f64>().ok()).is_none_or(|v| v <= 0.0)) =>
             {
                 return None;
             }
@@ -325,7 +326,11 @@ pub fn apply(doc: &mut SubDoc, mods: &[Mod], language: Option<&Language>) -> Vec
     }
     if !lines.is_empty() {
         let ids: Vec<ModId> = lines.iter().map(|m| m.id).collect();
-        let ocr = if ids.contains(&ModId::OcrFixes) { language.and_then(|l| ocr::table(l.official_code3())) } else { None };
+        let ocr = if ids.contains(&ModId::OcrFixes) {
+            language.and_then(|l| ocr::table(l.official_code3()))
+        } else {
+            None
+        };
         text::apply_line_mods(doc, &ids, language, uppercase, ocr);
     }
     for m in whole.iter().filter(|m| m.id.apply_last()) {
@@ -352,7 +357,9 @@ fn apply_whole(doc: &mut SubDoc, m: &Mod) {
             }
         }
         ModId::Color => {
-            if let Some((_, rgb)) = COLORS.iter().find(|(name, _)| Some(*name) == m.args.get("name").map(String::as_str)) {
+            if let Some((_, rgb)) =
+                COLORS.iter().find(|(name, _)| Some(*name) == m.args.get("name").map(String::as_str))
+            {
                 let bgr = format!("{}{}{}", &rgb[4..6], &rgb[2..4], &rgb[0..2]);
                 for e in &mut doc.events {
                     e.text = format!("{{\\c&H{bgr}&}}{}{{\\c}}", e.text);

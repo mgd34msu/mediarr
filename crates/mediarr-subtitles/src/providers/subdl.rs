@@ -20,9 +20,11 @@ const SUBS_PER_PAGE: i64 = 30;
 const PLANS_URL: &str = "https://subdl.com/pro?ref=bazarr";
 
 const CODES: &[&str] = &[
-    "ar", "da", "nl", "en", "fa", "fi", "fr", "id", "it", "no", "ro", "es", "sv", "vi", "sq", "az", "be", "bn", "bs", "bg", "my", "ca", "zh", "hr", "cs",
-    "eo", "et", "ka", "de", "el", "kl", "he", "hi", "hu", "is", "ja", "ko", "ku", "lv", "lt", "mk", "ms", "ml", "pl", "pt", "ru", "sr", "si", "sk", "sl",
-    "tl", "ta", "te", "th", "tr", "uk", "ur", "hy", "kk", "ky", "km", "kn", "mn", "eu", "gl", "ga", "jv", "su", "pb", "zt",
+    "ar", "da", "nl", "en", "fa", "fi", "fr", "id", "it", "no", "ro", "es", "sv", "vi", "sq", "az", "be",
+    "bn", "bs", "bg", "my", "ca", "zh", "hr", "cs", "eo", "et", "ka", "de", "el", "kl", "he", "hi", "hu",
+    "is", "ja", "ko", "ku", "lv", "lt", "mk", "ms", "ml", "pl", "pt", "ru", "sr", "si", "sk", "sl", "tl",
+    "ta", "te", "th", "tr", "uk", "ur", "hy", "kk", "ky", "km", "kn", "mn", "eu", "gl", "ga", "jv", "su",
+    "pb", "zt",
 ];
 
 fn to_subdl(code2: &str) -> Option<String> {
@@ -38,7 +40,9 @@ fn from_subdl(code: &str) -> Option<Language> {
     match code.to_uppercase().as_str() {
         "BR_PT" => Language::from_code2("pb"),
         "ZH_BG" => Language::from_code2("zt"),
-        other if CODES.contains(&other.to_lowercase().as_str()) => Language::from_code2(&other.to_lowercase()),
+        other if CODES.contains(&other.to_lowercase().as_str()) => {
+            Language::from_code2(&other.to_lowercase())
+        }
         _ => None,
     }
 }
@@ -56,7 +60,14 @@ struct Policy {
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { enabled: true, ai_translation: true, max_pages: 2, season_fallback: true, title_fallback: true, unpack: true }
+        Self {
+            enabled: true,
+            ai_translation: true,
+            max_pages: 2,
+            season_fallback: true,
+            title_fallback: true,
+            unpack: true,
+        }
     }
 }
 
@@ -97,7 +108,10 @@ fn is_hearing_impaired(item: &Value) -> bool {
     if jbool(item, "hi") {
         return true;
     }
-    let hi = fancy_regex::Regex::new(r"(?i)(?<![a-z0-9])(hi|sdh|cc)(?![a-z0-9])|_hi_|𝓢𝓓𝓗|hearing[\s._-]?impaired|closed[\s._-]?caption").ok();
+    let hi = fancy_regex::Regex::new(
+        r"(?i)(?<![a-z0-9])(hi|sdh|cc)(?![a-z0-9])|_hi_|𝓢𝓓𝓗|hearing[\s._-]?impaired|closed[\s._-]?caption",
+    )
+    .ok();
     texts(item).iter().any(|t| hi.as_ref().is_some_and(|r| r.is_match(t).unwrap_or(false)))
 }
 
@@ -133,7 +147,8 @@ fn single_episode(name: &str) -> Option<i32> {
 fn range_from_releases(releases: &[Value]) -> Option<(i32, i32)> {
     releases.iter().filter_map(|r| r.as_str()).find_map(|name| {
         let guess = Guess::parse(ReleaseKind::Episode, name);
-        (guess.episodes.len() >= 2).then(|| (guess.episodes[0], *guess.episodes.last().unwrap_or(&guess.episodes[0])))
+        (guess.episodes.len() >= 2)
+            .then(|| (guess.episodes[0], *guess.episodes.last().unwrap_or(&guess.episodes[0])))
     })
 }
 
@@ -196,48 +211,98 @@ impl SubDl {
     async fn checked(&self, cx: &Cx, build: impl Fn() -> PResult<Req>) -> PResult<Checked> {
         let (mut attempts, mut busy) = (0, 0);
         loop {
-            let response = cx.send_any(build()?.header("User-Agent", "Sub-Zero/2").timeout(Duration::from_secs(30))).await?;
+            let response = cx
+                .send_any(build()?.header("User-Agent", "Sub-Zero/2").timeout(Duration::from_secs(30)))
+                .await?;
             let status = response.status().as_u16();
-            let retry_after = response.headers().get("Retry-After").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+            let retry_after = response
+                .headers()
+                .get("Retry-After")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u64>().ok());
             let bytes = response.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec();
             if status == 200 {
                 return Ok(Checked::Ok(bytes));
             }
-            let payload: Value = serde_json::from_slice(&bytes).ok().filter(|v: &Value| v.is_object()).unwrap_or(json!({}));
+            let payload: Value =
+                serde_json::from_slice(&bytes).ok().filter(|v: &Value| v.is_object()).unwrap_or(json!({}));
             let error = jstr(&payload, "error");
             match status {
-                402 => return Err(cx.err(ProviderErrorKind::Other, message_of(&payload, "an active paid SubDL subscription is required"))),
+                402 => {
+                    return Err(cx.err(
+                        ProviderErrorKind::Other,
+                        message_of(&payload, "an active paid SubDL subscription is required"),
+                    ));
+                }
                 403 => {
                     if error == "download_token_required" {
                         return Err(cx.err(ProviderErrorKind::Authentication, "SubDL did not accept the API key for this download; check the SubDL API key in the provider settings"));
                     }
-                    let lower = if error.is_empty() { jstr(&payload, "message").to_lowercase() } else { error.to_lowercase() };
+                    let lower = if error.is_empty() {
+                        jstr(&payload, "message").to_lowercase()
+                    } else {
+                        error.to_lowercase()
+                    };
                     if lower.contains("key") || lower.contains("auth") || lower.contains("forbidden") {
-                        return Err(cx.err(ProviderErrorKind::Authentication, message_of(&payload, "invalid API key")));
+                        return Err(cx.err(
+                            ProviderErrorKind::Authentication,
+                            message_of(&payload, "invalid API key"),
+                        ));
                     }
-                    return Err(cx.err(ProviderErrorKind::ApiThrottled, format!("request rejected with 403: {}", message_of(&payload, if lower.is_empty() { "no reason given" } else { &lower }))));
+                    return Err(cx.err(
+                        ProviderErrorKind::ApiThrottled,
+                        format!(
+                            "request rejected with 403: {}",
+                            message_of(&payload, if lower.is_empty() { "no reason given" } else { &lower })
+                        ),
+                    ));
                 }
                 404 => return Ok(Checked::Rejected("Resource not found".into())),
                 429 => match error.as_str() {
-                    "daily_limit" => return Err(cx.err(ProviderErrorKind::DownloadLimitExceeded, limit_message("SubDL daily request limit reached for this API key", &payload))),
+                    "daily_limit" => {
+                        return Err(cx.err(
+                            ProviderErrorKind::DownloadLimitExceeded,
+                            limit_message("SubDL daily request limit reached for this API key", &payload),
+                        ));
+                    }
                     "api_download_limit_exceeded" => {
-                        return Err(cx.err(ProviderErrorKind::DownloadLimitExceeded, limit_message("SubDL daily download limit reached for this API key", &payload)));
+                        return Err(cx.err(
+                            ProviderErrorKind::DownloadLimitExceeded,
+                            limit_message("SubDL daily download limit reached for this API key", &payload),
+                        ));
                     }
                     "download_limit_exceeded" => {
-                        return Err(cx.err(ProviderErrorKind::DownloadLimitExceeded, "SubDL daily limit for downloads without a usable API key reached"));
+                        return Err(cx.err(
+                            ProviderErrorKind::DownloadLimitExceeded,
+                            "SubDL daily limit for downloads without a usable API key reached",
+                        ));
                     }
                     "rate_limit" if attempts < 6 => {
                         attempts += 1;
                         tokio::time::sleep(Duration::from_secs(retry_after.unwrap_or(15).min(60))).await;
                     }
-                    "rate_limit" => return Err(cx.err(ProviderErrorKind::ApiThrottled, message_of(&payload, "API request limit hit"))),
+                    "rate_limit" => {
+                        return Err(cx.err(
+                            ProviderErrorKind::ApiThrottled,
+                            message_of(&payload, "API request limit hit"),
+                        ));
+                    }
                     "service_busy" if busy < 5 && attempts < 6 => {
                         attempts += 1;
                         busy += 1;
                         tokio::time::sleep(Duration::from_secs(retry_after.unwrap_or(5).min(60))).await;
                     }
-                    "service_busy" => return Err(cx.err(ProviderErrorKind::Other, message_of(&payload, "API service is busy"))),
-                    _ => return Err(cx.err(ProviderErrorKind::ApiThrottled, format!("rate limited without a usable error field: {payload}"))),
+                    "service_busy" => {
+                        return Err(
+                            cx.err(ProviderErrorKind::Other, message_of(&payload, "API service is busy"))
+                        );
+                    }
+                    _ => {
+                        return Err(cx.err(
+                            ProviderErrorKind::ApiThrottled,
+                            format!("rate limited without a usable error field: {payload}"),
+                        ));
+                    }
                 },
                 400..=499 => {
                     let mut m = jstr(&payload, "message");
@@ -246,38 +311,62 @@ impl SubDl {
                     }
                     return Ok(Checked::Rejected(format!("request rejected ({status}): {m}")));
                 }
-                _ => return Err(cx.err(ProviderErrorKind::ServiceUnavailable, format!("subdl returned HTTP {status}"))),
+                _ => {
+                    return Err(cx
+                        .err(ProviderErrorKind::ServiceUnavailable, format!("subdl returned HTTP {status}")));
+                }
             }
         }
     }
 
-    async fn search_once(&self, cx: &Cx, params: &[(String, String)], paginate: bool, policy: &mut Policy) -> PResult<(Vec<Value>, Value)> {
+    async fn search_once(
+        &self,
+        cx: &Cx,
+        params: &[(String, String)],
+        paginate: bool,
+        policy: &mut Policy,
+    ) -> PResult<(Vec<Value>, Value)> {
         let key = self.key(cx)?;
         let mut items = Vec::new();
         let mut first = json!({});
         let mut page = 1;
         while page <= if paginate { policy.max_pages } else { 1 } {
-            let mut query: Vec<(String, String)> = params.iter().filter(|(k, _)| policy.unpack || k != "unpack").cloned().collect();
+            let mut query: Vec<(String, String)> =
+                params.iter().filter(|(k, _)| policy.unpack || k != "unpack").cloned().collect();
             query.push(("api_key".into(), key.clone()));
             query.push(("subs_per_page".into(), SUBS_PER_PAGE.to_string()));
             if page > 1 {
                 query.push(("page".into(), page.to_string()));
             }
-            let answer = match self.checked(cx, || Ok(cx.get(&format!("{SERVER}subtitles"))?.query(&query))).await {
+            let answer = match self
+                .checked(cx, || Ok(cx.get(&format!("{SERVER}subtitles"))?.query(&query)))
+                .await
+            {
                 Ok(a) => a,
-                Err(e) if matches!(e.kind, ProviderErrorKind::Connection | ProviderErrorKind::Timeout) => break,
+                Err(e) if matches!(e.kind, ProviderErrorKind::Connection | ProviderErrorKind::Timeout) => {
+                    break;
+                }
                 Err(e) => return Err(e),
             };
             let payload = match answer {
-                Checked::Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok().filter(|v| v.is_object()).unwrap_or(json!({})),
-                Checked::Rejected(m) if m == "Resource not found" => return Err(cx.err(ProviderErrorKind::ServiceUnavailable, "SubDL search endpoint unavailable")),
+                Checked::Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+                    .ok()
+                    .filter(|v| v.is_object())
+                    .unwrap_or(json!({})),
+                Checked::Rejected(m) if m == "Resource not found" => {
+                    return Err(
+                        cx.err(ProviderErrorKind::ServiceUnavailable, "SubDL search endpoint unavailable")
+                    );
+                }
                 Checked::Rejected(_) => break,
             };
             if page == 1 {
                 first = payload.clone();
                 policy.apply(&payload);
             }
-            if payload.get("success") == Some(&Value::Bool(false)) || payload.get("status") == Some(&Value::Bool(false)) {
+            if payload.get("success") == Some(&Value::Bool(false))
+                || payload.get("status") == Some(&Value::Bool(false))
+            {
                 break;
             }
             let batch = jarr(&payload, "subtitles").to_vec();
@@ -292,11 +381,22 @@ impl SubDl {
         Ok((items, first))
     }
 
-    fn ai_candidates(&self, cx: &Cx, translation: &Value, video: &Video, languages: &[SubLang], out: &mut Vec<Found>, matched: &[&str]) {
+    fn ai_candidates(
+        &self,
+        cx: &Cx,
+        translation: &Value,
+        video: &Video,
+        languages: &[SubLang],
+        out: &mut Vec<Found>,
+        matched: &[&str],
+    ) {
         if !cx.flag("ai_translate") || !translation.is_object() {
             return;
         }
-        let missing: Vec<String> = jarr(translation, "missing_languages").iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+        let missing: Vec<String> = jarr(translation, "missing_languages")
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
         if missing.is_empty() || !jbool(translation, "entitled") {
             return;
         }
@@ -310,7 +410,8 @@ impl SubDl {
                 .enumerate()
                 .filter(|(_, s)| jbool(s, "hi") == hi && !jstr(s, "n_id").is_empty())
                 .min_by_key(|(i, s)| {
-                    let releases: Vec<String> = jarr(s, "releases").iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
+                    let releases: Vec<String> =
+                        jarr(s, "releases").iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
                     let english = jstr(s, "language").eq_ignore_ascii_case("EN");
                     (if english { 0 } else { 1 }, -(release_matches(video, &releases).len() as i64), *i)
                 })
@@ -318,7 +419,11 @@ impl SubDl {
         };
         for lang in languages.iter().filter(|l| !l.forced) {
             let Some(source) = best(lang.hi) else { continue };
-            if out.iter().any(|f| f.language == lang.language.code2 && f.hearing_impaired == lang.hi && (video.is_movie() || f.matches.contains("episode"))) {
+            if out.iter().any(|f| {
+                f.language == lang.language.code2
+                    && f.hearing_impaired == lang.hi
+                    && (video.is_movie() || f.matches.contains("episode"))
+            }) {
                 continue;
             }
             let Some(target) = to_subdl(lang.language.code2) else { continue };
@@ -326,7 +431,8 @@ impl SubDl {
                 continue;
             }
             let n_id = jstr(source, "n_id");
-            let releases: Vec<String> = jarr(source, "releases").iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
+            let releases: Vec<String> =
+                jarr(source, "releases").iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
             let source_language = jstr(source, "language");
             let mut found = Found::new("subdl", format!("ai:{n_id}:{target}"), SubLang::new(lang.language, false, jbool(source, "hi")))
                 .releases(releases.iter().map(|r| format!("AI translation (SubDL) from {source_language}: {r}")))
@@ -352,15 +458,24 @@ impl SubDl {
         if let Some(e) = found.data.get("episode").filter(|v| !v.is_null()) {
             body["episode"] = e.clone();
         }
-        let req = cx.post(&format!("{SERVER}pro/translate/subtitles"))?.query(&[("api_key", key.as_str())]).json(&body).timeout(Duration::from_secs(30));
+        let req = cx
+            .post(&format!("{SERVER}pro/translate/subtitles"))?
+            .query(&[("api_key", key.as_str())])
+            .json(&body)
+            .timeout(Duration::from_secs(30));
         let response = cx.send_any(req).await?;
         let status = response.status().as_u16();
-        let payload: Value = serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?).unwrap_or(json!({}));
+        let payload: Value = serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?)
+            .unwrap_or(json!({}));
         if status != 200 && status != 202 {
             let error = jstr(&payload, "error");
             let message = match error.as_str() {
-                "translation_quota_exhausted" => "AI translation quota exhausted; more translations available next month".to_string(),
-                "translation_not_entitled" => format!("AI translation requires a SubDL Plus/Pro subscription: {PLANS_URL}"),
+                "translation_quota_exhausted" => {
+                    "AI translation quota exhausted; more translations available next month".to_string()
+                }
+                "translation_not_entitled" => {
+                    format!("AI translation requires a SubDL Plus/Pro subscription: {PLANS_URL}")
+                }
                 _ => message_of(&payload, &format!("HTTP {status}")),
             };
             return Err(cx.err(ProviderErrorKind::Other, message));
@@ -370,22 +485,34 @@ impl SubDl {
             return Err(cx.parse_error("the translation answer has no request id"));
         }
         let job = payload.get("job").cloned().unwrap_or(json!({}));
-        let estimated = payload.get("estimated_duration_ms").and_then(|v| v.as_f64()).or_else(|| job.get("eta_ms").and_then(|v| v.as_f64())).unwrap_or(60000.0);
-        let deadline = std::time::Instant::now() + Duration::from_secs_f64((estimated / 1000.0 * 2.0).clamp(90.0, 180.0));
+        let estimated = payload
+            .get("estimated_duration_ms")
+            .and_then(|v| v.as_f64())
+            .or_else(|| job.get("eta_ms").and_then(|v| v.as_f64()))
+            .unwrap_or(60000.0);
+        let deadline = std::time::Instant::now()
+            + Duration::from_secs_f64((estimated / 1000.0 * 2.0).clamp(90.0, 180.0));
         let mut ready = jbool(&job, "download_ready");
         let mut failures = 0;
         while !ready && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_secs(4)).await;
-            let poll = cx.get(&format!("{SERVER}pro/translate/jobs/{request_id}"))?.query(&[("api_key", key.as_str())]);
+            let poll = cx
+                .get(&format!("{SERVER}pro/translate/jobs/{request_id}"))?
+                .query(&[("api_key", key.as_str())]);
             let job = match cx.send_any(poll).await {
                 Ok(r) if r.status().as_u16() == 200 => {
                     failures = 0;
-                    serde_json::from_str::<Value>(&r.text().await.unwrap_or_default()).ok().and_then(|v| v.get("job").cloned()).unwrap_or(json!({}))
+                    serde_json::from_str::<Value>(&r.text().await.unwrap_or_default())
+                        .ok()
+                        .and_then(|v| v.get("job").cloned())
+                        .unwrap_or(json!({}))
                 }
                 _ => {
                     failures += 1;
                     if failures >= 5 {
-                        return Err(cx.err(ProviderErrorKind::Other, "AI translation polling failed repeatedly"));
+                        return Err(
+                            cx.err(ProviderErrorKind::Other, "AI translation polling failed repeatedly")
+                        );
                     }
                     continue;
                 }
@@ -398,7 +525,9 @@ impl SubDl {
         if !ready {
             return Err(cx.err(ProviderErrorKind::Other, format!("AI translation job {request_id} still running; the finished translation will be available as a regular subtitle on the next search")));
         }
-        let req = cx.get(&format!("{SERVER}pro/translate/jobs/{request_id}/download"))?.query(&[("api_key", key.as_str())]);
+        let req = cx
+            .get(&format!("{SERVER}pro/translate/jobs/{request_id}/download"))?
+            .query(&[("api_key", key.as_str())]);
         Ok(fix_line_ending(cx.bytes_of(req).await?))
     }
 }
@@ -428,7 +557,11 @@ impl Provider for SubDl {
             cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
         };
         let (imdb, tmdb, series_tmdb) = if video.is_episode() {
-            (video.series_imdb_id.clone(), None, if video.series_imdb_id.is_none() { video.series_tmdb_id } else { None })
+            (
+                video.series_imdb_id.clone(),
+                None,
+                if video.series_imdb_id.is_none() { video.series_tmdb_id } else { None },
+            )
         } else {
             (video.imdb_id.clone(), video.tmdb_id, None)
         };
@@ -481,26 +614,57 @@ impl Provider for SubDl {
         let absolute = video.absolute_episode;
         if video.is_episode() {
             let (s, e) = (video.season.unwrap_or(0).to_string(), video.episode.unwrap_or(0).to_string());
-            let (items, payload) = self.search_once(cx, &with(&[("type", "tv".into()), ("episode_number", e.clone()), ("season_number", s.clone())]), true, &mut policy).await?;
+            let (items, payload) = self
+                .search_once(
+                    cx,
+                    &with(&[
+                        ("type", "tv".into()),
+                        ("episode_number", e.clone()),
+                        ("season_number", s.clone()),
+                    ]),
+                    true,
+                    &mut policy,
+                )
+                .await?;
             first = payload;
             merge(items, &mut all);
             if !policy.enabled {
                 return Ok(Vec::new());
             }
             if let Some(abs) = absolute.filter(|a| Some(*a) != video.episode) {
-                let (items, _) = self.search_once(cx, &with(&[("type", "tv".into()), ("episode_number", abs.to_string())]), false, &mut policy).await?;
+                let (items, _) = self
+                    .search_once(
+                        cx,
+                        &with(&[("type", "tv".into()), ("episode_number", abs.to_string())]),
+                        false,
+                        &mut policy,
+                    )
+                    .await?;
                 merge(items, &mut all);
             }
             if policy.season_fallback {
-                let (items, _) = self.search_once(cx, &with(&[("type", "tv".into()), ("season_number", s.clone())]), false, &mut policy).await?;
+                let (items, _) = self
+                    .search_once(
+                        cx,
+                        &with(&[("type", "tv".into()), ("season_number", s.clone())]),
+                        false,
+                        &mut policy,
+                    )
+                    .await?;
                 merge(items, &mut all);
             }
             if all.is_empty() && policy.title_fallback {
-                let (items, _) = self.search_once(cx, &with(&[("type", "tv".into())]), false, &mut policy).await?;
+                let (items, _) =
+                    self.search_once(cx, &with(&[("type", "tv".into())]), false, &mut policy).await?;
                 merge(items, &mut all);
             }
             if all.is_empty() && series_tmdb.is_some() && !title.is_empty() {
-                let mut p: Vec<(String, String)> = with(&[("type", "tv".into()), ("film_name", title.clone()), ("episode_number", e), ("season_number", s)]);
+                let mut p: Vec<(String, String)> = with(&[
+                    ("type", "tv".into()),
+                    ("film_name", title.clone()),
+                    ("episode_number", e),
+                    ("season_number", s),
+                ]);
                 p.retain(|(k, _)| k != "tmdb_id");
                 let (items, _) = self.search_once(cx, &p, true, &mut policy).await?;
                 if merge(items, &mut all) > 0 {
@@ -508,7 +672,8 @@ impl Provider for SubDl {
                 }
             }
         } else {
-            let (items, payload) = self.search_once(cx, &with(&[("type", "movie".into())]), true, &mut policy).await?;
+            let (items, payload) =
+                self.search_once(cx, &with(&[("type", "movie".into())]), true, &mut policy).await?;
             let mut first_payload = payload;
             merge(items, &mut all);
             if !policy.enabled {
@@ -577,7 +742,9 @@ impl Provider for SubDl {
                 let mut from = episode_number(item.get("episode_from"));
                 let mut end = episode_number(item.get("episode_end"));
                 let full = jbool(item, "full_season");
-                if from.is_none() && end.is_none() && !full
+                if from.is_none()
+                    && end.is_none()
+                    && !full
                     && let Some((a, b)) = range_from_releases(jarr(item, "releases"))
                     && a != b
                 {
@@ -587,7 +754,8 @@ impl Provider for SubDl {
                 let has_range = matches!((from, end), (Some(a), Some(b)) if a != b);
                 if let (true, Some(a), Some(b)) = (has_range, from, end) {
                     let target = video.episode.unwrap_or(0);
-                    let inside = (a..=b).contains(&target) || absolute.is_some_and(|abs| (a..=b).contains(&abs));
+                    let inside =
+                        (a..=b).contains(&target) || absolute.is_some_and(|abs| (a..=b).contains(&abs));
                     if !inside {
                         continue;
                     }
@@ -624,9 +792,14 @@ impl Provider for SubDl {
             }
             let mut uploader = jstr(item, "author");
             if jbool(item, "ai_translated") {
-                uploader = if uploader.is_empty() { "AI translated".into() } else { format!("{uploader} (AI translated)") };
+                uploader = if uploader.is_empty() {
+                    "AI translated".into()
+                } else {
+                    format!("{uploader} (AI translated)")
+                };
             }
-            let releases: Vec<String> = jarr(item, "releases").iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
+            let releases: Vec<String> =
+                jarr(item, "releases").iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
             let mut found = Found::new("subdl", id, lang)
                 .releases(releases)
                 .link(super::util::absolute("https://subdl.com", &jstr(item, "subtitlePage")))
@@ -651,7 +824,8 @@ impl Provider for SubDl {
         let key = self.key(cx)?;
         let url = super::util::absolute("https://dl.subdl.com", &found.data_str("url"));
         let parsed = url::Url::parse(&url).map_err(|e| cx.parse_error(e))?;
-        let ours = parsed.scheme() == "https" && parsed.host_str().is_some_and(|h| h == "subdl.com" || h.ends_with(".subdl.com"));
+        let ours = parsed.scheme() == "https"
+            && parsed.host_str().is_some_and(|h| h == "subdl.com" || h.ends_with(".subdl.com"));
         let answer = self
             .checked(cx, || {
                 let req = cx.get(&url)?;
@@ -663,7 +837,9 @@ impl Provider for SubDl {
             Checked::Ok(_) => return Err(cx.err(ProviderErrorKind::Other, "the download was empty")),
             Checked::Rejected(m) => return Err(cx.err(ProviderErrorKind::Other, m)),
         };
-        if crate::archive::kind(&bytes).is_none() && !found.data.get("direct").and_then(|v| v.as_bool()).unwrap_or(false) {
+        if crate::archive::kind(&bytes).is_none()
+            && !found.data.get("direct").and_then(|v| v.as_bool()).unwrap_or(false)
+        {
             return Err(cx.parse_error("the download is not an archive"));
         }
         Ok(fix_line_ending(bytes))
@@ -671,7 +847,11 @@ impl Provider for SubDl {
 
     async fn test(&self, cx: &Cx) -> PResult<String> {
         let mut policy = Policy::default();
-        let params = vec![("imdb_id".to_string(), "tt0133093".to_string()), ("type".into(), "movie".into()), ("languages".into(), "EN".into())];
+        let params = vec![
+            ("imdb_id".to_string(), "tt0133093".to_string()),
+            ("type".into(), "movie".into()),
+            ("languages".into(), "EN".into()),
+        ];
         let (items, _) = self.search_once(cx, &params, false, &mut policy).await?;
         Ok(format!("The API key was accepted; a test search found {} subtitles", items.len()))
     }

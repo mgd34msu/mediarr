@@ -57,14 +57,24 @@ impl AvistazNetwork {
     }
 
     async fn get(&self, cx: &Cx, url: &str) -> PResult<mediarr_http::Response> {
-        let req = cx.get(url)?.header("User-Agent", &self.agent(cx)).cookies(&cx.text("cookies")).header("Referer", self.server).timeout(Duration::from_secs(30));
+        let req = cx
+            .get(url)?
+            .header("User-Agent", &self.agent(cx))
+            .cookies(&cx.text("cookies"))
+            .header("Referer", self.server)
+            .timeout(Duration::from_secs(30));
         cx.send_any(req).await
     }
 
     /// The subtitle file for an episode in a season pack: by the season's episode count when
     /// the pack has fewer files than episodes, else by `SxxEyy` or `.Exx.` in the name.
-    fn pick_episode(members: &[archive::Member], episode: i32, season_episodes: Option<i32>) -> Option<Vec<u8>> {
-        let mut subs: Vec<&archive::Member> = members.iter().filter(|m| SUB_EXTS.iter().any(|e| m.name.to_lowercase().ends_with(e))).collect();
+    fn pick_episode(
+        members: &[archive::Member],
+        episode: i32,
+        season_episodes: Option<i32>,
+    ) -> Option<Vec<u8>> {
+        let mut subs: Vec<&archive::Member> =
+            members.iter().filter(|m| SUB_EXTS.iter().any(|e| m.name.to_lowercase().ends_with(e))).collect();
         subs.sort_by(|a, b| a.name.rsplit('/').next().cmp(&b.name.rsplit('/').next()));
         if subs.is_empty() {
             return None;
@@ -77,11 +87,19 @@ impl AvistazNetwork {
             return Some(subs[index].data.clone());
         }
         let sxxexx = re(r"[Ss](\d{1,2})[Ee](\d{1,3})");
-        if let Some(m) = subs.iter().find(|m| sxxexx.captures(&m.name).and_then(|c| c.get(2)).and_then(|e| e.as_str().parse::<i32>().ok()) == Some(episode)) {
+        if let Some(m) = subs.iter().find(|m| {
+            sxxexx.captures(&m.name).and_then(|c| c.get(2)).and_then(|e| e.as_str().parse::<i32>().ok())
+                == Some(episode)
+        }) {
             return Some(m.data.clone());
         }
         let exx = re(r"\.E(\d{1,3})\.");
-        subs.iter().find(|m| exx.captures(&m.name).and_then(|c| c.get(1)).and_then(|e| e.as_str().parse::<i32>().ok()) == Some(episode)).map(|m| m.data.clone())
+        subs.iter()
+            .find(|m| {
+                exx.captures(&m.name).and_then(|c| c.get(1)).and_then(|e| e.as_str().parse::<i32>().ok())
+                    == Some(episode)
+            })
+            .map(|m| m.data.clone())
     }
 }
 
@@ -101,7 +119,9 @@ impl Provider for AvistazNetwork {
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
-        let Some(info_url) = video.info_url.as_deref().filter(|u| u.starts_with(self.server)) else { return Ok(Vec::new()) };
+        let Some(info_url) = video.info_url.as_deref().filter(|u| u.starts_with(self.server)) else {
+            return Ok(Vec::new());
+        };
         let response = self.get(cx, info_url).await?;
         if response.status().as_u16() == 404 {
             return Ok(Vec::new());
@@ -111,33 +131,58 @@ impl Provider for AvistazNetwork {
         }
         let bytes = response.bytes().await.map_err(|e| cx.transport_error(e))?;
         let html = parse_html(&String::from_utf8_lossy(&bytes));
-        let Some(table) = super::util::doc_first(&html, "#content-area > div.block > div.table-responsive > table > tbody") else {
+        let Some(table) =
+            super::util::doc_first(&html, "#content-area > div.block > div.table-responsive > table > tbody")
+        else {
             return Err(cx.parse_error("unexpected page layout: no release data table"));
         };
         let mut rows = std::collections::HashMap::new();
-        for tr in table.children().filter_map(scraper::ElementRef::wrap).filter(|e| e.value().name() == "tr") {
-            let cells: Vec<scraper::ElementRef> = tr.children().filter_map(scraper::ElementRef::wrap).filter(|e| e.value().name() == "td").collect();
+        for tr in table.children().filter_map(scraper::ElementRef::wrap).filter(|e| e.value().name() == "tr")
+        {
+            let cells: Vec<scraper::ElementRef> = tr
+                .children()
+                .filter_map(scraper::ElementRef::wrap)
+                .filter(|e| e.value().name() == "td")
+                .collect();
             if cells.len() >= 2 {
                 rows.insert(text(cells[0]), cells[1]);
             }
         }
-        let Some(subtitles) = rows.get("Subtitles").and_then(|cell| first(*cell, "table")) else { return Ok(Vec::new()) };
+        let Some(subtitles) = rows.get("Subtitles").and_then(|cell| first(*cell, "table")) else {
+            return Ok(Vec::new());
+        };
         let release_name = rows.get("Title").map(|c| text(*c)).unwrap_or_default();
         let columns: Vec<String> = all(subtitles, "thead th").into_iter().map(text).collect();
         let mut found = Vec::new();
         for row in all(subtitles, "tbody > tr") {
-            let cells: Vec<scraper::ElementRef> = row.children().filter_map(scraper::ElementRef::wrap).filter(|e| e.value().name() == "td").collect();
-            let cell = |name: &str| columns.iter().position(|c| c == name).and_then(|i| cells.get(i)).copied();
-            let Some(language) = cell("Language").map(text).and_then(|n| language_named(&n)) else { continue };
-            let Some(link) = cell("Download").and_then(|c| first(c, "a")).and_then(|a| attr(a, "href")) else { continue };
+            let cells: Vec<scraper::ElementRef> = row
+                .children()
+                .filter_map(scraper::ElementRef::wrap)
+                .filter(|e| e.value().name() == "td")
+                .collect();
+            let cell =
+                |name: &str| columns.iter().position(|c| c == name).and_then(|i| cells.get(i)).copied();
+            let Some(language) = cell("Language").map(text).and_then(|n| language_named(&n)) else {
+                continue;
+            };
+            let Some(link) = cell("Download").and_then(|c| first(c, "a")).and_then(|a| attr(a, "href"))
+            else {
+                continue;
+            };
             let Some(lang) = asked_as(languages, &language, false, false) else { continue };
             let uploader = cell("Uploader").map(text).filter(|u| !u.is_empty());
             let downloads = cell("Downloads").map(text).and_then(|d| number_in(&d)).unwrap_or(0);
             let (mut likes, mut dislikes) = (0, 0);
             for c in &cells {
                 if first(*c, ".subtitle-likes").is_some() {
-                    likes = first(*c, "a[data-like=\"like\"] .count").map(text).and_then(|t| t.parse().ok()).unwrap_or(0);
-                    dislikes = first(*c, "a[data-like=\"dislike\"] .count").map(text).and_then(|t| t.parse().ok()).unwrap_or(0);
+                    likes = first(*c, "a[data-like=\"like\"] .count")
+                        .map(text)
+                        .and_then(|t| t.parse().ok())
+                        .unwrap_or(0);
+                    dislikes = first(*c, "a[data-like=\"dislike\"] .count")
+                        .map(text)
+                        .and_then(|t| t.parse().ok())
+                        .unwrap_or(0);
                 }
             }
             let ext = if link.ends_with(".zip") {
@@ -147,8 +192,15 @@ impl Provider for AvistazNetwork {
             } else {
                 "SRT"
             };
-            let rating = if likes != 0 || dislikes != 0 { format!("{likes}\u{1f44d} {dislikes}\u{1f44e}") } else { format!("{downloads}\u{2193}") };
-            let display = format!("{release_name} [{}] {ext} {rating}", uploader.clone().unwrap_or_else(|| "unknown".into()));
+            let rating = if likes != 0 || dislikes != 0 {
+                format!("{likes}\u{1f44d} {dislikes}\u{1f44e}")
+            } else {
+                format!("{downloads}\u{2193}")
+            };
+            let display = format!(
+                "{release_name} [{}] {ext} {rating}",
+                uploader.clone().unwrap_or_else(|| "unknown".into())
+            );
             let filename = link.rsplit('/').next().unwrap_or_default().to_string();
             let mut f = Found::new(self.key, filename.clone(), lang)
                 .release(display)
@@ -184,7 +236,12 @@ impl Provider for AvistazNetwork {
     }
 
     async fn test(&self, cx: &Cx) -> PResult<String> {
-        let req = cx.get(&format!("{}rules", self.server))?.header("User-Agent", &self.agent(cx)).cookies(&cx.text("cookies")).header("Referer", self.server).timeout(Duration::from_secs(10));
+        let req = cx
+            .get(&format!("{}rules", self.server))?
+            .header("User-Agent", &self.agent(cx))
+            .cookies(&cx.text("cookies"))
+            .header("Referer", self.server)
+            .timeout(Duration::from_secs(10));
         let response = cx.send_any(req).await?;
         let status = response.status().as_u16();
         if matches!(status, 302 | 403 | 404) || response.url().path().contains("login") {

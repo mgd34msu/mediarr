@@ -354,10 +354,8 @@ pub async fn delete_many(
     Body(input): Body<EditorDelete>,
 ) -> Result<StatusCode, ApiError> {
     let service = series(&core)?;
-    let options = DeleteOptions {
-        delete_files: input.delete_files,
-        add_import_exclusion: input.add_import_exclusion,
-    };
+    let options =
+        DeleteOptions { delete_files: input.delete_files, add_import_exclusion: input.add_import_exclusion };
     for id in input.title_ids {
         service.delete(id, &options).await?;
     }

@@ -69,7 +69,13 @@ struct Tally {
 }
 
 impl Tally {
-    fn add(&mut self, episode: &EpisodeView<'_>, version_id: i64, file: Option<&MediaFile>, now: DateTime<Utc>) {
+    fn add(
+        &mut self,
+        episode: &EpisodeView<'_>,
+        version_id: i64,
+        file: Option<&MediaFile>,
+        now: DateTime<Utc>,
+    ) {
         self.total += 1;
         let monitored = episode.monitored_in(version_id);
         let air = episode.air_date_utc();
@@ -134,7 +140,9 @@ pub fn of_title(detail: &TitleDetail, files: &[MediaFile]) -> Vec<SeriesStatisti
             tally.size = version_files
                 .iter()
                 .filter(|f| {
-                    f.item_ids.iter().any(|i| episodes.iter().any(|e| e.item.id == *i && e.item.parent_id == Some(season.id)))
+                    f.item_ids.iter().any(|i| {
+                        episodes.iter().any(|e| e.item.id == *i && e.item.parent_id == Some(season.id))
+                    })
                 })
                 .map(|f| f.size)
                 .sum();

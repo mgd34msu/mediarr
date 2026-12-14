@@ -38,7 +38,8 @@ fn decodes(encoding: &'static Encoding, bytes: &[u8]) -> bool {
     if malformed {
         return false;
     }
-    let controls = text.chars().filter(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\u{feff}')).count();
+    let controls =
+        text.chars().filter(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\u{feff}')).count();
     controls * 200 <= text.chars().count().max(1)
 }
 

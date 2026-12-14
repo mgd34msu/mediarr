@@ -48,12 +48,19 @@ fn pack_season(name: &str) -> Option<i32> {
         .ok()
         .and_then(|r| r.captures(&name).ok().flatten().and_then(|c| c.get(1).map(|m| m.as_str().to_string())))
         .or_else(|| {
-            fancy_regex::Regex::new(r"(?i)(?<!\d)(\d{1,2})(?:st|nd|rd|th)\s*season")
-                .ok()
-                .and_then(|r| r.captures(&name).ok().flatten().and_then(|c| c.get(1).map(|m| m.as_str().to_string())))
+            fancy_regex::Regex::new(r"(?i)(?<!\d)(\d{1,2})(?:st|nd|rd|th)\s*season").ok().and_then(|r| {
+                r.captures(&name).ok().flatten().and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
+            })
         })
-        .or_else(|| re(r"第\s*([\d〇一二三四五六七八九]{1,2})\s*季").captures(&name).and_then(|c| c.get(1)).map(|m| m.as_str().to_string()))
-        .or_else(|| re(r"[\s!?]0*(\d)$").captures(&name).and_then(|c| c.get(1)).map(|m| m.as_str().to_string()));
+        .or_else(|| {
+            re(r"第\s*([\d〇一二三四五六七八九]{1,2})\s*季")
+                .captures(&name)
+                .and_then(|c| c.get(1))
+                .map(|m| m.as_str().to_string())
+        })
+        .or_else(|| {
+            re(r"[\s!?]0*(\d)$").captures(&name).and_then(|c| c.get(1)).map(|m| m.as_str().to_string())
+        });
     let Some(text) = found else { return Some(1) };
     let digits: String = text
         .chars()
@@ -119,8 +126,12 @@ impl Assrt {
     }
 
     fn checked(&self, cx: &Cx, value: Value) -> PResult<Value> {
-        if value.get("status").is_some() && value.get("errmsg").is_some() && jint(&value, "status") != Some(0) {
-            return Err(cx.err(crate::error::ProviderErrorKind::Other, format!("{} ({})", jstr(&value, "errmsg"), jstr(&value, "status"))));
+        if value.get("status").is_some() && value.get("errmsg").is_some() && jint(&value, "status") != Some(0)
+        {
+            return Err(cx.err(
+                crate::error::ProviderErrorKind::Other,
+                format!("{} ({})", jstr(&value, "errmsg"), jstr(&value, "status")),
+            ));
         }
         Ok(value)
     }
@@ -130,9 +141,15 @@ impl Assrt {
         if let Some(q) = cx.recall("quota").await.and_then(|q| q.parse().ok()) {
             return Ok(q);
         }
-        let req = cx.get(&format!("{SERVER}/user/quota"))?.header("User-Agent", "Sub-Zero/2").query(&[("token", self.token(cx)?)]);
+        let req = cx
+            .get(&format!("{SERVER}/user/quota"))?
+            .header("User-Agent", "Sub-Zero/2")
+            .query(&[("token", self.token(cx)?)]);
         let result = self.checked(cx, cx.json_of(req).await?)?;
-        let quota = result.get("user").and_then(|u| jint(u, "quota")).ok_or_else(|| cx.parse_error(format!("no request quota in {result}")))?;
+        let quota = result
+            .get("user")
+            .and_then(|u| jint(u, "quota"))
+            .ok_or_else(|| cx.parse_error(format!("no request quota in {result}")))?;
         if quota <= 0 {
             return Err(cx.config_error(format!("the request quota is not a positive number: {quota}")));
         }
@@ -145,20 +162,27 @@ impl Assrt {
         cx.pace(Duration::from_secs((60.0 / quota as f64).ceil() as u64)).await;
         let mut query: Vec<(&str, String)> = vec![("token", self.token(cx)?)];
         query.extend(params.iter().cloned());
-        let req = cx.get(&format!("{SERVER}{path}"))?.header("User-Agent", "Sub-Zero/2").query(&query).timeout(Duration::from_secs(15));
+        let req = cx
+            .get(&format!("{SERVER}{path}"))?
+            .header("User-Agent", "Sub-Zero/2")
+            .query(&query)
+            .timeout(Duration::from_secs(15));
         self.checked(cx, cx.json_of(req).await?)
     }
 
     async fn search_subs(&self, cx: &Cx, query: &str) -> PResult<Vec<Value>> {
         let key = format!("search:{query}");
-        let result = match cx.recall_fresh(&key, CACHE).await.and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
-            Some(v) => v,
-            None => {
-                let v = self.call(cx, "/sub/search", &[("q", search_query(query)), ("is_file", "1".into())]).await?;
-                cx.remember_fresh(&key, v.to_string()).await;
-                v
-            }
-        };
+        let result =
+            match cx.recall_fresh(&key, CACHE).await.and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+                Some(v) => v,
+                None => {
+                    let v = self
+                        .call(cx, "/sub/search", &[("q", search_query(query)), ("is_file", "1".into())])
+                        .await?;
+                    cx.remember_fresh(&key, v.to_string()).await;
+                    v
+                }
+            };
         Ok(result.get("sub").map(|s| jarr(s, "subs").to_vec()).unwrap_or_default())
     }
 
@@ -167,8 +191,11 @@ impl Assrt {
         let episode = found.data.get("episode").and_then(|e| e.as_i64()).map(|e| e as i32);
         let mut files: Vec<&Value> = files.iter().collect();
         if let Some(ep) = episode {
-            let for_episode: Vec<&Value> =
-                files.iter().copied().filter(|f| Guess::parse(ReleaseKind::Episode, &jstr(f, "f")).episodes.contains(&ep)).collect();
+            let for_episode: Vec<&Value> = files
+                .iter()
+                .copied()
+                .filter(|f| Guess::parse(ReleaseKind::Episode, &jstr(f, "f")).episodes.contains(&ep))
+                .collect();
             if !for_episode.is_empty() {
                 files = for_episode;
             } else if found.data.get("titleOnly").and_then(|t| t.as_bool()).unwrap_or(false) {
@@ -180,13 +207,16 @@ impl Assrt {
             .copied()
             .filter(|f| {
                 let name = jstr(f, "f").to_lowercase();
-                LANGUAGE_WORDS.iter().any(|(w, c)| name.contains(w) && (*c == found.language || (found.language == "zh" && *c == "zh")))
+                LANGUAGE_WORDS.iter().any(|(w, c)| {
+                    name.contains(w) && (*c == found.language || (found.language == "zh" && *c == "zh"))
+                })
             })
             .collect();
         if keyword.is_empty() {
             let want = if found.language == "zt" { "tc" } else { "sc" };
             let pattern = fancy_regex::Regex::new(&format!(r"(?i)(?<![a-z]){want}(?![a-z])")).ok()?;
-            keyword = files.iter().copied().filter(|f| pattern.is_match(&jstr(f, "f")).unwrap_or(false)).collect();
+            keyword =
+                files.iter().copied().filter(|f| pattern.is_match(&jstr(f, "f")).unwrap_or(false)).collect();
         }
         if !keyword.is_empty() {
             let bilingual = re(r"(?i)eng|英|双语|雙語|&");
@@ -276,7 +306,11 @@ impl Provider for Assrt {
                                 matches.extend(release_matches(video, &[cleaned]));
                             }
                         }
-                        if matches.contains("series") && matches.contains("season") && !matches.contains("episode") && guess.episodes.is_empty() {
+                        if matches.contains("series")
+                            && matches.contains("season")
+                            && !matches.contains("episode")
+                            && guess.episodes.is_empty()
+                        {
                             matches.insert("episode".into());
                         }
                         if title_only && guess.episodes.is_empty() {
@@ -302,16 +336,19 @@ impl Provider for Assrt {
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         let key = format!("detail:{}", found.id);
-        let result = match cx.recall_fresh(&key, CACHE).await.and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
-            Some(v) => v,
-            None => {
-                let v = self.call(cx, "/sub/detail", &[("id", found.id.clone())]).await?;
-                cx.remember_fresh(&key, v.to_string()).await;
-                v
-            }
-        };
+        let result =
+            match cx.recall_fresh(&key, CACHE).await.and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+                Some(v) => v,
+                None => {
+                    let v = self.call(cx, "/sub/detail", &[("id", found.id.clone())]).await?;
+                    cx.remember_fresh(&key, v.to_string()).await;
+                    v
+                }
+            };
         let subs = result.get("sub").map(|s| jarr(s, "subs").to_vec()).unwrap_or_default();
-        let sub = subs.first().ok_or_else(|| cx.err(crate::error::ProviderErrorKind::Other, "the subtitle has no files"))?;
+        let sub = subs
+            .first()
+            .ok_or_else(|| cx.err(crate::error::ProviderErrorKind::Other, "the subtitle has no files"))?;
         let files = jarr(sub, "filelist");
         let archive_url = jstr(sub, "url");
         if files.is_empty() {
@@ -322,7 +359,9 @@ impl Provider for Assrt {
             cx.pace(Duration::from_secs((60.0 / quota as f64).ceil() as u64)).await;
             return cx.bytes_of(cx.get(&archive_url)?.timeout(Duration::from_secs(30))).await;
         }
-        let file = Self::pick_file(files, found).ok_or_else(|| cx.err(crate::error::ProviderErrorKind::Other, "no file of the pack is for this episode"))?;
+        let file = Self::pick_file(files, found).ok_or_else(|| {
+            cx.err(crate::error::ProviderErrorKind::Other, "no file of the pack is for this episode")
+        })?;
         let title_only = found.data.get("titleOnly").and_then(|t| t.as_bool()).unwrap_or(false);
         let quota = self.quota(cx).await?;
         let gap = Duration::from_secs((60.0 / quota as f64).ceil() as u64);
@@ -344,7 +383,9 @@ impl Provider for Assrt {
             .into_iter()
             .find(|m| m.name.replace('\\', "/").rsplit('/').next() == Some(wanted.as_str()))
             .map(|m| m.data)
-            .ok_or_else(|| cx.err(crate::error::ProviderErrorKind::Other, format!("{wanted} is not in the archive")))
+            .ok_or_else(|| {
+                cx.err(crate::error::ProviderErrorKind::Other, format!("{wanted} is not in the archive"))
+            })
     }
 
     async fn test(&self, cx: &Cx) -> PResult<String> {

@@ -19,8 +19,17 @@ use crate::providers::{self, Cx, Provider, ProviderInfo, Tools};
 use crate::settings::{ProviderSettings, SubtitleSecrets, SubtitleSettings};
 
 /// Providers Bazarr no longer lets be used: their sites closed or block automated use.
-pub const FORCED_OFF: &[&str] =
-    &["addic7ed", "tvsubtitles", "legendasdivx", "napiprojekt", "shooter", "hosszupuska", "supersubtitles", "titlovi", "assrt"];
+pub const FORCED_OFF: &[&str] = &[
+    "addic7ed",
+    "tvsubtitles",
+    "legendasdivx",
+    "napiprojekt",
+    "shooter",
+    "hosszupuska",
+    "supersubtitles",
+    "titlovi",
+    "assrt",
+];
 
 /// The time from now until the next local midnight in a zone `offset` hours from UTC,
 /// following the EU's summer time when `eu_summer` is set.
@@ -28,7 +37,8 @@ fn until_midnight(now: DateTime<Utc>, offset_hours: i64, eu_summer: bool) -> Dur
     let summer = eu_summer && is_eu_summer(now);
     let offset = offset_hours + i64::from(summer);
     let local = now + chrono::Duration::hours(offset);
-    let seconds_today = i64::from(local.hour()) * 3600 + i64::from(local.minute()) * 60 + i64::from(local.second());
+    let seconds_today =
+        i64::from(local.hour()) * 3600 + i64::from(local.minute()) * 60 + i64::from(local.second());
     Duration::from_secs((86_400 - seconds_today).max(60) as u64)
 }
 
@@ -169,7 +179,11 @@ pub struct Pool {
 }
 
 /// A fingerprint of what a context was made from, so that it is made again when that changes.
-fn fingerprint(values: &serde_json::Map<String, serde_json::Value>, settings: &SubtitleSettings, tools: &Tools) -> u64 {
+fn fingerprint(
+    values: &serde_json::Map<String, serde_json::Value>,
+    settings: &SubtitleSettings,
+    tools: &Tools,
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     serde_json::to_string(values).unwrap_or_default().hash(&mut hasher);
@@ -328,7 +342,8 @@ impl Pool {
         let mut until = None;
         if throttle {
             let duration = throttle_for(&error.provider, error.kind, now);
-            let end = now + chrono::Duration::from_std(duration).unwrap_or_else(|_| chrono::Duration::hours(1));
+            let end =
+                now + chrono::Duration::from_std(duration).unwrap_or_else(|_| chrono::Duration::hours(1));
             row.throttled_until = Some(end);
             row.throttle_reason = Some(error.kind.as_str().to_string());
             row.throttle_description = Some(describe(duration));

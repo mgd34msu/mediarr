@@ -60,8 +60,12 @@ pub async fn translate(
     let (translated, name) = match settings.translator {
         TranslatorKind::GoogleTranslate => (google(http, &lines, to).await?, "Google Translate"),
         TranslatorKind::Gemini => (gemini(http, settings, secrets, &lines, to).await?, "Gemini"),
-        TranslatorKind::OpenaiCompatible => (openai(http, settings, secrets, &lines, from, to).await?, "an OpenAI-compatible model"),
-        TranslatorKind::Lingarr => (lingarr(http, settings, secrets, &lines, from, to, context).await?, "Lingarr"),
+        TranslatorKind::OpenaiCompatible => {
+            (openai(http, settings, secrets, &lines, from, to).await?, "an OpenAI-compatible model")
+        }
+        TranslatorKind::Lingarr => {
+            (lingarr(http, settings, secrets, &lines, from, to, context).await?, "Lingarr")
+        }
     };
     for (event, text) in doc.events.iter_mut().zip(translated) {
         if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
@@ -115,7 +119,9 @@ async fn google(http: &HttpClient, lines: &[String], to: &Language) -> Result<Ve
                                 _ => Err("Google Translate returned no translation".to_string()),
                             };
                         }
-                        Ok(response) => return Err(format!("Google Translate answered {}", response.status())),
+                        Ok(response) => {
+                            return Err(format!("Google Translate answered {}", response.status()));
+                        }
                         Err(error) if error.is_refused() => return Err(error.to_string()),
                         Err(_) => {}
                     }
@@ -166,7 +172,8 @@ async fn gemini(
     let mut key = 0usize;
     let indices: Vec<usize> = (0..lines.len()).collect();
     for chunk in indices.chunks(batch) {
-        let items: Vec<Value> = chunk.iter().map(|&i| json!({"index": i.to_string(), "content": lines[i]})).collect();
+        let items: Vec<Value> =
+            chunk.iter().map(|&i| json!({"index": i.to_string(), "content": lines[i]})).collect();
         let payload = json!({
             "system_instruction": {"parts": [{"text": gemini_instruction(to.name)}]},
             "contents": [{"role": "user", "parts": [{"text": serde_json::to_string(&items).unwrap_or_default()}]}],
@@ -179,7 +186,10 @@ async fn gemini(
                 settings.gemini_model.trim(),
                 keys[key % keys.len()].trim()
             );
-            let request = Request::post(&url).and_then(|r| r.json(&payload)).map_err(|e| e.to_string())?.timeout(Duration::from_secs(300));
+            let request = Request::post(&url)
+                .and_then(|r| r.json(&payload))
+                .map_err(|e| e.to_string())?
+                .timeout(Duration::from_secs(300));
             let response = http.execute(request).await.map_err(|e| e.to_string())?;
             let status = response.status().as_u16();
             let body: Value = response.json().await.unwrap_or(Value::Null);
@@ -189,7 +199,10 @@ async fn gemini(
                 continue;
             }
             if status != 200 {
-                return Err(format!("Gemini answered {status}: {}", body["error"]["message"].as_str().unwrap_or_default()));
+                return Err(format!(
+                    "Gemini answered {status}: {}",
+                    body["error"]["message"].as_str().unwrap_or_default()
+                ));
             }
             let text: String = body["candidates"][0]["content"]["parts"]
                 .as_array()
@@ -200,7 +213,10 @@ async fn gemini(
                 continue;
             }
             for item in translated {
-                let index = item["index"].as_str().and_then(|i| i.parse::<usize>().ok()).or_else(|| item["index"].as_u64().map(|i| i as usize));
+                let index = item["index"]
+                    .as_str()
+                    .and_then(|i| i.parse::<usize>().ok())
+                    .or_else(|| item["index"].as_u64().map(|i| i as usize));
                 if let (Some(i), Some(content)) = (index, item["content"].as_str())
                     && i < out.len()
                 {
@@ -249,7 +265,8 @@ async fn openai(
              Preserve meaning, names, and line breaks within each cue. Return no commentary.",
             from.name, to.name
         );
-        let cues: Vec<Value> = chunk.iter().enumerate().map(|(n, &i)| json!({"id": n + 1, "text": lines[i]})).collect();
+        let cues: Vec<Value> =
+            chunk.iter().enumerate().map(|(n, &i)| json!({"id": n + 1, "text": lines[i]})).collect();
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -271,7 +288,8 @@ async fn openai(
                 .timeout(Duration::from_secs(settings.openai_timeout.max(10)));
             let key = secrets.openai_api_key.trim();
             if !key.is_empty() {
-                request = request.header("Authorization", &format!("Bearer {key}")).map_err(|e| e.to_string())?;
+                request =
+                    request.header("Authorization", &format!("Bearer {key}")).map_err(|e| e.to_string())?;
             }
             let response = http.execute(request).await.map_err(|e| e.to_string())?;
             let status = response.status().as_u16();
@@ -281,13 +299,20 @@ async fn openai(
                 continue;
             }
             if !(200..300).contains(&status) {
-                return Err(format!("the translator answered {status}: {}", text.chars().take(200).collect::<String>()));
+                return Err(format!(
+                    "the translator answered {status}: {}",
+                    text.chars().take(200).collect::<String>()
+                ));
             }
             let body: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
             let choice = &body["choices"][0];
             let content = choice["message"]["content"].as_str().unwrap_or_default();
             let complete = choice["finish_reason"].as_str() == Some("stop") && !content.is_empty();
-            let parsed = if complete { json_array(content) } else { Err("the translator returned an incomplete answer".into()) };
+            let parsed = if complete {
+                json_array(content)
+            } else {
+                Err("the translator returned an incomplete answer".into())
+            };
             match parsed {
                 Ok(items) => {
                     let mut seen = 0;
@@ -358,7 +383,8 @@ async fn lingarr(
                     let items = body.as_array().ok_or("Lingarr answered something that is not a list")?;
                     let mut out: Vec<Option<String>> = vec![None; lines.len()];
                     for item in items {
-                        let (Some(position), Some(line)) = (item["position"].as_u64(), item["line"].as_str()) else {
+                        let (Some(position), Some(line)) = (item["position"].as_u64(), item["line"].as_str())
+                        else {
                             return Err("Lingarr answered lines without positions".into());
                         };
                         if let Some(slot) = out.get_mut(position as usize) {
@@ -381,13 +407,24 @@ async fn lingarr(
 }
 
 /// Checks the translation service with one short line.
-pub async fn test(http: &HttpClient, settings: &TranslationSettings, secrets: &SubtitleSecrets) -> Result<String, String> {
-    let mut doc = SubDoc::parse("1\n00:00:01,000 --> 00:00:02,000\nGood morning.\n", None).ok_or("cannot build the test line")?;
+pub async fn test(
+    http: &HttpClient,
+    settings: &TranslationSettings,
+    secrets: &SubtitleSecrets,
+) -> Result<String, String> {
+    let mut doc = SubDoc::parse("1\n00:00:01,000 --> 00:00:02,000\nGood morning.\n", None)
+        .ok_or("cannot build the test line")?;
     let (Some(en), Some(fr)) = (Language::from_code2("en"), Language::from_code2("fr")) else {
         return Err("languages are missing".into());
     };
     let quiet = TranslationSettings { translator_info: false, ..settings.clone() };
-    let context = Context { title: "Mediarr test".into(), movie: true, media_file_id: 0, source_path: String::new(), target_path: String::new() };
+    let context = Context {
+        title: "Mediarr test".into(),
+        movie: true,
+        media_file_id: 0,
+        source_path: String::new(),
+        target_path: String::new(),
+    };
     let name = translate(http, &quiet, secrets, &mut doc, &en, &fr, &context).await?;
     let line = doc.events.first().map(|e| e.plain_text()).unwrap_or_default();
     Ok(format!("{name} translated \"Good morning.\" to French as \"{}\"", line.trim()))

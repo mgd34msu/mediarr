@@ -1,0 +1,498 @@
+//! The music commands, by upstream Lidarr's names and bodies, so scripts and tools that
+//! queue them keep working.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use mediarr_core::Core;
+use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity, Trigger};
+use mediarr_import::Pipeline;
+use mediarr_import::transfer::ImportMode;
+use mediarr_releases::decision::DecisionSource;
+use mediarr_releases::search::{ReleaseSearch, SearchRequest};
+use serde_json::Value;
+
+use crate::MEDIA_TYPE;
+use crate::data;
+use crate::service::ArtistService;
+
+pub const REFRESH_ARTIST: &str = "RefreshArtist";
+pub const BULK_REFRESH_ARTIST: &str = "BulkRefreshArtist";
+pub const REFRESH_ALBUM: &str = "RefreshAlbum";
+pub const RESCAN_FOLDERS: &str = "RescanFolders";
+pub const RENAME_ARTIST: &str = "RenameArtist";
+pub const MOVE_ARTIST: &str = "MoveArtist";
+pub const BULK_MOVE_ARTIST: &str = "BulkMoveArtist";
+pub const ARTIST_SEARCH: &str = "ArtistSearch";
+pub const ALBUM_SEARCH: &str = "AlbumSearch";
+pub const MISSING_ALBUM_SEARCH: &str = "MissingAlbumSearch";
+pub const CUTOFF_UNMET_ALBUM_SEARCH: &str = "CutoffUnmetAlbumSearch";
+pub const DOWNLOADED_ALBUMS_SCAN: &str = "DownloadedAlbumsScan";
+pub const RETAG_ARTIST: &str = "RetagArtist";
+pub const RETAG_FILES: &str = "RetagFiles";
+
+type Outcome = std::result::Result<Option<String>, String>;
+
+fn ids(body: &Value, plural: &str, singular: &str) -> Vec<i64> {
+    let mut out: Vec<i64> = body
+        .get(plural)
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default();
+    out.extend(body.get(singular).and_then(Value::as_i64));
+    out
+}
+
+fn artist_ids(body: &Value) -> Vec<i64> {
+    ids(body, "artistIds", "artistId")
+}
+
+fn pipeline(core: &Core) -> std::result::Result<Arc<Pipeline>, String> {
+    core.service::<Pipeline>().ok_or_else(|| "the import pipeline is not running".to_string())
+}
+
+fn search(core: &Core) -> std::result::Result<Arc<ReleaseSearch>, String> {
+    core.service::<ReleaseSearch>().ok_or_else(|| "the release search is not running".to_string())
+}
+
+fn source(ctx: &CommandContext) -> DecisionSource {
+    if ctx.trigger == Trigger::Manual { DecisionSource::UserInvokedSearch } else { DecisionSource::Search }
+}
+
+/// Every command of the module.
+pub fn all(core: &Core, artists: &Arc<ArtistService>) -> Vec<Arc<dyn CommandHandler>> {
+    vec![
+        Arc::new(RefreshArtist { artists: artists.clone(), name: REFRESH_ARTIST }),
+        Arc::new(RefreshArtist { artists: artists.clone(), name: BULK_REFRESH_ARTIST }),
+        Arc::new(RefreshAlbum(artists.clone())),
+        Arc::new(RescanFolders(core.clone())),
+        Arc::new(RenameArtist(core.clone())),
+        Arc::new(MoveArtist(core.clone())),
+        Arc::new(BulkMoveArtist(core.clone())),
+        Arc::new(ArtistSearch(core.clone())),
+        Arc::new(AlbumSearch(core.clone())),
+        Arc::new(WantedSearch { core: core.clone(), cutoff: false }),
+        Arc::new(WantedSearch { core: core.clone(), cutoff: true }),
+        Arc::new(DownloadedAlbumsScan(core.clone())),
+        Arc::new(RetagArtist(core.clone())),
+        Arc::new(RetagFiles(core.clone())),
+    ]
+}
+
+/// Upstream's `RefreshArtist` and `BulkRefreshArtist`: the artists given, or every artist
+/// that is due.
+struct RefreshArtist {
+    artists: Arc<ArtistService>,
+    name: &'static str,
+}
+
+#[async_trait::async_trait]
+impl CommandHandler for RefreshArtist {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
+        let wanted = artist_ids(&body);
+        let new = body.get("isNewArtist").and_then(Value::as_bool).unwrap_or(false);
+        if wanted.is_empty() {
+            let force = new || ctx.trigger == Trigger::Manual;
+            return self.artists.refresh_due(force, ctx.trigger).await.map(Some).map_err(|e| e.to_string());
+        }
+        let force_albums = new || ctx.trigger == Trigger::Manual;
+        for id in &wanted {
+            self.artists.refresh(*id, ctx.trigger, force_albums).await.map_err(|e| e.to_string())?;
+        }
+        Ok(Some(format!("Refreshed {} artists", wanted.len())))
+    }
+}
+
+/// Upstream's `RefreshAlbum`: one album with its releases and tracks.
+struct RefreshAlbum(Arc<ArtistService>);
+
+#[async_trait::async_trait]
+impl CommandHandler for RefreshAlbum {
+    fn name(&self) -> &'static str {
+        REFRESH_ALBUM
+    }
+
+    fn validate(&self, body: &Value) -> std::result::Result<(), String> {
+        if ids(body, "albumIds", "albumId").is_empty() {
+            return Err("RefreshAlbum needs albumId".into());
+        }
+        Ok(())
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let wanted = ids(&body, "albumIds", "albumId");
+        for id in &wanted {
+            let (detail, album) = self.0.album_detail(*id).await.map_err(|e| e.to_string())?;
+            self.0.refresh_album(detail.title.id, album.id, true).await.map_err(|e| e.to_string())?;
+        }
+        Ok(Some(format!("Refreshed {} albums", wanted.len())))
+    }
+}
+
+/// Upstream's `RescanFolders`: the folders of the artists given, or of every artist (and,
+/// with `folders`, of the artists under those root folders).
+struct RescanFolders(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for RescanFolders {
+    fn name(&self) -> &'static str {
+        RESCAN_FOLDERS
+    }
+
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let pipeline = pipeline(&self.0)?;
+        let mut wanted = artist_ids(&body);
+        let all = wanted.is_empty();
+        if all {
+            let folders: Vec<String> = body
+                .get("folders")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            for title in self.0.library().all_titles(MEDIA_TYPE).await.map_err(|e| e.to_string())? {
+                let inside = folders.is_empty()
+                    || title
+                        .versions
+                        .iter()
+                        .any(|v| folders.iter().any(|f| std::path::Path::new(&v.path).starts_with(f)));
+                if inside {
+                    wanted.push(title.id);
+                }
+            }
+        }
+        for id in &wanted {
+            match pipeline.rescan_title(*id).await {
+                Ok(_) => {}
+                Err(error) if !all => return Err(error.to_string()),
+                Err(error) => tracing::warn!(id, %error, "an artist could not be scanned"),
+            }
+        }
+        Ok(Some(format!("Scanned {} artists", wanted.len())))
+    }
+}
+
+/// Upstream's `RenameArtist`: the artists' folders get the name the naming settings give.
+struct RenameArtist(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for RenameArtist {
+    fn name(&self) -> &'static str {
+        RENAME_ARTIST
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let wanted = artist_ids(&body);
+        let moved = pipeline(&self.0)?.rename_folders(&wanted).await.map_err(|e| e.to_string())?;
+        Ok(Some(format!("Moved {moved} folders")))
+    }
+}
+
+struct MoveArtist(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for MoveArtist {
+    fn name(&self) -> &'static str {
+        MOVE_ARTIST
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    fn validate(&self, body: &Value) -> std::result::Result<(), String> {
+        if body.get("artistId").and_then(Value::as_i64).is_none()
+            || body.get("destinationPath").and_then(Value::as_str).is_none()
+        {
+            return Err("MoveArtist needs artistId and destinationPath".into());
+        }
+        Ok(())
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let artist = body.get("artistId").and_then(Value::as_i64).ok_or("MoveArtist needs artistId")?;
+        let destination =
+            body.get("destinationPath").and_then(Value::as_str).ok_or("MoveArtist needs destinationPath")?;
+        let detail = self.0.library().get_title(artist).await.map_err(|e| e.to_string())?;
+        let version = body
+            .get("versionId")
+            .and_then(Value::as_i64)
+            .or_else(|| detail.title.versions.first().map(|v| v.id))
+            .ok_or("the artist has no version")?;
+        pipeline(&self.0)?
+            .move_version(artist, version, destination, true)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Some(format!("Moved {} to {destination}", detail.title.name)))
+    }
+}
+
+struct BulkMoveArtist(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for BulkMoveArtist {
+    fn name(&self) -> &'static str {
+        BULK_MOVE_ARTIST
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let root = body
+            .get("destinationRootFolder")
+            .and_then(Value::as_str)
+            .ok_or("BulkMoveArtist needs destinationRootFolder")?;
+        let move_files = body.get("moveFiles").and_then(Value::as_bool).unwrap_or(true);
+        let pipeline = pipeline(&self.0)?;
+        let artists = body.get("artist").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut moved = 0;
+        for entry in artists {
+            let Some(id) = entry.get("artistId").and_then(Value::as_i64) else { continue };
+            let detail = self.0.library().get_title(id).await.map_err(|e| e.to_string())?;
+            for version in &detail.title.versions {
+                let name = std::path::Path::new(&version.path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let target = std::path::Path::new(root).join(name).display().to_string();
+                pipeline
+                    .move_version(id, version.id, &target, move_files)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                moved += 1;
+            }
+        }
+        Ok(Some(format!("Moved {moved} artists")))
+    }
+}
+
+/// Upstream's `ArtistSearch`: every monitored album of an artist that is out, all in one
+/// discography search when that is how the releases come.
+struct ArtistSearch(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for ArtistSearch {
+    fn name(&self) -> &'static str {
+        ARTIST_SEARCH
+    }
+
+    fn validate(&self, body: &Value) -> std::result::Result<(), String> {
+        if artist_ids(body).is_empty() {
+            return Err("ArtistSearch needs artistId".into());
+        }
+        Ok(())
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
+        let search = search(&self.0)?;
+        let mut grabbed = 0;
+        let wanted = artist_ids(&body);
+        let now = chrono::Utc::now();
+        for id in &wanted {
+            let detail = self.0.library().get_title(*id).await.map_err(|e| e.to_string())?;
+            for version in
+                detail.title.versions.iter().filter(|v| v.monitored || ctx.trigger == Trigger::Manual)
+            {
+                let albums: Vec<i64> = data::albums(&detail)
+                    .iter()
+                    .filter(|a| a.monitored_in.contains(&version.id))
+                    .filter(|a| data::release_date(a).is_some_and(|d| d <= now))
+                    .map(|a| a.id)
+                    .collect();
+                if albums.is_empty() {
+                    continue;
+                }
+                let request = SearchRequest { title_id: *id, version_id: Some(version.id), item_ids: albums };
+                match search.automatic(&request, source(ctx)).await {
+                    Ok(result) => grabbed += result.grabbed.len(),
+                    Err(error) if wanted.len() == 1 => return Err(error.to_string()),
+                    Err(error) => tracing::warn!(id, %error, "an artist could not be searched for"),
+                }
+            }
+        }
+        Ok(Some(format!("Searched for {} artists, grabbed {grabbed}", wanted.len())))
+    }
+}
+
+/// Upstream's `AlbumSearch`: each album on its own.
+struct AlbumSearch(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for AlbumSearch {
+    fn name(&self) -> &'static str {
+        ALBUM_SEARCH
+    }
+
+    fn validate(&self, body: &Value) -> std::result::Result<(), String> {
+        if ids(body, "albumIds", "albumId").is_empty() {
+            return Err("AlbumSearch needs albumIds".into());
+        }
+        Ok(())
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
+        let wanted = ids(&body, "albumIds", "albumId");
+        let search = search(&self.0)?;
+        let found = self.0.library().titles_of_items(&wanted).await.map_err(|e| e.to_string())?;
+        let mut by_title: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+        for id in &wanted {
+            let Some((_, title_id, kind)) = found.iter().find(|(item, ..)| item == id) else {
+                return Err(format!("there is no album {id}"));
+            };
+            if kind != "album" {
+                return Err(format!("item {id} is not an album"));
+            }
+            by_title.entry(*title_id).or_default().push(*id);
+        }
+        let mut grabbed = 0;
+        for (title_id, items) in by_title {
+            for item in items {
+                let request = SearchRequest { title_id, version_id: None, item_ids: vec![item] };
+                match search.automatic(&request, source(ctx)).await {
+                    Ok(result) => grabbed += result.grabbed.len(),
+                    Err(error) if wanted.len() == 1 => return Err(error.to_string()),
+                    Err(error) => tracing::warn!(item, %error, "an album could not be searched for"),
+                }
+            }
+        }
+        Ok(Some(format!("Searched for {} albums, grabbed {grabbed}", wanted.len())))
+    }
+}
+
+/// Upstream's `MissingAlbumSearch` and `CutoffUnmetAlbumSearch`.
+struct WantedSearch {
+    core: Core,
+    cutoff: bool,
+}
+
+#[async_trait::async_trait]
+impl CommandHandler for WantedSearch {
+    fn name(&self) -> &'static str {
+        if self.cutoff { CUTOFF_UNMET_ALBUM_SEARCH } else { MISSING_ALBUM_SEARCH }
+    }
+
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
+        let user = ctx.trigger == Trigger::Manual;
+        let titles = artist_ids(&body);
+        pipeline(&self.core)?
+            .search_wanted_of(
+                MEDIA_TYPE,
+                self.cutoff,
+                user,
+                (!titles.is_empty()).then_some(titles.as_slice()),
+            )
+            .await
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Upstream's `DownloadedAlbumsScan`: imports a folder or file of finished downloads.
+struct DownloadedAlbumsScan(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for DownloadedAlbumsScan {
+    fn name(&self) -> &'static str {
+        DOWNLOADED_ALBUMS_SCAN
+    }
+
+    fn validate(&self, body: &Value) -> std::result::Result<(), String> {
+        match body.get("path").and_then(Value::as_str) {
+            Some(path) if std::path::Path::new(path).is_absolute() => Ok(()),
+            _ => Err("DownloadedAlbumsScan needs the whole path of a folder or file".into()),
+        }
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let path = body.get("path").and_then(Value::as_str).ok_or("DownloadedAlbumsScan needs path")?;
+        let download_id = body.get("downloadClientId").and_then(Value::as_str);
+        let mode: ImportMode =
+            body.get("importMode").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or_default();
+        let results =
+            pipeline(&self.0)?.import_folder(path, download_id, mode).await.map_err(|e| e.to_string())?;
+        let imported = results.iter().filter(|r| r.imported).count();
+        Ok(Some(format!("Imported {imported} of {} files", results.len())))
+    }
+}
+
+/// Upstream's `RetagArtist`: the tags of every file of the artists written again.
+struct RetagArtist(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for RetagArtist {
+    fn name(&self) -> &'static str {
+        RETAG_ARTIST
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    fn validate(&self, body: &Value) -> std::result::Result<(), String> {
+        if artist_ids(body).is_empty() {
+            return Err("RetagArtist needs artistIds".into());
+        }
+        Ok(())
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let mut written = 0;
+        for id in artist_ids(&body) {
+            written += crate::retag::retag(&self.0, id, None).await.map_err(|e| e.to_string())?;
+        }
+        Ok(Some(format!("Wrote the tags of {written} files")))
+    }
+}
+
+/// Upstream's `RetagFiles`: the tags of some files of an artist written again.
+struct RetagFiles(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for RetagFiles {
+    fn name(&self) -> &'static str {
+        RETAG_FILES
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    fn validate(&self, body: &Value) -> std::result::Result<(), String> {
+        if body.get("artistId").and_then(Value::as_i64).is_none() || ids(body, "files", "fileId").is_empty() {
+            return Err("RetagFiles needs artistId and files".into());
+        }
+        Ok(())
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let artist = body.get("artistId").and_then(Value::as_i64).ok_or("RetagFiles needs artistId")?;
+        let files = ids(&body, "files", "fileId");
+        let written = crate::retag::retag(&self.0, artist, Some(&files)).await.map_err(|e| e.to_string())?;
+        Ok(Some(format!("Wrote the tags of {written} files")))
+    }
+}

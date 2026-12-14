@@ -675,7 +675,8 @@ impl HttpClient {
 
             let status = response.status();
             let location = response.headers().get(LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string);
-            let (true, true, Some(location)) = (req.follow_redirects, status.is_redirection(), location) else {
+            let (true, true, Some(location)) = (req.follow_redirects, status.is_redirection(), location)
+            else {
                 return Ok(Response { inner: response });
             };
             let Ok(next) = req.url.join(&location) else {

@@ -79,10 +79,13 @@ fn looks_like_url(text: &str) -> bool {
         return true;
     }
     const TLDS: &[&str] = &[
-        "com", "net", "org", "info", "io", "tv", "co", "uk", "de", "fr", "es", "it", "nl", "ru", "br", "pt", "pl", "eu",
-        "gov", "edu", "me", "us", "ca", "au", "cz", "sk", "ro", "hu", "gr", "se", "no", "dk", "fi", "be", "ch", "at",
+        "com", "net", "org", "info", "io", "tv", "co", "uk", "de", "fr", "es", "it", "nl", "ru", "br", "pt",
+        "pl", "eu", "gov", "edu", "me", "us", "ca", "au", "cz", "sk", "ro", "hu", "gr", "se", "no", "dk",
+        "fi", "be", "ch", "at",
     ];
-    lower.rsplit_once('.').is_some_and(|(head, tld)| !head.is_empty() && TLDS.contains(&tld.trim_end_matches(['/', ')'])))
+    lower
+        .rsplit_once('.')
+        .is_some_and(|(head, tld)| !head.is_empty() && TLDS.contains(&tld.trim_end_matches(['/', ')'])))
 }
 
 static COMMON: LazyLock<Vec<Rule>> = LazyLock::new(|| {
@@ -116,7 +119,11 @@ static COMMON: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         Rule::func(r"((?!\s*[A-ZÀ-Ž\-_0-9.]\s*)(?:[^.\s])+\.\s+)([a-zà-ž])", |c| {
             let (head, letter) = (group(c, 1), group(c, 2));
-            if head.chars().count() > 4 { format!("{head}{}", letter.to_uppercase()) } else { format!("{head}{letter}") }
+            if head.chars().count() > 4 {
+                format!("{head}{}", letter.to_uppercase())
+            } else {
+                format!("{head}{letter}")
+            }
         }),
         Rule::func(r"(\s*[,!?])\s*([,.!?][,.!?\s]*)", |c| {
             format!("{}{}", group(c, 1).trim(), if group(c, 2).ends_with(' ') { " " } else { "" })
@@ -164,8 +171,25 @@ static HI: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         Rule::func(r"(^(?=.*[A-ZÀ-Ž&+]{4,})[A-ZÀ-Ž\-_\s&+]+$)", |c| {
             const CUES: &[&str] = &[
-                "LAUGH", "APPLAU", "CHEER", "MUSIC", "GASP", "SIGHS", "GROAN", "COUGH", "SCREAM", "SHOUT", "WHISPER",
-                "PHONE", "DOOR", "KNOCK", "FOOTSTEP", "THUNDER", "EXPLOSION", "GUNSHOT", "SIREN",
+                "LAUGH",
+                "APPLAU",
+                "CHEER",
+                "MUSIC",
+                "GASP",
+                "SIGHS",
+                "GROAN",
+                "COUGH",
+                "SCREAM",
+                "SHOUT",
+                "WHISPER",
+                "PHONE",
+                "DOOR",
+                "KNOCK",
+                "FOOTSTEP",
+                "THUNDER",
+                "EXPLOSION",
+                "GUNSHOT",
+                "SIREN",
             ];
             let text = group(c, 1);
             if CUES.iter().any(|cue| text.contains(cue)) { String::new() } else { text.to_string() }
@@ -263,7 +287,9 @@ fn ocr_line(line: &str, table: &OcrTable) -> String {
     if let Some(fixed) = table.whole_lines.get(line.trim()) {
         line = fixed.clone();
     }
-    for replacer in [&table.whole_words, &table.begin_lines, &table.end_lines, &table.partial_lines].into_iter().flatten() {
+    for replacer in
+        [&table.whole_words, &table.begin_lines, &table.end_lines, &table.partial_lines].into_iter().flatten()
+    {
         line = replacer.apply(&line);
     }
     for (from, to) in &table.partial_words_always {
@@ -366,12 +392,20 @@ pub fn apply_line_mods(
             }
             let mut start_tag = String::new();
             let mut end_tag = String::new();
-            if line.starts_with("{\\") && line.len() >= 5 && line.is_char_boundary(5) && line.as_bytes()[4] == b'}' {
+            if line.starts_with("{\\")
+                && line.len() >= 5
+                && line.is_char_boundary(5)
+                && line.as_bytes()[4] == b'}'
+            {
                 start_tag = line[..5].to_string();
                 line = line[5..].to_string();
             }
             let len = line.len();
-            if len >= 5 && line.is_char_boundary(len - 5) && line[len - 5..].starts_with("{\\") && line.ends_with('}') {
+            if len >= 5
+                && line.is_char_boundary(len - 5)
+                && line[len - 5..].starts_with("{\\")
+                && line.ends_with('}')
+            {
                 end_tag = line[len - 5..].to_string();
                 line.truncate(len - 5);
             }
@@ -388,7 +422,8 @@ pub fn apply_line_mods(
                     if !end_tag.is_empty() {
                         end_tags.push(end_tag.clone());
                     }
-                    let cleaned = EMPTY_TAG.replace_all(&format!("{start_tag}{line}{end_tag}"), "").trim().to_string();
+                    let cleaned =
+                        EMPTY_TAG.replace_all(&format!("{start_tag}{line}{end_tag}"), "").trim().to_string();
                     if cleaned.is_empty() {
                         continue;
                     }
@@ -413,13 +448,17 @@ pub fn apply_line_mods(
             let mut add_end = String::new();
             for tag in &start_tags {
                 let end = tag.replace('1', "0");
-                if !end_tags.contains(&end) && text.matches(tag.as_str()).count() > text.matches(end.as_str()).count() {
+                if !end_tags.contains(&end)
+                    && text.matches(tag.as_str()).count() > text.matches(end.as_str()).count()
+                {
                     add_end.push_str(&end);
                 }
             }
             for tag in &end_tags {
                 let start = tag.replace('0', "1");
-                if !start_tags.contains(&start) && text.matches(tag.as_str()).count() > text.matches(start.as_str()).count() {
+                if !start_tags.contains(&start)
+                    && text.matches(tag.as_str()).count() > text.matches(start.as_str()).count()
+                {
                     add_start.push_str(&start);
                 }
             }

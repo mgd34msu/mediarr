@@ -31,6 +31,14 @@ pub struct Triggers {
     pub on_import_complete: bool,
     /// When a subtitle is downloaded, upgraded, uploaded or translated.
     pub on_subtitle_download: bool,
+    /// An album (an item below a title) was deleted (upstream Lidarr's `OnAlbumDelete`).
+    pub on_item_delete: bool,
+    /// The tags of a file were written (upstream Lidarr's `OnTrackRetag`).
+    pub on_retag: bool,
+    /// A download failed in its client (upstream Lidarr's `OnDownloadFailure`).
+    pub on_download_failure: bool,
+    /// Files of a download could not be imported (upstream Lidarr's `OnImportFailure`).
+    pub on_import_failure: bool,
 }
 
 impl Triggers {
@@ -50,6 +58,10 @@ impl Triggers {
             || self.on_manual_interaction_required
             || self.on_import_complete
             || self.on_subtitle_download
+            || self.on_item_delete
+            || self.on_retag
+            || self.on_download_failure
+            || self.on_import_failure
     }
 }
 

@@ -33,20 +33,20 @@ mod jimaku;
 mod karagarga;
 mod names;
 mod opensubtitlescom;
-mod prijevodionline;
 mod polish;
 mod portuguese;
+mod prijevodionline;
 mod romanian;
 mod subdl;
+mod subf2m;
 mod subsarr;
 mod subsdump;
 mod subsource;
 mod subsro;
 mod subtis;
-mod subf2m;
 mod subtitlecat;
-mod subvault;
 mod subtitulamostv;
+mod subvault;
 mod subx;
 mod titlovi;
 mod titulky;
@@ -104,7 +104,14 @@ pub struct SubtitleProviderField {
 
 impl SubtitleProviderField {
     pub fn text(key: &str, label: &str) -> Self {
-        Self { key: key.into(), label: label.into(), kind: FieldKind::Text, default: Value::String(String::new()), options: Vec::new(), help: String::new() }
+        Self {
+            key: key.into(),
+            label: label.into(),
+            kind: FieldKind::Text,
+            default: Value::String(String::new()),
+            options: Vec::new(),
+            help: String::new(),
+        }
     }
 
     pub fn password(key: &str, label: &str) -> Self {
@@ -309,7 +316,11 @@ impl Found {
     }
 
     pub fn lang(&self) -> Option<SubLang> {
-        Some(SubLang { language: Language::from_code2(&self.language)?, forced: self.forced, hi: self.hearing_impaired })
+        Some(SubLang {
+            language: Language::from_code2(&self.language)?,
+            forced: self.forced,
+            hi: self.hearing_impaired,
+        })
     }
 
     pub fn release(mut self, release: impl Into<String>) -> Self {
@@ -401,8 +412,7 @@ pub struct Cx {
 /// The user agent sent to providers that do not need a browser's.
 pub const USER_AGENT: &str = concat!("Mediarr/", env!("CARGO_PKG_VERSION"));
 /// A browser's user agent, for sites that refuse anything else.
-pub const BROWSER_AGENT: &str =
-    "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
+pub const BROWSER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
 
 impl Cx {
     pub fn err(&self, kind: ProviderErrorKind, message: impl std::fmt::Display) -> ProviderError {
@@ -444,10 +454,14 @@ impl Cx {
 
     pub fn list(&self, key: &str) -> Vec<String> {
         match self.values.get(key) {
-            Some(Value::Array(items)) => {
-                items.iter().filter_map(|v| v.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect()
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect(),
+            Some(Value::String(s)) => {
+                s.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
             }
-            Some(Value::String(s)) => s.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect(),
             _ => Vec::new(),
         }
     }
@@ -476,7 +490,10 @@ impl Cx {
     pub async fn recall_fresh(&self, key: &str, ttl: Duration) -> Option<String> {
         let state = self.state.lock().await;
         let at: u64 = state.get(&format!("{key}@"))?.parse().ok()?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         if now.saturating_sub(at) > ttl.as_secs() {
             return None;
         }
@@ -485,7 +502,10 @@ impl Cx {
 
     /// Keeps a value with the time it was kept, for [`Cx::recall_fresh`].
     pub async fn remember_fresh(&self, key: &str, value: impl Into<String>) {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         let mut state = self.state.lock().await;
         state.insert(key.to_string(), value.into());
         state.insert(format!("{key}@"), now.to_string());
@@ -497,7 +517,8 @@ impl Cx {
 
     /// A request with the provider's user agent.
     pub fn request(&self, method: Method, url: &str) -> PResult<Req> {
-        let request = Request::new(method, url).map_err(|e| self.config_error(e))?.timeout(Duration::from_secs(30));
+        let request =
+            Request::new(method, url).map_err(|e| self.config_error(e))?.timeout(Duration::from_secs(30));
         Ok(Req { inner: request, key: self.key }.header("User-Agent", USER_AGENT))
     }
 
@@ -526,7 +547,9 @@ impl Cx {
             .for_service(&format!("subtitles:{}", self.key), &origin, allow.build())
             .map_err(|e| self.config_error(e))?;
         // Certificates go unchecked when the user said so for all providers or for this one.
-        let client = if self.settings.disable_ssl_verify || self.values.get("verify_ssl").and_then(Value::as_bool) == Some(false) {
+        let client = if self.settings.disable_ssl_verify
+            || self.values.get("verify_ssl").and_then(Value::as_bool) == Some(false)
+        {
             client.accepting_invalid_certs().map_err(|e| self.config_error(e))?
         } else {
             client

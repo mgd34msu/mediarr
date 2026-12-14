@@ -162,7 +162,11 @@ impl Video {
             original_series,
             season: media.season,
             episode: media.episode,
-            episodes: if media.episodes.is_empty() { media.episode.into_iter().collect() } else { media.episodes.clone() },
+            episodes: if media.episodes.is_empty() {
+                media.episode.into_iter().collect()
+            } else {
+                media.episodes.clone()
+            },
             absolute_episode: media.absolute_episode,
             episode_title: media.episode_title.clone(),
             is_special: media.kind == MediaKind::Episode && media.season == Some(0),
@@ -182,7 +186,11 @@ impl Video {
                 .or(scene.release_group.clone())
                 .or(file_guess.release_group.clone()),
             source: pick(scene.source.clone(), file_guess.source.clone()),
-            resolution: media.resolution.clone().or(scene.resolution.clone()).or(file_guess.resolution.clone()),
+            resolution: media
+                .resolution
+                .clone()
+                .or(scene.resolution.clone())
+                .or(file_guess.resolution.clone()),
             video_codec: media
                 .video_codec
                 .as_deref()
@@ -298,9 +306,9 @@ impl Guess {
             }
         }
         if guess.titles.is_empty() {
-            let simple = cleaned.split(['.', '_', ' ']).take_while(|w| {
-                !w.chars().all(|c| c.is_ascii_digit()) || w.len() != 4
-            });
+            let simple = cleaned
+                .split(['.', '_', ' '])
+                .take_while(|w| !w.chars().all(|c| c.is_ascii_digit()) || w.len() != 4);
             let title: Vec<&str> = simple.collect();
             if !title.is_empty() {
                 guess.titles.push(title.join(" "));
@@ -314,7 +322,9 @@ impl Guess {
 pub fn source_class(source: QualitySource) -> Option<String> {
     let class = match source {
         QualitySource::Unknown => return None,
-        QualitySource::Cam | QualitySource::Telesync | QualitySource::Telecine | QualitySource::Workprint => "Cam",
+        QualitySource::Cam | QualitySource::Telesync | QualitySource::Telecine | QualitySource::Workprint => {
+            "Cam"
+        }
         QualitySource::Dvd => "Disk-SD",
         QualitySource::Television | QualitySource::TelevisionRaw => "TV",
         QualitySource::Web | QualitySource::WebRip => "Web",
@@ -375,7 +385,9 @@ pub fn sanitize(text: &str) -> String {
     for c in text.chars() {
         match c {
             '\'' | '’' | '`' => {}
-            '-' | ':' | '(' | ')' | '.' | ',' | '_' | '!' | '?' | '/' | '&' | '+' | '[' | ']' | '"' => out.push(' '),
+            '-' | ':' | '(' | ')' | '.' | ',' | '_' | '!' | '?' | '/' | '&' | '+' | '[' | ']' | '"' => {
+                out.push(' ')
+            }
             _ => out.extend(c.to_lowercase()),
         }
     }

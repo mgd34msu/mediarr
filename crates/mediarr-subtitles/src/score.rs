@@ -92,7 +92,9 @@ fn rest_sum(table: &BTreeMap<String, i32>) -> i32 {
 
 impl ScoreTables {
     pub fn validate(&self) -> Result<(), String> {
-        for (name, table, keys) in [("episode", &self.episode, EPISODE_KEYS), ("movie", &self.movie, MOVIE_KEYS)] {
+        for (name, table, keys) in
+            [("episode", &self.episode, EPISODE_KEYS), ("movie", &self.movie, MOVIE_KEYS)]
+        {
             for key in table.keys() {
                 if !keys.contains(&key.as_str()) {
                     return Err(format!("{key} is not something an {name} subtitle is scored on"));
@@ -144,8 +146,11 @@ pub fn compute_score(
     let original: Matches = matches.clone();
     if matches.contains("hash") {
         if subtitle.hash_verifiable {
-            let valid_if: &[&str] =
-                if video.is_episode() { &["series", "season", "episode", "source"] } else { &["video_codec", "source"] };
+            let valid_if: &[&str] = if video.is_episode() {
+                &["series", "season", "episode", "source"]
+            } else {
+                &["video_codec", "source"]
+            };
             if video.is_movie() || !video.is_special {
                 if valid_if.iter().all(|k| matches.contains(*k)) {
                     matches.retain(|m| m == "hash");

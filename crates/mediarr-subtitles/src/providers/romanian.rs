@@ -26,7 +26,14 @@ fn imdb_digits(video: &Video) -> Option<String> {
 }
 
 /// Matches the Romanian sites share: year, release group, title or series with IMDb id, season.
-fn listing_matches(video: &Video, title: &str, imdb: Option<&str>, year: Option<i32>, comments: &str, season_hit: bool) -> Vec<&'static str> {
+fn listing_matches(
+    video: &Video,
+    title: &str,
+    imdb: Option<&str>,
+    year: Option<i32>,
+    comments: &str,
+    season_hit: bool,
+) -> Vec<&'static str> {
     let mut matches = Vec::new();
     if year.is_some() && year == video.year {
         matches.push("year");
@@ -71,7 +78,10 @@ impl RegieLive {
     async fn checked(&self, cx: &Cx, req: super::Req, url: &str) -> PResult<mediarr_http::Response> {
         let response = cx.send_any(req).await?;
         // A redirect away from the search is how RegieLive throttles.
-        if url::Url::parse(url).ok().is_some_and(|u| u.host_str() != response.url().host_str() || u.path() != response.url().path()) {
+        if url::Url::parse(url)
+            .ok()
+            .is_some_and(|u| u.host_str() != response.url().host_str() || u.path() != response.url().path())
+        {
             return Err(cx.err(ProviderErrorKind::ApiThrottled, "RegieLive redirected the request"));
         }
         if response.status().as_u16() == 429 {
@@ -84,7 +94,10 @@ impl RegieLive {
 #[async_trait::async_trait]
 impl Provider for RegieLive {
     fn info(&self) -> ProviderInfo {
-        ProviderInfo::new("regielive", "RegieLive", "https://subtitrari.regielive.ro").describe("Romanian Subtitles Provider").languages(&["ro"]).kinds(BOTH)
+        ProviderInfo::new("regielive", "RegieLive", "https://subtitrari.regielive.ro")
+            .describe("Romanian Subtitles Provider")
+            .languages(&["ro"])
+            .kinds(BOTH)
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
@@ -102,7 +115,8 @@ impl Provider for RegieLive {
             return Ok(Vec::new());
         }
         let body = response.text().await.map_err(|e| cx.transport_error(e))?;
-        let results: Value = serde_json::from_str(&body).map_err(|_| cx.parse_error("Unable to parse JSON response"))?;
+        let results: Value =
+            serde_json::from_str(&body).map_err(|_| cx.parse_error("Unable to parse JSON response"))?;
         let mut out = Vec::new();
         if let Some(films) = results.get("rezultate").and_then(Value::as_object) {
             for film in films.values() {
@@ -111,11 +125,21 @@ impl Provider for RegieLive {
                     let name = super::util::jstr(sub, "titlu");
                     let link = super::util::jstr(sub, "url");
                     let lower = name.to_lowercase();
-                    let mut matches = if video.is_episode() { vec!["title", "series", "season", "episode", "year"] } else { vec!["title", "year"] };
+                    let mut matches = if video.is_episode() {
+                        vec!["title", "series", "season", "episode", "year"]
+                    } else {
+                        vec!["title", "year"]
+                    };
                     if video.release_group.as_deref().is_some_and(|g| lower.contains(&g.to_lowercase())) {
                         matches.extend(["release_group", "hash"]);
                     }
-                    out.push(Found::new("regielive", link.clone(), lang).release(name).link(link.clone()).matched(&matches).data(json!({ "url": link })));
+                    out.push(
+                        Found::new("regielive", link.clone(), lang)
+                            .release(name)
+                            .link(link.clone())
+                            .matched(&matches)
+                            .data(json!({ "url": link })),
+                    );
                 }
             }
         }
@@ -124,7 +148,11 @@ impl Provider for RegieLive {
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         let url = found.data_str("url");
-        let req = cx.get(&url)?.browser().header("Accept", "application/octet-stream, */*").header("Referer", "https://subtitrari.regielive.ro");
+        let req = cx
+            .get(&url)?
+            .browser()
+            .header("Accept", "application/octet-stream, */*")
+            .header("Referer", "https://subtitrari.regielive.ro");
         let response = cx.send_any(req).await?;
         if response.status().as_u16() == 429 {
             return Err(cx.err(ProviderErrorKind::TooManyRequests, "RegieLive"));
@@ -132,20 +160,35 @@ impl Provider for RegieLive {
         let status = response.status();
         let bytes = response.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec();
         if bytes == b"500" {
-            return Err(cx.err(ProviderErrorKind::Other, "RegieLive download failed: server returned HTTP 500"));
+            return Err(
+                cx.err(ProviderErrorKind::Other, "RegieLive download failed: server returned HTTP 500")
+            );
         }
         if status.as_u16() != 200 {
-            let detail: String = String::from_utf8_lossy(&bytes).trim().replace('\n', " ").chars().take(400).collect();
-            return Err(cx.err(ProviderErrorKind::Other, format!("RegieLive download failed: unexpected status {status} ({detail})")));
+            let detail: String =
+                String::from_utf8_lossy(&bytes).trim().replace('\n', " ").chars().take(400).collect();
+            return Err(cx.err(
+                ProviderErrorKind::Other,
+                format!("RegieLive download failed: unexpected status {status} ({detail})"),
+            ));
         }
         if !matches!(archive::kind(&bytes), Some(archive::Kind::Zip)) {
-            return Err(cx.err(ProviderErrorKind::Other, "RegieLive download failed: provider returned an invalid archive payload"));
+            return Err(cx.err(
+                ProviderErrorKind::Other,
+                "RegieLive download failed: provider returned an invalid archive payload",
+            ));
         }
-        let member = archive::members(&bytes)
-            .map_err(|e| cx.parse_error(e))?
-            .into_iter()
-            .find(|m| !m.name.rsplit('/').next().unwrap_or_default().starts_with('.') && archive::is_subtitle_name(&m.name) && !m.name.to_lowercase().ends_with(".txt"));
-        member.map(|m| super::util::fix_line_ending(m.data)).ok_or_else(|| cx.err(ProviderErrorKind::Other, "RegieLive download failed: archive did not contain a subtitle file"))
+        let member = archive::members(&bytes).map_err(|e| cx.parse_error(e))?.into_iter().find(|m| {
+            !m.name.rsplit('/').next().unwrap_or_default().starts_with('.')
+                && archive::is_subtitle_name(&m.name)
+                && !m.name.to_lowercase().ends_with(".txt")
+        });
+        member.map(|m| super::util::fix_line_ending(m.data)).ok_or_else(|| {
+            cx.err(
+                ProviderErrorKind::Other,
+                "RegieLive download failed: archive did not contain a subtitle file",
+            )
+        })
     }
 }
 
@@ -168,9 +211,18 @@ impl Provider for SubtitrariNoi {
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
-        let Some(lang) = languages.iter().find(|l| l.language.code2 == "ro").copied() else { return Ok(Vec::new()) };
+        let Some(lang) = languages.iter().find(|l| l.language.code2 == "ro").copied() else {
+            return Ok(Vec::new());
+        };
         let query = imdb_digits(video).unwrap_or_else(|| fix_naming(&video.title));
-        let form = [("search_q", "1"), ("tip", "2"), ("an", "Toti anii"), ("gen", "Toate"), ("cautare", query.as_str()), ("query_q", query.as_str())];
+        let form = [
+            ("search_q", "1"),
+            ("tip", "2"),
+            ("an", "Toti anii"),
+            ("gen", "Toate"),
+            ("cautare", query.as_str()),
+            ("query_q", query.as_str()),
+        ];
         let req = cx
             .post(&format!("{NOI}paginare_filme.php"))?
             .header("User-Agent", NOI_AGENT)
@@ -184,7 +236,11 @@ impl Provider for SubtitrariNoi {
         let rows = doc_all(&html, "div[id=\"round\"]");
         let comment_rows: Vec<String> = doc_all(&html, "div")
             .into_iter()
-            .filter(|d| d.value().attr("class").is_none() && d.value().attr("id").is_none() && d.value().attr("align").is_none())
+            .filter(|d| {
+                d.value().attr("class").is_none()
+                    && d.value().attr("id").is_none()
+                    && d.value().attr("align").is_none()
+            })
             .map(|d| d.text().collect())
             .collect();
         let season_re = re(r"(?i)(s|(season|sezonul)\s)(?P<x>\d{1,2})");
@@ -195,16 +251,29 @@ impl Provider for SubtitrariNoi {
             let anchor = first(row, "#content-main a");
             let full_title = anchor.map(text).unwrap_or_default();
             let title = full_title.split('(').next().unwrap_or_default().to_string();
-            let uploader = all(row, "#content-main p").get(4).map(|p| text(*p).chars().skip(10).collect::<String>()).unwrap_or_default();
-            let downloads = first(row, "#content-right p").and_then(|p| text(p).chars().skip(12).collect::<String>().trim().parse::<i64>().ok()).unwrap_or(0);
-            let year = full_title.split('(').nth(1).and_then(|y| y.split(')').next()).and_then(|y| y.trim().parse::<i32>().ok());
+            let uploader = all(row, "#content-main p")
+                .get(4)
+                .map(|p| text(*p).chars().skip(10).collect::<String>())
+                .unwrap_or_default();
+            let downloads = first(row, "#content-right p")
+                .and_then(|p| text(p).chars().skip(12).collect::<String>().trim().parse::<i64>().ok())
+                .unwrap_or(0);
+            let year = full_title
+                .split('(')
+                .nth(1)
+                .and_then(|y| y.split(')').next())
+                .and_then(|y| y.trim().parse::<i32>().ok());
             let imdb = all(row, "div[id=content-right] a")
                 .last()
                 .and_then(|a| first(*a, "[src*=\"imdb\"]").map(|_| *a))
                 .and_then(|a| attr(a, "href"))
                 .and_then(|h| h.rsplit("tt").next().map(|d| format!("tt{}", d.trim_end_matches('/'))));
-            let comments = comment_rows.get(index).cloned().unwrap_or_default().split(';').collect::<Vec<_>>().join(",");
-            let season_hit = season_re.captures(&comments).and_then(|c| c["x"].parse::<i32>().ok()).is_some_and(|s| Some(s) == video.season);
+            let comments =
+                comment_rows.get(index).cloned().unwrap_or_default().split(';').collect::<Vec<_>>().join(",");
+            let season_hit = season_re
+                .captures(&comments)
+                .and_then(|c| c["x"].parse::<i32>().ok())
+                .is_some_and(|s| Some(s) == video.season);
             let matches = listing_matches(video, &title, imdb.as_deref(), year, &comments, season_hit);
             let page_link = anchor.and_then(|a| attr(a, "href")).unwrap_or_default();
             listed.push((
@@ -222,7 +291,13 @@ impl Provider for SubtitrariNoi {
     }
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
-        cx.bytes_of(cx.get(&found.data_str("url"))?.header("User-Agent", NOI_AGENT).header("Referer", &format!("{NOI}paginare_filme.php")).timeout(Duration::from_secs(10))).await
+        cx.bytes_of(
+            cx.get(&found.data_str("url"))?
+                .header("User-Agent", NOI_AGENT)
+                .header("Referer", &format!("{NOI}paginare_filme.php"))
+                .timeout(Duration::from_secs(10)),
+        )
+        .await
     }
 }
 
@@ -242,12 +317,18 @@ impl Titrari {
             return p;
         }
         let Ok(req) = cx.get(TITRARI) else { return TITRARI_SEARCH.into() };
-        let Ok(page) = cx.text_of(req.header("User-Agent", TITRARI_AGENT).timeout(Duration::from_secs(15))).await else { return TITRARI_SEARCH.into() };
+        let Ok(page) =
+            cx.text_of(req.header("User-Agent", TITRARI_AGENT).timeout(Duration::from_secs(15))).await
+        else {
+            return TITRARI_SEARCH.into();
+        };
         let link = {
             let html = parse_html(&page);
             doc_all(&html, "a[href]").into_iter().find_map(|a| {
                 let label = text(a).to_lowercase();
-                (label.contains("cautare avansata") || label.contains("cautare avansată")).then(|| attr(a, "href")).flatten()
+                (label.contains("cautare avansata") || label.contains("cautare avansată"))
+                    .then(|| attr(a, "href"))
+                    .flatten()
             })
         };
         match link.and_then(|l| super::util::captured(&re(r"[?&]page=([^&]+)"), &l)) {
@@ -263,7 +344,10 @@ impl Titrari {
 #[async_trait::async_trait]
 impl Provider for Titrari {
     fn info(&self) -> ProviderInfo {
-        ProviderInfo::new("titrari", "Titrari.ro", "https://www.titrari.ro").describe("Mostly Romanian Subtitles Provider").languages(&["ro", "en"]).kinds(BOTH)
+        ProviderInfo::new("titrari", "Titrari.ro", "https://www.titrari.ro")
+            .describe("Mostly Romanian Subtitles Provider")
+            .languages(&["ro", "en"])
+            .kinds(BOTH)
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
@@ -286,7 +370,14 @@ impl Provider for Titrari {
                 Some(id) => params[3].1 = id,
                 None => params[1].1 = fix_naming(&video.title),
             }
-            let response = cx.send_any(cx.get(TITRARI)?.header("User-Agent", TITRARI_AGENT).query(&params).timeout(Duration::from_secs(15))).await?;
+            let response = cx
+                .send_any(
+                    cx.get(TITRARI)?
+                        .header("User-Agent", TITRARI_AGENT)
+                        .query(&params)
+                        .timeout(Duration::from_secs(15)),
+                )
+                .await?;
             let status = response.status();
             let bytes = response.bytes().await.map_err(|e| cx.transport_error(e))?;
             let page = String::from_utf8_lossy(&bytes).into_owned();
@@ -309,18 +400,34 @@ impl Provider for Titrari {
                     let heading = first(row, "h1 a");
                     let full_title = heading.map(text).unwrap_or_default();
                     let title = full_title.split('(').next().unwrap_or_default().to_string();
-                    let downloads = all(table, "span").get(index).and_then(|s| text(*s).chars().skip(12).collect::<String>().trim().parse::<i64>().ok()).unwrap_or(0);
-                    let year = full_title.split('(').nth(1).and_then(|y| y.split(')').next()).and_then(|y| y.trim().parse::<i32>().ok());
+                    let downloads = all(table, "span")
+                        .get(index)
+                        .and_then(|s| {
+                            text(*s).chars().skip(12).collect::<String>().trim().parse::<i64>().ok()
+                        })
+                        .unwrap_or(0);
+                    let year = full_title
+                        .split('(')
+                        .nth(1)
+                        .and_then(|y| y.split(')').next())
+                        .and_then(|y| y.trim().parse::<i32>().ok());
                     let imdb = all(table, "[src*=\"imdb\"]")
                         .first()
                         .and_then(|i| i.parent().and_then(scraper::ElementRef::wrap))
                         .and_then(|a| attr(a, "href"))
                         .and_then(|h| h.rsplit("tt").next().map(|d| format!("tt{d}")));
-                    let comments = all(table, ".comment").get(index * 2 + 1).map(|c| c.text().collect::<String>()).unwrap_or_default();
-                    let page_link = heading.and_then(|a| attr(a, "href")).map(|h| format!("{TITRARI}{h}")).unwrap_or_default();
+                    let comments = all(table, ".comment")
+                        .get(index * 2 + 1)
+                        .map(|c| c.text().collect::<String>())
+                        .unwrap_or_default();
+                    let page_link = heading
+                        .and_then(|a| attr(a, "href"))
+                        .map(|h| format!("{TITRARI}{h}"))
+                        .unwrap_or_default();
                     let uploader = all(row, "td.row1.stanga a").last().map(|a| text(*a)).unwrap_or_default();
                     let season_hit = video.season.is_some_and(|s| title.contains(&format!("Sezonul {s}")));
-                    let matches = listing_matches(video, &title, imdb.as_deref(), year, &comments, season_hit);
+                    let matches =
+                        listing_matches(video, &title, imdb.as_deref(), year, &comments, season_hit);
                     listed.push((
                         downloads,
                         Found::new("titrari", format!("{}:{index}", lang.language.code2), *lang)
@@ -340,8 +447,17 @@ impl Provider for Titrari {
     }
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
-        let bytes = cx.bytes_of(cx.get(&found.data_str("url"))?.header("User-Agent", TITRARI_AGENT).header("Referer", TITRARI).timeout(Duration::from_secs(10))).await?;
-        if archive::kind(&bytes).is_none() && !crate::format::is_valid(&crate::format::encoding::decode(&bytes, None).0) {
+        let bytes = cx
+            .bytes_of(
+                cx.get(&found.data_str("url"))?
+                    .header("User-Agent", TITRARI_AGENT)
+                    .header("Referer", TITRARI)
+                    .timeout(Duration::from_secs(10)),
+            )
+            .await?;
+        if archive::kind(&bytes).is_none()
+            && !crate::format::is_valid(&crate::format::encoding::decode(&bytes, None).0)
+        {
             return Err(cx.err(ProviderErrorKind::Other, "Unidentified archive type"));
         }
         Ok(bytes)

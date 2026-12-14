@@ -17,7 +17,8 @@ impl Replacer {
         if pairs.is_empty() {
             return None;
         }
-        let alternatives: Vec<String> = pairs.iter().map(|(k, _)| fancy_regex::escape(k).into_owned()).collect();
+        let alternatives: Vec<String> =
+            pairs.iter().map(|(k, _)| fancy_regex::escape(k).into_owned()).collect();
         let pattern = fancy_regex::Regex::new(&wrap(&alternatives.join("|"))).ok()?;
         Some(Replacer { pattern, data: pairs.iter().cloned().collect() })
     }

@@ -41,11 +41,13 @@ pub struct Cache {
 
 fn client(http: &HttpClient, url: &str) -> Result<HttpClient, String> {
     let origin = mediarr_http::Url::parse(url).map_err(|e| e.to_string())?.origin().ascii_serialization();
-    http.for_service("subtitles:anidb", &origin, ReadAllowlist::builder("AniDB").get("read", ".*").build()).map_err(|e| e.to_string())
+    http.for_service("subtitles:anidb", &origin, ReadAllowlist::builder("AniDB").get("read", ".*").build())
+        .map_err(|e| e.to_string())
 }
 
 fn parse_mappings(xml: &str) -> Result<Vec<Anime>, String> {
-    let doc = roxmltree::Document::parse(xml).map_err(|e| format!("the anime list could not be read: {e}"))?;
+    let doc =
+        roxmltree::Document::parse(xml).map_err(|e| format!("the anime list could not be read: {e}"))?;
     let mut out = Vec::new();
     for anime in doc.descendants().filter(|n| n.has_tag_name("anime")) {
         let Some(anidb_id) = anime.attribute("anidbid").and_then(|a| a.parse().ok()) else { continue };
@@ -74,11 +76,13 @@ fn parse_mappings(xml: &str) -> Result<Vec<Anime>, String> {
 /// The AniDB series, its episode number and the season's offset for a TVDB episode.
 fn show_information(list: &[Anime], tvdb_id: i64, season: i32, episode: i32) -> Option<(i64, i32, i32)> {
     let (tvdb_id, season_text) = (tvdb_id.to_string(), season.to_string());
-    let mut animes: Vec<&Anime> = list.iter().filter(|a| a.tvdb_id == tvdb_id && a.default_season == season_text).collect();
+    let mut animes: Vec<&Anime> =
+        list.iter().filter(|a| a.tvdb_id == tvdb_id && a.default_season == season_text).collect();
     if animes.is_empty() {
         let mut found = None;
         for special in list.iter().filter(|a| a.tvdb_id == tvdb_id && a.default_season == "a") {
-            let offset = special.mappings.iter().find(|(s, _, _)| *s == season_text).map(|(_, o, _)| *o).unwrap_or(0);
+            let offset =
+                special.mappings.iter().find(|(s, _, _)| *s == season_text).map(|(_, o, _)| *o).unwrap_or(0);
             found = Some((special.anidb_id, offset));
         }
         let (anidb_id, offset) = found?;
@@ -125,7 +129,13 @@ async fn mappings(http: &HttpClient, cache: &tokio::sync::Mutex<Cache>) -> Resul
     Ok(list)
 }
 
-async fn episode_id(http: &HttpClient, cache: &tokio::sync::Mutex<Cache>, settings: &AnidbIntegration, series: i64, number: i32) -> Result<Option<i64>, String> {
+async fn episode_id(
+    http: &HttpClient,
+    cache: &tokio::sync::Mutex<Cache>,
+    settings: &AnidbIntegration,
+    series: i64,
+    number: i32,
+) -> Result<Option<i64>, String> {
     let wanted = number.to_string();
     {
         let mut cache = cache.lock().await;
@@ -146,17 +156,28 @@ async fn episode_id(http: &HttpClient, cache: &tokio::sync::Mutex<Cache>, settin
         }
         cache.calls.1 += 1;
     }
-    let version = if settings.client_version.trim().is_empty() { "1".to_string() } else { settings.client_version.trim().to_string() };
+    let version = if settings.client_version.trim().is_empty() {
+        "1".to_string()
+    } else {
+        settings.client_version.trim().to_string()
+    };
     let request = Request::get(API_URL)
         .map_err(|e| e.to_string())?
-        .query(&[("request", "anime"), ("client", settings.client.trim()), ("clientver", version.as_str()), ("protover", "1"), ("aid", series.to_string().as_str())])
+        .query(&[
+            ("request", "anime"),
+            ("client", settings.client.trim()),
+            ("clientver", version.as_str()),
+            ("protover", "1"),
+            ("aid", series.to_string().as_str()),
+        ])
         .timeout(Duration::from_secs(10));
     let response = client(http, API_URL)?.execute(request).await.map_err(|e| e.to_string())?;
     if !response.status().is_success() {
         return Err(format!("AniDB answered {}", response.status()));
     }
     let text = response.text().await.map_err(|e| e.to_string())?;
-    let doc = roxmltree::Document::parse(&text).map_err(|e| format!("AniDB's answer could not be read: {e}"))?;
+    let doc =
+        roxmltree::Document::parse(&text).map_err(|e| format!("AniDB's answer could not be read: {e}"))?;
     let root = doc.root_element();
     match root.attribute("code") {
         Some("500") => {
@@ -166,7 +187,9 @@ async fn episode_id(http: &HttpClient, cache: &tokio::sync::Mutex<Cache>, settin
         Some("302") => return Err("AniDB API client error: the client is disabled or does not exist".into()),
         _ => {}
     }
-    let Some(list) = root.children().find(|n| n.has_tag_name("episodes")) else { return Err("AniDB's answer holds no episodes".into()) };
+    let Some(list) = root.children().find(|n| n.has_tag_name("episodes")) else {
+        return Err("AniDB's answer holds no episodes".into());
+    };
     let episodes: Vec<(String, i64)> = list
         .children()
         .filter(|n| n.has_tag_name("episode"))
@@ -183,14 +206,21 @@ async fn episode_id(http: &HttpClient, cache: &tokio::sync::Mutex<Cache>, settin
 
 /// Fills in the AniDB series, episode id and season offset of an episode the library knows
 /// by its TVDB id. Nothing changes when the series is not in the mapping list.
-pub async fn refine(http: &HttpClient, cache: &tokio::sync::Mutex<Cache>, settings: &AnidbIntegration, video: &mut Video) -> Result<(), String> {
+pub async fn refine(
+    http: &HttpClient,
+    cache: &tokio::sync::Mutex<Cache>,
+    settings: &AnidbIntegration,
+    video: &mut Video,
+) -> Result<(), String> {
     if !video.is_episode() || video.anidb_id.is_some() {
         return Ok(());
     }
     let (Some(tvdb), Some(episode)) = (video.series_tvdb_id, video.episode) else { return Ok(()) };
     let season = video.season.unwrap_or(0);
     let list = mappings(http, cache).await?;
-    let Some((series, number, offset)) = show_information(&list, tvdb, season, episode) else { return Ok(()) };
+    let Some((series, number, offset)) = show_information(&list, tvdb, season, episode) else {
+        return Ok(());
+    };
     video.anidb_id = Some(series);
     video.anidb_season_offset = Some(-offset);
     if video.anidb_episode_id.is_none() && !settings.client.trim().is_empty() {

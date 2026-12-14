@@ -212,6 +212,10 @@ impl Target for Twitter {
             Body::ApplicationUpdate { .. } => format!("Application Updated: {}", note.body),
             Body::ManualInteractionRequired { .. } => format!("Manual Interaction Required: {}", note.body),
             Body::SubtitleDownload { .. } => format!("[{app}] Subtitles: {}", note.body),
+            Body::ItemDelete { .. }
+            | Body::Retag { .. }
+            | Body::DownloadFailure { .. }
+            | Body::ImportFailure { .. } => format!("{}: {}", note.title, note.body),
             Body::Rename { .. } => return Ok(()),
         };
         self.tweet(ctx, &text).await

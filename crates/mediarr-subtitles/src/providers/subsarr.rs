@@ -28,13 +28,23 @@ impl Subsarr {
     }
 
     /// Sends a request, tried three times five seconds apart when it cannot be sent.
-    async fn get(&self, cx: &Cx, url: &str, params: &[(&str, String)], timeout: u64) -> PResult<mediarr_http::Response> {
+    async fn get(
+        &self,
+        cx: &Cx,
+        url: &str,
+        params: &[(&str, String)],
+        timeout: u64,
+    ) -> PResult<mediarr_http::Response> {
         let mut last = None;
         for attempt in 0..3 {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
-            let req = cx.get(url)?.header("User-Agent", "Subliminal/2 Bazarr/1").query(params).timeout(Duration::from_secs(timeout));
+            let req = cx
+                .get(url)?
+                .header("User-Agent", "Subliminal/2 Bazarr/1")
+                .query(params)
+                .timeout(Duration::from_secs(timeout));
             match cx.send_any(req).await {
                 Ok(response) => return Ok(response),
                 Err(e) => last = Some(e),
@@ -48,7 +58,8 @@ impl Subsarr {
         if response.status().as_u16() != 200 {
             return Err(cx.status_error(response.status(), response).await);
         }
-        let value: Value = serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?).map_err(|e| cx.parse_error(e))?;
+        let value: Value = serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?)
+            .map_err(|e| cx.parse_error(e))?;
         Ok(jarr(&value, "items").to_vec())
     }
 }
@@ -68,13 +79,18 @@ impl Provider for Subsarr {
     }
 
     async fn search(&self, cx: &Cx, video: &Video, languages: &[SubLang]) -> PResult<Vec<Found>> {
-        let (title, imdb) = if video.is_episode() { (video.title.clone(), video.series_imdb_id.clone()) } else { (video.title.clone(), video.imdb_id.clone()) };
+        let (title, imdb) = if video.is_episode() {
+            (video.title.clone(), video.series_imdb_id.clone())
+        } else {
+            (video.title.clone(), video.imdb_id.clone())
+        };
         let mut names: Vec<String> = languages.iter().filter_map(|l| to_subsarr(l.language.code2)).collect();
         names.sort();
         names.dedup();
         let mut out = Vec::new();
         for name in names {
-            let mut params: Vec<(&str, String)> = vec![("language", name.clone()), ("per_page", "100".into())];
+            let mut params: Vec<(&str, String)> =
+                vec![("language", name.clone()), ("per_page", "100".into())];
             if video.is_episode() {
                 params.push(("season", video.season.unwrap_or(0).to_string()));
                 params.push(("episode", video.episode.unwrap_or(0).to_string()));
@@ -96,10 +112,14 @@ impl Provider for Subsarr {
                 items = self.items(cx, &p).await?;
             }
             for item in items {
-                let Some(language) = from_subsarr(&jstr(&item, "language")).and_then(Language::from_code2) else { continue };
+                let Some(language) = from_subsarr(&jstr(&item, "language")).and_then(Language::from_code2)
+                else {
+                    continue;
+                };
                 let hi = jbool(&item, "hi");
                 let Some(lang) = asked_as(languages, &language, false, hi) else { continue };
-                let releases: Vec<String> = jarr(&item, "releases").iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
+                let releases: Vec<String> =
+                    jarr(&item, "releases").iter().filter_map(|r| r.as_str().map(str::to_string)).collect();
                 let releases = if releases.is_empty() { vec![jstr(&item, "filename")] } else { releases };
                 let item_title = jstr(&item, "title");
                 let mut matches = Vec::new();
@@ -110,7 +130,12 @@ impl Provider for Subsarr {
                     matches.extend(["season", "episode"]);
                 }
                 let url = jstr(&item, "download_url");
-                out.push(Found::new("subsarr", jstr(&item, "id"), lang).releases(releases).matched(&matches).data(json!({ "url": url })));
+                out.push(
+                    Found::new("subsarr", jstr(&item, "id"), lang)
+                        .releases(releases)
+                        .matched(&matches)
+                        .data(json!({ "url": url })),
+                );
             }
         }
         Ok(out)
@@ -119,7 +144,10 @@ impl Provider for Subsarr {
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
         let response = self.get(cx, &found.data_str("url"), &[], 30).await?;
         if response.status().as_u16() != 200 {
-            return Err(cx.err(ProviderErrorKind::Other, format!("the download failed with status {}", response.status())));
+            return Err(cx.err(
+                ProviderErrorKind::Other,
+                format!("the download failed with status {}", response.status()),
+            ));
         }
         Ok(super::util::fix_line_ending(response.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec()))
     }
@@ -129,7 +157,10 @@ impl Provider for Subsarr {
         if response.status().as_u16() == 200 {
             Ok("Subsarr answered".into())
         } else {
-            Err(cx.err(ProviderErrorKind::ServiceUnavailable, format!("Subsarr answered {}", response.status())))
+            Err(cx.err(
+                ProviderErrorKind::ServiceUnavailable,
+                format!("Subsarr answered {}", response.status()),
+            ))
         }
     }
 }

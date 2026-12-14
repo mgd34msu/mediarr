@@ -47,7 +47,10 @@ impl PrijevodiOnline {
         let attempts = if retry { 3 } else { 1 };
         let mut response = None;
         for attempt in 1..=attempts {
-            let req = build()?.header("Authorization", &format!("Bearer {key}")).header("Accept", "application/json").header("User-Agent", "Bazarr");
+            let req = build()?
+                .header("Authorization", &format!("Bearer {key}"))
+                .header("Accept", "application/json")
+                .header("User-Agent", "Bazarr");
             match cx.send_any(req).await {
                 Ok(r) => {
                     response = Some(r);
@@ -59,7 +62,12 @@ impl PrijevodiOnline {
         }
         let Some(response) = response else { return Err(cx.err(ProviderErrorKind::Connection, "no answer")) };
         let status = response.status().as_u16();
-        let retry_after = response.headers().get("Retry-After").and_then(|v| v.to_str().ok()).unwrap_or("unknown").to_string();
+        let retry_after = response
+            .headers()
+            .get("Retry-After")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("unknown")
+            .to_string();
         let bytes = response.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec();
         if status < 400 {
             return Ok(bytes);
@@ -71,20 +79,38 @@ impl PrijevodiOnline {
         };
         let detail = format!("HTTP {status} {code}: {message}").trim().to_string();
         Err(match (status, code.as_str()) {
-            (401, _) => cx.err(ProviderErrorKind::Authentication, format!("Prijevodi-Online rejected the API key ({detail})")),
-            (403, "Tracking/TicketInvalid") => cx.err(ProviderErrorKind::Other, format!("the download ticket was rejected ({detail})")),
-            (403, _) => cx.err(ProviderErrorKind::Forbidden, format!("the API key lacks the required permission ({detail})")),
-            (429, _) => cx.err(ProviderErrorKind::TooManyRequests, format!("rate limit reached, Retry-After {retry_after} seconds")),
-            (503, _) => cx.err(ProviderErrorKind::ServiceUnavailable, format!("Prijevodi-Online is unavailable ({detail})")),
-            (_, "Tokens/InsufficientBalance" | "Tokens/SpendLocked") => cx.err(ProviderErrorKind::DownloadLimitExceeded, format!("tokens cannot be spent ({detail})")),
+            (401, _) => cx.err(
+                ProviderErrorKind::Authentication,
+                format!("Prijevodi-Online rejected the API key ({detail})"),
+            ),
+            (403, "Tracking/TicketInvalid") => {
+                cx.err(ProviderErrorKind::Other, format!("the download ticket was rejected ({detail})"))
+            }
+            (403, _) => cx.err(
+                ProviderErrorKind::Forbidden,
+                format!("the API key lacks the required permission ({detail})"),
+            ),
+            (429, _) => cx.err(
+                ProviderErrorKind::TooManyRequests,
+                format!("rate limit reached, Retry-After {retry_after} seconds"),
+            ),
+            (503, _) => cx.err(
+                ProviderErrorKind::ServiceUnavailable,
+                format!("Prijevodi-Online is unavailable ({detail})"),
+            ),
+            (_, "Tokens/InsufficientBalance" | "Tokens/SpendLocked") => {
+                cx.err(ProviderErrorKind::DownloadLimitExceeded, format!("tokens cannot be spent ({detail})"))
+            }
             _ => cx.err(ProviderErrorKind::Other, format!("API error ({detail})")),
         })
     }
 
     async fn json(&self, cx: &Cx, path: &str, params: &[(&str, String)]) -> PResult<Value> {
         let url = format!("{API}{path}");
-        let bytes = self.send(cx, || Ok(cx.get(&url)?.query(params).timeout(Duration::from_secs(15))), true).await?;
-        let value: Value = serde_json::from_slice(&bytes).map_err(|_| cx.parse_error("Prijevodi-Online returned a body that is not JSON"))?;
+        let bytes =
+            self.send(cx, || Ok(cx.get(&url)?.query(params).timeout(Duration::from_secs(15))), true).await?;
+        let value: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| cx.parse_error("Prijevodi-Online returned a body that is not JSON"))?;
         if !value.is_object() {
             return Err(cx.parse_error("Prijevodi-Online returned an unexpected JSON body"));
         }
@@ -132,8 +158,11 @@ impl PrijevodiOnline {
             }
             let wanted = simple(&title);
             for item in items {
-                let same = wanted == simple(&jstr(&item, "title")) || wanted == simple(&jstr(&item, "originalTitle"));
-                let year_ok = video.is_episode() || video.year.is_none() || year_of(&jstr(&item, "releaseDate")).is_none_or(|y| Some(y) == video.year);
+                let same = wanted == simple(&jstr(&item, "title"))
+                    || wanted == simple(&jstr(&item, "originalTitle"));
+                let year_ok = video.is_episode()
+                    || video.year.is_none()
+                    || year_of(&jstr(&item, "releaseDate")).is_none_or(|y| Some(y) == video.year);
                 if same && year_ok {
                     return Ok(Some(item));
                 }
@@ -153,7 +182,11 @@ impl PrijevodiOnline {
         let code = site_language(&jstr(item, "languageCode"))?;
         let hi = jbool(item, "hearingImpaired");
         // Serbo-Croatian asked for takes any of them.
-        let language = if languages.iter().any(|l| l.language.code2 == "sh") { Language::from_code2("sh")? } else { Language::from_code2(code)? };
+        let language = if languages.iter().any(|l| l.language.code2 == "sh") {
+            Language::from_code2("sh")?
+        } else {
+            Language::from_code2(code)?
+        };
         Some((asked_as(languages, &language, false, hi)?, paid))
     }
 }
@@ -178,18 +211,30 @@ impl Provider for PrijevodiOnline {
         let Some(found_item) = self.find(cx, video).await? else { return Ok(Vec::new()) };
         let id = jstr(&found_item, "id");
         let mut out = Vec::new();
-        let titles_match = |names: [String; 2]| video.titles().iter().any(|t| names.iter().any(|n| !n.is_empty() && simple(n) == simple(t)));
+        let titles_match = |names: [String; 2]| {
+            video.titles().iter().any(|t| names.iter().any(|n| !n.is_empty() && simple(n) == simple(t)))
+        };
         if video.is_episode() {
             let data = self.json(cx, &format!("/series/{id}/episodes"), &[]).await?;
             let episodes = data.get("episodes").map(|e| jarr(e, "items").to_vec()).unwrap_or_default();
-            let Some(episode) = episodes.iter().find(|e| jint(e, "seasonNumber").map(|s| s as i32) == video.season && jint(e, "episodeNumber").map(|n| n as i32) == video.episode) else {
+            let Some(episode) = episodes.iter().find(|e| {
+                jint(e, "seasonNumber").map(|s| s as i32) == video.season
+                    && jint(e, "episodeNumber").map(|n| n as i32) == video.episode
+            }) else {
                 return Ok(Vec::new());
             };
-            let items = self.items(cx, "/translations/series", "translations", &[("episodeId", jstr(episode, "id"))]).await?;
+            let items = self
+                .items(cx, "/translations/series", "translations", &[("episodeId", jstr(episode, "id"))])
+                .await?;
             let year = year_of(&jstr(&found_item, "premiereDate"));
             for item in items {
                 let Some((lang, paid)) = self.usable(cx, &item, languages) else { continue };
-                let releases: Vec<String> = re(r"[/\r\n]+").split(&jstr(&item, "description")).map(str::trim).filter(|r| !r.is_empty()).map(str::to_string).collect();
+                let releases: Vec<String> = re(r"[/\r\n]+")
+                    .split(&jstr(&item, "description"))
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                    .map(str::to_string)
+                    .collect();
                 let mut matches = Vec::new();
                 if video.series_imdb_id.as_deref().is_some_and(|i| i == jstr(&found_item, "imdbId")) {
                     matches.push("series_imdb_id");
@@ -222,7 +267,8 @@ impl Provider for PrijevodiOnline {
                 out.push(found);
             }
         } else {
-            let items = self.items(cx, "/translations/movies", "movieTranslations", &[("movieId", id)]).await?;
+            let items =
+                self.items(cx, "/translations/movies", "movieTranslations", &[("movieId", id)]).await?;
             for item in items {
                 let Some((lang, paid)) = self.usable(cx, &item, languages) else { continue };
                 let release = ["title", "fileName"]
@@ -262,25 +308,43 @@ impl Provider for PrijevodiOnline {
         let id: i64 = found.id.parse().map_err(|_| cx.parse_error("the translation id is not a number"))?;
         let body = json!({ "section": found.data_str("section"), "translationIds": [id] });
         let ticket_url = format!("{API}/downloads/ticket");
-        let bytes = self.send(cx, || Ok(cx.post(&ticket_url)?.json(&body).timeout(Duration::from_secs(15))), false).await?;
+        let bytes = self
+            .send(cx, || Ok(cx.post(&ticket_url)?.json(&body).timeout(Duration::from_secs(15))), false)
+            .await?;
         let answer: Value = serde_json::from_slice(&bytes).map_err(|e| cx.parse_error(e))?;
         let outcome = answer.get("download").cloned().unwrap_or(Value::Null);
         if jstr(&outcome, "outcome") != "ticket" {
             let refusal = outcome.get("refusal").cloned().unwrap_or(Value::Null);
             let reason = jstr(&refusal, "reason");
             return Err(match reason.as_str() {
-                "cooldown" => cx.err(ProviderErrorKind::TooManyRequests, format!("download cooldown: retry after {} seconds", jstr(&refusal, "retryAfterSeconds"))),
-                "daily_cap" | "movie_cap" => cx.err(ProviderErrorKind::DownloadLimitExceeded, format!("{reason} reached, resets at {}", jstr(&refusal, "resetsAt"))),
+                "cooldown" => cx.err(
+                    ProviderErrorKind::TooManyRequests,
+                    format!("download cooldown: retry after {} seconds", jstr(&refusal, "retryAfterSeconds")),
+                ),
+                "daily_cap" | "movie_cap" => cx.err(
+                    ProviderErrorKind::DownloadLimitExceeded,
+                    format!("{reason} reached, resets at {}", jstr(&refusal, "resetsAt")),
+                ),
                 "blocked" | "temporarily_blocked" => cx.err(
                     ProviderErrorKind::IpAddressBlocked,
-                    format!("downloads blocked ({reason}, cause {}): {}", jstr(&refusal, "cause"), jstr(&refusal, "message")),
+                    format!(
+                        "downloads blocked ({reason}, cause {}): {}",
+                        jstr(&refusal, "cause"),
+                        jstr(&refusal, "message")
+                    ),
                 ),
                 _ => cx.err(ProviderErrorKind::Other, format!("the download was refused: {reason}")),
             });
         }
         let ticket = jstr(&outcome, "ticket");
         let url = format!("{API}/{}/{}/download", found.data_str("path"), found.id);
-        let bytes = self.send(cx, || Ok(cx.get(&url)?.query(&[("ticket", ticket.as_str())]).timeout(Duration::from_secs(30))), false).await?;
+        let bytes = self
+            .send(
+                cx,
+                || Ok(cx.get(&url)?.query(&[("ticket", ticket.as_str())]).timeout(Duration::from_secs(30))),
+                false,
+            )
+            .await?;
         if crate::archive::kind(&bytes).is_none() {
             return Err(cx.parse_error(format!("unrecognized archive format for subtitle {}", found.id)));
         }

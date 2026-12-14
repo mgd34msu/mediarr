@@ -19,9 +19,10 @@ const API: &str = "https://api.tsukihime.org/v1";
 const STORAGE: &str = "https://storage.tsukihime.org";
 const MAX_TORRENTS: usize = 20;
 const CODES: &[&str] = &[
-    "af", "am", "ar", "az", "be", "bg", "bn", "bs", "ca", "cs", "da", "de", "el", "en", "eo", "es", "et", "eu", "fa", "fi", "fr", "gl", "he", "hi", "hr", "hu",
-    "hy", "id", "is", "it", "ja", "ka", "kk", "ko", "lt", "lv", "mk", "ms", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sl", "sq", "sr", "sv", "th", "tr", "uk",
-    "ur", "uz", "vi", "zh", "ea", "pb", "zt",
+    "af", "am", "ar", "az", "be", "bg", "bn", "bs", "ca", "cs", "da", "de", "el", "en", "eo", "es", "et",
+    "eu", "fa", "fi", "fr", "gl", "he", "hi", "hr", "hu", "hy", "id", "is", "it", "ja", "ka", "kk", "ko",
+    "lt", "lv", "mk", "ms", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sl", "sq", "sr", "sv", "th", "tr",
+    "uk", "ur", "uz", "vi", "zh", "ea", "pb", "zt",
 ];
 const SUBTITLE_CODECS: &[&str] = &["ass", "srt", "ssa", "sub", "vtt"];
 
@@ -47,12 +48,18 @@ fn language_of(code: &str) -> Option<Language> {
 
 impl TsukiHime {
     async fn json(&self, cx: &Cx, path: &str) -> PResult<Option<Value>> {
-        let req = cx.get(&format!("{API}{path}"))?.header("User-Agent", "Bazarr").timeout(Duration::from_secs(10));
+        let req =
+            cx.get(&format!("{API}{path}"))?.header("User-Agent", "Bazarr").timeout(Duration::from_secs(10));
         let response = cx.send_any(req).await?;
         match response.status().as_u16() {
             404 => Ok(None),
-            200 => Ok(Some(serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?).map_err(|_| cx.parse_error(format!("invalid JSON for {path}")))?)),
-            status => Err(cx.err(ProviderErrorKind::Other, format!("TsukiHime returned HTTP {status} for {path}"))),
+            200 => Ok(Some(
+                serde_json::from_str(&response.text().await.map_err(|e| cx.transport_error(e))?)
+                    .map_err(|_| cx.parse_error(format!("invalid JSON for {path}")))?,
+            )),
+            status => {
+                Err(cx.err(ProviderErrorKind::Other, format!("TsukiHime returned HTTP {status} for {path}")))
+            }
         }
     }
 
@@ -63,13 +70,23 @@ impl TsukiHime {
         if video.is_movie() {
             let name = video.stem().to_lowercase();
             let best = files.iter().max_by(|a, b| {
-                name_overlap(&jstr(a, "filename").to_lowercase(), &name).total_cmp(&name_overlap(&jstr(b, "filename").to_lowercase(), &name))
+                name_overlap(&jstr(a, "filename").to_lowercase(), &name)
+                    .total_cmp(&name_overlap(&jstr(b, "filename").to_lowercase(), &name))
             });
             return best.into_iter().cloned().collect();
         }
-        let expected: Vec<i32> = [video.anidb_episode_number(), video.episode].into_iter().flatten().collect();
-        let matching: Vec<Value> =
-            files.iter().filter(|f| Guess::parse(ReleaseKind::Episode, &jstr(f, "filename")).episodes.iter().any(|e| expected.contains(e))).cloned().collect();
+        let expected: Vec<i32> =
+            [video.anidb_episode_number(), video.episode].into_iter().flatten().collect();
+        let matching: Vec<Value> = files
+            .iter()
+            .filter(|f| {
+                Guess::parse(ReleaseKind::Episode, &jstr(f, "filename"))
+                    .episodes
+                    .iter()
+                    .any(|e| expected.contains(e))
+            })
+            .cloned()
+            .collect();
         if matching.is_empty() { files.to_vec() } else { matching }
     }
 }
@@ -107,10 +124,17 @@ impl Provider for TsukiHime {
             .unwrap_or_default()
             .into_iter()
             .filter(|e| jstr(e, "state") == "completed")
-            .filter(|e| jarr(e, "sublangs").iter().filter_map(|c| c.as_str()).filter_map(language_of).any(|l| asked.contains(&l.code3)))
+            .filter(|e| {
+                jarr(e, "sublangs")
+                    .iter()
+                    .filter_map(|c| c.as_str())
+                    .filter_map(language_of)
+                    .any(|l| asked.contains(&l.code3))
+            })
             .collect();
         entries.sort_by(|a, b| {
-            let score = |e: &Value| (name_overlap(&jstr(e, "name"), &reference), jint(e, "source_date").unwrap_or(0));
+            let score =
+                |e: &Value| (name_overlap(&jstr(e, "name"), &reference), jint(e, "source_date").unwrap_or(0));
             let (sa, sb) = (score(a), score(b));
             sb.0.total_cmp(&sa.0).then(sb.1.cmp(&sa.1))
         });
@@ -147,7 +171,9 @@ impl Provider for TsukiHime {
                     let mut matches = Vec::new();
                     if video.is_movie() {
                         matches.push("title");
-                        if video.year.is_some() && jint(&anime, "release_year").map(|y| y as i32) == video.year {
+                        if video.year.is_some()
+                            && jint(&anime, "release_year").map(|y| y as i32) == video.year
+                        {
                             matches.push("year");
                         }
                     } else {
@@ -158,9 +184,10 @@ impl Provider for TsukiHime {
                         release = jstr(&file, "filename");
                     }
                     let kind = if video.is_movie() { ReleaseKind::Movie } else { ReleaseKind::Episode };
-                    let difference = Guess::parse(kind, &release)
-                        .streaming_service
-                        .or_else(|| Some(name.trim().to_string()).filter(|n| !n.is_empty() && Language::from_name(n).is_none()));
+                    let difference = Guess::parse(kind, &release).streaming_service.or_else(|| {
+                        Some(name.trim().to_string())
+                            .filter(|n| !n.is_empty() && Language::from_name(n).is_none())
+                    });
                     if let Some(d) = difference {
                         release = format!("[{d}] {release}");
                     }
@@ -168,7 +195,13 @@ impl Provider for TsukiHime {
                     if out.iter().any(|f| f.id == id) {
                         continue;
                     }
-                    out.push(Found::new("tsukihime", id, lang).release(release).link(url.clone()).matched(&matches).data(json!({ "url": url, "format": codec })));
+                    out.push(
+                        Found::new("tsukihime", id, lang)
+                            .release(release)
+                            .link(url.clone())
+                            .matched(&matches)
+                            .data(json!({ "url": url, "format": codec })),
+                    );
                 }
             }
         }
@@ -176,9 +209,17 @@ impl Provider for TsukiHime {
     }
 
     async fn download(&self, cx: &Cx, found: &Found) -> PResult<Vec<u8>> {
-        let response = cx.send_any(cx.get(&found.data_str("url"))?.header("User-Agent", "Bazarr").timeout(Duration::from_secs(10))).await?;
+        let response = cx
+            .send_any(
+                cx.get(&found.data_str("url"))?
+                    .header("User-Agent", "Bazarr")
+                    .timeout(Duration::from_secs(10)),
+            )
+            .await?;
         if response.status().as_u16() != 200 {
-            return Err(cx.err(ProviderErrorKind::Other, format!("TsukiHime returned HTTP {}", response.status())));
+            return Err(
+                cx.err(ProviderErrorKind::Other, format!("TsukiHime returned HTTP {}", response.status()))
+            );
         }
         let bytes = response.bytes().await.map_err(|e| cx.transport_error(e))?.to_vec();
         if !is_xz(&bytes) {

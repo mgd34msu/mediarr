@@ -9,6 +9,7 @@
 pub mod announce;
 pub mod extras;
 pub mod follow;
+pub mod group;
 pub mod kind;
 pub mod local;
 pub mod manual;
@@ -29,6 +30,7 @@ use mediarr_core::housekeeping::HousekeepingJob;
 use mediarr_downloads::Downloads;
 use mediarr_releases::service::Releases;
 
+pub use group::{GroupContext, GroupImport, Identified};
 pub use kind::MediaImport;
 pub use pipeline::{ImportItem, ImportRequest, ImportResult, Pipeline};
 pub use transfer::ImportMode;
@@ -212,9 +214,12 @@ impl mediarr_core::commands::CommandHandler for TitleSearch {
     ) -> std::result::Result<Option<String>, String> {
         use mediarr_releases::decision::DecisionSource;
         use mediarr_releases::search::{ReleaseSearch, SearchRequest};
-        let title_id = body.get("titleId").and_then(serde_json::Value::as_i64).ok_or("TitleSearch needs titleId")?;
-        let search =
-            self.0.service::<ReleaseSearch>().ok_or_else(|| "the release search is not running".to_string())?;
+        let title_id =
+            body.get("titleId").and_then(serde_json::Value::as_i64).ok_or("TitleSearch needs titleId")?;
+        let search = self
+            .0
+            .service::<ReleaseSearch>()
+            .ok_or_else(|| "the release search is not running".to_string())?;
         let detail = self.0.library().get_title(title_id).await.map_err(|e| e.to_string())?;
         let asked: Vec<i64> = body
             .get("versionIds")

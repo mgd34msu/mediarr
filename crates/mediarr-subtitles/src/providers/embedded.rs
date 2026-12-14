@@ -22,14 +22,29 @@ impl Provider for Embedded {
         ProviderInfo::new("embeddedsubtitles", "Embedded Subtitles", "")
             .describe("Embedded subtitles from the media file itself, taken out with ffmpeg")
             .fields(vec![
-                F::chips("included_codecs", "Allowed codecs (subrip, ass, webvtt, mov_text); empty allows all")
-                    .with_default(json!(CODECS.iter().map(|(c, _)| *c).collect::<Vec<_>>())),
+                F::chips(
+                    "included_codecs",
+                    "Allowed codecs (subrip, ass, webvtt, mov_text); empty allows all",
+                )
+                .with_default(json!(CODECS.iter().map(|(c, _)| *c).collect::<Vec<_>>())),
                 F::number("timeout", "Extraction timeout in seconds", 600),
-                F::switch("hi_fallback", "Use HI subtitles as a fallback (don't enable it if you have a HI language profile)", false),
-                F::switch("unknown_as_fallback", "Use subtitles with unknown info/language as fallback language", false),
+                F::switch(
+                    "hi_fallback",
+                    "Use HI subtitles as a fallback (don't enable it if you have a HI language profile)",
+                    false,
+                ),
+                F::switch(
+                    "unknown_as_fallback",
+                    "Use subtitles with unknown info/language as fallback language",
+                    false,
+                ),
                 F::text("fallback_lang", "Fallback language").with_default(json!("en")),
                 F::switch("use_mediainfo", "Use mediainfo to refine language detection", false),
-                F::switch("prefer_embedded", "Prefer embedded subtitles over others from the same language", false),
+                F::switch(
+                    "prefer_embedded",
+                    "Prefer embedded subtitles over others from the same language",
+                    false,
+                ),
             ])
             .hashes(&[])
             .hi_verifiable()
@@ -67,7 +82,9 @@ impl Provider for Embedded {
             let unknown = stream.language.is_empty() || stream.language == "und";
             // A track with no language counts only where no other track has the same marks.
             if unknown
-                && streams.iter().any(|(_, l)| l.language == lang.language && l.forced == lang.forced && l.hi == lang.hi)
+                && streams
+                    .iter()
+                    .any(|(_, l)| l.language == lang.language && l.forced == lang.forced && l.hi == lang.hi)
             {
                 continue;
             }
@@ -79,7 +96,9 @@ impl Provider for Embedded {
                 let same: Vec<usize> = streams
                     .iter()
                     .enumerate()
-                    .filter(|(_, (_, l))| l.language.code3 == wanted.language.code3 && l.forced == wanted.forced)
+                    .filter(|(_, (_, l))| {
+                        l.language.code3 == wanted.language.code3 && l.forced == wanted.forced
+                    })
                     .map(|(i, _)| i)
                     .collect();
                 if !same.is_empty() && same.iter().all(|i| streams[*i].1.hi) {
@@ -108,11 +127,12 @@ impl Provider for Embedded {
                 (false, true) => format!("{}.hi", lang.language.code2),
                 _ => lang.language.code2.to_string(),
             };
-            let mut found = Found::new(self.info().key, format!("{}_{}", video.path.display(), stream.index), lang)
-                .release(format!("{stem}.{suffix}"))
-                .link(video.path.display().to_string())
-                .matched(&["hash"])
-                .data(json!({"index": stream.index, "codec": stream.codec}));
+            let mut found =
+                Found::new(self.info().key, format!("{}_{}", video.path.display(), stream.index), lang)
+                    .release(format!("{stem}.{suffix}"))
+                    .link(video.path.display().to_string())
+                    .matched(&["hash"])
+                    .data(json!({"index": stream.index, "codec": stream.codec}));
             found.hi_verifiable = true;
             if lang.hi {
                 found = found.matched(&["hearing_impaired"]);
@@ -135,8 +155,12 @@ impl Provider for Embedded {
 
     async fn test(&self, cx: &Cx) -> PResult<String> {
         match (&cx.tools.ffprobe, &cx.tools.ffmpeg) {
-            (Some(probe), Some(mpeg)) => Ok(format!("ffprobe at {} and ffmpeg at {}", probe.display(), mpeg.display())),
-            (None, _) => Err(cx.config_error("ffprobe was not found; set its path under Subtitles › General")),
+            (Some(probe), Some(mpeg)) => {
+                Ok(format!("ffprobe at {} and ffmpeg at {}", probe.display(), mpeg.display()))
+            }
+            (None, _) => {
+                Err(cx.config_error("ffprobe was not found; set its path under Subtitles › General"))
+            }
             (_, None) => Err(cx.config_error("ffmpeg was not found; set its path under Subtitles › General")),
         }
     }

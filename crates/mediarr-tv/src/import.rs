@@ -11,8 +11,8 @@ use mediarr_import::MediaImport;
 use mediarr_import::local::{LocalFile, Rejection};
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::naming::{
-    NamingConfig, NamingFile, NamingSubject, NamingTitle, build_season_folder, requires_absolute_episode_number,
-    requires_episode_title,
+    NamingConfig, NamingFile, NamingSubject, NamingTitle, build_season_folder,
+    requires_absolute_episode_number, requires_episode_title,
 };
 use mediarr_releases::parser::model::{ParsedEpisode, ParsedRelease};
 use serde_json::Value;
@@ -110,7 +110,9 @@ impl MediaImport for SeriesImport {
         {
             return Ok(items);
         }
-        Err(last_error.unwrap_or_else(|| format!("Unable to tell which episodes of {} the file holds", detail.title.name)))
+        Err(last_error.unwrap_or_else(|| {
+            format!("Unable to tell which episodes of {} the file holds", detail.title.name)
+        }))
     }
 
     fn naming_title(&self, detail: &TitleDetail) -> NamingTitle {
@@ -141,11 +143,21 @@ impl MediaImport for SeriesImport {
 
     /// Upstream's file date for episodes: when the first of them aired.
     fn release_date(&self, detail: &TitleDetail, items: &[i64]) -> Option<DateTime<Utc>> {
-        data::episodes(detail).iter().filter(|e| items.contains(&e.item.id)).filter_map(|e| e.air_date_utc()).min()
+        data::episodes(detail)
+            .iter()
+            .filter(|e| items.contains(&e.item.id))
+            .filter_map(|e| e.air_date_utc())
+            .min()
     }
 
     /// The season's folder, when the version keeps one per season.
-    fn subfolder(&self, detail: &TitleDetail, version: &Version, items: &[i64], config: &NamingConfig) -> Option<String> {
+    fn subfolder(
+        &self,
+        detail: &TitleDetail,
+        version: &Version,
+        items: &[i64],
+        config: &NamingConfig,
+    ) -> Option<String> {
         let folders = version.data.get("seasonFolder").and_then(Value::as_bool).unwrap_or(true);
         if !folders {
             return None;
@@ -166,7 +178,10 @@ impl MediaImport for SeriesImport {
         let file = local.file_info.episode.as_ref();
         // FullSeasonSpecification: a single file named as a whole season.
         if !local.existing_file && file.is_some_and(|f| f.full_season) {
-            out.push(Rejection::permanent("fullSeason", "Single episode file contains all episodes in seasons"));
+            out.push(Rejection::permanent(
+                "fullSeason",
+                "Single episode file contains all episodes in seasons",
+            ));
         }
         // SplitEpisodeSpecification: one episode split over files.
         if !local.existing_file && file.is_some_and(|f| f.is_split_episode) {
@@ -182,7 +197,9 @@ impl MediaImport for SeriesImport {
             ));
         }
         // SameEpisodesImportSpecification: a file already holding more episodes than this one.
-        if existing.iter().any(|f| f.item_ids.iter().any(|i| !items.contains(i)) && f.item_ids.iter().any(|i| items.contains(i))) {
+        if existing.iter().any(|f| {
+            f.item_ids.iter().any(|i| !items.contains(i)) && f.item_ids.iter().any(|i| items.contains(i))
+        }) {
             out.push(Rejection::permanent(
                 "existingFileHasMoreEpisodes",
                 "Episode file on disk contains more episodes than this file contains",
@@ -195,15 +212,19 @@ impl MediaImport for SeriesImport {
         let series_type = SeriesType::of(&detail.title);
         let naming = data::naming_episodes(detail, items);
         let now = Utc::now();
-        let recent = |e: &&&data::EpisodeView<'_>| e.air_date_utc().is_some_and(|a| a > now - Duration::days(1));
+        let recent =
+            |e: &&&data::EpisodeView<'_>| e.air_date_utc().is_some_and(|a| a > now - Duration::days(1));
         // EpisodeTitleSpecification: wait for the title the name needs.
         let settings = self.core.settings().get::<TvSettings>();
         if settings.episode_title_required != EpisodeTitleRequired::Never
             && requires_episode_title(config, series_type.naming(), &naming)
         {
-            let bulk = local.folder_info.as_ref().and_then(|f| f.episode.as_ref()).is_some_and(|f| f.full_season);
+            let bulk =
+                local.folder_info.as_ref().and_then(|f| f.episode.as_ref()).is_some_and(|f| f.full_season);
             let applies = settings.episode_title_required == EpisodeTitleRequired::Always || bulk;
-            if applies && mine.iter().filter(recent).any(|e| e.item.name.trim().is_empty() || e.item.name == "TBA") {
+            if applies
+                && mine.iter().filter(recent).any(|e| e.item.name.trim().is_empty() || e.item.name == "TBA")
+            {
                 out.push(Rejection::temporary(
                     "episodeTitleMissing",
                     "Episode title is required but unknown for an episode that aired in the last day",
