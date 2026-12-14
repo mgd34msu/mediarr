@@ -508,6 +508,11 @@ impl Subtitles {
         let settings = self.settings();
         let (usable, throttled) = self.usable(video.kind).await?;
         let mut video = video.clone();
+        if settings.anidb.enabled && usable.iter().any(|(p, _)| p.info().integration == Some("anidb"))
+            && let Err(error) = crate::anidb::refine(self.core().http(), &self.inner.anidb, &settings.anidb, &mut video).await
+        {
+            tracing::warn!(%error, "the AniDB ids of the episode were not found");
+        }
         if !settings.skip_hashing {
             let mut families: Vec<&'static str> = usable.iter().flat_map(|(p, _)| p.info().hashes.to_vec()).collect();
             families.sort_unstable();

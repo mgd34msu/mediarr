@@ -20,6 +20,7 @@ use std::sync::Arc;
 use mediarr_core::Extension;
 use mediarr_db::sea_orm_migration::MigrationTrait;
 
+pub mod anidb;
 pub mod archive;
 pub mod embedded;
 pub mod engine;

@@ -48,6 +48,7 @@ pub(crate) struct Inner {
     pub kept: Mutex<HashMap<String, Kept>>,
     pub jobs: tokio::sync::Semaphore,
     pub syncs: tokio::sync::Semaphore,
+    pub anidb: tokio::sync::Mutex<crate::anidb::Cache>,
 }
 
 /// The subtitles of the library.
@@ -82,6 +83,7 @@ impl Subtitles {
                 kept: Mutex::default(),
                 jobs: tokio::sync::Semaphore::new(settings.concurrent_jobs.max(1) as usize),
                 syncs: tokio::sync::Semaphore::new(settings.sync.concurrent_syncs.max(1) as usize),
+                anidb: tokio::sync::Mutex::default(),
             }),
         }
     }
