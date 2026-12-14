@@ -1626,6 +1626,7 @@ async fn connection_record_probe() {
 /// is two, and writes nothing through something that is not a regular file. Without the
 /// variable it writes nothing and says so.
 #[tokio::test]
+#[allow(clippy::disallowed_types)] // Starts a copy of this test program, with the environment it is to have.
 async fn the_connection_record_is_written_only_to_the_file_the_environment_names() {
     let w = world();
     let probe = |record: &Path| {
