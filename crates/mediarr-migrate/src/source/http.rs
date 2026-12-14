@@ -1,0 +1,391 @@
+//! Reading an install over its HTTP API: GET requests with the API key, nothing else.
+//!
+//! The client is the one [`mediarr_http::HttpClient::for_import_sources`] builds: every
+//! install of the plan is guarded with its read allowlist, so a request that is not a known
+//! read never leaves the process.
+
+use std::time::Duration;
+
+use mediarr_http::{HttpClient, Request};
+use serde_json::{Value, json};
+
+use super::{Source, SourceData};
+use crate::model::SourceApp;
+use crate::value as v;
+
+/// How many records one page asks for.
+const PAGE_SIZE: usize = 1000;
+/// How many pages of one list are read at most: a stop for a source that never says it is done.
+const MAX_PAGES: usize = 2000;
+
+/// Reports how far reading has come.
+pub type Tell<'a> = &'a (dyn Fn(&str, &str, u64, u64) + Send + Sync);
+
+/// The way to one install's API.
+#[derive(Debug, Clone)]
+pub struct Api {
+    client: HttpClient,
+    base: String,
+    api_key: String,
+    app: SourceApp,
+}
+
+impl Api {
+    pub fn new(client: HttpClient, source: &Source) -> Result<Self, String> {
+        let url = source.url.as_deref().ok_or("the install has no address")?;
+        let parsed = url::Url::parse(url.trim()).map_err(|_| format!("{url:?} is not an address"))?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
+            return Err("the address must be an http or https address with a host".into());
+        }
+        let base = parsed.as_str().trim_end_matches('/').to_string();
+        let api_key = source.api_key.clone().filter(|k| !k.trim().is_empty()).ok_or("the install has no API key")?;
+        Ok(Self { client, base, api_key: api_key.trim().to_string(), app: source.app })
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{}{}", self.base, self.app.api_base(), path)
+    }
+
+    /// GETs a path below the application's API and reads the answer as JSON.
+    pub async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
+        let header = match self.app {
+            SourceApp::Bazarr => "X-API-KEY",
+            _ => "X-Api-Key",
+        };
+        let request = Request::get(&self.url(path))
+            .map_err(|e| e.to_string())?
+            .header(header, &self.api_key)
+            .map_err(|e| e.to_string())?
+            .header("Accept", "application/json")
+            .map_err(|e| e.to_string())?
+            .query(query)
+            .timeout(Duration::from_secs(300));
+        let response = self.client.execute(request).await.map_err(|e| e.to_string())?;
+        let status = response.status();
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            return Err(format!("the install refused the API key ({status})"));
+        }
+        if status.as_u16() == 404 {
+            return Err(format!("{path} does not exist at this install ({status})"));
+        }
+        if !status.is_success() {
+            return Err(format!("{path} answered {status}"));
+        }
+        let text = response.text().await.map_err(|e| e.to_string())?;
+        serde_json::from_str(&text).map_err(|_| format!("{path} did not answer with JSON"))
+    }
+
+    async fn list(&self, path: &str, query: &[(&str, String)]) -> Result<Vec<Value>, String> {
+        match self.get(path, query).await? {
+            Value::Array(items) => Ok(items),
+            Value::Object(obj) => match obj.get("records").or_else(|| obj.get("data")).or_else(|| obj.get("results")) {
+                Some(Value::Array(items)) => Ok(items.clone()),
+                _ => Ok(vec![Value::Object(obj)]),
+            },
+            _ => Err(format!("{path} did not answer with a list")),
+        }
+    }
+
+    /// A list the Servarr applications page with `page` and `pageSize`.
+    async fn servarr_pages(&self, path: &str) -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let answer = self
+                .get(
+                    path,
+                    &[
+                        ("page", page.to_string()),
+                        ("pageSize", PAGE_SIZE.to_string()),
+                        ("sortKey", "date".into()),
+                        ("sortDirection", "ascending".into()),
+                    ],
+                )
+                .await?;
+            let records = v::arr(&answer, "records").to_vec();
+            let total = v::i(&answer, "totalRecords").unwrap_or(0) as usize;
+            let got = records.len();
+            out.extend(records);
+            if got < PAGE_SIZE || out.len() >= total {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// A list Bazarr pages with `start` and `length`.
+    async fn bazarr_pages(&self, path: &str) -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        for page in 0..MAX_PAGES {
+            let answer =
+                self.get(path, &[("start", (page * PAGE_SIZE).to_string()), ("length", PAGE_SIZE.to_string())]).await?;
+            let records = v::arr(&answer, "data").to_vec();
+            let total = v::i(&answer, "total").unwrap_or(0) as usize;
+            let got = records.len();
+            out.extend(records);
+            if got < PAGE_SIZE || out.len() >= total {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// A list Jellyseerr and Overseerr page with `take` and `skip`.
+    async fn seerr_pages(&self, path: &str, extra: &[(&str, String)]) -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        let take = 100usize;
+        for page in 0..MAX_PAGES {
+            let mut query: Vec<(&str, String)> = vec![("take", take.to_string()), ("skip", (page * take).to_string())];
+            query.extend(extra.iter().cloned());
+            let answer = self.get(path, &query).await?;
+            let records = v::arr(&answer, "results").to_vec();
+            let total = v::at(&answer, &["pageInfo", "results"]).and_then(v::as_i64).unwrap_or(0) as usize;
+            let got = records.len();
+            out.extend(records);
+            if got < take || out.len() >= total {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// What the install says about itself: its name and version.
+    pub async fn status(&self) -> Result<(Option<String>, Option<String>), String> {
+        let path = match self.app {
+            SourceApp::Bazarr => "/system/status",
+            SourceApp::Jellyseerr | SourceApp::Overseerr => "/status",
+            _ => "/system/status",
+        };
+        let answer = self.get(path, &[]).await?;
+        let data = v::get(&answer, "data").cloned().unwrap_or(answer);
+        let name = v::s(&data, "appName").or_else(|| v::s(&data, "instanceName")).or_else(|| match self.app {
+            SourceApp::Bazarr => Some("Bazarr".into()),
+            SourceApp::Jellyseerr | SourceApp::Overseerr => Some(self.app.label().into()),
+            _ => None,
+        });
+        let version = v::s(&data, "version").or_else(|| v::s(&data, "bazarr_version"));
+        Ok((name, version))
+    }
+}
+
+/// Reads one list into `data`; a failure is noted and the rest goes on.
+async fn take_list(api: &Api, data: &mut SourceData, kind: &'static str, path: &str, query: &[(&str, String)]) {
+    match api.list(path, query).await {
+        Ok(items) => data.put(kind, items),
+        Err(e) => data.problem(kind, e),
+    }
+}
+
+async fn take_object(api: &Api, data: &mut SourceData, kind: &'static str, path: &str) {
+    match api.get(path, &[]).await {
+        Ok(value) => data.set(kind, value),
+        Err(e) => data.problem(kind, e),
+    }
+}
+
+/// Reads everything the importer uses from an install.
+pub async fn read(api: &Api, source: &Source, tell: Tell<'_>) -> SourceData {
+    let mut data = SourceData {
+        key: source.key.clone(),
+        app: Some(source.app),
+        instance: source.instance.clone(),
+        ..Default::default()
+    };
+    match api.status().await {
+        Ok((_, version)) => data.version = version,
+        Err(e) => {
+            data.problem("connection", e);
+            return data;
+        }
+    }
+    match source.app {
+        SourceApp::Radarr | SourceApp::Sonarr | SourceApp::Lidarr => read_servarr(api, source.app, &mut data, tell).await,
+        SourceApp::Prowlarr => read_prowlarr(api, &mut data, tell).await,
+        SourceApp::Bazarr => read_bazarr(api, &mut data, tell).await,
+        SourceApp::Jellyseerr | SourceApp::Overseerr => read_seerr(api, &mut data, tell).await,
+    }
+    data
+}
+
+async fn read_servarr(api: &Api, app: SourceApp, data: &mut SourceData, tell: Tell<'_>) {
+    let key = data.key.clone();
+    tell(&key, "settings", 0, 0);
+    take_list(api, data, "tag", "/tag", &[]).await;
+    take_list(api, data, "rootFolder", "/rootfolder", &[]).await;
+    take_list(api, data, "qualityDefinition", "/qualitydefinition", &[]).await;
+    take_list(api, data, "customFormat", "/customformat", &[]).await;
+    take_list(api, data, "qualityProfile", "/qualityprofile", &[]).await;
+    take_list(api, data, "delayProfile", "/delayprofile", &[]).await;
+    take_list(api, data, "releaseProfile", "/releaseprofile", &[]).await;
+    take_list(api, data, "indexer", "/indexer", &[]).await;
+    take_list(api, data, "downloadClient", "/downloadclient", &[]).await;
+    take_list(api, data, "remotePathMapping", "/remotepathmapping", &[]).await;
+    take_list(api, data, "notification", "/notification", &[]).await;
+    take_list(api, data, "importList", "/importlist", &[]).await;
+    take_object(api, data, "naming", "/config/naming").await;
+    take_object(api, data, "mediaManagement", "/config/mediamanagement").await;
+    take_object(api, data, "downloadClientConfig", "/config/downloadclient").await;
+    take_object(api, data, "indexerConfig", "/config/indexer").await;
+    match app {
+        SourceApp::Radarr => {
+            take_list(api, data, "importListExclusion", "/exclusions", &[]).await;
+            tell(&key, "title", 0, 0);
+            take_list(api, data, "title", "/movie", &[]).await;
+            let files: Vec<Value> = data
+                .list("title")
+                .iter()
+                .filter_map(|movie| {
+                    let file = v::get(movie, "movieFile")?;
+                    let mut file = file.clone();
+                    if v::i(&file, "movieId").is_none()
+                        && let (Some(obj), Some(id)) = (file.as_object_mut(), v::i(movie, "id"))
+                    {
+                        obj.insert("movieId".into(), json!(id));
+                    }
+                    Some(file)
+                })
+                .collect();
+            data.put("mediaFile", files);
+        }
+        SourceApp::Sonarr => {
+            take_list(api, data, "importListExclusion", "/importlistexclusion", &[]).await;
+            if let Ok(profiles) = api.list("/languageprofile", &[]).await {
+                data.put("languageProfile", profiles);
+            }
+            tell(&key, "title", 0, 0);
+            take_list(api, data, "title", "/series", &[]).await;
+            let ids: Vec<i64> = data.list("title").iter().filter_map(|s| v::i(s, "id")).collect();
+            let total = ids.len() as u64;
+            for (n, id) in ids.into_iter().enumerate() {
+                tell(&key, "item", n as u64, total);
+                take_list(api, data, "episode", "/episode", &[("seriesId", id.to_string())]).await;
+                take_list(api, data, "mediaFile", "/episodefile", &[("seriesId", id.to_string())]).await;
+            }
+        }
+        SourceApp::Lidarr => {
+            take_list(api, data, "importListExclusion", "/importlistexclusion", &[]).await;
+            take_list(api, data, "metadataProfile", "/metadataprofile", &[]).await;
+            tell(&key, "title", 0, 0);
+            take_list(api, data, "title", "/artist", &[]).await;
+            let ids: Vec<i64> = data.list("title").iter().filter_map(|s| v::i(s, "id")).collect();
+            let total = ids.len() as u64;
+            for (n, id) in ids.into_iter().enumerate() {
+                tell(&key, "item", n as u64, total);
+                take_list(api, data, "album", "/album", &[("artistId", id.to_string())]).await;
+                take_list(api, data, "track", "/track", &[("artistId", id.to_string())]).await;
+                take_list(api, data, "mediaFile", "/trackfile", &[("artistId", id.to_string())]).await;
+            }
+        }
+        _ => {}
+    }
+    tell(&key, "history", 0, 0);
+    match api.servarr_pages("/history").await {
+        Ok(items) => data.put("history", items),
+        Err(e) => data.problem("history", e),
+    }
+    match api.servarr_pages("/blocklist").await {
+        Ok(items) => data.put("blocklist", items),
+        Err(e) => data.problem("blocklist", e),
+    }
+}
+
+async fn read_prowlarr(api: &Api, data: &mut SourceData, tell: Tell<'_>) {
+    tell(&data.key.clone(), "indexer", 0, 0);
+    take_list(api, data, "tag", "/tag", &[]).await;
+    take_list(api, data, "appProfile", "/appprofile", &[]).await;
+    take_list(api, data, "indexerProxy", "/indexerproxy", &[]).await;
+    take_list(api, data, "indexer", "/indexer", &[]).await;
+    take_list(api, data, "downloadClient", "/downloadclient", &[]).await;
+    take_list(api, data, "notification", "/notification", &[]).await;
+}
+
+async fn read_bazarr(api: &Api, data: &mut SourceData, tell: Tell<'_>) {
+    let key = data.key.clone();
+    tell(&key, "subtitleSettings", 0, 0);
+    take_object(api, data, "subtitleSettings", "/system/settings").await;
+    match api.get("/system/languages/profiles", &[]).await {
+        Ok(Value::Array(items)) => data.put("subtitleProfile", items),
+        Ok(other) => data.put("subtitleProfile", v::arr(&other, "data").to_vec()),
+        Err(e) => data.problem("subtitleProfile", e),
+    }
+    match api.get("/system/languages", &[]).await {
+        Ok(Value::Array(items)) => data.put("language", items),
+        Ok(_) => {}
+        Err(e) => data.problem("language", e),
+    }
+    tell(&key, "subtitleHistory", 0, 0);
+    match api.bazarr_pages("/episodes/history").await {
+        Ok(items) => data.put("subtitleHistory", items.into_iter().map(|h| tag_kind(h, "episode")).collect()),
+        Err(e) => data.problem("subtitleHistory", e),
+    }
+    match api.bazarr_pages("/movies/history").await {
+        Ok(items) => data.put("subtitleHistory", items.into_iter().map(|h| tag_kind(h, "movie")).collect()),
+        Err(e) => data.problem("subtitleHistory", e),
+    }
+}
+
+/// Marks a Bazarr history record with what it is of.
+pub fn tag_kind(mut record: Value, kind: &str) -> Value {
+    if let Some(obj) = record.as_object_mut() {
+        obj.insert("_of".into(), json!(kind));
+    }
+    record
+}
+
+async fn read_seerr(api: &Api, data: &mut SourceData, tell: Tell<'_>) {
+    let key = data.key.clone();
+    tell(&key, "requestSettings", 0, 0);
+    take_object(api, data, "settingsMain", "/settings/main").await;
+    take_object(api, data, "settingsPlex", "/settings/plex").await;
+    match api.get("/settings/jellyfin", &[]).await {
+        Ok(value) => data.set("settingsJellyfin", value),
+        // Overseerr has no Jellyfin settings.
+        Err(e) if e.contains("does not exist") => {}
+        Err(e) => data.problem("settingsJellyfin", e),
+    }
+    match api.list("/settings/radarr", &[]).await {
+        Ok(items) => data.put("seerrRadarr", items),
+        Err(e) => data.problem("seerrRadarr", e),
+    }
+    match api.list("/settings/sonarr", &[]).await {
+        Ok(items) => data.put("seerrSonarr", items),
+        Err(e) => data.problem("seerrSonarr", e),
+    }
+    tell(&key, "user", 0, 0);
+    match api.seerr_pages("/user", &[]).await {
+        Ok(users) => {
+            let mut full = Vec::with_capacity(users.len());
+            for user in users {
+                let mut user = user;
+                if let Some(id) = v::i(&user, "id")
+                    && let Ok(settings) = api.get(&format!("/user/{id}/settings/main"), &[]).await
+                    && let Some(obj) = user.as_object_mut()
+                {
+                    obj.insert("settings".into(), settings);
+                }
+                full.push(user);
+            }
+            data.put("user", full);
+        }
+        Err(e) => data.problem("user", e),
+    }
+    tell(&key, "request", 0, 0);
+    match api.seerr_pages("/request", &[("filter", "all".into())]).await {
+        Ok(items) => data.put("request", items),
+        Err(e) => data.problem("request", e),
+    }
+    tell(&key, "issue", 0, 0);
+    match api.seerr_pages("/issue", &[("filter", "all".into())]).await {
+        Ok(issues) => {
+            let mut full = Vec::with_capacity(issues.len());
+            for issue in issues {
+                let detailed = match v::i(&issue, "id") {
+                    Some(id) => api.get(&format!("/issue/{id}"), &[]).await.unwrap_or(issue),
+                    None => issue,
+                };
+                full.push(detailed);
+            }
+            data.put("issue", full);
+        }
+        Err(e) => data.problem("issue", e),
+    }
+}

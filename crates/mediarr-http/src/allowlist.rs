@@ -406,6 +406,25 @@ pub mod services {
             .build()
     }
 
+    /// Jellyseerr and Overseerr. Explicit list: their library settings answer GET with a
+    /// sync from the media server when asked to (`sync`, `enable`), and a few listings ask
+    /// plex.tv or the media server on the caller's behalf; none of those are here.
+    pub fn seerr() -> ReadAllowlist {
+        ReadAllowlist::builder("seerr")
+            .forbid_query("library sync", "sync|enable")
+            .get("status", r"/api/v1/status(/appdata)?")
+            .get(
+                "settings",
+                r"/api/v1/settings/(main|public|plex|jellyfin|radarr|sonarr|tautulli|network|discover|notifications/[a-z]+)",
+            )
+            .get("users", r"/api/v1/user(/[0-9]+(/(quota|settings/(main|permissions|notifications)))?)?")
+            .get("requests", r"/api/v1/request(/count|/[0-9]+)?")
+            .get("issues", r"/api/v1/issue(/count|/[0-9]+)?")
+            .get("media", r"/api/v1/media")
+            .get("blocklist", r"/api/v1/blacklist|/api/v1/blocklist")
+            .build()
+    }
+
     pub fn qbittorrent() -> ReadAllowlist {
         ReadAllowlist::builder("qbittorrent")
             .post_auth("login", r"/api/v2/auth/login")

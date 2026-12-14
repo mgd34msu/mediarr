@@ -13,6 +13,7 @@ chrono.workspace = true
 mediarr-fs.workspace = true
 sea-orm.workspace = true
 sea-orm-migration.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

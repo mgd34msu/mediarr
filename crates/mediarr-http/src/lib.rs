@@ -337,6 +337,17 @@ struct Transport {
     accept_invalid_certs: bool,
 }
 
+/// One install data is imported from, as [`HttpClient::for_import_sources`] guards it.
+#[derive(Debug, Clone)]
+pub struct ImportSource {
+    /// The name the guard is known by in the record of requests, such as `RADARR_4K`.
+    pub label: String,
+    /// The address of the install, with its URL base.
+    pub url: String,
+    /// What may be read from it.
+    pub allow: ReadAllowlist,
+}
+
 #[derive(Debug)]
 pub struct HttpClientBuilder {
     policy: Policy,
@@ -562,6 +573,29 @@ impl HttpClient {
             transport: self.transport.clone(),
             proxy: self.proxy.clone(),
         })
+    }
+
+    /// A client for reading the installs data is imported from (Sonarr, Radarr, Lidarr,
+    /// Prowlarr, Bazarr, Jellyseerr, Overseerr). Each source is guarded as one of the user's
+    /// real services, with its read allowlist, whether or not a live environment file lists
+    /// it, and the client is in safe mode: nothing is sent anywhere else, and nothing that is
+    /// not on a source's read allowlist is sent to it. The guards of the live environment
+    /// files are added as for every client, and its requests are recorded in the same place.
+    /// No proxy is used.
+    pub fn for_import_sources(&self, sources: &[ImportSource]) -> Result<HttpClient> {
+        let mut policy = Policy::new().with_default(DefaultAccess::RegisteredOnly);
+        for source in sources {
+            policy.guard_live_service(source.label.clone(), &source.url, source.allow.clone()).map_err(|_| {
+                Error::InvalidUrl(Url::parse(&source.url).map(|url| audit::redact(&url)).unwrap_or_default())
+            })?;
+        }
+        HttpClient::builder()
+            .policy(policy)
+            .safe_mode(true)
+            .user_agent(self.transport.user_agent.clone())
+            .timeout(Duration::from_secs(120))
+            .max_redirects(self.max_redirects)
+            .build()
     }
 
     /// The same client (policy, audit, proxy) accepting certificates it cannot verify, for a
