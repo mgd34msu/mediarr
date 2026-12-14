@@ -23,9 +23,8 @@ import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
 import { type Column, DataList } from "@/ui/DataList";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
-import { Badge, EmptyState } from "@/ui/feedback";
+import { Badge } from "@/ui/feedback";
 import { Switch } from "@/ui/form";
-import { Icon } from "@/ui/Icon";
 import { Artwork } from "../MetadataSearch";
 
 const card = "rounded-xl border border-line bg-surface";
@@ -319,7 +318,7 @@ export function RenameDialog({ title, onClose }: { title: TitleDetail; onClose: 
             <ul className="flex flex-col gap-3">
               {entries.map((entry) => (
                 <li key={entry.fileId}>
-                  <label className="flex cursor-pointer items-start gap-3">
+                  <label className="flex cursor-pointer items-start gap-3" aria-label={`Rename ${entry.existingPath}`}>
                     <input
                       type="checkbox"
                       className="mt-1 size-5 shrink-0 accent-(--color-accent)"
@@ -404,14 +403,4 @@ export function scanText(results: ScanResult[]): string {
   if (results.some((result) => result.folderMissing)) return "The folder is not on disk";
   if (added === 0 && missing === 0) return "Nothing changed on disk";
   return [added ? `${added} new ${added === 1 ? "file" : "files"}` : "", missing ? `${missing} gone` : ""].filter(Boolean).join(", ");
-}
-
-export function NoFilesYet({ type }: { type: MediaTypeDescriptor }) {
-  return (
-    <EmptyState icon={type.icon} title="Nothing on disk yet">
-      <span className="inline-flex items-center gap-1">
-        <Icon name="search" className="size-4" /> Search for it, or import a file by hand.
-      </span>
-    </EmptyState>
-  );
 }

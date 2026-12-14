@@ -4,6 +4,7 @@ import { type FormEvent, useId, useMemo, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import { rootFoldersQuery, tagsQuery, titleQuery } from "@/lib/queries";
+import type { ScanResult, Title } from "@/lib/api-types";
 import type {
   Item,
   MediaTypeDescriptor,
@@ -21,6 +22,7 @@ import { PageHeader } from "@/ui/PageHeader";
 import { AreaUnknown, useArea } from "./Library";
 import { NotFound } from "./NotFound";
 import { ReleaseSearch } from "./ReleaseSearch";
+import { DeleteTitleDialog, RenameDialog, scanText, TitleCast, TitleFacts, TitleFiles, TitleHero, TitleHistory } from "./title/LibraryTitle";
 
 const card = "rounded-xl border border-line bg-surface";
 const REFRESH = ["title"];
@@ -573,16 +575,22 @@ function Detail({
   const navigate = useNavigate();
   const [editingTags, setEditingTags] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const remove = useAction(() => apiDelete(`/title/${title.id}`), {
+  const [renaming, setRenaming] = useState(false);
+  const movie = type.id === "movie";
+  const refresh = useAction(() => apiPost<Title>(`/movie/${title.id}/refresh`), {
     refresh: REFRESH,
-    done: () => `${title.name} was removed from the library`,
-    failed: `${title.name} was not removed.`,
-    onDone: () =>
-      void navigate({
-        to: "/$area",
-        params: { area: type.area },
-        search: { page: 1, q: "" },
-      }),
+    done: () => `${title.name} was refreshed`,
+    failed: `${title.name} was not refreshed.`,
+  });
+  const rescan = useAction(() => apiPost<ScanResult[]>(`/title/${title.id}/rescan`), {
+    refresh: [...REFRESH, "mediaFile"],
+    done: (results) => scanText(results),
+    failed: "The folders were not scanned.",
+  });
+  const search = useAction(() => apiPost("/release/search/automatic", { titleId: title.id }), {
+    refresh: ["queue", "history"],
+    done: () => `Searched for ${title.name}`,
+    failed: "The search did not run.",
   });
   return (
     <>
@@ -596,61 +604,70 @@ function Detail({
           {type.plural}
         </Link>
       </p>
-      <PageHeader
-        title={title.year ? `${title.name} (${title.year})` : title.name}
+      <TitleHero
+        title={title}
+        type={type}
         actions={
-          <Button
-            variant="danger"
-            icon="trash"
-            onClick={() => setRemoving(true)}
-          >
-            Remove
-          </Button>
+          <>
+            <Button variant="primary" icon="search" busy={search.isPending} onClick={() => search.mutate(undefined)}>
+              Search
+            </Button>
+            {movie ? (
+              <Button icon="refresh" busy={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
+                Refresh
+              </Button>
+            ) : null}
+            <Button icon="folder" busy={rescan.isPending} onClick={() => rescan.mutate(undefined)}>
+              Rescan
+            </Button>
+            <Button icon="edit" onClick={() => setRenaming(true)}>
+              Rename files
+            </Button>
+            <Button variant="quiet" icon="tag" onClick={() => setEditingTags(true)}>
+              Edit tags
+            </Button>
+            <Button variant="danger" icon="trash" onClick={() => setRemoving(true)}>
+              Remove
+            </Button>
+          </>
         }
-      />
-      {title.overview ? (
-        <p className="mb-6 max-w-3xl text-ink-muted">{title.overview}</p>
-      ) : null}
-
-      <section aria-labelledby="title-tags" className="mb-8">
-        <h2 id="title-tags" className="sr-only">
-          Tags
-        </h2>
-        <div className="flex flex-wrap items-center gap-2">
-          {title.tags.length === 0 ? (
-            <span className="text-sm text-ink-muted">No tags</span>
-          ) : (
+      >
+        {title.tags.length > 0 ? (
+          <div className="mt-3">
             <TitleTags ids={title.tags} />
-          )}
-          <Button
-            variant="quiet"
-            icon="tag"
-            onClick={() => setEditingTags(true)}
-          >
-            Edit tags
-          </Button>
-        </div>
-      </section>
+          </div>
+        ) : null}
+      </TitleHero>
+      {title.overview ? (
+        <p className="mb-6 max-w-3xl leading-relaxed text-ink">{title.overview}</p>
+      ) : null}
+      <TitleFacts title={title} type={type} area={type.area} />
 
+      <TitleFiles title={title} />
       <Versions title={title} type={type} />
       <Items title={title} type={type} />
       <ReleaseSearch title={title} />
+      <TitleHistory titleId={title.id} />
+      <TitleCast title={title} />
 
       {editingTags ? (
         <TagsEditor title={title} onClose={() => setEditingTags(false)} />
       ) : null}
-      <ConfirmDialog
-        open={removing}
-        title={`Remove ${title.name}?`}
-        confirmLabel={`Remove ${type.titleLabel.toLowerCase()}`}
-        destructive
-        busy={remove.isPending}
-        onConfirm={() => remove.mutate(undefined)}
-        onClose={() => setRemoving(false)}
-      >
-        Mediarr forgets this {type.titleLabel.toLowerCase()}, its versions and
-        what it monitors. Files on disk are left as they are.
-      </ConfirmDialog>
+      {renaming ? <RenameDialog title={title} onClose={() => setRenaming(false)} /> : null}
+      {removing ? (
+        <DeleteTitleDialog
+          title={title}
+          type={type}
+          onClose={() => setRemoving(false)}
+          onDeleted={() =>
+            void navigate({
+              to: "/$area",
+              params: { area: type.area },
+              search: { page: 1, q: "" },
+            })
+          }
+        />
+      ) : null}
     </>
   );
 }

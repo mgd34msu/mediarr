@@ -145,6 +145,14 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
         ))}
         {areas.state === "known" ? null : <AreasUnknown state={areas.state} className={cn(sideItem, "hover:bg-transparent hover:text-ink-muted")} />}
         <div className="my-2 border-t border-line" />
+        <Link to="/calendar" className={sideItem}>
+          <Icon name="history" />
+          Calendar
+        </Link>
+        <Link to="/wanted" className={sideItem}>
+          <Icon name="search" />
+          Wanted
+        </Link>
         <Link to="/activity" className={sideItem}>
           <Icon name="download" />
           Activity
@@ -215,6 +223,14 @@ function BottomBar({ areas, issues }: { areas: Areas; issues: Health }) {
               {type.plural}
             </AreaLink>
           ))}
+          <Link to="/calendar" className={sheetItem} onClick={close}>
+            <Icon name="history" />
+            Calendar
+          </Link>
+          <Link to="/wanted" className={sheetItem} onClick={close}>
+            <Icon name="search" />
+            Wanted
+          </Link>
           <Link to="/activity" className={sheetItem} onClick={close}>
             <Icon name="download" />
             Activity

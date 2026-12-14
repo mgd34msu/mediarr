@@ -44,6 +44,12 @@ const ACTIVITY: SectionTab[] = [
   { to: "/activity/blocklist", label: "Blocklist", icon: "shield" },
 ];
 
+const WANTED: SectionTab[] = [
+  { to: "/wanted/missing", label: "Missing", icon: "search" },
+  { to: "/wanted/cutoff", label: "Cutoff unmet", icon: "stats" },
+  { to: "/wanted/manual-import", label: "Manual import", icon: "folder" },
+];
+
 function Section({ title, tabs }: { title: string; tabs: SectionTab[] }) {
   const { pathname } = useLocation();
   const current = tabs.find((tab) => pathname === tab.to || pathname.startsWith(`${tab.to}/`));
@@ -61,3 +67,4 @@ export const SystemSection = () => <Section title="System" tabs={SYSTEM} />;
 export const IndexersSection = () => <Section title="Indexers" tabs={INDEXERS} />;
 export const SettingsSection = () => <Section title="Settings" tabs={SETTINGS} />;
 export const ActivitySection = () => <Section title="Activity" tabs={ACTIVITY} />;
+export const WantedSection = () => <Section title="Wanted" tabs={WANTED} />;

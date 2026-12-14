@@ -36,7 +36,12 @@ import { QueuePage } from "./pages/system/Queue";
 import { StatusPage } from "./pages/system/Status";
 import { TasksPage } from "./pages/system/Tasks";
 import { TitleDetailPage } from "./pages/TitleDetail";
-import { ActivitySection, IndexersSection, SettingsSection, SystemSection } from "./sections";
+import { CalendarPage } from "./pages/Calendar";
+import { CollectionsPage } from "./pages/movies/Collections";
+import { ImportExistingPage } from "./pages/movies/ImportExisting";
+import { ManualImportPage } from "./pages/wanted/ManualImport";
+import { WantedCutoffPage, WantedMissingPage } from "./pages/wanted/Wanted";
+import { ActivitySection, IndexersSection, SettingsSection, SystemSection, WantedSection } from "./sections";
 import { Shell } from "./Shell";
 
 /** A page number from an address: whole and at least one, whatever was typed there. */
@@ -157,6 +162,45 @@ const activityHistory = createRoute({
   search: { middlewares: [stripSearchParams({ page: 1, eventType: "" })] },
 });
 
+const calendar = createRoute({
+  getParentRoute: () => root,
+  path: "calendar",
+  component: CalendarPage,
+  validateSearch: (search: { month?: string } & SearchSchemaInput) => ({ month: /^\d{4}-\d{2}$/.test(textFrom(search.month)) ? textFrom(search.month) : "" }),
+  search: { middlewares: [stripSearchParams({ month: "" })] },
+});
+
+const wanted = createRoute({ getParentRoute: () => root, path: "wanted", component: WantedSection });
+const wantedIndex = createRoute({
+  getParentRoute: () => wanted,
+  path: "/",
+  beforeLoad: () => {
+    throw redirect({ to: "/wanted/missing", replace: true });
+  },
+});
+const wantedSearch = (search: { mediaType?: string; page?: number } & SearchSchemaInput) => ({ mediaType: textFrom(search.mediaType), page: pageFrom(search.page) });
+const wantedMissing = createRoute({
+  getParentRoute: () => wanted,
+  path: "missing",
+  component: WantedMissingPage,
+  validateSearch: wantedSearch,
+  search: { middlewares: [stripSearchParams({ mediaType: "", page: 1 })] },
+});
+const wantedCutoff = createRoute({
+  getParentRoute: () => wanted,
+  path: "cutoff",
+  component: WantedCutoffPage,
+  validateSearch: wantedSearch,
+  search: { middlewares: [stripSearchParams({ mediaType: "", page: 1 })] },
+});
+const manualImport = createRoute({
+  getParentRoute: () => wanted,
+  path: "manual-import",
+  component: ManualImportPage,
+  validateSearch: (search: { folder?: string; downloadId?: string } & SearchSchemaInput) => ({ folder: textFrom(search.folder), downloadId: textFrom(search.downloadId) }),
+  search: { middlewares: [stripSearchParams({ folder: "", downloadId: "" })] },
+});
+
 // Every media type gets these two, whatever it is: the area's name is looked up among the
 // media types the server reports.
 const area = createRoute({
@@ -178,6 +222,8 @@ const find = createRoute({
   }),
   search: { middlewares: [stripSearchParams({ q: "", scope: "title" as const })] },
 });
+const collections = createRoute({ getParentRoute: () => root, path: "$area/collections", component: CollectionsPage });
+const importExisting = createRoute({ getParentRoute: () => root, path: "$area/import", component: ImportExistingPage });
 const found = createRoute({ getParentRoute: () => root, path: "$area/metadata/$source/$id", component: MetadataTitlePage });
 const album = createRoute({ getParentRoute: () => root, path: "$area/album/$source/$id", component: MetadataAlbumPage });
 
@@ -201,9 +247,13 @@ const routeTree = root.addChildren([
     metadata,
   ]),
   activity.addChildren([activityIndex, activityQueue, activityHistory, activityBlocklist]),
+  calendar,
+  wanted.addChildren([wantedIndex, wantedMissing, wantedCutoff, manualImport]),
   area,
   title,
   find,
+  collections,
+  importExisting,
   found,
   album,
 ]);
