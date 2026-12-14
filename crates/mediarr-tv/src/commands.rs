@@ -1,0 +1,433 @@
+//! The series commands, by upstream Sonarr's names and bodies, so scripts and tools that
+//! queue them keep working.
+
+use std::sync::Arc;
+
+use mediarr_core::Core;
+use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity, Trigger};
+use mediarr_import::Pipeline;
+use mediarr_import::transfer::ImportMode;
+use mediarr_releases::decision::DecisionSource;
+use mediarr_releases::search::{ReleaseSearch, SearchRequest};
+use serde_json::Value;
+
+use crate::MEDIA_TYPE;
+use crate::data;
+use crate::service::SeriesService;
+
+pub const REFRESH_SERIES: &str = "RefreshSeries";
+pub const RESCAN_SERIES: &str = "RescanSeries";
+pub const RENAME_SERIES: &str = "RenameSeries";
+pub const MOVE_SERIES: &str = "MoveSeries";
+pub const BULK_MOVE_SERIES: &str = "BulkMoveSeries";
+pub const SERIES_SEARCH: &str = "SeriesSearch";
+pub const SEASON_SEARCH: &str = "SeasonSearch";
+pub const EPISODE_SEARCH: &str = "EpisodeSearch";
+pub const MISSING_EPISODE_SEARCH: &str = "MissingEpisodeSearch";
+pub const CUTOFF_UNMET_EPISODE_SEARCH: &str = "CutoffUnmetEpisodeSearch";
+pub const DOWNLOADED_EPISODES_SCAN: &str = "DownloadedEpisodesScan";
+pub const UPDATE_SCENE_MAPPING: &str = "UpdateSceneMapping";
+
+type Outcome = std::result::Result<Option<String>, String>;
+
+fn ids(body: &Value, plural: &str, singular: &str) -> Vec<i64> {
+    let mut out: Vec<i64> = body
+        .get(plural)
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default();
+    out.extend(body.get(singular).and_then(Value::as_i64));
+    out
+}
+
+fn series_ids(body: &Value) -> Vec<i64> {
+    ids(body, "seriesIds", "seriesId")
+}
+
+fn pipeline(core: &Core) -> std::result::Result<Arc<Pipeline>, String> {
+    core.service::<Pipeline>().ok_or_else(|| "the import pipeline is not running".to_string())
+}
+
+fn search(core: &Core) -> std::result::Result<Arc<ReleaseSearch>, String> {
+    core.service::<ReleaseSearch>().ok_or_else(|| "the release search is not running".to_string())
+}
+
+fn source(ctx: &CommandContext) -> DecisionSource {
+    if ctx.trigger == Trigger::Manual { DecisionSource::UserInvokedSearch } else { DecisionSource::Search }
+}
+
+/// Every command of the module.
+pub fn all(core: &Core, series: &Arc<SeriesService>) -> Vec<Arc<dyn CommandHandler>> {
+    vec![
+        Arc::new(RefreshSeries(series.clone())),
+        Arc::new(RescanSeries(core.clone())),
+        Arc::new(RenameSeries(core.clone())),
+        Arc::new(MoveSeries(core.clone())),
+        Arc::new(BulkMoveSeries(core.clone())),
+        Arc::new(SeriesSearch(core.clone())),
+        Arc::new(SeasonSearch(core.clone())),
+        Arc::new(EpisodeSearch(core.clone())),
+        Arc::new(WantedSearch { core: core.clone(), cutoff: false }),
+        Arc::new(WantedSearch { core: core.clone(), cutoff: true }),
+        Arc::new(DownloadedEpisodesScan(core.clone())),
+        Arc::new(UpdateSceneMapping(core.clone())),
+    ]
+}
+
+struct RefreshSeries(Arc<SeriesService>);
+
+#[async_trait::async_trait]
+impl CommandHandler for RefreshSeries {
+    fn name(&self) -> &'static str {
+        REFRESH_SERIES
+    }
+
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
+        let wanted = series_ids(&body);
+        if wanted.is_empty() {
+            let force = body.get("isNewSeries").and_then(Value::as_bool).unwrap_or(false)
+                || ctx.trigger == Trigger::Manual;
+            return self.0.refresh_due(force, ctx.trigger).await.map(Some).map_err(|e| e.to_string());
+        }
+        for id in &wanted {
+            self.0.refresh(*id, ctx.trigger).await.map_err(|e| e.to_string())?;
+        }
+        Ok(Some(format!("Refreshed {} series", wanted.len())))
+    }
+}
+
+struct RescanSeries(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for RescanSeries {
+    fn name(&self) -> &'static str {
+        RESCAN_SERIES
+    }
+
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let pipeline = pipeline(&self.0)?;
+        let mut wanted = series_ids(&body);
+        let all = wanted.is_empty();
+        if all {
+            wanted = self.0.library().title_ids(MEDIA_TYPE).await.map_err(|e| e.to_string())?;
+        }
+        for id in &wanted {
+            match pipeline.rescan_title(*id).await {
+                Ok(_) => {}
+                Err(error) if !all => return Err(error.to_string()),
+                Err(error) => tracing::warn!(id, %error, "a series could not be scanned"),
+            }
+        }
+        Ok(Some(format!("Scanned {} series", wanted.len())))
+    }
+}
+
+/// Upstream's `RenameSeries`: the series' folders get the name the naming settings give.
+struct RenameSeries(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for RenameSeries {
+    fn name(&self) -> &'static str {
+        RENAME_SERIES
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let wanted = series_ids(&body);
+        let moved = pipeline(&self.0)?.rename_folders(&wanted).await.map_err(|e| e.to_string())?;
+        Ok(Some(format!("Moved {moved} folders")))
+    }
+}
+
+struct MoveSeries(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for MoveSeries {
+    fn name(&self) -> &'static str {
+        MOVE_SERIES
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    fn validate(&self, body: &Value) -> std::result::Result<(), String> {
+        if body.get("seriesId").and_then(Value::as_i64).is_none()
+            || body.get("destinationPath").and_then(Value::as_str).is_none()
+        {
+            return Err("MoveSeries needs seriesId and destinationPath".into());
+        }
+        Ok(())
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let series = body.get("seriesId").and_then(Value::as_i64).ok_or("MoveSeries needs seriesId")?;
+        let destination =
+            body.get("destinationPath").and_then(Value::as_str).ok_or("MoveSeries needs destinationPath")?;
+        let detail = self.0.library().get_title(series).await.map_err(|e| e.to_string())?;
+        let version = body
+            .get("versionId")
+            .and_then(Value::as_i64)
+            .or_else(|| detail.title.versions.first().map(|v| v.id))
+            .ok_or("the series has no version")?;
+        pipeline(&self.0)?
+            .move_version(series, version, destination, true)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Some(format!("Moved {} to {destination}", detail.title.name)))
+    }
+}
+
+struct BulkMoveSeries(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for BulkMoveSeries {
+    fn name(&self) -> &'static str {
+        BULK_MOVE_SERIES
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let root = body
+            .get("destinationRootFolder")
+            .and_then(Value::as_str)
+            .ok_or("BulkMoveSeries needs destinationRootFolder")?;
+        let move_files = body.get("moveFiles").and_then(Value::as_bool).unwrap_or(true);
+        let pipeline = pipeline(&self.0)?;
+        let series = body.get("series").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut moved = 0;
+        for entry in series {
+            let Some(id) = entry.get("seriesId").and_then(Value::as_i64) else { continue };
+            let detail = self.0.library().get_title(id).await.map_err(|e| e.to_string())?;
+            for version in &detail.title.versions {
+                let name = std::path::Path::new(&version.path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let target = std::path::Path::new(root).join(name).display().to_string();
+                pipeline.move_version(id, version.id, &target, move_files).await.map_err(|e| e.to_string())?;
+                moved += 1;
+            }
+        }
+        Ok(Some(format!("Moved {moved} series")))
+    }
+}
+
+/// Upstream's `SeriesSearch`: every monitored season of a series, a season pack first.
+struct SeriesSearch(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for SeriesSearch {
+    fn name(&self) -> &'static str {
+        SERIES_SEARCH
+    }
+
+    fn validate(&self, body: &Value) -> std::result::Result<(), String> {
+        if series_ids(body).is_empty() {
+            return Err("SeriesSearch needs seriesId".into());
+        }
+        Ok(())
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
+        let search = search(&self.0)?;
+        let mut grabbed = 0;
+        let wanted = series_ids(&body);
+        for id in &wanted {
+            let detail = self.0.library().get_title(*id).await.map_err(|e| e.to_string())?;
+            let now = chrono::Utc::now();
+            for version in &detail.title.versions {
+                // One search per monitored season with aired episodes, as upstream does.
+                for season in data::seasons(&detail).iter().filter(|s| s.monitored_in.contains(&version.id)) {
+                    let aired = data::episodes(&detail)
+                        .iter()
+                        .any(|e| e.item.parent_id == Some(season.id) && e.monitored_in(version.id) && e.has_aired(now));
+                    if !aired {
+                        continue;
+                    }
+                    let request =
+                        SearchRequest { title_id: *id, version_id: Some(version.id), item_ids: vec![season.id] };
+                    match search.automatic(&request, source(ctx)).await {
+                        Ok(result) => grabbed += result.grabbed.len(),
+                        Err(error) if wanted.len() == 1 => return Err(error.to_string()),
+                        Err(error) => tracing::warn!(id, %error, "a series could not be searched for"),
+                    }
+                }
+            }
+        }
+        Ok(Some(format!("Searched for {} series, grabbed {grabbed}", wanted.len())))
+    }
+}
+
+struct SeasonSearch(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for SeasonSearch {
+    fn name(&self) -> &'static str {
+        SEASON_SEARCH
+    }
+
+    fn validate(&self, body: &Value) -> std::result::Result<(), String> {
+        if body.get("seriesId").and_then(Value::as_i64).is_none()
+            || body.get("seasonNumber").and_then(Value::as_i64).is_none()
+        {
+            return Err("SeasonSearch needs seriesId and seasonNumber".into());
+        }
+        Ok(())
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
+        let id = body.get("seriesId").and_then(Value::as_i64).ok_or("SeasonSearch needs seriesId")?;
+        let number = body
+            .get("seasonNumber")
+            .and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or("SeasonSearch needs seasonNumber")?;
+        let detail = self.0.library().get_title(id).await.map_err(|e| e.to_string())?;
+        let season = data::seasons(&detail)
+            .into_iter()
+            .find(|s| s.number == Some(number))
+            .ok_or_else(|| format!("{} has no season {number}", detail.title.name))?;
+        let search = search(&self.0)?;
+        let mut grabbed = 0;
+        for version in detail.title.versions.iter().filter(|v| v.monitored || ctx.trigger == Trigger::Manual) {
+            let request = SearchRequest { title_id: id, version_id: Some(version.id), item_ids: vec![season.id] };
+            grabbed += search.automatic(&request, source(ctx)).await.map_err(|e| e.to_string())?.grabbed.len();
+        }
+        Ok(Some(format!("Searched for season {number} of {}, grabbed {grabbed}", detail.title.name)))
+    }
+}
+
+struct EpisodeSearch(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for EpisodeSearch {
+    fn name(&self) -> &'static str {
+        EPISODE_SEARCH
+    }
+
+    fn validate(&self, body: &Value) -> std::result::Result<(), String> {
+        if ids(body, "episodeIds", "episodeId").is_empty() {
+            return Err("EpisodeSearch needs episodeIds".into());
+        }
+        Ok(())
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
+        let wanted = ids(&body, "episodeIds", "episodeId");
+        let search = search(&self.0)?;
+        // The episodes of one series are searched for together.
+        let mut by_title: std::collections::BTreeMap<i64, Vec<i64>> = std::collections::BTreeMap::new();
+        let found = self.0.library().titles_of_items(&wanted).await.map_err(|e| e.to_string())?;
+        for id in &wanted {
+            let Some((_, title_id, kind)) = found.iter().find(|(item, ..)| item == id) else {
+                return Err(format!("there is no episode {id}"));
+            };
+            if kind != "episode" {
+                return Err(format!("item {id} is not an episode"));
+            }
+            by_title.entry(*title_id).or_default().push(*id);
+        }
+        let mut grabbed = 0;
+        for (title_id, items) in by_title {
+            // Upstream searches each episode on its own.
+            for item in items {
+                let request = SearchRequest { title_id, version_id: None, item_ids: vec![item] };
+                match search.automatic(&request, source(ctx)).await {
+                    Ok(result) => grabbed += result.grabbed.len(),
+                    Err(error) if wanted.len() == 1 => return Err(error.to_string()),
+                    Err(error) => tracing::warn!(item, %error, "an episode could not be searched for"),
+                }
+            }
+        }
+        Ok(Some(format!("Searched for {} episodes, grabbed {grabbed}", wanted.len())))
+    }
+}
+
+struct WantedSearch {
+    core: Core,
+    cutoff: bool,
+}
+
+#[async_trait::async_trait]
+impl CommandHandler for WantedSearch {
+    fn name(&self) -> &'static str {
+        if self.cutoff { CUTOFF_UNMET_EPISODE_SEARCH } else { MISSING_EPISODE_SEARCH }
+    }
+
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
+        let user = ctx.trigger == Trigger::Manual;
+        let titles = series_ids(&body);
+        pipeline(&self.core)?
+            .search_wanted_of(MEDIA_TYPE, self.cutoff, user, (!titles.is_empty()).then_some(titles.as_slice()))
+            .await
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+}
+
+struct DownloadedEpisodesScan(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for DownloadedEpisodesScan {
+    fn name(&self) -> &'static str {
+        DOWNLOADED_EPISODES_SCAN
+    }
+
+    fn validate(&self, body: &Value) -> std::result::Result<(), String> {
+        match body.get("path").and_then(Value::as_str) {
+            Some(path) if std::path::Path::new(path).is_absolute() => Ok(()),
+            _ => Err("DownloadedEpisodesScan needs the whole path of a folder or file".into()),
+        }
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let path = body.get("path").and_then(Value::as_str).ok_or("DownloadedEpisodesScan needs path")?;
+        let download_id = body.get("downloadClientId").and_then(Value::as_str);
+        let mode: ImportMode =
+            body.get("importMode").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or_default();
+        let results =
+            pipeline(&self.0)?.import_folder(path, download_id, mode).await.map_err(|e| e.to_string())?;
+        let imported = results.iter().filter(|r| r.imported).count();
+        Ok(Some(format!("Imported {imported} of {} files", results.len())))
+    }
+}
+
+/// Upstream's `UpdateSceneMapping`: the scene names and numbering of every series again.
+struct UpdateSceneMapping(Core);
+
+#[async_trait::async_trait]
+impl CommandHandler for UpdateSceneMapping {
+    fn name(&self) -> &'static str {
+        UPDATE_SCENE_MAPPING
+    }
+
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+        let wanted = series_ids(&body);
+        if wanted.is_empty() {
+            return crate::scene::update_all(&self.0).await.map(Some).map_err(|e| e.to_string());
+        }
+        for id in &wanted {
+            crate::scene::update_title(&self.0, *id).await.map_err(|e| e.to_string())?;
+        }
+        Ok(Some(format!("Updated the scene mappings of {} series", wanted.len())))
+    }
+}

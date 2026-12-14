@@ -318,6 +318,19 @@ impl Pipeline {
     /// Searches for every available wanted entry (upstream's `MissingMoviesSearch` and
     /// `CutoffUnmetMoviesSearch`). Says how many releases were grabbed.
     pub async fn search_wanted(&self, media_type: &str, cutoff: bool, user_invoked: bool) -> Result<String> {
+        self.search_wanted_of(media_type, cutoff, user_invoked, None).await
+    }
+
+    /// Looks for what is wanted of some titles only, or of all when `titles` is `None`. Items
+    /// that share a parent in one version, such as the episodes of a season, are searched for
+    /// together, so a season pack can be found for them.
+    pub async fn search_wanted_of(
+        &self,
+        media_type: &str,
+        cutoff: bool,
+        user_invoked: bool,
+        titles: Option<&[i64]>,
+    ) -> Result<String> {
         let search = self
             .core()
             .service::<ReleaseSearch>()
@@ -328,18 +341,39 @@ impl Pipeline {
         } else {
             mediarr_releases::decision::DecisionSource::Search
         };
+        let mut requests: Vec<(String, SearchRequest)> = Vec::new();
+        let mut grouped: std::collections::HashMap<(i64, i64, i64), usize> = std::collections::HashMap::new();
+        for entry in entries.iter().filter(|e| e.available) {
+            if titles.is_some_and(|t| !t.contains(&entry.title.id)) {
+                continue;
+            }
+            let item = entry.item.as_ref().map(|i| i.id);
+            let parent = entry.item.as_ref().and_then(|i| i.parent_id);
+            if let Some(parent) = parent
+                && let Some(index) = grouped.get(&(entry.title.id, entry.version_id, parent))
+            {
+                requests[*index].1.item_ids.extend(item);
+                continue;
+            }
+            if let Some(parent) = parent {
+                grouped.insert((entry.title.id, entry.version_id, parent), requests.len());
+            }
+            requests.push((
+                entry.title.name.clone(),
+                SearchRequest {
+                    title_id: entry.title.id,
+                    version_id: Some(entry.version_id),
+                    item_ids: item.into_iter().collect(),
+                },
+            ));
+        }
         let mut searched = 0;
         let mut grabbed = 0;
-        for entry in entries.iter().filter(|e| e.available) {
-            let request = SearchRequest {
-                title_id: entry.title.id,
-                version_id: Some(entry.version_id),
-                item_ids: entry.item.iter().map(|i| i.id).collect(),
-            };
-            match search.automatic(&request, source).await {
+        for (name, request) in &requests {
+            match search.automatic(request, source).await {
                 Ok(result) => grabbed += result.grabbed.len(),
                 Err(error) => {
-                    tracing::warn!(title = %entry.title.name, %error, "a wanted title could not be searched for")
+                    tracing::warn!(title = %name, %error, "a wanted title could not be searched for")
                 }
             }
             searched += 1;

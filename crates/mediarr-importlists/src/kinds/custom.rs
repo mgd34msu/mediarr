@@ -1,5 +1,6 @@
 //! A custom list: an address that answers with a JSON list of movies, each with its TMDb id
-//! (`id`, as TMDb writes it, or `tmdbId`), optionally an IMDb id.
+//! (`id`, as TMDb writes it, or `tmdbId`), optionally an IMDb id; or of series, each with
+//! its TVDB id (`tvdbId`), as upstream Sonarr's custom lists.
 
 use serde_json::Value;
 
@@ -21,7 +22,50 @@ pub const CUSTOM: Implementation = Implementation {
     source: || Box::new(Custom),
 };
 
+pub const SERIES: Implementation = Implementation {
+    id: "CustomImport",
+    name: "Custom List",
+    description: "An address that gives a JSON list of series with their TVDB ids.",
+    info_url: "https://wiki.servarr.com/sonarr/settings#import-lists",
+    list_type: ListType::Advanced,
+    min_refresh: hours(6),
+    serves: &[ListKind::Series],
+    fields: || vec![Field::text("baseUrl", "List URL", "The address of the series list.", "").required()],
+    source: || Box::new(CustomSeries),
+};
+
 struct Custom;
+
+struct CustomSeries;
+
+#[async_trait::async_trait]
+impl Source for CustomSeries {
+    fn validate(&self, s: &Value) -> Vec<(String, String)> {
+        util::web_address("baseUrl", text(s, "baseUrl")).err().into_iter().collect()
+    }
+
+    async fn fetch(&self, cx: &Context, s: &Value) -> Result<Fetched> {
+        let answer = cx.json(text(s, "baseUrl"), &[("accept", "application/json")]).await?;
+        let entries =
+            answer.as_array().ok_or_else(|| Error::fetch("the address did not answer with a JSON list"))?;
+        let items = entries
+            .iter()
+            .filter_map(|entry| {
+                let tvdb = int(&entry["tvdbId"]).filter(|id| *id > 0)?;
+                Some(
+                    ListItem {
+                        title: string(&entry["title"]),
+                        year: int(&entry["year"]).map(|y| y as i32),
+                        imdb_id: util::imdb_id(&string(&entry["imdbId"])),
+                        ..ListItem::default()
+                    }
+                    .with("tvdb", Some(tvdb)),
+                )
+            })
+            .collect();
+        Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
+    }
+}
 
 #[async_trait::async_trait]
 impl Source for Custom {
@@ -48,6 +92,7 @@ impl Source for Custom {
                 let imdb = util::imdb_id(&string(&entry["imdb_id"]))
                     .or_else(|| util::imdb_id(&string(&entry["imdbId"])));
                 let item = ListItem {
+                    others: Default::default(),
                     tmdb_id: tmdb,
                     imdb_id: imdb,
                     title: string(&entry["title"]),

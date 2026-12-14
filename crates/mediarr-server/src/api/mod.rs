@@ -25,6 +25,7 @@ pub mod mediaservers;
 pub mod metadata;
 pub mod metafiles;
 pub mod movies;
+pub mod tv;
 pub mod notifications;
 pub mod releases;
 pub mod resources;
@@ -94,6 +95,7 @@ application's own pages and from programs; a page of another site gets `403`, co
         (name = "Search", description = "Searches across indexers, and each indexer as a Newznab or Torznab API"),
         (name = "Library files", description = "Media files of titles, renaming, rescans, manual import, what is wanted, the calendar"),
         (name = "Movies", description = "Movies: refreshing from TMDB, the movie editor, importing existing folders, collections"),
+        (name = "Series", description = "Series: refreshing from TheTVDB, TMDB and TVmaze, monitoring, scene numbering, the series editor and season pass, importing existing folders"),
         (name = "Metadata files", description = "The writers of the files that media players read beside the media files: Kodi, Emby, Roksbox and WDTV"),
         (name = "History", description = "What happened to the titles of the library: grabs, imports, failures, deletions"),
         (name = "Custom filters", description = "Filters people save for the lists of the interface"),
@@ -185,6 +187,20 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(movies::collections, movies::edit_collections))
         .routes(routes!(movies::collection, movies::update_collection, movies::delete_collection))
         .routes(routes!(movies::refresh_collection))
+        .routes(routes!(tv::refresh))
+        .routes(routes!(tv::delete))
+        .routes(routes!(tv::statistics))
+        .routes(routes!(tv::all_statistics))
+        .routes(routes!(tv::set_type))
+        .routes(routes!(tv::monitor))
+        .routes(routes!(tv::monitor_episodes))
+        .routes(routes!(tv::scene_names))
+        .routes(routes!(tv::set_scene))
+        .routes(routes!(tv::refresh_episodes))
+        .routes(routes!(tv::edit, tv::delete_many))
+        .routes(routes!(tv::season_pass))
+        .routes(routes!(tv::import_candidates))
+        .routes(routes!(tv::import_existing))
         .routes(routes!(metadata::list_providers))
         .routes(routes!(metadata::get_provider, metadata::set_credentials))
         .routes(routes!(metadata::test_provider))

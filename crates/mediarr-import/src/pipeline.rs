@@ -344,13 +344,17 @@ impl Pipeline {
         if specs::grabbed_quality_differs(local) {
             tracing::debug!(file = %local.path.display(), "the quality of the grabbed release differs from the file's");
         }
-        specs::evaluate(local, &ctx).await
+        let mut rejections = specs::evaluate(local, &ctx).await;
+        let naming = self.releases.naming(&detail.title.media_type).await.ok();
+        rejections.extend(handler.reject(detail, local, items, &ctx.existing, naming.as_ref()));
+        rejections
     }
 
     /// The name a file of a title gets below its version's folder.
     pub async fn file_name_for(
         &self,
         detail: &TitleDetail,
+        version: &Version,
         items: &[i64],
         local: &LocalFile,
         formats: &[CustomFormat],
@@ -358,8 +362,17 @@ impl Pipeline {
         let handler = self.handler(&detail.title.media_type)?;
         let config = self.releases.naming(&detail.title.media_type).await?;
         let original = local.file_name();
+        if !config.rename && local.existing_file {
+            // Files are not renamed: one already in place stays where it is.
+            return Ok(relative_to(&version.path, &local.path).unwrap_or(original));
+        }
+        let folder = handler.subfolder(detail, version, items, &config).filter(|f| !f.trim().is_empty());
+        let within = |name: String| match &folder {
+            Some(folder) if !name.contains('/') => format!("{folder}/{name}"),
+            _ => name,
+        };
         if !config.rename {
-            return Ok(original);
+            return Ok(within(original));
         }
         let file = NamingFile {
             existing: local.existing_file,
@@ -383,6 +396,7 @@ impl Pipeline {
         };
         let subject = handler.naming_subject(detail, items, file);
         build_file_name(handler.kind(), &config, &subject, &extension_of(&local.path))
+            .map(within)
             .map_err(|e| Error::invalid(format!("the file name could not be built: {e}")))
     }
 
@@ -399,7 +413,33 @@ impl Pipeline {
             };
             results.push(result);
         }
+        self.scan_media_servers(&request.items, &results).await;
         results
+    }
+
+    /// Asks the media servers set to scan after imports to look at the folders that gained
+    /// files (upstream's `MediaServerUpdate` on `DownloadedEpisodesImportedEvent`): the
+    /// folder of each version a file went into, once.
+    async fn scan_media_servers(&self, items: &[ImportItem], results: &[ImportResult]) {
+        let Some(servers) = self.core.service::<mediarr_mediaservers::MediaServers>() else { return };
+        let mut folders: Vec<String> = Vec::new();
+        for (item, result) in items.iter().zip(results) {
+            if !result.imported {
+                continue;
+            }
+            let Ok(detail) = self.core.library().get_title(item.title_id).await else { continue };
+            let Ok(version) = pick_version(&detail, item.version_id) else { continue };
+            if !folders.contains(&version.path) {
+                folders.push(version.path);
+            }
+        }
+        if folders.is_empty() {
+            return;
+        }
+        tokio::spawn(async move {
+            let result = servers.scan_paths(&folders).await;
+            tracing::debug!(?result, "media servers asked to scan after an import");
+        });
     }
 
     async fn import_one(&self, request: &ImportRequest, item: &ImportItem) -> Result<ImportResult> {
@@ -428,7 +468,7 @@ impl Pipeline {
         }
         let items = match &item.item_ids {
             Some(ids) => ids.clone(),
-            None => match handler.items_of(&detail, local.best_info()) {
+            None => match handler.items_of(&detail, &local) {
                 Ok(ids) => ids,
                 Err(reason) => {
                     return Ok(ImportResult {
@@ -451,7 +491,7 @@ impl Pipeline {
                 rejections,
             });
         }
-        let relative = self.file_name_for(&detail, &items, &local, &formats).await?;
+        let relative = self.file_name_for(&detail, &version, &items, &local, &formats).await?;
         let destination = PathBuf::from(mediarr_core::files::join_path(&version.path, &relative));
         let replaced: Vec<MediaFile> = existing
             .iter()

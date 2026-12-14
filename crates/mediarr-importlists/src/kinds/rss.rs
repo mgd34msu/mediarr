@@ -12,11 +12,11 @@ use crate::model::{ListItem, ListKind, ListType};
 pub const RSS: Implementation = Implementation {
     id: "RSSImport",
     name: "RSS List",
-    description: "The movies of any RSS feed, such as the IMDb list and watchlist feeds.",
+    description: "The titles of any RSS feed, such as the IMDb list and watchlist feeds.",
     info_url: "https://help.imdb.com/article/imdb/track-movies-tv/exporting-your-ratings-lists-and-checkins/",
     list_type: ListType::Advanced,
     min_refresh: hours(12),
-    serves: &[ListKind::Movie],
+    serves: &[ListKind::Movie, ListKind::Series],
     fields: || {
         vec![
             Field::text("link", "RSS link", "Link to the RSS feed of movies.", "https://rss.yoursite.com")
@@ -40,7 +40,7 @@ pub fn movies(feed: Vec<FeedItem>) -> Vec<ListItem> {
             }
             let (title, year) = util::split_year(&item.title);
             let imdb_id = util::imdb_id(&item.link).or_else(|| util::imdb_id(&item.guid));
-            let item = ListItem { tmdb_id: None, imdb_id, title, year };
+            let item = ListItem { others: Default::default(), tmdb_id: None, imdb_id, title, year };
             item.is_valid().then_some(item)
         })
         .collect()

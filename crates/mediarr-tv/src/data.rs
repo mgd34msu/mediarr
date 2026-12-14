@@ -1,0 +1,547 @@
+//! What a series keeps of its metadata: the title's data, its seasons and episodes as items,
+//! its identifiers, and how names are built from it (upstream Sonarr's `Series`, `Season`
+//! and `Episode`).
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, NaiveDate, Utc};
+use mediarr_core::media::library::{Item, NewItem, Title, TitleDetail};
+use mediarr_metadata::model::{CreditKind, Episode, ImageKind, Season, Series};
+use mediarr_releases::naming::{NamingEpisode, NamingTitle, SeriesType as NamingSeriesType};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use utoipa::ToSchema;
+
+/// Most cast members kept with a series.
+const CREDITS_KEPT: usize = 40;
+
+/// How a series numbers its episodes (upstream's `SeriesTypes`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = TvSeriesType)]
+pub enum SeriesType {
+    #[default]
+    Standard,
+    Daily,
+    Anime,
+}
+
+impl SeriesType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SeriesType::Standard => "standard",
+            SeriesType::Daily => "daily",
+            SeriesType::Anime => "anime",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "standard" => Some(SeriesType::Standard),
+            "daily" => Some(SeriesType::Daily),
+            "anime" => Some(SeriesType::Anime),
+            _ => None,
+        }
+    }
+
+    pub fn of(title: &Title) -> Self {
+        title.data.get("seriesType").and_then(Value::as_str).and_then(Self::parse).unwrap_or_default()
+    }
+
+    pub fn naming(self) -> NamingSeriesType {
+        match self {
+            SeriesType::Standard => NamingSeriesType::Standard,
+            SeriesType::Daily => NamingSeriesType::Daily,
+            SeriesType::Anime => NamingSeriesType::Anime,
+        }
+    }
+}
+
+fn image_kind(kind: ImageKind) -> &'static str {
+    match kind {
+        ImageKind::Poster => "poster",
+        ImageKind::Fanart => "fanart",
+        ImageKind::Banner => "banner",
+        ImageKind::Logo => "clearlogo",
+        ImageKind::Clearart => "clearart",
+        ImageKind::Thumb => "thumb",
+        ImageKind::Disc => "disc",
+        ImageKind::Headshot => "headshot",
+        ImageKind::Screenshot => "screenshot",
+        ImageKind::Cover => "cover",
+        ImageKind::Other => "other",
+    }
+}
+
+fn day(date: Option<NaiveDate>) -> Value {
+    date.map(|d| Value::String(d.format("%Y-%m-%d").to_string())).unwrap_or(Value::Null)
+}
+
+/// Upstream's `SeriesStatusType`: `continuing`, `ended`, `upcoming`, or `deleted` once the
+/// provider no longer knows the series.
+pub fn status_of(series: &Series) -> &'static str {
+    let today = Utc::now().date_naive();
+    let provider = series.status.as_deref().unwrap_or("").to_ascii_lowercase();
+    if provider.contains("ended") || provider.contains("cancel") {
+        return "ended";
+    }
+    if series.first_aired.is_none_or(|d| d > today)
+        && (provider.is_empty()
+            || provider.contains("upcoming")
+            || provider.contains("planned")
+            || provider.contains("development")
+            || provider.contains("pilot")
+            || provider.contains("determined"))
+    {
+        return "upcoming";
+    }
+    "continuing"
+}
+
+/// The certification of the series in the United States, as upstream shows it.
+pub fn certification_of(series: &Series) -> Option<String> {
+    series
+        .certifications
+        .iter()
+        .find(|c| c.country.eq_ignore_ascii_case("US"))
+        .or_else(|| series.certifications.first())
+        .map(|c| c.rating.clone())
+        .filter(|r| !r.is_empty())
+}
+
+/// The language name the library keeps for an ISO 639 code.
+pub fn language_name(code: &str) -> Option<String> {
+    mediarr_import::local::language_of_code(code).map(|l| l.name().to_string())
+}
+
+/// The slug the series' page is addressed by (upstream's `TitleSlug`): the title in lower
+/// case, words joined by dashes, with the year when the provider gave one.
+pub fn title_slug(title: &str, year: Option<i32>) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for c in title.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            out.push(c);
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    let mut slug = out.trim_matches('-').to_string();
+    if let Some(year) = year.filter(|y| *y > 0)
+        && !slug.ends_with(&year.to_string())
+    {
+        slug = format!("{slug}-{year}");
+    }
+    slug
+}
+
+fn number_of(ids: &BTreeMap<String, String>, key: &str) -> Option<i64> {
+    ids.get(key).and_then(|v| v.trim().parse::<i64>().ok()).filter(|v| *v > 0)
+}
+
+/// The title data of a series: every field the descriptor declares and what the rest of the
+/// application reads. What belongs to the library and not to the provider (the series type,
+/// scene numbering, the scene names) is kept by the caller.
+pub fn title_data(series: &Series) -> Value {
+    let ratings: serde_json::Map<String, Value> = series
+        .ratings
+        .iter()
+        .map(|r| (r.source.clone(), json!({ "value": r.value, "votes": r.votes })))
+        .collect();
+    let images: Vec<Value> = series
+        .images
+        .iter()
+        .filter(|i| i.season.is_none())
+        .map(
+            |i| json!({ "kind": image_kind(i.kind), "url": i.url, "local": i.local, "language": i.language }),
+        )
+        .collect();
+    let credits: Vec<Value> = series
+        .credits
+        .iter()
+        .filter(|c| c.kind == CreditKind::Cast)
+        .take(CREDITS_KEPT)
+        .map(|c| {
+            json!({
+                "kind": "cast",
+                "name": c.name,
+                "character": c.character,
+                "order": c.order,
+                "tmdbId": c.ids.get("tmdb"),
+                "image": c.images.iter().find(|i| i.kind == ImageKind::Headshot).map(|i| i.url.clone()),
+            })
+        })
+        .collect();
+    json!({
+        "tvdbId": number_of(&series.ids, "tvdb"),
+        "tmdbId": number_of(&series.ids, "tmdb"),
+        "tvMazeId": number_of(&series.ids, "tvmaze"),
+        "imdbId": series.ids.get("imdb"),
+        "titleSlug": title_slug(&series.title, series.year),
+        "originalTitle": series.original_title,
+        "originalLanguage": series.original_language.as_deref().and_then(language_name),
+        "originalLanguageCode": series.original_language,
+        "originalCountry": series.original_country,
+        "status": status_of(series),
+        "network": series.networks.first().map(|n| n.name.clone()),
+        "firstAired": day(series.first_aired),
+        "lastAired": day(series.last_aired),
+        "runtime": series.runtime.unwrap_or(0),
+        "airTime": series.air_time,
+        "airDays": series.air_days,
+        "certification": certification_of(series),
+        "genres": series.genres,
+        "ratings": ratings,
+        "popularity": series.popularity,
+        "website": series.website,
+        "images": images,
+        "alternateTitles": series.alternate_titles.iter().map(|a| json!({ "title": a.title, "season": a.season, "language": a.language, "country": a.country })).collect::<Vec<_>>(),
+        "translations": series.translations.iter().filter(|t| t.title.is_some()).map(|t| json!({ "language": t.language, "title": t.title })).collect::<Vec<_>>(),
+        "credits": credits,
+        "sources": series.sources,
+    })
+}
+
+/// The identifiers a series is linked to its providers by.
+pub fn links_of(series: &Series) -> BTreeMap<String, String> {
+    series
+        .ids
+        .iter()
+        .filter(|(k, v)| {
+            !v.is_empty()
+                && v.as_str() != "0"
+                && matches!(k.as_str(), "tvdb" | "tmdb" | "imdb" | "tvmaze" | "trakt" | "tvrage" | "wikidata")
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// The foreign id a series is stored under: its TVDB id, as upstream keys series, else the
+/// TMDB or TVmaze id it was found by.
+pub fn foreign_id(series: &Series) -> Option<String> {
+    ["tvdb", "tmdb", "tvmaze"]
+        .iter()
+        .find_map(|scheme| number_of(&series.ids, scheme).map(|id| format!("{scheme}:{id}")))
+}
+
+/// What a season is called.
+pub fn season_name(number: i32) -> String {
+    if number == 0 { "Specials".to_string() } else { format!("Season {number}") }
+}
+
+/// The data of a season item.
+pub fn season_data(season: Option<&Season>, series: &Series) -> Value {
+    let images: Vec<Value> = series
+        .images
+        .iter()
+        .filter(|i| season.is_some_and(|s| i.season == Some(s.number)))
+        .chain(season.into_iter().flat_map(|s| s.images.iter()))
+        .map(|i| json!({ "kind": image_kind(i.kind), "url": i.url }))
+        .collect();
+    json!({
+        "title": season.and_then(|s| s.title.clone()),
+        "overview": season.and_then(|s| s.overview.clone()),
+        "airDate": day(season.and_then(|s| s.air_date)),
+        "images": images,
+    })
+}
+
+/// The moment an episode aired: the provider's, else its day at the series' air time.
+fn air_moment(episode: &Episode, series: &Series) -> Option<DateTime<Utc>> {
+    if let Some(moment) = episode.air_date_utc {
+        return Some(moment);
+    }
+    let day = episode.air_date?;
+    let time = series
+        .air_time
+        .as_deref()
+        .and_then(|t| chrono::NaiveTime::parse_from_str(t.trim(), "%H:%M").ok())
+        .unwrap_or_default();
+    Some(day.and_time(time).and_utc())
+}
+
+/// The data of an episode item.
+pub fn episode_data(episode: &Episode, series: &Series) -> Value {
+    let ratings: serde_json::Map<String, Value> = episode
+        .ratings
+        .iter()
+        .map(|r| (r.source.clone(), json!({ "value": r.value, "votes": r.votes })))
+        .collect();
+    json!({
+        "tvdbId": number_of(&episode.ids, "tvdb"),
+        "airDate": day(episode.air_date),
+        "airDateUtc": air_moment(episode, series).map(|m| m.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+        "runtime": episode.runtime.or(series.runtime),
+        "absoluteNumber": episode.absolute_number.filter(|n| *n > 0),
+        "overview": episode.overview,
+        "airsAfterSeason": episode.airs_after_season,
+        "airsBeforeSeason": episode.airs_before_season,
+        "airsBeforeEpisode": episode.airs_before_episode,
+        "finaleType": episode.finale,
+        "ratings": ratings,
+        "images": episode.images.iter().map(|i| json!({ "kind": image_kind(i.kind), "url": i.url })).collect::<Vec<_>>(),
+    })
+}
+
+/// The foreign id an episode is kept under: its TVDB id, else its place in the series.
+pub fn episode_foreign_id(episode: &Episode) -> Option<String> {
+    number_of(&episode.ids, "tvdb")
+        .map(|id| format!("tvdb:{id}"))
+        .or_else(|| number_of(&episode.ids, "tmdb").map(|id| format!("tmdb:{id}")))
+        .or_else(|| number_of(&episode.ids, "tvmaze").map(|id| format!("tvmaze:{id}")))
+}
+
+/// The episodes of the provider, without two in one place (upstream drops repeats of a
+/// season and number, and for anime repeats of an absolute number, the later season first).
+pub fn distinct_episodes(series: &Series, anime: bool) -> Vec<Episode> {
+    let mut seen = std::collections::HashSet::new();
+    let mut episodes: Vec<Episode> =
+        series.episodes.iter().filter(|e| seen.insert((e.season, e.number))).cloned().collect();
+    if anime {
+        let mut with: Vec<Episode> =
+            episodes.iter().filter(|e| e.absolute_number.is_some_and(|n| n > 0)).cloned().collect();
+        with.sort_by_key(|a| std::cmp::Reverse(a.season));
+        let mut absolute = std::collections::HashSet::new();
+        with.retain(|e| absolute.insert(e.absolute_number));
+        let without: Vec<Episode> =
+            episodes.iter().filter(|e| !e.absolute_number.is_some_and(|n| n > 0)).cloned().collect();
+        episodes = with.into_iter().chain(without).collect();
+    }
+    episodes.sort_by_key(|e| (e.season, e.number));
+    episodes
+}
+
+/// The seasons of a series as items, each with its episodes.
+pub fn new_items(series: &Series, anime: bool) -> Vec<NewItem> {
+    let episodes = distinct_episodes(series, anime);
+    let mut numbers: Vec<i32> = series.seasons.iter().map(|s| s.number).collect();
+    numbers.extend(episodes.iter().map(|e| e.season));
+    numbers.sort_unstable();
+    numbers.dedup();
+    numbers
+        .into_iter()
+        .filter(|n| *n >= 0)
+        .map(|number| {
+            let season = series.seasons.iter().find(|s| s.number == number);
+            NewItem {
+                kind: "season".into(),
+                number: Some(number),
+                name: season_name(number),
+                foreign_id: None,
+                data: season_data(season, series),
+                children: episodes
+                    .iter()
+                    .filter(|e| e.season == number && e.number >= 0)
+                    .map(|e| new_episode(e, series))
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// One episode as a new item.
+pub fn new_episode(episode: &Episode, series: &Series) -> NewItem {
+    NewItem {
+        kind: "episode".into(),
+        number: Some(episode.number),
+        name: episode.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "TBA".into()),
+        foreign_id: episode_foreign_id(episode),
+        data: episode_data(episode, series),
+        children: Vec::new(),
+    }
+}
+
+// ----- reading what is stored ------------------------------------------------------------------
+
+pub fn text(data: &Value, key: &str) -> Option<String> {
+    data.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+pub fn int(data: &Value, key: &str) -> Option<i64> {
+    data.get(key).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
+}
+
+pub fn flag(data: &Value, key: &str) -> bool {
+    data.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// A day or moment of the data.
+pub fn moment(data: &Value, key: &str) -> Option<DateTime<Utc>> {
+    let raw = text(data, key)?;
+    if let Ok(full) = DateTime::parse_from_rfc3339(&raw) {
+        return Some(full.with_timezone(&Utc));
+    }
+    NaiveDate::parse_from_str(raw.get(..10)?, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0).map(|d| d.and_utc())
+}
+
+/// When an episode aired or airs.
+pub fn air_date_utc(episode: &Item) -> Option<DateTime<Utc>> {
+    moment(&episode.data, "airDateUtc").or_else(|| moment(&episode.data, "airDate"))
+}
+
+/// An episode as the rest of this crate reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EpisodeView<'a> {
+    pub item: &'a Item,
+    pub season: i32,
+    pub number: i32,
+}
+
+impl EpisodeView<'_> {
+    pub fn absolute(&self) -> Option<i32> {
+        int(&self.item.data, "absoluteNumber").and_then(|n| i32::try_from(n).ok()).filter(|n| *n > 0)
+    }
+
+    pub fn scene_season(&self) -> Option<i32> {
+        int(&self.item.data, "sceneSeasonNumber").and_then(|n| i32::try_from(n).ok())
+    }
+
+    pub fn scene_episode(&self) -> Option<i32> {
+        int(&self.item.data, "sceneEpisodeNumber").and_then(|n| i32::try_from(n).ok())
+    }
+
+    pub fn scene_absolute(&self) -> Option<i32> {
+        int(&self.item.data, "sceneAbsoluteNumber").and_then(|n| i32::try_from(n).ok())
+    }
+
+    pub fn air_date(&self) -> Option<String> {
+        text(&self.item.data, "airDate").map(|d| d.chars().take(10).collect())
+    }
+
+    pub fn air_date_utc(&self) -> Option<DateTime<Utc>> {
+        air_date_utc(self.item)
+    }
+
+    pub fn monitored_in(&self, version_id: i64) -> bool {
+        self.item.monitored_in.contains(&version_id)
+    }
+
+    pub fn has_aired(&self, now: DateTime<Utc>) -> bool {
+        self.air_date_utc().is_some_and(|d| d <= now)
+    }
+}
+
+/// The season number of every season item, by id.
+pub fn season_numbers(detail: &TitleDetail) -> BTreeMap<i64, i32> {
+    detail
+        .items
+        .iter()
+        .filter(|i| i.kind == "season")
+        .map(|i| (i.id, i.number.unwrap_or(0)))
+        .collect()
+}
+
+/// Every episode of a series, in season and number order.
+pub fn episodes(detail: &TitleDetail) -> Vec<EpisodeView<'_>> {
+    let seasons = season_numbers(detail);
+    let mut out: Vec<EpisodeView<'_>> = detail
+        .items
+        .iter()
+        .filter(|i| i.kind == "episode")
+        .map(|item| EpisodeView {
+            item,
+            season: item.parent_id.and_then(|p| seasons.get(&p).copied()).unwrap_or(0),
+            number: item.number.unwrap_or(0),
+        })
+        .collect();
+    out.sort_by_key(|e| (e.season, e.number));
+    out
+}
+
+/// The season items of a series, in order.
+pub fn seasons(detail: &TitleDetail) -> Vec<&Item> {
+    let mut out: Vec<&Item> = detail.items.iter().filter(|i| i.kind == "season").collect();
+    out.sort_by_key(|s| s.number.unwrap_or(0));
+    out
+}
+
+/// The scene names stored with a series (`sceneNames`), with the season each is for.
+pub fn scene_names(title: &Title) -> Vec<(String, Option<i32>)> {
+    title
+        .data
+        .get("sceneNames")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|n| {
+                    let name = n.get("title")?.as_str()?.to_string();
+                    let season = n.get("season").and_then(Value::as_i64).and_then(|s| i32::try_from(s).ok());
+                    Some((name, season))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Every name releases of a series may carry: its title, original title, alternate titles,
+/// translations and the scene names.
+pub fn names_of(title: &Title) -> Vec<String> {
+    let mut names = vec![title.name.clone()];
+    names.extend(text(&title.data, "originalTitle"));
+    if let Some(list) = title.data.get("alternateTitles").and_then(Value::as_array) {
+        names.extend(list.iter().filter_map(|a| {
+            a.as_str()
+                .map(str::to_string)
+                .or_else(|| a.get("title").and_then(Value::as_str).map(str::to_string))
+        }));
+    }
+    if let Some(list) = title.data.get("translations").and_then(Value::as_array) {
+        names.extend(list.iter().filter_map(|t| t.get("title").and_then(Value::as_str).map(str::to_string)));
+    }
+    names.extend(scene_names(title).into_iter().map(|(n, _)| n));
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The series as names are built from it.
+pub fn naming_title(title: &Title) -> NamingTitle {
+    let data = &title.data;
+    let id = |link: &str, key: &str| {
+        title
+            .links
+            .get(link)
+            .and_then(|v| v.parse::<i32>().ok())
+            .or_else(|| int(data, key).and_then(|v| i32::try_from(v).ok()))
+            .unwrap_or(0)
+    };
+    NamingTitle {
+        title: title.name.clone(),
+        year: title.year.unwrap_or(0),
+        original_title: text(data, "originalTitle"),
+        certification: text(data, "certification"),
+        imdb_id: title.links.get("imdb").cloned().or_else(|| text(data, "imdbId")),
+        tmdb_id: id("tmdb", "tmdbId"),
+        tvdb_id: id("tvdb", "tvdbId"),
+        tvmaze_id: id("tvmaze", "tvMazeId"),
+        series_type: SeriesType::of(title).naming(),
+        genres: data
+            .get("genres")
+            .and_then(Value::as_array)
+            .map(|g| g.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+/// The episodes of a file as names are built from them.
+pub fn naming_episodes(detail: &TitleDetail, items: &[i64]) -> Vec<NamingEpisode> {
+    episodes(detail)
+        .into_iter()
+        .filter(|e| items.contains(&e.item.id))
+        .map(|e| NamingEpisode {
+            season_number: e.season,
+            episode_number: e.number,
+            absolute_episode_number: e.absolute(),
+            title: e.item.name.clone(),
+            air_date: e.air_date(),
+        })
+        .collect()
+}
+
+/// The TVDB id of a series in the library.
+pub fn tvdb_id(title: &Title) -> Option<i64> {
+    title.links.get("tvdb").and_then(|v| v.parse().ok()).or_else(|| int(&title.data, "tvdbId")).filter(|v| *v > 0)
+}

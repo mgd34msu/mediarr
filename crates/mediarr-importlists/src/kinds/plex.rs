@@ -28,7 +28,7 @@ pub const WATCHLIST: Implementation = Implementation {
     info_url: "https://www.plex.tv",
     list_type: ListType::Plex,
     min_refresh: hours(6),
-    serves: &[ListKind::Movie],
+    serves: &[ListKind::Movie, ListKind::Series],
     fields: || {
         vec![
             Field::kept("accessToken", "Access Token", true),
@@ -46,7 +46,7 @@ pub const RSS: Implementation = Implementation {
     info_url: "https://app.plex.tv/desktop/#!/settings/watchlist",
     list_type: ListType::Plex,
     min_refresh: hours(6),
-    serves: &[ListKind::Movie],
+    serves: &[ListKind::Movie, ListKind::Series],
     fields: || {
         vec![
             Field::text(
@@ -125,7 +125,7 @@ impl Source for PlexWatchlist {
                 .append_pair("excludeElements", "Image")
                 .append_pair("includeGuids", "1")
                 .append_pair("sort", "watchlistedAt:desc")
-                .append_pair("type", "1")
+                .append_pair("type", if cx.kind == ListKind::Series { "2" } else { "1" })
                 .append_pair("X-Plex-Container-Size", &size)
                 .append_pair("X-Plex-Container-Start", &start)
                 .append_pair("X-Plex-Token", token);
@@ -134,11 +134,13 @@ impl Source for PlexWatchlist {
             let count = entries.len();
             for entry in entries {
                 let item = ListItem {
+                    others: Default::default(),
                     tmdb_id: guid_of(&entry["Guid"], "tmdb").and_then(|v| v.parse().ok()).filter(|v| *v > 0),
                     imdb_id: guid_of(&entry["Guid"], "imdb"),
                     title: string(&entry["title"]),
                     year: int(&entry["year"]).map(|y| y as i32),
-                };
+                }
+                .with("tvdb", guid_of(&entry["Guid"], "tvdb").and_then(|v| v.parse().ok()));
                 if item.is_valid() {
                     items.push(item);
                 }
@@ -217,17 +219,23 @@ impl Source for PlexRss {
             cx.text(text(s, "url"), &[("accept", "application/rss+xml, application/xml, text/xml")]).await?;
         let mut items = Vec::new();
         for FeedItem { title, guid, category, .. } in util::feed_items(&body)? {
-            if category != "movie" {
+            let wanted = if cx.kind == ListKind::Series { "show" } else { "movie" };
+            if category != wanted {
                 continue;
             }
             let imdb = guid.strip_prefix("imdb://").and_then(util::imdb_id);
             let tmdb =
                 guid.strip_prefix("tmdb://").and_then(|v| v.trim().parse::<i64>().ok()).filter(|v| *v > 0);
-            if imdb.is_none() && tmdb.is_none() {
-                tracing::warn!(item = %title, "an item of the Plex feed has no IMDb or TMDb identifier");
+            let tvdb =
+                guid.strip_prefix("tvdb://").and_then(|v| v.trim().parse::<i64>().ok()).filter(|v| *v > 0);
+            if imdb.is_none() && tmdb.is_none() && tvdb.is_none() {
+                tracing::warn!(item = %title, "an item of the Plex feed has no IMDb, TMDb or TVDB identifier");
                 continue;
             }
-            items.push(ListItem { tmdb_id: tmdb, imdb_id: imdb, title, year: None });
+            items.push(
+                ListItem { others: Default::default(), tmdb_id: tmdb, imdb_id: imdb, title, year: None }
+                    .with("tvdb", tvdb),
+            );
         }
         Ok(Fetched::of(util::capped(items, MAX_ITEMS)))
     }

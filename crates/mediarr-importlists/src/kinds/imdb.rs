@@ -39,7 +39,7 @@ pub const LISTS: Implementation = Implementation {
     info_url: "https://www.imdb.com",
     list_type: ListType::Other,
     min_refresh: hours(12),
-    serves: &[ListKind::Movie],
+    serves: &[ListKind::Movie, ListKind::Series],
     fields: || {
         vec![
             Field::text(
@@ -67,6 +67,7 @@ fn chart(page: &str) -> Vec<ListItem> {
                 let movie = if element["item"].is_object() { &element["item"] } else { element };
                 let Some(imdb_id) = util::imdb_id(&string(&movie["url"])) else { continue };
                 items.push(ListItem {
+                    others: Default::default(),
                     tmdb_id: None,
                     imdb_id: Some(imdb_id),
                     title: string(&movie["name"]),
@@ -79,18 +80,28 @@ fn chart(page: &str) -> Vec<ListItem> {
         for link in TITLE_LINK.captures_iter(page) {
             let id = link[1].to_string();
             if !items.iter().any(|i| i.imdb_id.as_deref() == Some(&id)) {
-                items.push(ListItem { tmdb_id: None, imdb_id: Some(id), title: String::new(), year: None });
+                items.push(ListItem { others: Default::default(), tmdb_id: None, imdb_id: Some(id), title: String::new(), year: None });
             }
         }
     }
     items
 }
 
-/// The movies of the CSV export of a list.
-fn export(csv: &str) -> Vec<ListItem> {
+/// Whether an IMDb title type is of the kind of title wanted.
+fn is_of(title_type: &str, kind: ListKind) -> bool {
+    let title_type = title_type.trim().to_lowercase();
+    match kind {
+        ListKind::Movie => matches!(title_type.as_str(), "movie" | "tv movie" | "video" | "short"),
+        ListKind::Series => matches!(title_type.as_str(), "tv series" | "tv mini series" | "tv mini-series"),
+    }
+}
+
+/// The titles of the CSV export of a list.
+fn export(csv: &str, kind: ListKind) -> Vec<ListItem> {
     let rows = util::csv_rows(csv);
     let Some(header) = rows.first() else { return Vec::new() };
     let column = |name: &str| header.iter().position(|h| h.trim().eq_ignore_ascii_case(name));
+    let wanted = kind;
     let (Some(id), title, year, kind) =
         (column("Const"), column("Title"), column("Year"), column("Title Type"))
     else {
@@ -102,11 +113,12 @@ fn export(csv: &str) -> Vec<ListItem> {
             let imdb_id = util::imdb_id(row.get(id)?)?;
             if let Some(kind) = kind.and_then(|k| row.get(k))
                 && !kind.is_empty()
-                && !matches!(kind.trim().to_lowercase().as_str(), "movie" | "tv movie" | "video" | "short")
+                && !is_of(kind, wanted)
             {
                 return None;
             }
             Some(ListItem {
+                others: Default::default(),
                 tmdb_id: None,
                 imdb_id: Some(imdb_id),
                 title: title.and_then(|t| row.get(t)).cloned().unwrap_or_default(),
@@ -134,6 +146,12 @@ impl Source for Imdb {
         let id = text(s, "listId");
         let page = [("accept-language", "en-US,en;q=0.9")];
         let items = match id {
+            "top250" if cx.kind == ListKind::Series => {
+                chart(&cx.text("https://www.imdb.com/chart/toptv/", &page).await?)
+            }
+            "popular" if cx.kind == ListKind::Series => {
+                chart(&cx.text("https://www.imdb.com/chart/tvmeter/", &page).await?)
+            }
             "top250" => chart(&cx.text("https://www.imdb.com/chart/top/", &page).await?),
             "popular" => chart(&cx.text("https://www.imdb.com/chart/moviemeter/", &page).await?),
             user if user.starts_with("ur") => {
@@ -146,7 +164,7 @@ impl Source for Imdb {
                 rss::movies(util::feed_items(&feed)?)
             }
             list if list.starts_with("ls") => {
-                export(&cx.text(&format!("https://www.imdb.com/list/{list}/export"), &page).await?)
+                export(&cx.text(&format!("https://www.imdb.com/list/{list}/export"), &page).await?, cx.kind)
             }
             other => return Err(Error::invalid(format!("{other} is not an IMDb list"))),
         };

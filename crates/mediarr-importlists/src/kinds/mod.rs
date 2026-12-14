@@ -18,8 +18,10 @@ use crate::error::{Error, Result};
 use crate::fields::Field;
 use crate::model::{ListItem, ListKind, ListType};
 
+pub mod anilist;
 pub mod couchpotato;
 pub mod custom;
+pub mod mal;
 pub mod imdb;
 pub mod plex;
 pub mod radarr;
@@ -47,6 +49,8 @@ pub struct Context {
     /// The name of the list, for messages.
     pub name: String,
     pub media_type: String,
+    /// What the media type's titles are.
+    pub kind: ListKind,
     /// When the list was last read in full.
     pub last_sync: Option<DateTime<Utc>>,
     pub safe_mode: bool,
@@ -300,7 +304,11 @@ pub fn all() -> &'static [Implementation] {
         stevenlu::CUSTOM,
         stevenlu::STANDARD,
         custom::CUSTOM,
+        custom::SERIES,
         radarr::RADARR,
+        radarr::SONARR,
+        anilist::ANILIST,
+        mal::MAL,
         couchpotato::COUCHPOTATO,
     ];
     ALL

@@ -228,6 +228,28 @@ pub struct NewItem {
     pub children: Vec<NewItem>,
 }
 
+/// A change to an item that is already there; what is left out stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ItemChange {
+    pub id: i64,
+    /// Another parent, of the kind the item's parent has.
+    #[serde(default)]
+    pub parent_id: Option<i64>,
+    /// Given as null, the number is taken away.
+    #[serde(default, with = "crate::media::library::present")]
+    #[schema(value_type = Option<i32>)]
+    pub number: Option<Option<i32>>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, with = "crate::media::library::present")]
+    #[schema(value_type = Option<String>)]
+    pub foreign_id: Option<Option<String>>,
+    /// The whole data of the item, replacing what was stored.
+    #[serde(default)]
+    pub data: Option<serde_json::Value>,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NewVersion {
@@ -378,11 +400,26 @@ pub struct ListQuery {
     // An address has no way to say null: the parameter is given or it is not.
     #[param(value_type = String, required = false)]
     pub search: Option<String>,
+    /// Only titles with a monitored version (`true`), or with none (`false`).
+    #[param(value_type = bool, required = false)]
+    pub monitored: Option<bool>,
+    /// Only titles whose data has this value for a sortable field: `<key>:<value>`, such as
+    /// `status:ended`.
+    #[param(value_type = String, required = false)]
+    pub filter: Option<String>,
 }
 
 impl Default for ListQuery {
     fn default() -> Self {
-        Self { page: 1, page_size: 50, sort_by: "name".into(), descending: false, search: None }
+        Self {
+            page: 1,
+            page_size: 50,
+            sort_by: "name".into(),
+            descending: false,
+            search: None,
+            monitored: None,
+            filter: None,
+        }
     }
 }
 
@@ -747,6 +784,179 @@ impl Library {
         Ok(())
     }
 
+    /// Changes items of a title that are already there, all together: what one change frees
+    /// (a number, a foreign id) another can take in the same call, so that episodes can be
+    /// renumbered or moved to another season at once. An item can move below another parent
+    /// of the kind its parent has, never to another level.
+    pub async fn update_items(&self, title_id: i64, changes: &[ItemChange]) -> Result<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.db
+            .write(|txn| async move {
+                let title = find_title(&*txn, title_id).await?;
+                let descriptor = self.registry.require(&title.media_type)?;
+                let module = self.module(descriptor)?;
+                let all = item::Entity::find().filter(item::Column::TitleId.eq(title_id)).all(&*txn).await?;
+                let by_id: HashMap<i64, &item::Model> = all.iter().map(|i| (i.id, i)).collect();
+                let mut planned: Vec<item::Model> = Vec::with_capacity(changes.len());
+                let mut seen = HashSet::new();
+                for change in changes {
+                    if !seen.insert(change.id) {
+                        return Err(Error::invalid(format!("item {} is changed twice in one call", change.id)));
+                    }
+                    let Some(current) = by_id.get(&change.id) else {
+                        return Err(Error::invalid(format!("item {} does not belong to this title", change.id)));
+                    };
+                    let kind = descriptor
+                        .item_kinds
+                        .iter()
+                        .find(|k| k.id == current.kind)
+                        .ok_or_else(|| Error::Internal(format!("item {} has an unknown kind", current.id)))?;
+                    let mut next = (*current).clone();
+                    if let Some(parent) = change.parent_id
+                        && Some(parent) != current.parent_id
+                    {
+                        let old_kind = current.parent_id.and_then(|p| by_id.get(&p)).map(|p| p.kind.as_str());
+                        let new_parent = by_id.get(&parent).ok_or_else(|| {
+                            Error::invalid(format!("item {parent} does not belong to this title"))
+                        })?;
+                        if old_kind != Some(new_parent.kind.as_str()) {
+                            return Err(Error::invalid(format!(
+                                "a {} can only move below another item of the kind its parent has",
+                                kind.id
+                            )));
+                        }
+                        next.parent_id = Some(parent);
+                        next.parent_key = parent;
+                    }
+                    if let Some(number) = change.number {
+                        if number.is_some_and(|n| n < 0) {
+                            return Err(Error::invalid(format!("a {} cannot have a negative number", kind.id)));
+                        }
+                        next.number = number;
+                    }
+                    if let Some(name) = &change.name {
+                        next.name = text::line(&format!("the name of a {}", kind.id), name, NAME_MAX)?;
+                    }
+                    if next.name.is_empty() && next.number.is_none() {
+                        return Err(Error::invalid(format!("a {} needs a name or a number", kind.id)));
+                    }
+                    if let Some(foreign_id) = &change.foreign_id {
+                        next.foreign_id = text::optional(
+                            &format!("the foreign id of a {}", kind.id),
+                            foreign_id.as_deref(),
+                            FOREIGN_ID_MAX,
+                        )?;
+                    }
+                    next.foreign_key = next.foreign_id.as_deref().map(text::id_key);
+                    next.number_key = next.number;
+                    if let Some(data) = &change.data {
+                        let data = object_or_empty(data);
+                        text::json(&format!("the data of a {}", kind.id), &data)?;
+                        fields::check_data(&kind.fields, &data).map_err(Error::invalid)?;
+                        module.check_item_data(&kind.id, &data).map_err(Error::invalid)?;
+                        next.data = data;
+                    }
+                    planned.push(next);
+                }
+                // First let go of every number and foreign id that changes, then take the new
+                // ones: two items may trade places.
+                for next in &planned {
+                    let current = by_id[&next.id];
+                    if current.number_key != next.number_key
+                        || current.parent_key != next.parent_key
+                        || current.foreign_key != next.foreign_key
+                    {
+                        item::Entity::update_many()
+                            .col_expr(item::Column::NumberKey, Expr::value(Option::<i32>::None))
+                            .col_expr(item::Column::ForeignKey, Expr::value(Option::<String>::None))
+                            .filter(item::Column::Id.eq(next.id))
+                            .exec(&*txn)
+                            .await?;
+                    }
+                }
+                for next in planned {
+                    let id = next.id;
+                    let number = next.number;
+                    let kind = next.kind.clone();
+                    item::ActiveModel {
+                        id: Set(next.id),
+                        title_id: Set(next.title_id),
+                        parent_id: Set(next.parent_id),
+                        parent_key: Set(next.parent_key),
+                        kind: Set(next.kind),
+                        number: Set(next.number),
+                        number_key: Set(next.number_key),
+                        name: Set(next.name),
+                        foreign_id: Set(next.foreign_id),
+                        foreign_key: Set(next.foreign_key),
+                        data: Set(next.data),
+                    }
+                    .update(&*txn)
+                    .await
+                    .map_err(unique_as_conflict(|| match number {
+                        Some(number) => format!(
+                            "item {id}: there is already a {kind} with the number {number} there, or another item has its foreign id"
+                        ),
+                        None => format!("item {id}: another item of the title has its foreign id"),
+                    }))?;
+                }
+                touch(&txn, title_id).await
+            })
+            .await?;
+        self.announce(title_id).await?;
+        Ok(())
+    }
+
+    /// Removes items of a title, with everything below them. Files that held them keep
+    /// their records; the media type decides what becomes of them.
+    pub async fn remove_items(&self, title_id: i64, item_ids: &[i64]) -> Result<()> {
+        if item_ids.is_empty() {
+            return Ok(());
+        }
+        self.db
+            .write(|txn| async move {
+                find_title(&*txn, title_id).await?;
+                let all = item::Entity::find().filter(item::Column::TitleId.eq(title_id)).all(&*txn).await?;
+                let mut doomed: HashSet<i64> = HashSet::new();
+                for id in item_ids {
+                    if !all.iter().any(|i| i.id == *id) {
+                        return Err(Error::invalid(format!("item {id} does not belong to this title")));
+                    }
+                    doomed.insert(*id);
+                }
+                // Everything below, deepest first, so that no row is left pointing at a
+                // parent that is gone whatever the database does with its foreign keys.
+                let mut order: Vec<i64> = doomed.iter().copied().collect();
+                let mut frontier = doomed.clone();
+                while !frontier.is_empty() {
+                    let children: Vec<i64> = all
+                        .iter()
+                        .filter(|i| i.parent_id.is_some_and(|p| frontier.contains(&p)))
+                        .map(|i| i.id)
+                        .filter(|id| doomed.insert(*id))
+                        .collect();
+                    order.extend(children.iter().copied());
+                    frontier = children.into_iter().collect();
+                }
+                order.reverse();
+                for chunk in order.chunks(500) {
+                    version_item::Entity::delete_many()
+                        .filter(version_item::Column::ItemId.is_in(chunk.iter().copied()))
+                        .exec(&*txn)
+                        .await?;
+                }
+                for id in order {
+                    item::Entity::delete_many().filter(item::Column::Id.eq(id)).exec(&*txn).await?;
+                }
+                touch(&txn, title_id).await
+            })
+            .await?;
+        self.announce(title_id).await?;
+        Ok(())
+    }
+
     /// Adds items to a title, below `parent_id` or directly below the title. They start in
     /// each version's own monitored state.
     pub async fn add_items(
@@ -1007,6 +1217,21 @@ impl Library {
             .collect())
     }
 
+    /// The title each of some items belongs to, with the item's kind: (item, title, kind).
+    /// Items that are gone are left out.
+    pub async fn titles_of_items(&self, item_ids: &[i64]) -> Result<Vec<(i64, i64, String)>> {
+        if item_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(item::Entity::find()
+            .filter(item::Column::Id.is_in(item_ids.iter().copied()))
+            .all(self.db.conn())
+            .await?
+            .into_iter()
+            .map(|i| (i.id, i.title_id, i.kind))
+            .collect())
+    }
+
     /// The ids of every title of a media type, oldest first.
     pub async fn title_ids(&self, media_type: &str) -> Result<Vec<i64>> {
         Ok(title::Entity::find()
@@ -1132,6 +1357,43 @@ impl Library {
             } else {
                 find.filter(title::Column::SearchKey.like(format!("%{key}%")))
             };
+        }
+        if let Some(monitored) = query.monitored {
+            let watched = Query::select()
+                .column(title_version::Column::TitleId)
+                .from(title_version::Entity)
+                .and_where(title_version::Column::Monitored.eq(true))
+                .to_owned();
+            find = if monitored {
+                find.filter(title::Column::Id.in_subquery(watched))
+            } else {
+                find.filter(title::Column::Id.not_in_subquery(watched))
+            };
+        }
+        if let Some(filter) = query.filter.as_deref().filter(|f| !f.trim().is_empty()) {
+            let (key, value) = filter
+                .split_once(':')
+                .ok_or_else(|| Error::invalid("a filter is written <field>:<value>, such as status:ended"))?;
+            let field = descriptor
+                .title_fields
+                .iter()
+                .find(|f| f.key == key && f.sortable)
+                .ok_or_else(|| Error::invalid(format!("{key} is not a field titles can be filtered by")))?;
+            let typed = match field.kind {
+                fields::DataKind::Integer => value.trim().parse::<i64>().map(serde_json::Value::from).ok(),
+                fields::DataKind::Boolean => value.trim().parse::<bool>().map(serde_json::Value::from).ok(),
+                fields::DataKind::Text | fields::DataKind::Date => Some(serde_json::Value::String(value.to_string())),
+            };
+            let bytes = typed
+                .and_then(|v| field.sort_value(&v))
+                .ok_or_else(|| Error::invalid(format!("{value:?} is not a value of {key}")))?;
+            let matching = Query::select()
+                .column(title_sort::Column::TitleId)
+                .from(title_sort::Entity)
+                .and_where(title_sort::Column::Field.eq(field.key.clone()))
+                .and_where(title_sort::Column::Value.eq(bytes))
+                .to_owned();
+            find = find.filter(title::Column::Id.in_subquery(matching));
         }
         let total = find.clone().count(self.db.conn()).await?;
         // Whatever the key, a title without a value for it comes before those that have one,

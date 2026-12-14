@@ -201,6 +201,7 @@ pub fn extensions() -> Vec<Arc<dyn mediarr_core::extension::Extension>> {
         mediarr_notifications::extension(),
         mediarr_importlists::extension(),
         mediarr_movies::extension(),
+        mediarr_tv::extension(),
     ]
 }
 

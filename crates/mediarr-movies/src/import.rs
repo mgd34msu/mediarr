@@ -71,7 +71,7 @@ impl MediaImport for MovieImport {
         None
     }
 
-    fn items_of(&self, _detail: &TitleDetail, _parsed: &ParsedRelease) -> Result<Vec<i64>, String> {
+    fn items_of(&self, _detail: &TitleDetail, _local: &mediarr_import::local::LocalFile) -> Result<Vec<i64>, String> {
         Ok(Vec::new())
     }
 

@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use mediarr_core::announce::{Announcement, Body, FileInfo, ReleaseInfo, TitleInfo};
+use mediarr_core::announce::{Announcement, Body, FileInfo, ItemInfo, ReleaseInfo, TitleInfo};
 use mediarr_fs::Program;
 use mediarr_http::{Method, Request};
 use serde_json::{Map, Value, json};
@@ -60,12 +60,18 @@ struct Env {
     list: Vec<(String, String)>,
     prefix: String,
     title: String,
+    file: String,
 }
 
 impl Env {
     fn new(usage: &NotificationUse, ctx: &Ctx, event: &str) -> Self {
         let mut env =
-            Self { list: Vec::new(), prefix: usage.env_prefix.into(), title: usage.env_title.into() };
+            Self {
+                list: Vec::new(),
+                prefix: usage.env_prefix.into(),
+                title: usage.env_title.into(),
+                file: usage.items.map(|i| i.file).unwrap_or(usage.env_title).into(),
+            };
         env.put("EventType", event);
         env.put("InstanceName", &ctx.app.name);
         env.put("ApplicationUrl", &ctx.app.application_url);
@@ -84,7 +90,7 @@ impl Env {
 
     /// `Radarr_MovieFile_<name>`.
     fn file_var(&mut self, name: &str, value: &str) {
-        let key = format!("{}File_{name}", self.title);
+        let key = format!("{}File_{name}", self.file);
         self.put(&key, value);
     }
 
@@ -121,6 +127,25 @@ impl Env {
         self.put("Release_Size", &release.size.map(|s| s.to_string()).unwrap_or_default());
     }
 
+    /// The items a release or file holds: `Sonarr_Release_EpisodeCount`,
+    /// `Sonarr_EpisodeFile_EpisodeNumbers` and the like, for media types that name them.
+    fn items(&mut self, usage: &NotificationUse, group: &str, items: &[ItemInfo], ids: bool) {
+        let Some(names) = usage.items else { return };
+        let item = names.env;
+        let joined = |f: &dyn Fn(&ItemInfo) -> String| items.iter().map(f).collect::<Vec<_>>().join(",");
+        let key = |name: &str| format!("{group}_{item}{name}");
+        self.put(&key("Count"), &items.len().to_string());
+        if ids {
+            self.put(&key("Ids"), &joined(&|i| i.id.to_string()));
+        }
+        let parent = items.first().and_then(|i| i.parent_number).map(|n| n.to_string()).unwrap_or_default();
+        self.put(&format!("{group}_{}Number", names.parent_env), &parent);
+        self.put(&key("Numbers"), &joined(&|i| i.number.map(|n| n.to_string()).unwrap_or_default()));
+        self.put(&key("AirDates"), &joined(&|i| i.date.clone().unwrap_or_default()));
+        self.put(&key("AirDatesUtc"), &joined(&|i| i.date.clone().unwrap_or_default()));
+        self.put(&key("Titles"), &items.iter().map(|i| i.name.clone()).collect::<Vec<_>>().join("|"));
+    }
+
     fn client(&mut self, release: Option<&ReleaseInfo>) {
         self.put("Download_Client", release.and_then(|r| r.download_client.as_deref()).unwrap_or(""));
         self.put(
@@ -134,9 +159,10 @@ impl Env {
 fn environment(ctx: &Ctx, announcement: &Announcement, usage: &NotificationUse) -> Env {
     let label = usage.env_title;
     match &announcement.body {
-        Body::Grab { title, release, .. } => {
+        Body::Grab { title, items, release } => {
             let mut env = Env::new(usage, ctx, "Grab");
             env.title(usage, title, false, true, true);
+            env.items(usage, "Release", items, false);
             env.put("Release_Title", &release.title);
             env.put("Release_Indexer", release.indexer.as_deref().unwrap_or(""));
             env.put("Release_Size", &release.size.map(|s| s.to_string()).unwrap_or_default());
@@ -149,10 +175,11 @@ fn environment(ctx: &Ctx, announcement: &Announcement, usage: &NotificationUse) 
             env.put("Release_CustomFormatScore", &release.custom_format_score.to_string());
             env
         }
-        Body::Download { title, file, release, deleted_files, is_upgrade, .. } => {
+        Body::Download { title, items, file, release, deleted_files, is_upgrade } => {
             let mut env = Env::new(usage, ctx, "Download");
             env.put("IsUpgrade", if *is_upgrade { "True" } else { "False" });
             env.title(usage, title, true, true, true);
+            env.items(usage, &format!("{}File", usage.file_label()), items, true);
             env.file_var("Id", &file.id.to_string());
             env.file_var("RelativePath", &file.relative_path);
             env.file_var("Path", &file.path);
@@ -232,13 +259,14 @@ fn environment(ctx: &Ctx, announcement: &Announcement, usage: &NotificationUse) 
             env
         }
         Body::TitleAdded { title } => {
-            let mut env = Env::new(usage, ctx, &format!("{label}Added"));
+            let mut env = Env::new(usage, ctx, &usage.added_event());
             env.title(usage, title, true, false, false);
             env.title_var("AddMethod", "");
             env
         }
-        Body::FileDelete { title, file, reason, .. } => {
-            let mut env = Env::new(usage, ctx, &format!("{label}FileDelete"));
+        Body::FileDelete { title, items, file, reason } => {
+            let mut env = Env::new(usage, ctx, &format!("{}FileDelete", usage.file_label()));
+            env.items(usage, &format!("{}File", usage.file_label()), items, true);
             env.file_var("DeleteReason", reason_text(*reason));
             env.title(usage, title, true, true, false);
             env.file_var("Id", &file.id.to_string());
@@ -341,6 +369,24 @@ impl Target for CustomScript {
 }
 
 // ----- Webhook and Notifiarr ----------------------------------------------------------------
+
+/// The items of a payload, as upstream lists episodes.
+fn item_list(title: &TitleInfo, items: &[ItemInfo]) -> Value {
+    items
+        .iter()
+        .map(|i| {
+            json!({
+                "id": i.id,
+                "episodeNumber": i.number,
+                "seasonNumber": i.parent_number,
+                "title": i.name,
+                "airDate": i.date,
+                "seriesId": title.id,
+            })
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
 
 fn image_list(title: &TitleInfo) -> Vec<Value> {
     title
@@ -463,9 +509,12 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement) -> Value {
     };
     let event = |name: &str| -> Value { name.into() };
     match &announcement.body {
-        Body::Grab { title, release, .. } => {
+        Body::Grab { title, items, release } => {
             put("eventType", event("Grab"));
             put(&camel, title_object(title));
+            if let Some(names) = usage.items {
+                put(names.list, item_list(title, items));
+            }
             put(&format!("remote{label}"), remote_title(title));
             put("release", grab_release(release));
             put("downloadClient", release.download_client.clone().into());
@@ -473,13 +522,16 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement) -> Value {
             put("downloadId", release.download_id.clone().into());
             put("customFormatInfo", format_info(&release.custom_formats, release.custom_format_score));
         }
-        Body::Download { title, file, release, deleted_files, is_upgrade, .. } => {
+        Body::Download { title, items, file, release, deleted_files, is_upgrade } => {
             put("eventType", event("Download"));
             put(&camel, title_object(title));
+            if let Some(names) = usage.items {
+                put(names.list, item_list(title, items));
+            }
             put(&format!("remote{label}"), remote_title(title));
             let mut file_value = file_object(file);
             file_value["sourcePath"] = file.source_path.clone().into();
-            put(&format!("{camel}File"), file_value);
+            put(&format!("{}File", usage.file_camel()), file_value);
             put("release", grabbed_release(release.as_ref()));
             put("isUpgrade", (*is_upgrade).into());
             put("downloadClient", release.as_ref().and_then(|r| r.download_client.clone()).into());
@@ -502,10 +554,10 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement) -> Value {
                     value
                 })
                 .collect();
-            put(&format!("renamed{label}Files"), renamed.into());
+            put(&format!("renamed{}Files", usage.file_label()), renamed.into());
         }
         Body::TitleAdded { title } => {
-            put("eventType", event(&format!("{label}Added")));
+            put("eventType", event(&usage.added_event()));
             put(&camel, title_object(title));
             put("addMethod", "unknown".into());
         }
@@ -517,10 +569,13 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement) -> Value {
                 put(&format!("{camel}FolderSize"), (*size).into());
             }
         }
-        Body::FileDelete { title, file, reason, .. } => {
-            put("eventType", event(&format!("{label}FileDelete")));
+        Body::FileDelete { title, items, file, reason } => {
+            put("eventType", event(&format!("{}FileDelete", usage.file_label())));
             put(&camel, title_object(title));
-            put(&format!("{camel}File"), file_object(file));
+            if let Some(names) = usage.items {
+                put(names.list, item_list(title, items));
+            }
+            put(&format!("{}File", usage.file_camel()), file_object(file));
             put("deleteReason", reason_text(*reason).into());
         }
         Body::HealthIssue { issue } => {

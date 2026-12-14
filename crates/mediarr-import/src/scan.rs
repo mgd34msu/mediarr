@@ -173,7 +173,7 @@ impl Pipeline {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned());
         let mut local = self.local_file(kind, path, folder_name, None, true).await?;
-        let items = match handler.items_of(detail, local.best_info()) {
+        let items = match handler.items_of(detail, &local) {
             Ok(items) => items,
             Err(reason) => return Err(Error::invalid(reason)),
         };
