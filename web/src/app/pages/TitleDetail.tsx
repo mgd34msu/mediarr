@@ -24,6 +24,7 @@ import { PageHeader } from "@/ui/PageHeader";
 import { AreaUnknown, useArea } from "./Library";
 import { NotFound } from "./NotFound";
 import { ReleaseSearch } from "./ReleaseSearch";
+import { hasChosenItems, MusicAlbums } from "./title/Music";
 import { DeleteTitleDialog, RenameDialog, scanText, TitleCast, TitleFacts, TitleFiles, TitleHero, TitleHistory } from "./title/LibraryTitle";
 
 const card = "rounded-xl border border-line bg-surface";
@@ -785,7 +786,7 @@ function Detail({
 
       <TitleFiles title={title} />
       <Versions title={title} type={type} />
-      <Items title={title} type={type} />
+      {hasChosenItems(type) ? <MusicAlbums title={title} type={type} /> : <Items title={title} type={type} />}
       <ReleaseSearch title={title} />
       <TitleHistory titleId={title.id} />
       <TitleCast title={title} />

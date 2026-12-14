@@ -1,6 +1,84 @@
 // Generated from openapi.json by scripts/gen-api. Do not edit: change the API and run the script.
 
 export interface paths {
+    "/album": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Adds one album from MusicBrainz: to its artist when the artist is in the library, else
+         *     with the artist, which then monitors only that album.
+         */
+        post: operations["addAlbum"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/album/monitor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Monitors albums, of any artists, or stops monitoring them (the album editor). */
+        put: operations["monitorAlbums"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/album/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Changes an album: whether it is monitored, whether any release is good enough, and which
+         *     release is the wanted one.
+         */
+        put: operations["updateAlbum"];
+        post?: never;
+        /**
+         * Deletes an album from the library, with its files if asked; it comes back at the next
+         *     refresh unless lists are kept from adding it.
+         */
+        delete: operations["deleteAlbum"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/album/{id}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reads an album from MusicBrainz again with its releases and tracks. */
+        post: operations["refreshAlbum"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/appprofile": {
         parameters: {
             query?: never;
@@ -47,6 +125,158 @@ export interface paths {
         post?: never;
         /** Deletes an app profile no indexer uses; the last one stays. */
         delete: operations["deleteAppProfile"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/artist/editor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Changes many artists at once: monitoring, new albums, quality and metadata profile,
+         *     root folder, tags.
+         */
+        put: operations["editArtists"];
+        post?: never;
+        /** Deletes many artists at once. */
+        delete: operations["deleteManyArtists"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/artist/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Takes in folders already on disk as artists of the library. */
+        post: operations["importExistingArtists"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/artist/import/{rootFolderId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The folders of a root folder that no artist uses, each with the artists its name fits. */
+        get: operations["artistImportCandidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/artist/statistics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The figures of every artist of the library. */
+        get: operations["allArtistStatistics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/artist/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Deletes an artist from the library, with its folders if asked, and keeps lists from
+         *     adding it again if asked.
+         */
+        delete: operations["deleteArtist"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/artist/{id}/monitor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Sets which albums of an artist are monitored by one of the monitoring options: all,
+         *     future, missing, existing, first, latest or none.
+         */
+        put: operations["monitorArtist"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/artist/{id}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reads an artist from MusicBrainz again with its albums, and every album with its
+         *     releases and tracks; rescans its folder when the media management settings say so.
+         */
+        post: operations["refreshArtist"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/artist/{id}/statistics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The figures of each version of an artist: tracks, files, size, the next and the last
+         *     album, and the same for each album.
+         */
+        get: operations["artistStatistics"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1442,6 +1672,27 @@ export interface paths {
         post?: never;
         /** Removes several import lists. */
         delete: operations["bulkDeleteImportLists"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/importlist/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Where a service sends the browser at the end of a sign-in that comes back to Mediarr (the
+         *     redirect URI of an OAuth authorization code flow, such as Spotify's). The list's form,
+         *     still open, finishes the sign-in with what arrived; this page only says so.
+         */
+        get: operations["importListSignInCallback"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2962,6 +3213,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/metadataprofile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The metadata profiles: which albums of an artist the library keeps. */
+        get: operations["listMetadataProfiles"];
+        put?: never;
+        /** Adds a metadata profile. */
+        post: operations["createMetadataProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadataprofile/schema": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every type and status a metadata profile can keep, none of them kept. */
+        get: operations["metadataProfileSchema"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadataprofile/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One metadata profile. */
+        get: operations["getMetadataProfile"];
+        /** Changes a metadata profile; the `None` profile cannot be changed. */
+        put: operations["updateMetadataProfile"];
+        post?: never;
+        /** Deletes a metadata profile no artist uses; the `None` profile cannot be deleted. */
+        delete: operations["deleteMetadataProfile"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/movie/editor": {
         parameters: {
             query?: never;
@@ -3836,6 +4141,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/retag": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What writing the library's metadata into the tags of an artist's files would change. */
+        get: operations["retagPreview"];
+        put?: never;
+        /** Writes the library's metadata into the tags of an artist's files. */
+        post: operations["retagFiles"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/rootfolder": {
         parameters: {
             query?: never;
@@ -4569,6 +4892,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/trackfile/{id}/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the tags and the audio properties of a track file say, read from the file. */
+        get: operations["trackFileTags"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/user": {
         parameters: {
             query?: never;
@@ -4800,6 +5140,27 @@ export interface components {
         /** @enum {string} */
         Action: "created" | "updated" | "deleted" | "sync";
         /**
+         * @description An album to add on its own (upstream's `POST album`): to its artist when the artist is in
+         *     the library, else with the artist, which then keeps only the albums asked for.
+         */
+        AddAlbum: {
+            /** @description MusicBrainz id of the release group. */
+            albumMbid: string;
+            monitored?: boolean;
+            /** @description Look for the album right after. */
+            search?: boolean;
+            /**
+             * Format: int64
+             * @description Where an artist not in the library goes.
+             */
+            rootFolderId?: number | null;
+            /** Format: int64 */
+            profileId?: number | null;
+            /** Format: int64 */
+            metadataProfileId?: number | null;
+            tags?: number[];
+        };
+        /**
          * @description A title to add from what a metadata provider knows of it: the "add" of every media type,
          *     which import lists, collections, requests and people use alike.
          */
@@ -4853,6 +5214,66 @@ export interface components {
         AlbumAnswer: {
             album: components["schemas"]["Album"];
             freshness: components["schemas"]["Freshness"];
+        };
+        /**
+         * @description An album changed (upstream's `PUT album/{id}`): its monitoring, whether any release is
+         *     good enough, and which release is wanted.
+         */
+        AlbumChange: {
+            /** @default null */
+            monitored: boolean | null;
+            /** @default null */
+            anyReleaseOk: boolean | null;
+            /**
+             * Format: int64
+             * @description The release that becomes the wanted one.
+             * @default null
+             */
+            releaseId: number | null;
+            /**
+             * Format: int64
+             * @description The version the change is for; every version when left out.
+             * @default null
+             */
+            versionId: number | null;
+        };
+        /** @description An album and when it comes or came out. */
+        AlbumMoment: {
+            /** Format: int64 */
+            albumId: number;
+            title: string;
+            /** Format: date-time */
+            releaseDate: string;
+        };
+        /** @description The figures of one album in one version. */
+        AlbumStatistics: {
+            /** Format: int64 */
+            albumId: number;
+            monitored: boolean;
+            /**
+             * Format: int64
+             * @description The release that is wanted.
+             */
+            releaseId: number | null;
+            /** @description Tracks of the wanted release that have a file. */
+            trackFileCount: number;
+            /** @description Tracks of the wanted release (when the album is monitored, or have a file). */
+            trackCount: number;
+            totalTrackCount: number;
+            /** Format: int64 */
+            sizeOnDisk: number;
+            /** Format: double */
+            percentOfTracks: number;
+        };
+        /** @description Many albums monitored or not at once (upstream's `PUT album/monitor`). */
+        AlbumsMonitored: {
+            albumIds: number[];
+            monitored: boolean;
+            /**
+             * Format: int64
+             * @description The version the change is for; every version when left out.
+             */
+            versionId?: number | null;
         };
         /** @description Another name a title goes by. */
         AlternateTitle: {
@@ -4931,7 +5352,7 @@ export interface components {
          * @description The kinds of announcement, each of which a notification can be set to send.
          * @enum {string}
          */
-        AnnouncementKind: "grab" | "download" | "upgrade" | "rename" | "titleAdded" | "titleDelete" | "fileDelete" | "fileDeleteForUpgrade" | "healthIssue" | "healthRestored" | "applicationUpdate" | "manualInteractionRequired" | "importComplete";
+        AnnouncementKind: "grab" | "download" | "upgrade" | "rename" | "titleAdded" | "titleDelete" | "fileDelete" | "fileDeleteForUpgrade" | "healthIssue" | "healthRestored" | "applicationUpdate" | "manualInteractionRequired" | "importComplete" | "itemDelete" | "retag" | "downloadFailure" | "importFailure";
         /** @description Which kinds of search an indexer takes part in. */
         AppProfile: {
             /** Format: int64 */
@@ -4998,11 +5419,130 @@ export interface components {
             /** @description What follows the name when several artists are credited, for example ` & `. */
             joinPhrase: string;
         };
+        /** @description Many artists changed at once (upstream's artist editor). */
+        ArtistEditorChange: {
+            /** @default [] */
+            titleIds: number[];
+            /** @default null */
+            monitored: boolean | null;
+            /** @default null */
+            monitorNewItems: components["schemas"]["ArtistNewItemMonitor"] | null;
+            /**
+             * Format: int64
+             * @description Quality profile.
+             * @default null
+             */
+            profileId: number | null;
+            /**
+             * Format: int64
+             * @default null
+             */
+            metadataProfileId: number | null;
+            /**
+             * Format: int64
+             * @description Moves every version to this root folder, keeping its folder name.
+             * @default null
+             */
+            rootFolderId: number | null;
+            /**
+             * @description With a new root folder: move the files along.
+             * @default false
+             */
+            moveFiles: boolean;
+            /** @default null */
+            tags: number[] | null;
+            /**
+             * @description `add`, `remove` or `replace` (the default).
+             * @default null
+             */
+            applyTags: string | null;
+        };
+        ArtistEditorDelete: {
+            titleIds: number[];
+            deleteFiles?: boolean;
+            addImportListExclusion?: boolean;
+        };
+        /** @description A folder of a root folder that no artist uses, with what MusicBrainz thinks it is. */
+        ArtistImportCandidate: {
+            name: string;
+            path: string;
+            /** @description The artists that fit the folder's name, the likeliest first. */
+            matches: components["schemas"]["Hit"][];
+            /**
+             * Format: int64
+             * @description An artist of the library already uses the first match's id.
+             */
+            existingTitleId: number | null;
+        };
+        /** @description One folder to take in. */
+        ArtistImportExisting: {
+            /** Format: int64 */
+            rootFolderId: number;
+            /** @description The folder's name inside the root folder. */
+            folder: string;
+            /** @description MusicBrainz id of the artist. */
+            id: string;
+            /** Format: int64 */
+            profileId?: number | null;
+            /** Format: int64 */
+            metadataProfileId?: number | null;
+            monitored?: boolean;
+            monitor?: components["schemas"]["ArtistMonitorType"];
+            monitorNewItems?: components["schemas"]["ArtistNewItemMonitor"];
+            tags?: number[];
+            /** @description Look for missing albums right after. */
+            search?: boolean;
+        };
+        ArtistMonitorChange: {
+            /**
+             * Format: int64
+             * @description The version whose monitoring changes; every version when left out.
+             */
+            versionId?: number | null;
+            monitor: components["schemas"]["ArtistMonitorType"];
+            /** @description MusicBrainz ids of albums to monitor in place of the option. */
+            albumsToMonitor?: string[];
+        };
+        /**
+         * @description Which albums of an artist to monitor (upstream's `MonitorTypes`).
+         * @enum {string}
+         */
+        ArtistMonitorType: "all" | "future" | "missing" | "existing" | "first" | "latest" | "none" | "unknown";
+        /**
+         * @description What becomes of albums that appear later (upstream's `NewItemMonitorTypes`).
+         * @enum {string}
+         */
+        ArtistNewItemMonitor: "all" | "none" | "new";
+        /** @description The figures of an artist in one version. */
+        ArtistStatistics: {
+            /** Format: int64 */
+            titleId: number;
+            /** Format: int64 */
+            versionId: number;
+            albumCount: number;
+            trackFileCount: number;
+            trackCount: number;
+            totalTrackCount: number;
+            /** Format: int64 */
+            sizeOnDisk: number;
+            /** Format: double */
+            percentOfTracks: number;
+            nextAlbum: components["schemas"]["AlbumMoment"] | null;
+            lastAlbum: components["schemas"]["AlbumMoment"] | null;
+            releaseGroups: string[];
+            albums: components["schemas"]["AlbumStatistics"][];
+        };
         /** @description Pictures of a title or an item. */
         ArtworkAnswer: {
             /** @description Each with the address of its provider and the address it is served at here (`local`). */
             images: components["schemas"]["Image"][];
             freshness: components["schemas"]["Freshness"];
+        };
+        /** @description One tag of a file that a retag changed. */
+        AudioTagChange: {
+            field: string;
+            old: string;
+            new: string;
         };
         AuthLocalLogin: {
             /** @description The user name or email. */
@@ -6487,6 +7027,62 @@ export interface components {
          * @enum {string}
          */
         FileDate: "none" | "localAirDate" | "release";
+        /** @description What the tags and the audio properties of a file say. */
+        FileTags: {
+            title: string;
+            artist: string;
+            albumArtist: string;
+            album: string;
+            /** Format: int32 */
+            trackNumber: number;
+            /** Format: int32 */
+            trackTotal: number;
+            /** Format: int32 */
+            discNumber: number;
+            /** Format: int32 */
+            discTotal: number;
+            /** Format: int32 */
+            year: number;
+            /** @description The release date as written, `2001-05-14` or a part of it. */
+            date: string;
+            originalDate: string;
+            /** @description ISO 3166 code of the country of the release. */
+            country: string;
+            label: string;
+            catalogNumber: string;
+            disambiguation: string;
+            mediaFormat: string;
+            genres: string[];
+            comment: string;
+            recordingMbid: string;
+            trackMbid: string;
+            releaseMbid: string;
+            releaseGroupMbid: string;
+            artistMbid: string;
+            albumArtistMbid: string;
+            /**
+             * Format: double
+             * @description Seconds.
+             */
+            duration: number;
+            /**
+             * Format: int32
+             * @description Kilobits a second.
+             */
+            bitrate: number;
+            /** Format: int32 */
+            sampleRate: number;
+            /** Format: int32 */
+            bitDepth: number;
+            /** Format: int32 */
+            channels: number;
+            /** @description The codec, in the words quality is parsed from: `FLAC`, `MP3`, `ALAC`... */
+            codec: string;
+            /** @description The kind of file: `Flac`, `Mpeg`, `Mp4`... */
+            fileType: string;
+            /** @description Kinds of tag the file carries: `ID3v2`, `VorbisComments`... */
+            tagTypes: string[];
+        };
         /** @description One condition of a filter. */
         FilterCondition: {
             /** @description What is compared: a field of the list, such as `monitored` or `data.studio`. */
@@ -6932,7 +7528,7 @@ export interface components {
          *     takes lists declares one ([`ImportListUse`]); a list kind says which kinds it serves.
          * @enum {string}
          */
-        ImportListMediaKind: "movie" | "series";
+        ImportListMediaKind: "movie" | "series" | "music";
         /** @description A media type that takes import lists, with what its lists can monitor. */
         ImportListMediaType: {
             id: string;
@@ -7001,6 +7597,8 @@ export interface components {
              */
             listSyncLevel: components["schemas"]["CleanLibraryLevel"];
         };
+        /** @description The page a sign-in ends on. */
+        ImportListSignInPage: string;
         /** @description Which list to read. */
         ImportListSyncRequest: {
             /**
@@ -7485,7 +8083,7 @@ export interface components {
          * @description How the interface groups kinds of list (upstream `ImportListType`).
          * @enum {string}
          */
-        ListType: "program" | "tmdb" | "trakt" | "plex" | "simkl" | "other" | "advanced";
+        ListType: "program" | "tmdb" | "trakt" | "plex" | "simkl" | "lastFm" | "spotify" | "other" | "advanced";
         /** @description A log file in the log directory. */
         LogFile: {
             name: string;
@@ -8597,6 +9195,22 @@ export interface components {
          * @enum {string}
          */
         MetadataFilesKind: "movie" | "series" | "music";
+        /** @description A metadata profile. */
+        MetadataProfile: {
+            /** Format: int64 */
+            id: number;
+            name: string;
+            primaryAlbumTypes: components["schemas"]["ProfileEntry"][];
+            secondaryAlbumTypes: components["schemas"]["ProfileEntry"][];
+            releaseStatuses: components["schemas"]["ProfileEntry"][];
+        };
+        /** @description A metadata profile as it is added or changed. Types and statuses left out are not kept. */
+        MetadataProfileInput: {
+            name: string;
+            primaryAlbumTypes?: components["schemas"]["ProfileEntry"][];
+            secondaryAlbumTypes?: components["schemas"]["ProfileEntry"][];
+            releaseStatuses?: components["schemas"]["ProfileEntry"][];
+        };
         /**
          * @description What was done to a video release besides its source (Radarr's `Modifier`).
          * @enum {string}
@@ -9072,6 +9686,26 @@ export interface components {
              * @default false
              */
             onImportComplete: boolean;
+            /**
+             * @description An album (an item below a title) was deleted (upstream Lidarr's `OnAlbumDelete`).
+             * @default false
+             */
+            onItemDelete: boolean;
+            /**
+             * @description The tags of a file were written (upstream Lidarr's `OnTrackRetag`).
+             * @default false
+             */
+            onRetag: boolean;
+            /**
+             * @description A download failed in its client (upstream Lidarr's `OnDownloadFailure`).
+             * @default false
+             */
+            onDownloadFailure: boolean;
+            /**
+             * @description Files of a download could not be imported (upstream Lidarr's `OnImportFailure`).
+             * @default false
+             */
+            onImportFailure: boolean;
         } & {
             name: string;
             /** @description The kind of target: one of the `id`s of the kinds. */
@@ -9156,6 +9790,26 @@ export interface components {
              * @default false
              */
             onImportComplete: boolean;
+            /**
+             * @description An album (an item below a title) was deleted (upstream Lidarr's `OnAlbumDelete`).
+             * @default false
+             */
+            onItemDelete: boolean;
+            /**
+             * @description The tags of a file were written (upstream Lidarr's `OnTrackRetag`).
+             * @default false
+             */
+            onRetag: boolean;
+            /**
+             * @description A download failed in its client (upstream Lidarr's `OnDownloadFailure`).
+             * @default false
+             */
+            onDownloadFailure: boolean;
+            /**
+             * @description Files of a download could not be imported (upstream Lidarr's `OnImportFailure`).
+             * @default false
+             */
+            onImportFailure: boolean;
         } & {
             /** Format: int64 */
             id: number;
@@ -9434,6 +10088,11 @@ export interface components {
          * @enum {string}
          */
         Privacy: "public" | "semiPrivate" | "private";
+        /** @description One type or status and whether the profile keeps it. */
+        ProfileEntry: {
+            name: string;
+            allowed: boolean;
+        };
         /**
          * @description One entry of a quality profile: a quality, or a named group of qualities that count as
          *     equal.
@@ -9973,6 +10632,30 @@ export interface components {
              */
             pending: boolean;
             message: string;
+        };
+        RetagOutcome: {
+            /** @description How many files had their tags written. */
+            written: number;
+        };
+        /** @description What writing the tags would change in one file. */
+        RetagPreview: {
+            /** Format: int64 */
+            fileId: number;
+            /** Format: int64 */
+            artistId: number;
+            /** Format: int64 */
+            albumId?: number | null;
+            trackIds: number[];
+            /** @description Absolute track numbers on the release. */
+            trackNumbers: number[];
+            path: string;
+            changes: components["schemas"]["AudioTagChange"][];
+        };
+        RetagRequest: {
+            /** Format: int64 */
+            artistId: number;
+            /** @description The files to write; every file of the artist when left out. */
+            fileIds?: number[] | null;
         };
         /** @description Which copy of a release this is: version 2 is a proper or repack, `real` counts REAL tags. */
         Revision: {
@@ -11192,6 +11875,416 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    addAlbum: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddAlbum"];
+            };
+        };
+        responses: {
+            /** @description The artist the album is in */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TitleDetail"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    monitorAlbums: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlbumsMonitored"];
+            };
+        };
+        responses: {
+            /** @description The albums are as asked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateAlbum: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the album item */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlbumChange"];
+            };
+        };
+        responses: {
+            /** @description The album as it is now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteAlbum: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Delete the artist's folders (or the album's files) too, into the recycle bin when one
+                 *     is set.
+                 */
+                deleteFiles?: boolean;
+                /** @description Keep import lists from adding the artist (or the album) again. */
+                addImportListExclusion?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Id of the album item */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The album is gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    refreshAlbum: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the album item */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The artist as it is now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TitleDetail"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listAppProfiles: {
         parameters: {
             query?: never;
@@ -11530,6 +12623,633 @@ export interface operations {
              *     because the name is taken.
              */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    editArtists: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArtistEditorChange"];
+            };
+        };
+        responses: {
+            /** @description The artists as they are now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Title"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteManyArtists: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArtistEditorDelete"];
+            };
+        };
+        responses: {
+            /** @description The artists are gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    importExistingArtists: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArtistImportExisting"][];
+            };
+        };
+        responses: {
+            /** @description The artists added */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TitleDetail"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    artistImportCandidates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the root folder */
+                rootFolderId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The folders */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtistImportCandidate"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    allArtistStatistics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The figures, one per version of each artist */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtistStatistics"][];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteArtist: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Delete the artist's folders (or the album's files) too, into the recycle bin when one
+                 *     is set.
+                 */
+                deleteFiles?: boolean;
+                /** @description Keep import lists from adding the artist (or the album) again. */
+                addImportListExclusion?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Id of the artist's title */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The artist is gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    monitorArtist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the artist's title */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArtistMonitorChange"];
+            };
+        };
+        responses: {
+            /** @description The artist as it is now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TitleDetail"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    refreshArtist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the artist's title */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The artist as it is now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Title"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    artistStatistics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the artist's title */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The figures, one per version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtistStatistics"][];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18213,6 +19933,42 @@ export interface operations {
             };
         };
     };
+    importListSignInCallback: {
+        parameters: {
+            query?: {
+                /** @description The code the sign-in gave. */
+                code?: string;
+                /** @description The random state the sign-in was started with. */
+                state?: string;
+                /** @description Why the sign-in did not happen. */
+                error?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page saying how the sign-in went */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": components["schemas"]["ImportListSignInPage"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listImportListTitles: {
         parameters: {
             query: {
@@ -24605,6 +26361,383 @@ export interface operations {
             };
         };
     };
+    listMetadataProfiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The profiles */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataProfile"][];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createMetadataProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MetadataProfileInput"];
+            };
+        };
+        responses: {
+            /** @description The profile */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataProfile"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    metadataProfileSchema: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description An empty profile */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataProfile"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMetadataProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the profile */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The profile */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataProfile"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateMetadataProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the profile */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MetadataProfileInput"];
+            };
+        };
+        responses: {
+            /** @description The profile */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataProfile"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteMetadataProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the profile */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The profile is gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     editMovies: {
         parameters: {
             query?: never;
@@ -29181,6 +31314,146 @@ export interface operations {
             };
         };
     };
+    retagPreview: {
+        parameters: {
+            query: {
+                /** @description The artist's title. */
+                artistId: number;
+                /** @description Only the files of this album. */
+                albumId?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The files whose tags would change, with the changes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetagPreview"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    retagFiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetagRequest"];
+            };
+        };
+        responses: {
+            /** @description How many files changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetagOutcome"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listRootFolders: {
         parameters: {
             query?: {
@@ -32478,6 +34751,59 @@ export interface operations {
              *     instead: anything but text where one of a fixed set of words is expected.)
              */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    trackFileTags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the file */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tags */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileTags"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

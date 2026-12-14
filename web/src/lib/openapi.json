@@ -16,6 +16,459 @@
     }
   ],
   "paths": {
+    "/album": {
+      "post": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Adds one album from MusicBrainz: to its artist when the artist is in the library, else\nwith the artist, which then monitors only that album.",
+        "operationId": "addAlbum",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddAlbum"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The artist the album is in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TitleDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/album/monitor": {
+      "put": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Monitors albums, of any artists, or stops monitoring them (the album editor).",
+        "operationId": "monitorAlbums",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlbumsMonitored"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The albums are as asked"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/album/{id}": {
+      "put": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Changes an album: whether it is monitored, whether any release is good enough, and which\nrelease is the wanted one.",
+        "operationId": "updateAlbum",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the album item",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlbumChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The album as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Item"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Deletes an album from the library, with its files if asked; it comes back at the next\nrefresh unless lists are kept from adding it.",
+        "operationId": "deleteAlbum",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the album item",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "deleteFiles",
+            "in": "query",
+            "description": "Delete the artist's folders (or the album's files) too, into the recycle bin when one\nis set.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "addImportListExclusion",
+            "in": "query",
+            "description": "Keep import lists from adding the artist (or the album) again.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The album is gone"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/album/{id}/refresh": {
+      "post": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Reads an album from MusicBrainz again with its releases and tracks.",
+        "operationId": "refreshAlbum",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the album item",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The artist as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TitleDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/appprofile": {
       "get": {
         "tags": [
@@ -384,6 +837,725 @@
           },
           "409": {
             "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/artist/editor": {
+      "put": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Changes many artists at once: monitoring, new albums, quality and metadata profile,\nroot folder, tags.",
+        "operationId": "editArtists",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArtistEditorChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The artists as they are now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Title"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Deletes many artists at once.",
+        "operationId": "deleteManyArtists",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArtistEditorDelete"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The artists are gone"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/artist/import": {
+      "post": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Takes in folders already on disk as artists of the library.",
+        "operationId": "importExistingArtists",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ArtistImportExisting"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The artists added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TitleDetail"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/artist/import/{rootFolderId}": {
+      "get": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "The folders of a root folder that no artist uses, each with the artists its name fits.",
+        "operationId": "artistImportCandidates",
+        "parameters": [
+          {
+            "name": "rootFolderId",
+            "in": "path",
+            "description": "Id of the root folder",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The folders",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ArtistImportCandidate"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/artist/statistics": {
+      "get": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "The figures of every artist of the library.",
+        "operationId": "allArtistStatistics",
+        "responses": {
+          "200": {
+            "description": "The figures, one per version of each artist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ArtistStatistics"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/artist/{id}": {
+      "delete": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Deletes an artist from the library, with its folders if asked, and keeps lists from\nadding it again if asked.",
+        "operationId": "deleteArtist",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the artist's title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "deleteFiles",
+            "in": "query",
+            "description": "Delete the artist's folders (or the album's files) too, into the recycle bin when one\nis set.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "addImportListExclusion",
+            "in": "query",
+            "description": "Keep import lists from adding the artist (or the album) again.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The artist is gone"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/artist/{id}/monitor": {
+      "put": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Sets which albums of an artist are monitored by one of the monitoring options: all,\nfuture, missing, existing, first, latest or none.",
+        "operationId": "monitorArtist",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the artist's title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArtistMonitorChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The artist as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TitleDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/artist/{id}/refresh": {
+      "post": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Reads an artist from MusicBrainz again with its albums, and every album with its\nreleases and tracks; rescans its folder when the media management settings say so.",
+        "operationId": "refreshArtist",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the artist's title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The artist as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Title"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/artist/{id}/statistics": {
+      "get": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "The figures of each version of an artist: tracks, files, size, the next and the last\nalbum, and the same for each album.",
+        "operationId": "artistStatistics",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the artist's title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The figures, one per version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ArtistStatistics"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8102,6 +9274,66 @@
         }
       }
     },
+    "/importlist/callback": {
+      "get": {
+        "tags": [
+          "Import lists"
+        ],
+        "summary": "Where a service sends the browser at the end of a sign-in that comes back to Mediarr (the\nredirect URI of an OAuth authorization code flow, such as Spotify's). The list's form,\nstill open, finishes the sign-in with what arrived; this page only says so.",
+        "operationId": "importListSignInCallback",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "description": "The code the sign-in gave.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "The random state the sign-in was started with.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "Why the sign-in did not happen.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page saying how the sign-in went",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportListSignInPage"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/importlist/movie": {
       "get": {
         "tags": [
@@ -15674,6 +16906,418 @@
         }
       }
     },
+    "/metadataprofile": {
+      "get": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "The metadata profiles: which albums of an artist the library keeps.",
+        "operationId": "listMetadataProfiles",
+        "responses": {
+          "200": {
+            "description": "The profiles",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MetadataProfile"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Adds a metadata profile.",
+        "operationId": "createMetadataProfile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MetadataProfileInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadataprofile/schema": {
+      "get": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Every type and status a metadata profile can keep, none of them kept.",
+        "operationId": "metadataProfileSchema",
+        "responses": {
+          "200": {
+            "description": "An empty profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataProfile"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadataprofile/{id}": {
+      "get": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "One metadata profile.",
+        "operationId": "getMetadataProfile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the profile",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataProfile"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Changes a metadata profile; the `None` profile cannot be changed.",
+        "operationId": "updateMetadataProfile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the profile",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MetadataProfileInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Deletes a metadata profile no artist uses; the `None` profile cannot be deleted.",
+        "operationId": "deleteMetadataProfile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the profile",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The profile is gone"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/movie/editor": {
       "put": {
         "tags": [
@@ -20863,6 +22507,171 @@
         }
       }
     },
+    "/retag": {
+      "get": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "What writing the library's metadata into the tags of an artist's files would change.",
+        "operationId": "retagPreview",
+        "parameters": [
+          {
+            "name": "artistId",
+            "in": "query",
+            "description": "The artist's title.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "albumId",
+            "in": "query",
+            "description": "Only the files of this album.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The files whose tags would change, with the changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RetagPreview"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "Writes the library's metadata into the tags of an artist's files.",
+        "operationId": "retagFiles",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetagRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How many files changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetagOutcome"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/rootfolder": {
       "get": {
         "tags": [
@@ -24717,6 +26526,69 @@
         }
       }
     },
+    "/trackfile/{id}/tags": {
+      "get": {
+        "tags": [
+          "Music"
+        ],
+        "summary": "What the tags and the audio properties of a track file say, read from the file.",
+        "operationId": "trackFileTags",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the file",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tags",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileTags"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/user": {
       "get": {
         "tags": [
@@ -26056,6 +27928,56 @@
           "sync"
         ]
       },
+      "AddAlbum": {
+        "type": "object",
+        "description": "An album to add on its own (upstream's `POST album`): to its artist when the artist is in\nthe library, else with the artist, which then keeps only the albums asked for.",
+        "required": [
+          "albumMbid"
+        ],
+        "properties": {
+          "albumMbid": {
+            "type": "string",
+            "description": "MusicBrainz id of the release group."
+          },
+          "monitored": {
+            "type": "boolean"
+          },
+          "search": {
+            "type": "boolean",
+            "description": "Look for the album right after."
+          },
+          "rootFolderId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Where an artist not in the library goes."
+          },
+          "profileId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "metadataProfileId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "AddFromSource": {
         "type": "object",
         "description": "A title to add from what a metadata provider knows of it: the \"add\" of every media type,\nwhich import lists, collections, requests and people use alike.",
@@ -26244,6 +28166,149 @@
             "$ref": "#/components/schemas/Freshness"
           }
         }
+      },
+      "AlbumChange": {
+        "type": "object",
+        "description": "An album changed (upstream's `PUT album/{id}`): its monitoring, whether any release is\ngood enough, and which release is wanted.",
+        "properties": {
+          "monitored": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "anyReleaseOk": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "releaseId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The release that becomes the wanted one.",
+            "default": null
+          },
+          "versionId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The version the change is for; every version when left out.",
+            "default": null
+          }
+        },
+        "additionalProperties": false
+      },
+      "AlbumMoment": {
+        "type": "object",
+        "description": "An album and when it comes or came out.",
+        "required": [
+          "albumId",
+          "title",
+          "releaseDate"
+        ],
+        "properties": {
+          "albumId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "title": {
+            "type": "string"
+          },
+          "releaseDate": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AlbumStatistics": {
+        "type": "object",
+        "description": "The figures of one album in one version.",
+        "required": [
+          "albumId",
+          "monitored",
+          "releaseId",
+          "trackFileCount",
+          "trackCount",
+          "totalTrackCount",
+          "sizeOnDisk",
+          "percentOfTracks"
+        ],
+        "properties": {
+          "albumId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "monitored": {
+            "type": "boolean"
+          },
+          "releaseId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The release that is wanted."
+          },
+          "trackFileCount": {
+            "type": "integer",
+            "description": "Tracks of the wanted release that have a file.",
+            "minimum": 0
+          },
+          "trackCount": {
+            "type": "integer",
+            "description": "Tracks of the wanted release (when the album is monitored, or have a file).",
+            "minimum": 0
+          },
+          "totalTrackCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sizeOnDisk": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "percentOfTracks": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "AlbumsMonitored": {
+        "type": "object",
+        "description": "Many albums monitored or not at once (upstream's `PUT album/monitor`).",
+        "required": [
+          "albumIds",
+          "monitored"
+        ],
+        "properties": {
+          "albumIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "monitored": {
+            "type": "boolean"
+          },
+          "versionId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The version the change is for; every version when left out."
+          }
+        },
+        "additionalProperties": false
       },
       "AlternateTitle": {
         "type": "object",
@@ -26492,7 +28557,11 @@
           "healthRestored",
           "applicationUpdate",
           "manualInteractionRequired",
-          "importComplete"
+          "importComplete",
+          "itemDelete",
+          "retag",
+          "downloadFailure",
+          "importFailure"
         ]
       },
       "AppProfile": {
@@ -26737,6 +28806,337 @@
           }
         }
       },
+      "ArtistEditorChange": {
+        "type": "object",
+        "description": "Many artists changed at once (upstream's artist editor).",
+        "properties": {
+          "titleIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "default": []
+          },
+          "monitored": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "monitorNewItems": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ArtistNewItemMonitor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "profileId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Quality profile.",
+            "default": null
+          },
+          "metadataProfileId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null
+          },
+          "rootFolderId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Moves every version to this root folder, keeping its folder name.",
+            "default": null
+          },
+          "moveFiles": {
+            "type": "boolean",
+            "description": "With a new root folder: move the files along.",
+            "default": false
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "default": null
+          },
+          "applyTags": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`add`, `remove` or `replace` (the default).",
+            "default": null
+          }
+        },
+        "additionalProperties": false
+      },
+      "ArtistEditorDelete": {
+        "type": "object",
+        "required": [
+          "titleIds"
+        ],
+        "properties": {
+          "titleIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "deleteFiles": {
+            "type": "boolean"
+          },
+          "addImportListExclusion": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ArtistImportCandidate": {
+        "type": "object",
+        "description": "A folder of a root folder that no artist uses, with what MusicBrainz thinks it is.",
+        "required": [
+          "name",
+          "path",
+          "matches",
+          "existingTitleId"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Hit"
+            },
+            "description": "The artists that fit the folder's name, the likeliest first."
+          },
+          "existingTitleId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "An artist of the library already uses the first match's id."
+          }
+        }
+      },
+      "ArtistImportExisting": {
+        "type": "object",
+        "description": "One folder to take in.",
+        "required": [
+          "rootFolderId",
+          "folder",
+          "id"
+        ],
+        "properties": {
+          "rootFolderId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "folder": {
+            "type": "string",
+            "description": "The folder's name inside the root folder."
+          },
+          "id": {
+            "type": "string",
+            "description": "MusicBrainz id of the artist."
+          },
+          "profileId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "metadataProfileId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "monitored": {
+            "type": "boolean"
+          },
+          "monitor": {
+            "$ref": "#/components/schemas/ArtistMonitorType"
+          },
+          "monitorNewItems": {
+            "$ref": "#/components/schemas/ArtistNewItemMonitor"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "search": {
+            "type": "boolean",
+            "description": "Look for missing albums right after."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ArtistMonitorChange": {
+        "type": "object",
+        "required": [
+          "monitor"
+        ],
+        "properties": {
+          "versionId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The version whose monitoring changes; every version when left out."
+          },
+          "monitor": {
+            "$ref": "#/components/schemas/ArtistMonitorType"
+          },
+          "albumsToMonitor": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "MusicBrainz ids of albums to monitor in place of the option."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ArtistMonitorType": {
+        "type": "string",
+        "description": "Which albums of an artist to monitor (upstream's `MonitorTypes`).",
+        "enum": [
+          "all",
+          "future",
+          "missing",
+          "existing",
+          "first",
+          "latest",
+          "none",
+          "unknown"
+        ]
+      },
+      "ArtistNewItemMonitor": {
+        "type": "string",
+        "description": "What becomes of albums that appear later (upstream's `NewItemMonitorTypes`).",
+        "enum": [
+          "all",
+          "none",
+          "new"
+        ]
+      },
+      "ArtistStatistics": {
+        "type": "object",
+        "description": "The figures of an artist in one version.",
+        "required": [
+          "titleId",
+          "versionId",
+          "albumCount",
+          "trackFileCount",
+          "trackCount",
+          "totalTrackCount",
+          "sizeOnDisk",
+          "percentOfTracks",
+          "nextAlbum",
+          "lastAlbum",
+          "releaseGroups",
+          "albums"
+        ],
+        "properties": {
+          "titleId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "versionId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "albumCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "trackFileCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "trackCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "totalTrackCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sizeOnDisk": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "percentOfTracks": {
+            "type": "number",
+            "format": "double"
+          },
+          "nextAlbum": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AlbumMoment",
+                "description": "The next monitored album to come out, and the last that did."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastAlbum": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AlbumMoment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "releaseGroups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "albums": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlbumStatistics"
+            }
+          }
+        }
+      },
       "ArtworkAnswer": {
         "type": "object",
         "description": "Pictures of a title or an item.",
@@ -26754,6 +29154,26 @@
           },
           "freshness": {
             "$ref": "#/components/schemas/Freshness"
+          }
+        }
+      },
+      "AudioTagChange": {
+        "type": "object",
+        "description": "One tag of a file that a retag changed.",
+        "required": [
+          "field",
+          "old",
+          "new"
+        ],
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "old": {
+            "type": "string"
+          },
+          "new": {
+            "type": "string"
           }
         }
       },
@@ -30903,6 +33323,169 @@
           "release"
         ]
       },
+      "FileTags": {
+        "type": "object",
+        "description": "What the tags and the audio properties of a file say.",
+        "required": [
+          "title",
+          "artist",
+          "albumArtist",
+          "album",
+          "trackNumber",
+          "trackTotal",
+          "discNumber",
+          "discTotal",
+          "year",
+          "date",
+          "originalDate",
+          "country",
+          "label",
+          "catalogNumber",
+          "disambiguation",
+          "mediaFormat",
+          "genres",
+          "comment",
+          "recordingMbid",
+          "trackMbid",
+          "releaseMbid",
+          "releaseGroupMbid",
+          "artistMbid",
+          "albumArtistMbid",
+          "duration",
+          "bitrate",
+          "sampleRate",
+          "bitDepth",
+          "channels",
+          "codec",
+          "fileType",
+          "tagTypes"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "artist": {
+            "type": "string"
+          },
+          "albumArtist": {
+            "type": "string"
+          },
+          "album": {
+            "type": "string"
+          },
+          "trackNumber": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "trackTotal": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "discNumber": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "discTotal": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "year": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "date": {
+            "type": "string",
+            "description": "The release date as written, `2001-05-14` or a part of it."
+          },
+          "originalDate": {
+            "type": "string"
+          },
+          "country": {
+            "type": "string",
+            "description": "ISO 3166 code of the country of the release."
+          },
+          "label": {
+            "type": "string"
+          },
+          "catalogNumber": {
+            "type": "string"
+          },
+          "disambiguation": {
+            "type": "string"
+          },
+          "mediaFormat": {
+            "type": "string"
+          },
+          "genres": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "comment": {
+            "type": "string"
+          },
+          "recordingMbid": {
+            "type": "string"
+          },
+          "trackMbid": {
+            "type": "string"
+          },
+          "releaseMbid": {
+            "type": "string"
+          },
+          "releaseGroupMbid": {
+            "type": "string"
+          },
+          "artistMbid": {
+            "type": "string"
+          },
+          "albumArtistMbid": {
+            "type": "string"
+          },
+          "duration": {
+            "type": "number",
+            "format": "double",
+            "description": "Seconds."
+          },
+          "bitrate": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Kilobits a second."
+          },
+          "sampleRate": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "bitDepth": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "channels": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "codec": {
+            "type": "string",
+            "description": "The codec, in the words quality is parsed from: `FLAC`, `MP3`, `ALAC`..."
+          },
+          "fileType": {
+            "type": "string",
+            "description": "The kind of file: `Flac`, `Mpeg`, `Mp4`..."
+          },
+          "tagTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Kinds of tag the file carries: `ID3v2`, `VorbisComments`..."
+          }
+        }
+      },
       "FilterCondition": {
         "type": "object",
         "description": "One condition of a filter.",
@@ -32190,7 +34773,8 @@
         "description": "What a list is made of, which decides the media types it can add to. Each media type that\ntakes lists declares one ([`ImportListUse`]); a list kind says which kinds it serves.",
         "enum": [
           "movie",
-          "series"
+          "series",
+          "music"
         ]
       },
       "ImportListMediaType": {
@@ -32380,6 +34964,10 @@
           }
         },
         "additionalProperties": false
+      },
+      "ImportListSignInPage": {
+        "type": "string",
+        "description": "The page a sign-in ends on."
       },
       "ImportListSyncRequest": {
         "type": "object",
@@ -34004,6 +36592,8 @@
           "trakt",
           "plex",
           "simkl",
+          "lastFm",
+          "spotify",
           "other",
           "advanced"
         ]
@@ -36762,6 +39352,75 @@
           "music"
         ]
       },
+      "MetadataProfile": {
+        "type": "object",
+        "description": "A metadata profile.",
+        "required": [
+          "id",
+          "name",
+          "primaryAlbumTypes",
+          "secondaryAlbumTypes",
+          "releaseStatuses"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "primaryAlbumTypes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileEntry"
+            }
+          },
+          "secondaryAlbumTypes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileEntry"
+            }
+          },
+          "releaseStatuses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileEntry"
+            }
+          }
+        }
+      },
+      "MetadataProfileInput": {
+        "type": "object",
+        "description": "A metadata profile as it is added or changed. Types and statuses left out are not kept.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "primaryAlbumTypes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileEntry"
+            }
+          },
+          "secondaryAlbumTypes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileEntry"
+            }
+          },
+          "releaseStatuses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileEntry"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "Modifier": {
         "type": "string",
         "description": "What was done to a video release besides its source (Radarr's `Modifier`).",
@@ -38288,6 +40947,26 @@
                 "type": "boolean",
                 "description": "Every file of a download was imported (upstream's `OnImportComplete`).",
                 "default": false
+              },
+              "onItemDelete": {
+                "type": "boolean",
+                "description": "An album (an item below a title) was deleted (upstream Lidarr's `OnAlbumDelete`).",
+                "default": false
+              },
+              "onRetag": {
+                "type": "boolean",
+                "description": "The tags of a file were written (upstream Lidarr's `OnTrackRetag`).",
+                "default": false
+              },
+              "onDownloadFailure": {
+                "type": "boolean",
+                "description": "A download failed in its client (upstream Lidarr's `OnDownloadFailure`).",
+                "default": false
+              },
+              "onImportFailure": {
+                "type": "boolean",
+                "description": "Files of a download could not be imported (upstream Lidarr's `OnImportFailure`).",
+                "default": false
               }
             }
           },
@@ -38509,6 +41188,26 @@
               "onImportComplete": {
                 "type": "boolean",
                 "description": "Every file of a download was imported (upstream's `OnImportComplete`).",
+                "default": false
+              },
+              "onItemDelete": {
+                "type": "boolean",
+                "description": "An album (an item below a title) was deleted (upstream Lidarr's `OnAlbumDelete`).",
+                "default": false
+              },
+              "onRetag": {
+                "type": "boolean",
+                "description": "The tags of a file were written (upstream Lidarr's `OnTrackRetag`).",
+                "default": false
+              },
+              "onDownloadFailure": {
+                "type": "boolean",
+                "description": "A download failed in its client (upstream Lidarr's `OnDownloadFailure`).",
+                "default": false
+              },
+              "onImportFailure": {
+                "type": "boolean",
+                "description": "Files of a download could not be imported (upstream Lidarr's `OnImportFailure`).",
                 "default": false
               }
             }
@@ -39472,6 +42171,23 @@
           "semiPrivate",
           "private"
         ]
+      },
+      "ProfileEntry": {
+        "type": "object",
+        "description": "One type or status and whether the profile keeps it.",
+        "required": [
+          "name",
+          "allowed"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "allowed": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "ProfileItem": {
         "type": "object",
@@ -41100,6 +43816,96 @@
             "type": "string"
           }
         }
+      },
+      "RetagOutcome": {
+        "type": "object",
+        "required": [
+          "written"
+        ],
+        "properties": {
+          "written": {
+            "type": "integer",
+            "description": "How many files had their tags written.",
+            "minimum": 0
+          }
+        }
+      },
+      "RetagPreview": {
+        "type": "object",
+        "description": "What writing the tags would change in one file.",
+        "required": [
+          "fileId",
+          "artistId",
+          "trackIds",
+          "trackNumbers",
+          "path",
+          "changes"
+        ],
+        "properties": {
+          "fileId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "artistId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "albumId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "trackIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "trackNumbers": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "Absolute track numbers on the release."
+          },
+          "path": {
+            "type": "string"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AudioTagChange"
+            }
+          }
+        }
+      },
+      "RetagRequest": {
+        "type": "object",
+        "required": [
+          "artistId"
+        ],
+        "properties": {
+          "artistId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "fileIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The files to write; every file of the artist when left out."
+          }
+        },
+        "additionalProperties": false
       },
       "Revision": {
         "type": "object",
@@ -44712,6 +47518,10 @@
     {
       "name": "Movies",
       "description": "Movies: refreshing from TMDB, the movie editor, importing existing folders, collections"
+    },
+    {
+      "name": "Music",
+      "description": "Music: refreshing from MusicBrainz, monitoring, the artist and album editors, albums on their own, metadata profiles, the tags inside audio files, importing existing folders"
     },
     {
       "name": "Series",

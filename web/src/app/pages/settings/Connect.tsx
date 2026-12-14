@@ -44,6 +44,10 @@ const TRIGGERS = [
   { key: "onHealthRestored", announcement: "healthRestored", label: "On Health Restored", help: "When a health issue is resolved" },
   { key: "onApplicationUpdate", announcement: "applicationUpdate", label: "On Application Update", help: "When the application is updated" },
   { key: "onManualInteractionRequired", announcement: "manualInteractionRequired", label: "On Manual Interaction Required", help: "When a download needs a person to look at it" },
+  { key: "onItemDelete", announcement: "itemDelete", label: "On Album Delete", help: "When an album (or another part of a title) is removed from the library" },
+  { key: "onRetag", announcement: "retag", label: "On Track Retag", help: "When the tags of a track file are written" },
+  { key: "onDownloadFailure", announcement: "downloadFailure", label: "On Download Failure", help: "When a download fails" },
+  { key: "onImportFailure", announcement: "importFailure", label: "On Import Failure", help: "When files of a download could not be imported" },
 ] as const;
 
 type TriggerKey = (typeof TRIGGERS)[number]["key"];

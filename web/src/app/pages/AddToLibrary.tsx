@@ -11,6 +11,7 @@ import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { qualityProfilesQuery } from "./settings/profiles/common";
+import { metadataProfilesQuery } from "./settings/profiles/MetadataProfiles";
 
 /** A setting a media type gives each version, as a form control. */
 export function VersionFieldInput({ field, value, onChange }: { field: SettingField; value: unknown; onChange: (value: unknown) => void }) {
@@ -47,6 +48,22 @@ export function VersionFieldInput({ field, value, onChange }: { field: SettingFi
 
 export function defaultsOf(fields: SettingField[]): Record<string, unknown> {
   return Object.fromEntries(fields.map((field) => [field.key, field.default]));
+}
+
+/** The metadata profile an artist is added with: which of its albums and releases are kept. */
+export function MetadataProfileSelect({ help, value, onChange }: { help?: string; value: unknown; onChange: (value: number) => void }) {
+  const profiles = useQuery(metadataProfilesQuery());
+  const list = profiles.data ?? [];
+  const chosen = typeof value === "number" && list.some((profile) => profile.id === value) ? value : (list[0]?.id ?? 0);
+  return (
+    <SelectField label="Metadata profile" help={help} value={String(chosen)} onChange={(event) => onChange(Number(event.target.value))}>
+      {list.map((profile) => (
+        <option key={profile.id} value={profile.id}>
+          {profile.name}
+        </option>
+      ))}
+    </SelectField>
+  );
 }
 
 /** Adds a title the metadata providers know to the library. */
@@ -132,9 +149,13 @@ export function AddToLibraryDialog({ type, source, id, name, onClose }: { type: 
                 ))}
               </SelectField>
               {choosesMonitor ? null : <Switch label="Monitored" checked={monitored} onChange={setMonitored} />}
-              {[...type.addOptions, ...type.titleSettings].map((field) => (
-                <VersionFieldInput key={field.key} field={field} value={options[field.key]} onChange={(value) => setOptions({ ...options, [field.key]: value })} />
-              ))}
+              {[...type.addOptions, ...type.titleSettings].map((field) =>
+                field.key === "metadataProfileId" ? (
+                  <MetadataProfileSelect key={field.key} help={field.help} value={options[field.key]} onChange={(value) => setOptions({ ...options, [field.key]: value })} />
+                ) : (
+                  <VersionFieldInput key={field.key} field={field} value={options[field.key]} onChange={(value) => setOptions({ ...options, [field.key]: value })} />
+                ),
+              )}
               {type.versionFields.map((field) => (
                 <VersionFieldInput key={field.key} field={field} value={data[field.key]} onChange={(value) => setData({ ...data, [field.key]: value })} />
               ))}
