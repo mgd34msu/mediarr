@@ -60,6 +60,7 @@ impl Extension for ReleasesExtension {
                 Some((module.descriptor().id, (*usage).clone()))
             })
             .collect();
+        core.housekeeping().register(Arc::new(ProfileFormatsJob(core.db().clone())));
         let releases = Releases::new(core.db().clone(), core.events().clone(), core.tags().clone(), media);
         releases.ensure_defaults().await?;
         core.library().set_profiles(Arc::new(releases.version_profile_rules()));
@@ -141,4 +142,39 @@ impl mediarr_core::health::HealthCheck for IndexerDownloadClientCheck {
 
 fn search_uses_empty(search: &ReleaseSearch) -> bool {
     search.media_types().is_empty()
+}
+
+/// Scores of custom formats or quality profiles that are gone, where the database did not
+/// remove them with the format (upstream's `CleanupQualityProfileFormatItems`). A format a
+/// profile has no score for counts 0, as upstream fills it in.
+struct ProfileFormatsJob(mediarr_db::Db);
+
+#[async_trait::async_trait]
+impl mediarr_core::housekeeping::HousekeepingJob for ProfileFormatsJob {
+    fn name(&self) -> &'static str {
+        "quality profile format scores"
+    }
+
+    async fn run(&self) -> std::result::Result<String, String> {
+        use mediarr_db::sea_orm::{ConnectionTrait, Statement};
+        let removed = self
+            .0
+            .write(|txn| async move {
+                let backend = txn.get_database_backend();
+                let gone = txn
+                    .execute_raw(Statement::from_string(
+                        backend,
+                        "DELETE FROM quality_profile_format WHERE format_id NOT IN (SELECT id FROM custom_format) \
+                         OR profile_id NOT IN (SELECT id FROM quality_profile) \
+                         OR format_id IN (SELECT f.id FROM custom_format f JOIN quality_profile p \
+                             ON p.id = quality_profile_format.profile_id WHERE f.media_type <> p.media_type)",
+                    ))
+                    .await?
+                    .rows_affected();
+                Ok::<_, mediarr_core::Error>(gone)
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(format!("removed {removed} scores"))
+    }
 }

@@ -309,6 +309,11 @@ impl Core {
         health.register(Arc::new(crate::health::PackageMessageCheck));
         housekeeping
             .register(Arc::new(CommandHistoryJob { commands: commands.clone(), settings: settings.clone() }));
+        housekeeping.register(Arc::new(crate::tags::UnusedTagsJob(tags.clone())));
+        housekeeping.register(Arc::new(crate::housekeeping::MetadataFilesJob(db.clone())));
+        housekeeping.register(Arc::new(crate::housekeeping::LibraryOrphansJob(db.clone())));
+        tags.held_in("auto_tag", "tags");
+        tags.held_in("auto_tag", "specifications");
         commands.register(Arc::new(CheckHealthCommand(health.clone())))?;
         commands.register(Arc::new(housekeeping.clone()))?;
         commands.register(Arc::new(TrimLogsCommand(logs.clone())))?;

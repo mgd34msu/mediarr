@@ -142,3 +142,95 @@ impl HousekeepingJob for CommandHistoryJob {
         Ok(format!("removed {removed} older than {days} days"))
     }
 }
+
+/// Metadata files recorded with an absolute path (which a file within the title's folder
+/// cannot have), and the older of two records of one metadata file (upstream's
+/// `CleanupAbsolutePathMetadataFiles` and `CleanupDuplicateMetadataFiles`).
+#[derive(Debug)]
+pub struct MetadataFilesJob(pub mediarr_db::Db);
+
+#[async_trait::async_trait]
+impl HousekeepingJob for MetadataFilesJob {
+    fn name(&self) -> &'static str {
+        "metadata file records"
+    }
+
+    async fn run(&self) -> std::result::Result<String, String> {
+        use mediarr_db::sea_orm::{ConnectionTrait, Statement};
+        let (absolute, duplicate) = self
+            .0
+            .write(|txn| async move {
+                let backend = txn.get_database_backend();
+                // A backslash in a pattern is an escape on PostgreSQL and a plain character on
+                // SQLite.
+                let backslash = if backend == mediarr_db::sea_orm::DbBackend::Postgres { "\\\\" } else { "\\" };
+                let absolute = txn
+                    .execute_raw(Statement::from_string(
+                        backend,
+                        format!(
+                            "DELETE FROM extra_file WHERE kind = 'metadata' AND (relative_path LIKE '/%' \
+                             OR relative_path LIKE '{backslash}%' OR relative_path LIKE '_:{backslash}%' \
+                             OR relative_path LIKE '_:/%')"
+                        ),
+                    ))
+                    .await?
+                    .rows_affected();
+                let duplicate = txn
+                    .execute_raw(Statement::from_string(
+                        backend,
+                        "DELETE FROM extra_file WHERE id IN (SELECT MIN(id) FROM extra_file WHERE kind = 'metadata' \
+                         GROUP BY version_id, relative_path HAVING COUNT(*) > 1)",
+                    ))
+                    .await?
+                    .rows_affected();
+                Ok::<_, crate::Error>((absolute, duplicate))
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(format!("removed {absolute} with absolute paths and {duplicate} duplicates"))
+    }
+}
+
+/// Rows of the library whose title is gone, where the database did not remove them with it
+/// (upstream's `CleanupOrphanedMovies`), and files recorded against another title than their
+/// version's (upstream's `FixWronglyMatchedMovieFiles`).
+#[derive(Debug)]
+pub struct LibraryOrphansJob(pub mediarr_db::Db);
+
+#[async_trait::async_trait]
+impl HousekeepingJob for LibraryOrphansJob {
+    fn name(&self) -> &'static str {
+        "orphaned library rows"
+    }
+
+    async fn run(&self) -> std::result::Result<String, String> {
+        use mediarr_db::sea_orm::{ConnectionTrait, Statement};
+        let (rows, files) = self
+            .0
+            .write(|txn| async move {
+                let backend = txn.get_database_backend();
+                let mut rows = 0;
+                for sql in [
+                    "DELETE FROM media_file WHERE title_id NOT IN (SELECT id FROM title)",
+                    "DELETE FROM extra_file WHERE title_id NOT IN (SELECT id FROM title)",
+                    "DELETE FROM item WHERE title_id NOT IN (SELECT id FROM title)",
+                    "DELETE FROM title_version WHERE title_id NOT IN (SELECT id FROM title)",
+                ] {
+                    rows += txn.execute_raw(Statement::from_string(backend, sql)).await?.rows_affected();
+                }
+                let files = txn
+                    .execute_raw(Statement::from_string(
+                        backend,
+                        "UPDATE media_file SET title_id = (SELECT v.title_id FROM title_version v WHERE v.id = media_file.version_id) \
+                         WHERE version_id IN (SELECT id FROM title_version) \
+                         AND title_id <> (SELECT v.title_id FROM title_version v WHERE v.id = media_file.version_id)",
+                    ))
+                    .await?
+                    .rows_affected();
+                Ok::<_, crate::Error>((rows, files))
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(format!("removed {rows} rows of titles that are gone and fixed the title of {files} files"))
+    }
+}

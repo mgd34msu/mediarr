@@ -64,3 +64,93 @@ impl HousekeepingJob for GrabsJob {
         Ok(format!("removed {gone} finished grabs"))
     }
 }
+
+/// Blocklist entries of titles that are gone, and the standing of download clients that are
+/// gone (upstream's `CleanupOrphanedBlocklist` and `CleanupOrphanedDownloadClientStatus`).
+#[derive(Debug)]
+pub struct OrphansJob(pub Downloads);
+
+#[async_trait::async_trait]
+impl HousekeepingJob for OrphansJob {
+    fn name(&self) -> &'static str {
+        "orphaned blocklist entries and download client statuses"
+    }
+
+    async fn run(&self) -> Result<String, String> {
+        use mediarr_db::sea_orm::{ConnectionTrait, Statement};
+        let (blocked, statuses) = self
+            .0
+            .inner
+            .db
+            .write(|txn| async move {
+                let backend = txn.get_database_backend();
+                let blocked = txn
+                    .execute_raw(Statement::from_string(
+                        backend,
+                        "DELETE FROM blocklist WHERE title_id IS NOT NULL AND title_id NOT IN (SELECT id FROM title)",
+                    ))
+                    .await?
+                    .rows_affected();
+                let clients: Vec<i64> =
+                    crate::entity::client::Entity::find().all(&*txn).await?.into_iter().map(|c| c.id).collect();
+                let statuses = crate::entity::client_status::Entity::delete_many()
+                    .filter(crate::entity::client_status::Column::ClientId.is_not_in(clients))
+                    .exec(&*txn)
+                    .await?
+                    .rows_affected;
+                Ok::<_, crate::Error>((blocked, statuses))
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(format!("removed {blocked} blocklist entries and {statuses} client statuses"))
+    }
+}
+
+/// Failure times of download clients in the future (a clock that was wrong) are brought back
+/// to now, and a client is not left disabled longer than the longest back-off (upstream's
+/// `FixFutureDownloadClientStatusTimes`).
+#[derive(Debug)]
+pub struct FutureStatusJob(pub Downloads);
+
+#[async_trait::async_trait]
+impl HousekeepingJob for FutureStatusJob {
+    fn name(&self) -> &'static str {
+        "download client status times"
+    }
+
+    async fn run(&self) -> Result<String, String> {
+        use mediarr_db::sea_orm::{ActiveModelTrait, ActiveValue::Set};
+        let now = chrono::Utc::now();
+        let longest = Duration::seconds(crate::store::BACK_OFF[crate::store::BACK_OFF.len() - 1]);
+        let fixed = self
+            .0
+            .inner
+            .db
+            .write(|txn| async move {
+                let mut fixed = 0u64;
+                for row in crate::entity::client_status::Entity::find().all(&*txn).await? {
+                    let future = |t: Option<chrono::DateTime<chrono::Utc>>| t.is_some_and(|t| t > now);
+                    let too_far = row.disabled_till.is_some_and(|d| d - now > longest);
+                    if !(future(row.initial_failure) || future(row.most_recent_failure) || too_far) {
+                        continue;
+                    }
+                    let mut active: crate::entity::client_status::ActiveModel = row.clone().into();
+                    if future(row.initial_failure) {
+                        active.initial_failure = Set(Some(now));
+                    }
+                    if future(row.most_recent_failure) {
+                        active.most_recent_failure = Set(Some(now));
+                    }
+                    if too_far {
+                        active.disabled_till = Set(Some(now + longest));
+                    }
+                    active.update(&*txn).await?;
+                    fixed += 1;
+                }
+                Ok::<_, crate::Error>(fixed)
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(format!("fixed {fixed} client statuses"))
+    }
+}

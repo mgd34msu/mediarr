@@ -23,7 +23,7 @@ use crate::model::Protocol;
 pub const TAG_KIND: &str = "downloadClient";
 
 /// Seconds a client is left alone at each level of failure.
-const BACK_OFF: [i64; 6] = [0, 60, 5 * 60, 15 * 60, 30 * 60, 60 * 60];
+pub(crate) const BACK_OFF: [i64; 6] = [0, 60, 5 * 60, 15 * 60, 30 * 60, 60 * 60];
 
 /// How long after a first failure further failures do not yet raise the level.
 const GRACE: i64 = 5 * 60;
