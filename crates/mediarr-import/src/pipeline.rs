@@ -819,6 +819,46 @@ impl Pipeline {
         });
     }
 
+    /// Tells that files of a download could not be imported (upstream Lidarr's
+    /// `AlbumImportIncompleteEvent` and `OnImportFailure`).
+    async fn announce_incomplete(
+        &self,
+        job: &ImportJob,
+        title_id: i64,
+        results: &[ImportResult],
+        grab: Option<&GrabInfo>,
+    ) {
+        let detail = self.core.library().get_title(title_id).await.ok();
+        let title = match &detail {
+            Some(detail) => Some(title_info(&self.core, &detail.title, detail.title.versions.first()).await),
+            None => None,
+        };
+        let items = match (&detail, grab) {
+            (Some(detail), Some(grab)) => item_infos(&detail.items, &grab.item_ids),
+            _ => Vec::new(),
+        };
+        let messages: Vec<String> = results
+            .iter()
+            .filter(|r| !r.imported)
+            .map(|r| {
+                let why: Vec<String> =
+                    r.errors.iter().cloned().chain(r.rejections.iter().map(|x| x.message.clone())).collect();
+                let name = Path::new(&r.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                format!("{name}: {}", why.join(", "))
+            })
+            .collect();
+        if messages.is_empty() {
+            return;
+        }
+        self.core.events().announce(Body::ImportFailure {
+            title,
+            items,
+            release: grab.map(|g| release_info(g, g.quality.clone(), &[], 0)),
+            messages,
+            source_path: job.output_path.clone(),
+        });
+    }
+
     /// Transfers the file, through the import script when one is set.
     #[allow(clippy::too_many_arguments)]
     async fn put_in_place(
@@ -1092,6 +1132,9 @@ impl Importer for DownloadImporter {
         }
         let already = !imported_any
             && results.iter().all(|r| r.rejections.iter().any(|x| x.reason == "alreadyImported"));
+        if !complete && !already {
+            pipeline.announce_incomplete(job, title_id, &results, announced_grab.as_ref()).await;
+        }
         let files: Vec<ImportedFile> = results
             .into_iter()
             .filter(|r| {
