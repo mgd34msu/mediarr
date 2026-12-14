@@ -2,9 +2,12 @@ import { createRootRoute, createRoute, createRouter, redirect, type SearchSchema
 import { urlBase } from "@/lib/api";
 import type { LogLevel } from "@/lib/shapes";
 import { Dashboard } from "./pages/Dashboard";
+import { AppProfilesPage } from "./pages/indexers/AppProfiles";
 import { HistoryPage as IndexerHistoryPage } from "./pages/indexers/History";
 import { IndexersPage } from "./pages/indexers/Indexers";
+import { ProxiesPage } from "./pages/indexers/Proxies";
 import { SearchPage } from "./pages/indexers/Search";
+import { IndexerSettingsPage } from "./pages/indexers/Settings";
 import { StatsPage } from "./pages/indexers/Stats";
 import { LibraryPage } from "./pages/Library";
 import { NotFound } from "./pages/NotFound";
@@ -79,6 +82,9 @@ const indexerList = createRoute({ getParentRoute: () => indexers, path: "list", 
 const indexerSearch = createRoute({ getParentRoute: () => indexers, path: "search", component: SearchPage });
 const indexerStats = createRoute({ getParentRoute: () => indexers, path: "stats", component: StatsPage });
 const indexerHistory = createRoute({ getParentRoute: () => indexers, path: "history", component: IndexerHistoryPage });
+const indexerProxies = createRoute({ getParentRoute: () => indexers, path: "proxies", component: ProxiesPage });
+const indexerProfiles = createRoute({ getParentRoute: () => indexers, path: "profiles", component: AppProfilesPage });
+const indexerSettings = createRoute({ getParentRoute: () => indexers, path: "settings", component: IndexerSettingsPage });
 
 const settings = createRoute({ getParentRoute: () => root, path: "settings", component: SettingsSection });
 const settingsIndex = createRoute({
@@ -106,7 +112,7 @@ const title = createRoute({ getParentRoute: () => root, path: "$area/$titleId", 
 const routeTree = root.addChildren([
   home,
   system.addChildren([systemIndex, status, health, tasks, queue, logs, backups]),
-  indexers.addChildren([indexersIndex, indexerList, indexerSearch, indexerStats, indexerHistory]),
+  indexers.addChildren([indexersIndex, indexerList, indexerSearch, indexerStats, indexerHistory, indexerProxies, indexerProfiles, indexerSettings]),
   settings.addChildren([settingsIndex, general, rootFolders, tags]),
   area,
   title,

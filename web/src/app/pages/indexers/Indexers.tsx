@@ -1,10 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
-import { useDeferredValue, useState } from "react";
+import { type FormEvent, useDeferredValue, useState } from "react";
 import { QueryView } from "@/app/QueryView";
-import { apiDelete, apiPost } from "@/lib/api";
+import { TagLabels, TagPicker } from "@/app/TagPicker";
+import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import type { TestResult } from "@/lib/api-types";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, formatRelative } from "@/lib/format";
 import {
+  type AppProfile,
+  appProfilesQuery,
+  type BulkChange,
   filterSchema,
   type IndexerResource,
   type IndexerSchema,
@@ -12,7 +16,10 @@ import {
   indexersQuery,
   PRIVACY_LABEL,
   PROTOCOL_LABEL,
+  type TagChange,
+  type TestOutcome,
 } from "@/lib/indexers";
+import { tagListQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { useToast } from "@/ui/toast";
 import { Button, IconButton } from "@/ui/Button";
@@ -88,21 +95,153 @@ function SchemaPicker({ onPick, onClose }: { onPick: (schema: IndexerSchema) => 
   );
 }
 
-function StatusBadge({ indexer }: { indexer: IndexerResource }) {
-  if (!indexer.enable) return <Badge>Disabled</Badge>;
-  if (indexer.definitionMissing) return <Badge tone="danger">Definition missing</Badge>;
-  const until = indexer.status?.disabledTill;
-  if (until && new Date(until) > new Date()) return <Badge tone="warn">Failing until {formatDateTime(until)}</Badge>;
-  return <Badge tone="ok">Enabled</Badge>;
+/** Whether the indexer is in use, outdated or backing off after failures, and why. */
+function StatusCell({ indexer }: { indexer: IndexerResource }) {
+  const status = indexer.status ?? null;
+  const until = status?.disabledTill ?? null;
+  const backingOff = until !== null && new Date(until) > new Date();
+  const failing = status !== null && status.escalationLevel > 0;
+  return (
+    <div className="flex flex-col items-start gap-1 max-md:items-end">
+      <span className="flex flex-wrap gap-1 max-md:justify-end">
+        {indexer.enable ? <Badge tone={backingOff || indexer.definitionMissing ? "warn" : "ok"}>Enabled</Badge> : <Badge>Disabled</Badge>}
+        {indexer.definitionMissing ? <Badge tone="danger">Outdated</Badge> : null}
+        {backingOff ? <Badge tone="warn">Backing off</Badge> : failing ? <Badge tone="warn">Failed recently</Badge> : null}
+      </span>
+      {indexer.definitionMissing ? <span className="text-xs text-ink-muted">Its definition is no longer available; it is not used until added again.</span> : null}
+      {backingOff && until ? (
+        <span className="text-xs text-ink-muted">
+          Not used until {formatDateTime(until)} ({formatRelative(until)}), after {status?.escalationLevel ?? 0} {status?.escalationLevel === 1 ? "failure" : "failures"} in a row.
+        </span>
+      ) : failing && status?.mostRecentFailure ? (
+        <span className="text-xs text-ink-muted">Last failed {formatRelative(status.mostRecentFailure)}.</span>
+      ) : null}
+      {status?.message && (backingOff || failing) ? <span className="line-clamp-2 text-xs text-ink-muted wrap-anywhere">{status.message}</span> : null}
+    </div>
+  );
+}
+
+type TagMode = "" | TagChange;
+
+/** Changes the priority, app profile or tags of the chosen indexers at once. */
+function BulkEdit({ ids, profiles, onClose, onDone }: { ids: number[]; profiles: AppProfile[]; onClose: () => void; onDone: () => void }) {
+  const [priority, setPriority] = useState("");
+  const [profile, setProfile] = useState("");
+  const [mode, setMode] = useState<TagMode>("");
+  const [tags, setTags] = useState<number[]>([]);
+  const priorityText = priority.trim();
+  const priorityNumber = Number(priorityText);
+  const priorityError = priorityText !== "" && (!Number.isInteger(priorityNumber) || priorityNumber < 1 || priorityNumber > 50) ? "A whole number from 1 to 50." : undefined;
+  const change: BulkChange = { ids };
+  if (priorityText !== "" && !priorityError) change.priority = priorityNumber;
+  if (profile !== "") change.appProfileId = Number(profile);
+  if (mode !== "") {
+    change.tags = tags;
+    change.applyTags = mode;
+  }
+  const changes = Object.keys(change).length > 1;
+  const save = useAction(() => apiPut<IndexerResource[]>("/indexer/bulk", change), {
+    refresh: ["indexer", "tag"],
+    done: (saved) => `${saved.length.toLocaleString()} ${saved.length === 1 ? "indexer was" : "indexers were"} changed`,
+    failed: "The indexers were not changed.",
+    onDone,
+  });
+  const formId = "indexer-bulk-form";
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (changes && !priorityError) save.mutate(undefined);
+  };
+  return (
+    <Dialog
+      open
+      title={`Change ${ids.length.toLocaleString()} ${ids.length === 1 ? "indexer" : "indexers"}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" form={formId} busy={save.isPending} disabled={!changes || priorityError !== undefined}>
+            Apply
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="flex flex-col gap-4">
+        <p className="text-sm text-ink-muted">What is left unchanged here stays as each indexer has it.</p>
+        <TextField
+          label="Priority"
+          type="number"
+          inputMode="numeric"
+          min={1}
+          max={50}
+          placeholder="Unchanged"
+          error={priorityError}
+          value={priority}
+          onChange={(event) => setPriority(event.target.value)}
+        />
+        <SelectField label="App profile" value={profile} onChange={(event) => setProfile(event.target.value)}>
+          <option value="">Unchanged</option>
+          {profiles.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.name}
+            </option>
+          ))}
+        </SelectField>
+        <SelectField label="Tags" value={mode} onChange={(event) => setMode(event.target.value as TagMode)}>
+          <option value="">Unchanged</option>
+          <option value="add">Add these tags</option>
+          <option value="remove">Remove these tags</option>
+          <option value="replace">Replace the tags with these</option>
+        </SelectField>
+        {mode !== "" ? <TagPicker label={mode === "add" ? "Tags to add" : mode === "remove" ? "Tags to remove" : "The tags the indexers will carry"} value={tags} onChange={setTags} /> : null}
+      </form>
+    </Dialog>
+  );
+}
+
+/** The indexers that failed a test of all of them, with what each said. */
+function TestFailures({ outcomes, names, onClose }: { outcomes: TestOutcome[]; names: Map<number, string>; onClose: () => void }) {
+  return (
+    <Dialog
+      open
+      title="Indexers that failed the test"
+      onClose={onClose}
+      footer={
+        <Button variant="primary" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      <ul className="flex flex-col gap-3">
+        {outcomes.map((outcome) => (
+          <li key={outcome.id} className="rounded-lg border border-line p-3">
+            <p className="font-medium">{names.get(outcome.id) ?? `Indexer ${outcome.id}`}</p>
+            <p className="text-sm text-ink-muted wrap-anywhere">{outcome.message}</p>
+          </li>
+        ))}
+      </ul>
+    </Dialog>
+  );
 }
 
 export function IndexersPage() {
   const indexers = useQuery(indexersQuery());
+  const profiles = useQuery(appProfilesQuery());
+  const tags = useQuery(tagListQuery());
   const toast = useToast();
   const [picking, setPicking] = useState(false);
   const [editing, setEditing] = useState<IndexerSchema | IndexerResource | null>(null);
   const [removing, setRemoving] = useState<IndexerResource | null>(null);
   const [testing, setTesting] = useState<number | null>(null);
+  const [selected, setSelected] = useState<ReadonlySet<string | number>>(new Set());
+  const [bulkEditing, setBulkEditing] = useState(false);
+  const [bulkRemoving, setBulkRemoving] = useState(false);
+  const [failures, setFailures] = useState<TestOutcome[] | null>(null);
+
+  const list = indexers.data ?? [];
+  // Only indexers still there count as chosen: one deleted elsewhere drops out by itself.
+  const chosen = list.filter((indexer) => selected.has(indexer.id)).map((indexer) => indexer.id);
+  const names = new Map(list.map((indexer) => [indexer.id, indexer.name]));
+  const profileNames = new Map((profiles.data ?? []).map((profile) => [profile.id, profile.name]));
 
   const remove = useAction((indexer: IndexerResource) => apiDelete(`/indexer/${indexer.id}`), {
     refresh: REFRESH,
@@ -124,28 +263,51 @@ export function IndexersPage() {
       },
     },
   );
-  const testAll = useAction(() => apiPost<{ id: number; ok: boolean }[]>("/indexer/testall"), {
+  const testAll = useAction(() => apiPost<TestOutcome[]>("/indexer/testall"), {
     refresh: ["indexerStatus", "indexer"],
     done: (results) => {
       const failed = results.filter((result) => !result.ok).length;
-      return failed === 0 ? `All ${results.length.toLocaleString()} enabled indexers work` : `${failed.toLocaleString()} of ${results.length.toLocaleString()} indexers failed the test`;
+      return failed === 0 ? `All ${results.length.toLocaleString()} enabled indexers work` : undefined;
     },
     failed: "The indexers could not be tested.",
+    onDone: (results) => {
+      const failed = results.filter((result) => !result.ok);
+      if (failed.length > 0) {
+        toast.show("danger", `${failed.length.toLocaleString()} of ${results.length.toLocaleString()} indexers failed the test`);
+        setFailures(failed);
+      }
+    },
+  });
+  const setEnabled = useAction((enable: boolean) => apiPut<IndexerResource[]>("/indexer/bulk", { ids: chosen, enable } satisfies BulkChange), {
+    refresh: REFRESH,
+    done: (saved, enable) => `${saved.length.toLocaleString()} ${saved.length === 1 ? "indexer was" : "indexers were"} ${enable ? "enabled" : "disabled"}`,
+    failed: "The indexers were not changed.",
+  });
+  const removeAll = useAction((ids: number[]) => apiDelete("/indexer/bulk", { ids }), {
+    refresh: [...REFRESH, "tag"],
+    done: (_, ids) => `${ids.length.toLocaleString()} ${ids.length === 1 ? "indexer was" : "indexers were"} deleted`,
+    failed: "The indexers were not deleted.",
+    onDone: () => {
+      setBulkRemoving(false);
+      setSelected(new Set());
+    },
   });
 
   const columns: Column<IndexerResource>[] = [
     { id: "name", header: "Indexer", primary: true, cell: (indexer) => indexer.name },
-    { id: "status", header: "Status", cell: (indexer) => <StatusBadge indexer={indexer} /> },
+    { id: "status", header: "Status", cell: (indexer) => <StatusCell indexer={indexer} /> },
     { id: "protocol", header: "Protocol", cell: (indexer) => PROTOCOL_LABEL[indexer.protocol] ?? indexer.protocol },
     { id: "privacy", header: "Privacy", cell: (indexer) => PRIVACY_LABEL[indexer.privacy] ?? indexer.privacy, wideOnly: true },
     { id: "priority", header: "Priority", align: "end", cell: (indexer) => indexer.priority },
+    { id: "profile", header: "App profile", cell: (indexer) => profileNames.get(indexer.appProfileId) ?? `Profile ${indexer.appProfileId}`, wideOnly: true },
+    { id: "tags", header: "Tags", cell: (indexer) => <TagLabels ids={indexer.tags} tags={tags.data} />, wideOnly: true },
     { id: "added", header: "Added", cell: (indexer) => formatDateTime(indexer.added), wideOnly: true },
   ];
 
   return (
     <>
       <div className="mb-4 flex flex-wrap justify-end gap-2">
-        {indexers.data && indexers.data.length > 0 ? (
+        {list.length > 0 ? (
           <Button icon="check" busy={testAll.isPending} onClick={() => testAll.mutate(undefined)}>
             Test all
           </Button>
@@ -154,9 +316,31 @@ export function IndexersPage() {
           Add indexer
         </Button>
       </div>
+      {chosen.length > 0 ? (
+        <div role="toolbar" aria-label="Act on the chosen indexers" className="sticky top-0 z-10 mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface-raised p-3 shadow-lg">
+          <p className="mr-auto text-sm font-medium" aria-live="polite">
+            {chosen.length.toLocaleString()} {chosen.length === 1 ? "indexer" : "indexers"} chosen
+          </p>
+          <Button busy={setEnabled.isPending && setEnabled.variables === true} onClick={() => setEnabled.mutate(true)}>
+            Enable
+          </Button>
+          <Button busy={setEnabled.isPending && setEnabled.variables === false} onClick={() => setEnabled.mutate(false)}>
+            Disable
+          </Button>
+          <Button icon="edit" onClick={() => setBulkEditing(true)}>
+            Change
+          </Button>
+          <Button variant="danger" icon="trash" onClick={() => setBulkRemoving(true)}>
+            Delete
+          </Button>
+          <Button variant="quiet" onClick={() => setSelected(new Set())}>
+            Clear
+          </Button>
+        </div>
+      ) : null}
       <QueryView query={indexers} loading="Loading indexers" failure="The indexers could not be loaded.">
-        {(list) =>
-          list.length === 0 ? (
+        {(rows) =>
+          rows.length === 0 ? (
             <EmptyState icon="indexer" title="No indexers yet" action={<Button onClick={() => setPicking(true)}>Add indexer</Button>}>
               Indexers are the sites releases are searched on: torrent trackers, and Usenet indexers through Newznab.
             </EmptyState>
@@ -164,8 +348,9 @@ export function IndexersPage() {
             <DataList
               label="Indexers"
               columns={columns}
-              rows={list}
+              rows={rows}
               rowKey={(indexer) => indexer.id}
+              selection={{ selected, onChange: setSelected, label: (indexer) => `Select ${indexer.name}` }}
               actions={(indexer) => (
                 <>
                   <IconButton icon="check" label={`Test ${indexer.name}`} busy={test.isPending && testing === indexer.id} onClick={() => test.mutate(indexer)} />
@@ -187,6 +372,8 @@ export function IndexersPage() {
         />
       ) : null}
       {editing ? <IndexerForm source={editing} onClose={() => setEditing(null)} /> : null}
+      {bulkEditing ? <BulkEdit ids={chosen} profiles={profiles.data ?? []} onClose={() => setBulkEditing(false)} onDone={() => setBulkEditing(false)} /> : null}
+      {failures ? <TestFailures outcomes={failures} names={names} onClose={() => setFailures(null)} /> : null}
       <ConfirmDialog
         open={removing !== null}
         title={`Delete ${removing?.name ?? "this indexer"}?`}
@@ -197,6 +384,17 @@ export function IndexersPage() {
         onClose={() => setRemoving(null)}
       >
         Its history goes with it.
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={bulkRemoving}
+        title={`Delete ${chosen.length.toLocaleString()} ${chosen.length === 1 ? "indexer" : "indexers"}?`}
+        confirmLabel="Delete indexers"
+        destructive
+        busy={removeAll.isPending}
+        onConfirm={() => removeAll.mutate(chosen)}
+        onClose={() => setBulkRemoving(false)}
+      >
+        {chosen.map((id) => names.get(id) ?? `Indexer ${id}`).join(", ")}. Their history goes with them.
       </ConfirmDialog>
     </>
   );

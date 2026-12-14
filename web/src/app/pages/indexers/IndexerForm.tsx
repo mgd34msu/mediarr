@@ -1,17 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useMemo, useState } from "react";
+import { TagPicker } from "@/app/TagPicker";
 import { apiPost, apiPut } from "@/lib/api";
 import {
   appProfilesQuery,
+  CAPTCHA_FIELD,
+  type CaptchaAnswer,
   draftOf,
   editableFields,
+  type FieldDraftValue,
   type IndexerDraft,
   type IndexerResource,
   type IndexerSchema,
   inputOf,
   PRIVACY_LABEL,
   PROTOCOL_LABEL,
-  type SchemaField,
 } from "@/lib/indexers";
 import type { TestResult } from "@/lib/api-types";
 import { useAction } from "@/lib/useAction";
@@ -19,46 +22,43 @@ import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { Badge, Banner } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
+import { FieldInput, InfoBlocks } from "./fields";
 
 const REFRESH = ["indexer", "indexerStatus"];
 
-/** Text of a definition's information block, which may carry markup; it is shown as text. */
-function plain(text: string): string {
-  const doc = new DOMParser().parseFromString(text, "text/html");
-  return (doc.body.textContent ?? "").replace(/\s+/g, " ").trim();
-}
-
-function FieldInput({ field, value, error, onChange }: { field: SchemaField; value: string | boolean; error: string | undefined; onChange: (value: string | boolean) => void }) {
-  const help = field.helpText ? plain(field.helpText) : undefined;
-  switch (field.type) {
-    case "checkbox":
-      return <Switch label={field.label} help={help} checked={value === true} onChange={onChange} />;
-    case "select":
-      return (
-        <SelectField label={field.label} help={help} error={error} value={String(value)} onChange={(event) => onChange(event.target.value)}>
-          {(field.options ?? []).map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.name}
-            </option>
-          ))}
-        </SelectField>
-      );
-    default:
-      return (
-        <TextField
-          label={field.label}
-          help={help}
-          error={error}
-          type={field.type === "password" ? "password" : field.type === "number" ? "number" : "text"}
-          inputMode={field.type === "number" ? "numeric" : undefined}
-          value={String(value)}
-          onChange={(event) => onChange(event.target.value)}
-          autoComplete={field.type === "password" ? "new-password" : "off"}
-          autoCapitalize="none"
-          spellCheck={false}
-        />
-      );
-  }
+/**
+ * The captcha a site's login asks for, fetched with the settings as they are in the form, so
+ * that the person can read it and type it into the captcha field below.
+ */
+function CaptchaLoader({ source, draft }: { source: IndexerSchema | IndexerResource; draft: IndexerDraft }) {
+  const [answer, setAnswer] = useState<CaptchaAnswer | null>(null);
+  const load = useAction(() => apiPost<CaptchaAnswer>("/indexer/action/checkCaptcha", inputOf(source, draft)), {
+    refresh: [],
+    failed: "The captcha could not be loaded.",
+    onDone: setAnswer,
+  });
+  const captcha = answer?.captchaRequest ?? null;
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-line p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-ink-muted">The site asks for a captcha when signing in. Load it, then type what it shows below.</p>
+        <Button icon="refresh" busy={load.isPending} onClick={() => load.mutate(undefined)}>
+          {answer ? "Load again" : "Load captcha"}
+        </Button>
+      </div>
+      <div aria-live="polite">
+        {answer === null ? null : captcha ? (
+          <img
+            src={`data:${captcha.contentType};base64,${captcha.imageData}`}
+            alt="The captcha the site shows; type its text into the captcha field"
+            className="max-w-full rounded border border-line bg-white"
+          />
+        ) : (
+          <p className="text-sm text-ink-muted">The site asked for no captcha this time; the field can be left empty.</p>
+        )}
+      </div>
+    </div>
+  );
 }
 
 /** Adds an indexer from what can be added, or changes one that was. */
@@ -69,7 +69,6 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
   const [tested, setTested] = useState<TestResult | null>(null);
   const profiles = useQuery(appProfilesQuery());
   const fields = useMemo(() => editableFields(source.fields), [source.fields]);
-  const infos = source.fields.filter((field) => field.type === "info" || field.type === "displayinfo");
   const problems = new Map((tested?.problems ?? []).map((problem) => [problem.field, problem.message]));
 
   const save = useAction(() => (added ? apiPut<IndexerResource>(`/indexer/${source.id}`, inputOf(source, draft)) : apiPost<IndexerResource>("/indexer", inputOf(source, draft))), {
@@ -84,15 +83,16 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
     onDone: (result) => setTested(result),
   });
 
-  const set = (name: string, value: string | boolean) => setDraft((current) => ({ ...current, values: { ...current.values, [name]: value } }));
+  const set = (name: string, value: FieldDraftValue) => setDraft((current) => ({ ...current, values: { ...current.values, [name]: value } }));
   const formId = "indexer-form";
   const ready = draft.name.trim() !== "";
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (ready) save.mutate(undefined);
   };
-  const shown = fields.filter((field) => showAdvanced || !field.advanced);
-  const hasAdvanced = fields.some((field) => field.advanced);
+  // The captcha is never advanced: a login that needs one cannot do without it.
+  const shown = fields.filter((field) => showAdvanced || !field.advanced || field.name === CAPTCHA_FIELD);
+  const hasAdvanced = fields.some((field) => field.advanced && field.name !== CAPTCHA_FIELD);
 
   return (
     <Dialog
@@ -118,20 +118,24 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
           {source.language ? <Badge>{source.language}</Badge> : null}
         </div>
         {source.description ? <p className="text-sm text-ink-muted">{source.description}</p> : null}
+        {added && source.definitionMissing ? (
+          <Banner tone="warn" title="This indexer is outdated">
+            The definition it was added from is no longer available, so it cannot be used. Add the indexer again from a current definition.
+          </Banner>
+        ) : null}
         {tested ? (
           <Banner tone={tested.ok ? "ok" : "danger"} title={tested.ok ? "The test worked" : "The test failed"}>
             {tested.message}
           </Banner>
         ) : null}
-        {infos.map((info) => (
-          <p key={info.name} className="rounded-lg border border-line bg-canvas p-3 text-sm text-ink-muted">
-            {plain(String(info.value ?? info.helpText ?? ""))}
-          </p>
-        ))}
+        <InfoBlocks fields={source.fields} />
         <TextField label="Name" value={draft.name} required onChange={(event) => setDraft({ ...draft, name: event.target.value })} autoComplete="off" />
         <Switch label="Enabled" help="Searches use the indexer only while it is enabled." checked={draft.enable} onChange={(enable) => setDraft({ ...draft, enable })} />
         {shown.map((field) => (
-          <FieldInput key={field.name} field={field} value={draft.values[field.name] ?? ""} error={problems.get(field.name)} onChange={(value) => set(field.name, value)} />
+          <div key={field.name} className="flex flex-col gap-2">
+            {field.name === CAPTCHA_FIELD ? <CaptchaLoader source={source} draft={draft} /> : null}
+            <FieldInput field={field} value={draft.values[field.name] ?? (field.type === "multiselect" ? [] : "")} error={problems.get(field.name)} onChange={(value) => set(field.name, value)} />
+          </div>
         ))}
         <TextField
           label="Priority"
@@ -156,6 +160,11 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
             </option>
           ))}
         </SelectField>
+        <TagPicker
+          value={draft.tags}
+          onChange={(tags) => setDraft((current) => ({ ...current, tags }))}
+          help="An indexer goes through the proxies that share one of its tags."
+        />
         {hasAdvanced ? <Switch label="Show advanced settings" checked={showAdvanced} onChange={setShowAdvanced} /> : null}
       </form>
     </Dialog>

@@ -17,6 +17,9 @@ const INDEXERS: SectionTab[] = [
   { to: "/indexers/search", label: "Search", icon: "search" },
   { to: "/indexers/stats", label: "Statistics", icon: "stats" },
   { to: "/indexers/history", label: "History", icon: "history" },
+  { to: "/indexers/proxies", label: "Proxies", icon: "shield" },
+  { to: "/indexers/profiles", label: "App profiles", icon: "tasks" },
+  { to: "/indexers/settings", label: "Settings", icon: "settings" },
 ];
 
 const SETTINGS: SectionTab[] = [
