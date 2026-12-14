@@ -2173,24 +2173,32 @@ impl Indexers {
                     Err(e) => fail(e.to_string()),
                 })
             }
-            Some(ProxyChoice::Outbound(proxy)) => {
-                let Some(site) = self.proxy_test_site(&input.tags).await? else {
-                    return Ok(fail("there is no indexer to test the proxy against; add one first".into()));
-                };
-                let http = match self.http.client().via_proxy(&proxy) {
-                    Ok(c) => self.http.with_client(c),
-                    Err(e) => return Ok(fail(e.to_string())),
-                };
-                let mut req = HttpRequest::get(site.clone());
-                req.timeout = Some(Duration::from_secs(20));
-                Ok(match http.send(&req).await {
-                    Ok(r) if r.status == 407 => fail("the proxy refused the username and password".into()),
-                    Ok(r) => TestResult { ok: true, message: format!("{site} answered through the proxy with status {}", r.status), problems: Vec::new() },
-                    Err(e) => fail(format!("{site} could not be reached through the proxy: {e}")),
-                })
-            }
+            Some(ProxyChoice::Outbound(proxy)) => self.test_outbound_against(&proxy, &input.tags).await,
             None => Ok(fail("the proxy's settings are incomplete".into())),
         }
+    }
+
+    /// Tests an HTTP or SOCKS proxy against the site of any enabled indexer.
+    pub async fn test_outbound(&self, proxy: &OutboundProxy) -> Result<TestResult> {
+        self.test_outbound_against(proxy, &[]).await
+    }
+
+    async fn test_outbound_against(&self, proxy: &OutboundProxy, tags: &[i64]) -> Result<TestResult> {
+        let fail = |message: String| TestResult { ok: false, message, problems: Vec::new() };
+        let Some(site) = self.proxy_test_site(tags).await? else {
+            return Ok(fail("there is no indexer to test the proxy against; add one first".into()));
+        };
+        let http = match self.http.client().via_proxy(proxy) {
+            Ok(c) => self.http.with_client(c),
+            Err(e) => return Ok(fail(e.to_string())),
+        };
+        let mut req = HttpRequest::get(site.clone());
+        req.timeout = Some(Duration::from_secs(20));
+        Ok(match http.send(&req).await {
+            Ok(r) if r.status == 407 => fail("the proxy refused the username and password".into()),
+            Ok(r) => TestResult { ok: true, message: format!("{site} answered through the proxy with status {}", r.status), problems: Vec::new() },
+            Err(e) => fail(format!("{site} could not be reached through the proxy: {e}")),
+        })
     }
 
     /// The site of an indexer to test a proxy against: one sharing a tag with it first.

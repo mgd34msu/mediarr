@@ -87,6 +87,7 @@ impl Extension for IndexersExtension {
         core.health().register(Arc::new(VipCheck { indexers: service.clone(), expired: false }));
         core.health().register(Arc::new(VipCheck { indexers: service.clone(), expired: true }));
         core.health().register(Arc::new(OutdatedCheck { indexers: service.clone() }));
+        core.health().register(Arc::new(GlobalProxyCheck { core: core.clone(), indexers: service.clone() }));
         core.health().register(Arc::new(EnabledCheck { indexers: service.clone() }));
         core.health().register(Arc::new(ProxyCheck { indexers: service.clone() }));
         core.housekeeping().register(Arc::new(HistoryJob { indexers: service.clone() }));
@@ -309,6 +310,37 @@ impl HealthCheck for OutdatedCheck {
             Level::Warning,
             format!("These indexers are obsolete and will stop working: {}. Delete them and add the indexer again from the list", names.join(", ")),
         )]
+    }
+}
+
+/// The proxy set for all outbound requests: its host must resolve, and a request through it to
+/// an indexer's site must be carried.
+#[derive(Debug)]
+struct GlobalProxyCheck {
+    core: Core,
+    indexers: Arc<Indexers>,
+}
+
+#[async_trait::async_trait]
+impl HealthCheck for GlobalProxyCheck {
+    fn name(&self) -> &'static str {
+        "ProxyCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["settings"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let settings = self.core.settings().get::<mediarr_core::proxy::ProxySettings>();
+        let Some(proxy) = settings.outbound() else { return Vec::new() };
+        if self.core.http().policy().connect_addresses(&proxy.host).await.is_err() {
+            return vec![HealthIssue::new(Level::Error, format!("The address of the proxy host {} could not be resolved", proxy.host))];
+        }
+        match self.indexers.test_outbound(&proxy).await {
+            Ok(result) if !result.ok => vec![HealthIssue::new(Level::Error, format!("The proxy does not work: {}", result.message))],
+            _ => Vec::new(),
+        }
     }
 }
 

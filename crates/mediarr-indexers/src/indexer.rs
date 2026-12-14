@@ -133,6 +133,11 @@ pub trait Indexer: Send + Sync + 'static {
         None
     }
 
+    /// Puts the indexer's current credentials (a token it got by logging in) on a request. It
+    /// is called before each request of a search is sent, and again before the request is sent
+    /// a second time after a login, so a renewed token is the one used.
+    fn authorize(&self, _request: &mut HttpRequest) {}
+
     fn login_needed(&self, response: &HttpResponse) -> bool {
         response.status == 401
     }
@@ -145,6 +150,7 @@ pub trait Indexer: Send + Sync + 'static {
     async fn download_request(&self, session: &Session, link: &Url) -> Result<HttpRequest, IndexerError> {
         let mut req = HttpRequest::get(link.as_str());
         req.cookies = self.cookies().or_else(|| session.cookies.clone());
+        self.authorize(&mut req);
         Ok(req)
     }
 
@@ -292,6 +298,7 @@ pub async fn fetch_response(
     if http.cookies.is_none() {
         http.cookies = indexer.cookies().or_else(|| session.cookies.clone());
     }
+    indexer.authorize(&mut http);
     let mut response = send_with_retry(indexer, session, &http).await?;
     if indexer.login_needed(&response) {
         let login = indexer.login(session).await?;
@@ -303,6 +310,7 @@ pub async fn fetch_response(
         again.rate_limit = again.rate_limit.max(indexer.rate_limit());
         again.timeout = again.timeout.or(Some(session.timeout));
         again.cookies = indexer.cookies().or_else(|| session.cookies.clone());
+        indexer.authorize(&mut again);
         response = session.http.send(&again).await?;
     }
     if response.is_cloudflare_challenge() {
