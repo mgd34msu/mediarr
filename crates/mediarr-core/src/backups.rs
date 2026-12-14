@@ -1517,9 +1517,19 @@ fn too_large() -> Error {
 /// dashes and underscores.
 fn names_a_secret(name: &str) -> bool {
     let plain: String = name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
-    ["password", "passwd", "passphrase", "secret", "token", "credential", "cookie", "authorization", "session"]
-        .iter()
-        .any(|word| plain.contains(word))
+    [
+        "password",
+        "passwd",
+        "passphrase",
+        "secret",
+        "token",
+        "credential",
+        "cookie",
+        "authorization",
+        "session",
+    ]
+    .iter()
+    .any(|word| plain.contains(word))
         || plain.ends_with("key")
         || plain.ends_with("auth")
         || plain == "pass"
@@ -2040,7 +2050,9 @@ mod tests {
         assert_eq!(read, wanted);
         // What is not a configuration file cannot be cleaned for sure.
         assert_eq!(config_without_secrets("password = hunter\nnot toml ["), None);
-        for name in ["password", "PostgresPassword", "api_key", "apikey", "x-auth", "auth", "pass", "secret-thing"] {
+        for name in
+            ["password", "PostgresPassword", "api_key", "apikey", "x-auth", "auth", "pass", "secret-thing"]
+        {
             assert!(names_a_secret(name), "{name}");
         }
         for name in ["port", "bind", "passive", "monkey-business", "keyboard", "author", "url"] {
@@ -2052,7 +2064,9 @@ mod tests {
     fn an_upload_needs_room_for_itself_and_the_margin() {
         let dir = Path::new("/backups");
         assert!(room_for(1000, 400, 600, dir).is_ok());
-        assert!(matches!(room_for(999, 400, 600, dir), Err(Error::Conflict(m)) if m.contains("no room for the upload")));
+        assert!(
+            matches!(room_for(999, 400, 600, dir), Err(Error::Conflict(m)) if m.contains("no room for the upload"))
+        );
         assert!(room_for(0, 0, 0, dir).is_ok());
         // However large the numbers, nothing wraps around into room that is not there.
         assert!(room_for(u64::MAX - 1, u64::MAX, u64::MAX, dir).is_err());
@@ -2072,7 +2086,11 @@ mod tests {
         let old = b"SQLite format 3\0the database before".to_vec();
         let steps: [(&str, &[(&str, &[u8])], bool); 5] = [
             ("before anything was copied", &[], true),
-            ("in the middle of the copy", &[("mediarr.db.restore-incoming.partial", &waiting[..COPY_BLOCK])], true),
+            (
+                "in the middle of the copy",
+                &[("mediarr.db.restore-incoming.partial", &waiting[..COPY_BLOCK])],
+                true,
+            ),
             ("after the copy was on disk", &[("mediarr.db.restore-incoming.partial", &waiting)], true),
             ("after the copy got its name", &[("mediarr.db.restore-incoming", &waiting)], true),
             ("after the waiting file was removed", &[("mediarr.db.restore-incoming", &waiting)], false),

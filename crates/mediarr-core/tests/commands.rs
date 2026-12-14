@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mediarr_core::commands::{
-    Command, CommandContext, CommandHandler, CommandQueue, Exclusivity, FROM_BACKUP, Priority, Status, Trigger,
+    Command, CommandContext, CommandHandler, CommandQueue, Exclusivity, FROM_BACKUP, Priority, Status,
+    Trigger,
 };
 use mediarr_core::events::{Action, EventBus, Received};
 use mediarr_core::{Error, migrations};
@@ -870,7 +871,12 @@ async fn names_bodies_and_messages_no_database_takes_are_refused_or_made_to_fit(
     let odd = queue.run("Free", json!({ "tag": "odd", "outcome": "nul" }), LONG).await.unwrap();
     assert_eq!((odd.status, odd.message.as_deref()), (Status::Completed, Some("odd\u{fffd}done")));
     let wordy = queue
-        .push("Free", json!({ "tag": "wordy", "progress": "p".repeat(5000) }), Priority::Normal, Trigger::Manual)
+        .push(
+            "Free",
+            json!({ "tag": "wordy", "progress": "p".repeat(5000) }),
+            Priority::Normal,
+            Trigger::Manual,
+        )
         .await
         .unwrap();
     let shown = until(&queue, wordy.id, Status::Started).await;

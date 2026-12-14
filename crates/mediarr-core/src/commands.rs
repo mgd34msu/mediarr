@@ -20,7 +20,8 @@ use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect,
 };
 use tokio::sync::Notify;
 
@@ -353,8 +354,7 @@ const PAGE: u64 = 200;
 /// How long running commands get to end once a restart is required.
 const RESTART_GRACE: Duration = Duration::from_secs(30);
 /// The closing message of a command that was unfinished in a backup that was restored.
-pub const FROM_BACKUP: &str =
-    "This was unfinished in the backup that was restored; it was not carried on";
+pub const FROM_BACKUP: &str = "This was unfinished in the backup that was restored; it was not carried on";
 /// How often the last update of a command that has ended is tried before it is left for the
 /// next look at the queue.
 const FINISH_ATTEMPTS: u32 = 3;
@@ -867,7 +867,11 @@ impl CommandQueue {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-            .map(|r| Occupied { name: r.name.clone(), exclusivity: r.exclusivity, long_running: r.long_running })
+            .map(|r| Occupied {
+                name: r.name.clone(),
+                exclusivity: r.exclusivity,
+                long_running: r.long_running,
+            })
             .collect()
     }
 
@@ -1312,7 +1316,11 @@ mod tests {
             "Quick"
         }
 
-        async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> std::result::Result<Option<String>, String> {
+        async fn run(
+            &self,
+            _ctx: &CommandContext,
+            _body: serde_json::Value,
+        ) -> std::result::Result<Option<String>, String> {
             Ok(Some("quick".into()))
         }
     }
@@ -1344,7 +1352,8 @@ mod tests {
     #[tokio::test]
     async fn an_end_that_could_not_be_written_is_written_at_the_next_look_at_the_queue() {
         let (_db, queue) = queue_on_test_db().await;
-        let command = queue.push("Quick", serde_json::json!({}), Priority::Normal, Trigger::Manual).await.unwrap();
+        let command =
+            queue.push("Quick", serde_json::json!({}), Priority::Normal, Trigger::Manual).await.unwrap();
         taken_by(&queue, command.id).await;
         // What `finish` keeps when its last attempt failed.
         let ended_at = mediarr_db::now();
@@ -1357,7 +1366,10 @@ mod tests {
         assert_eq!(queue.get(command.id).await.unwrap().status, Status::Started);
         assert!(!queue.start_runnable().await.unwrap());
         let ended = queue.get(command.id).await.unwrap();
-        assert_eq!((ended.status, ended.message.as_deref(), ended.ended_at), (Status::Completed, Some("quick"), Some(ended_at)));
+        assert_eq!(
+            (ended.status, ended.message.as_deref(), ended.ended_at),
+            (Status::Completed, Some("quick"), Some(ended_at))
+        );
         assert!(queue.inner.unrecorded.lock().unwrap().is_empty());
     }
 
@@ -1367,7 +1379,8 @@ mod tests {
     #[tokio::test]
     async fn a_command_taken_but_never_run_waits_again_and_runs() {
         let (_db, queue) = queue_on_test_db().await;
-        let command = queue.push("Quick", serde_json::json!({}), Priority::Normal, Trigger::Manual).await.unwrap();
+        let command =
+            queue.push("Quick", serde_json::json!({}), Priority::Normal, Trigger::Manual).await.unwrap();
         taken_by(&queue, command.id).await;
         // Without doubt nothing is looked for: a command that runs here is never put back.
         assert!(!queue.start_runnable().await.unwrap());
@@ -1377,7 +1390,10 @@ mod tests {
         let ended = queue.wait(command.id, Duration::from_secs(20)).await.unwrap();
         assert_eq!((ended.status, ended.message.as_deref()), (Status::Completed, Some("quick")));
         // A command started by another dispatcher is that dispatcher's: it is left alone.
-        let other = queue.push("Quick", serde_json::json!({ "n": 2 }), Priority::Normal, Trigger::Manual).await.unwrap();
+        let other = queue
+            .push("Quick", serde_json::json!({ "n": 2 }), Priority::Normal, Trigger::Manual)
+            .await
+            .unwrap();
         let elsewhere = CommandQueue::new(queue.inner.db.clone(), EventBus::default(), 1);
         taken_by(&elsewhere, other.id).await;
         queue.inner.doubt.store(true, Ordering::SeqCst);
@@ -1420,10 +1436,7 @@ mod tests {
         // should_not_return_type_exclusive_command_if_another_running
         assert_eq!(next(&[import_lists()], &[("ImportListSync", Exclusivity::Type)]), None);
         // should_return_type_exclusive_command_if_another_not_running
-        assert_eq!(
-            next(&[downloads()], &[("ImportListSync", Exclusivity::Type)]),
-            Some("ImportListSync")
-        );
+        assert_eq!(next(&[downloads()], &[("ImportListSync", Exclusivity::Type)]), Some("ImportListSync"));
         // should_return_regular_command_if_type_exclusive_command_running
         assert_eq!(next(&[import_lists()], &[("RefreshMovie", Exclusivity::None)]), Some("RefreshMovie"));
         // should_not_return_exclusive_command_if_any_running

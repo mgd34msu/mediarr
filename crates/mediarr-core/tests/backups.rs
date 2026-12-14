@@ -150,7 +150,11 @@ async fn command_rows(db: &Db) -> Vec<command::Model> {
 /// except that the commands that were waiting or running then have been ended as left behind
 /// by the backup, so that none of them answers for work asked for later. Returns how many
 /// were ended so.
-async fn assert_restored(db: &Db, at_backup: &BTreeMap<String, Vec<String>>, commands: &[command::Model]) -> usize {
+async fn assert_restored(
+    db: &Db,
+    at_backup: &BTreeMap<String, Vec<String>>,
+    commands: &[command::Model],
+) -> usize {
     let mut now = dump(db).await;
     let mut then = at_backup.clone();
     now.remove("command");
@@ -161,7 +165,11 @@ async fn assert_restored(db: &Db, at_backup: &BTreeMap<String, Vec<String>>, com
     let mut ended = 0;
     for (now, then) in restored.iter().zip(commands) {
         if matches!(then.status.as_str(), "queued" | "started") {
-            assert_eq!((now.status.as_str(), now.message.as_deref()), ("orphaned", Some(FROM_BACKUP)), "{now:?}");
+            assert_eq!(
+                (now.status.as_str(), now.message.as_deref()),
+                ("orphaned", Some(FROM_BACKUP)),
+                "{now:?}"
+            );
             assert!(now.ended_at.is_some_and(|ended| ended >= then.queued_at), "{now:?}");
             let otherwise = command::Model {
                 status: now.status.clone(),
@@ -1302,13 +1310,20 @@ async fn a_backup_archive_holds_a_manifest_the_configuration_file_and_all_the_da
     k.backups.use_config_file(Some(elsewhere.clone()));
     let third = unpack(&k.archive(&k.backups.create(BackupKind::Manual).await.unwrap())).await;
     let copy = String::from_utf8(entry(&mut third.clone(), "config.toml").clone()).unwrap();
-    assert_eq!(copy.parse::<toml::Table>().unwrap(), "[server]\nport = 7100\n".parse::<toml::Table>().unwrap());
+    assert_eq!(
+        copy.parse::<toml::Table>().unwrap(),
+        "[server]\nport = 7100\n".parse::<toml::Table>().unwrap()
+    );
 
     // A file that cannot be read as a configuration file cannot be made free of secrets for
     // sure: no copy of it is kept, and the manifest says so.
     std::fs::write(&elsewhere, "password = hunter5\nthis is not TOML [").unwrap();
     let fourth = unpack(&k.archive(&k.backups.create(BackupKind::Manual).await.unwrap())).await;
-    assert!(fourth.iter().all(|(name, data)| name != "config.toml" && !String::from_utf8_lossy(data).contains("hunter")));
+    assert!(
+        fourth
+            .iter()
+            .all(|(name, data)| name != "config.toml" && !String::from_utf8_lossy(data).contains("hunter"))
+    );
     assert_eq!(manifest_in(&fourth).config, ConfigCopy::LeftOut);
     // Started without any: none, whatever lies in the data directory.
     k.backups.use_config_file(None);
@@ -2339,7 +2354,9 @@ async fn a_backup_made_through_the_queue_restores_and_the_next_one_is_made_anew(
                 }
             }
             assert_eq!(announced, 1);
-            let refused = queue.push(BACKUP_COMMAND, json!({"kind": "manual"}), Priority::Normal, Trigger::Manual).await;
+            let refused = queue
+                .push(BACKUP_COMMAND, json!({"kind": "manual"}), Priority::Normal, Trigger::Manual)
+                .await;
             assert!(
                 matches!(&refused, Err(Error::Conflict(m)) if m.contains("until Mediarr is restarted")),
                 "{refused:?}"
@@ -2389,13 +2406,20 @@ async fn an_upload_that_does_not_fit_is_refused_and_leaves_nothing_behind() {
 
     // It says it is as long as all the free space: that leaves nothing of the margin.
     let refused = k.backups.import_sized("big.zip", Some(free().await), Cursor::new(bytes.clone())).await;
-    assert!(matches!(&refused, Err(Error::Conflict(m)) if m.contains("no room for the upload")), "{refused:?}");
+    assert!(
+        matches!(&refused, Err(Error::Conflict(m)) if m.contains("no room for the upload")),
+        "{refused:?}"
+    );
     assert_eq!(names(&dir), [good.name.clone()]);
     // Longer than any backup is: refused as such.
     let refused = k.backups.import_sized("huge.zip", Some(64 << 30 | 1), Cursor::new(bytes.clone())).await;
     assert!(matches!(&refused, Err(Error::Invalid(m)) if m.contains("larger than")), "{refused:?}");
     // What fits is kept.
-    let kept = k.backups.import_sized("fits.zip", Some(bytes.len() as u64), Cursor::new(bytes.clone())).await.unwrap();
+    let kept = k
+        .backups
+        .import_sized("fits.zip", Some(bytes.len() as u64), Cursor::new(bytes.clone()))
+        .await
+        .unwrap();
     assert_eq!(kept.name, "fits.zip");
 
     // An upload that does not say how long it is, while the room runs out: only a few MiB

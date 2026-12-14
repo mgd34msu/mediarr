@@ -11,12 +11,12 @@ use chrono::{DateTime, Utc};
 use common::Bed;
 use mediarr_core::Error;
 use mediarr_core::commands::{CommandContext, CommandHandler, CommandQueue, Priority, Status, Trigger};
+use mediarr_core::entity::scheduled_task;
 use mediarr_core::events::{Action, Received};
 use mediarr_core::health::{
     AppDataCheck, CHECK_HEALTH, CheckHealthCommand, Health, HealthCheck, HealthIssue, Level, RootFolderCheck,
     SafeModeCheck,
 };
-use mediarr_core::entity::scheduled_task;
 use mediarr_core::scheduler::{Scheduler, TaskDefinition};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel};
@@ -181,7 +181,9 @@ async fn started(queue: &CommandQueue, id: i64) {
 /// A second process on the same database: a queue and a scheduler of its own, started.
 async fn next_process(t: &Tasks) -> (CommandQueue, Scheduler) {
     let queue = CommandQueue::new(t.bed.db.db().clone(), t.bed.events.clone(), 2);
-    queue.register(Arc::new(Counted { name: "Crawl", runs: t.runs.clone(), takes: LONG, fails: false })).unwrap();
+    queue
+        .register(Arc::new(Counted { name: "Crawl", runs: t.runs.clone(), takes: LONG, fails: false }))
+        .unwrap();
     let scheduler = Scheduler::new(t.bed.db.db().clone(), t.bed.events.clone(), queue.clone());
     scheduler.register(TaskDefinition::every("Crawl", HOUR)).unwrap();
     queue.start().await.unwrap();
@@ -308,7 +310,10 @@ async fn a_stored_interval_or_last_run_that_makes_no_sense_stops_neither_the_sch
     let tidy = t.scheduler.get("Tidy").await.unwrap();
     assert!(tidy.last_execution.unwrap() <= mediarr_db::now(), "{:?}", tidy.last_execution);
     let next = tidy.next_execution.unwrap();
-    assert!(next >= now + chrono::Duration::seconds(900) && next <= mediarr_db::now() + chrono::Duration::seconds(900));
+    assert!(
+        next >= now + chrono::Duration::seconds(900)
+            && next <= mediarr_db::now() + chrono::Duration::seconds(900)
+    );
     // The first look sets the row right, and the task runs an interval after that look.
     let looked = mediarr_db::now();
     assert!(t.scheduler.tick(looked).await.unwrap().is_empty());

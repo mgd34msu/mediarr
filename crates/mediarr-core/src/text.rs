@@ -46,7 +46,9 @@ pub fn check_json(what: &str, value: &serde_json::Value) -> Result<()> {
         match value {
             serde_json::Value::String(text) => text.contains('\0'),
             serde_json::Value::Array(items) => items.iter().any(has_nul),
-            serde_json::Value::Object(fields) => fields.iter().any(|(key, v)| key.contains('\0') || has_nul(v)),
+            serde_json::Value::Object(fields) => {
+                fields.iter().any(|(key, v)| key.contains('\0') || has_nul(v))
+            }
             _ => false,
         }
     }
@@ -59,7 +61,8 @@ pub fn check_json(what: &str, value: &serde_json::Value) -> Result<()> {
 /// Text from inside the application, made fit to store: NUL characters are replaced and
 /// anything beyond `max_chars` characters is cut off.
 pub fn fitted(text: &str, max_chars: usize) -> String {
-    let mut out: String = text.chars().take(max_chars).map(|c| if c == '\0' { '\u{fffd}' } else { c }).collect();
+    let mut out: String =
+        text.chars().take(max_chars).map(|c| if c == '\0' { '\u{fffd}' } else { c }).collect();
     if max_chars > 0 && text.chars().nth(max_chars).is_some() {
         out.pop();
         out.push('\u{2026}');

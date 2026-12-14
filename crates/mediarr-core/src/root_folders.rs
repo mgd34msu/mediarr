@@ -15,7 +15,9 @@ use chrono::{DateTime, Utc};
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::Expr;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, PaginatorTrait, QueryFilter};
+use mediarr_db::sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, PaginatorTrait, QueryFilter,
+};
 use mediarr_fs::Fs;
 
 use crate::entity::{root_folder, title, title_version};
@@ -112,8 +114,19 @@ const SPECIAL_FOLDERS: [&str; 9] = [
 fn system_folders() -> Vec<PathBuf> {
     if cfg!(target_os = "macos") {
         [
-            "/System", "/Library", "/bin", "/sbin", "/etc", "/dev", "/cores", "/private/etc", "/usr/bin",
-            "/usr/lib", "/usr/libexec", "/usr/sbin", "/usr/share",
+            "/System",
+            "/Library",
+            "/bin",
+            "/sbin",
+            "/etc",
+            "/dev",
+            "/cores",
+            "/private/etc",
+            "/usr/bin",
+            "/usr/lib",
+            "/usr/libexec",
+            "/usr/sbin",
+            "/usr/share",
         ]
         .iter()
         .map(PathBuf::from)
@@ -130,9 +143,31 @@ fn system_folders() -> Vec<PathBuf> {
         ]
     } else {
         [
-            "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/run", "/sbin",
-            "/sys", "/usr/bin", "/usr/include", "/usr/lib", "/usr/lib32", "/usr/lib64", "/usr/libexec",
-            "/usr/sbin", "/usr/share", "/usr/src", "/var/cache", "/var/lock", "/var/log", "/var/run",
+            "/bin",
+            "/boot",
+            "/dev",
+            "/etc",
+            "/lib",
+            "/lib32",
+            "/lib64",
+            "/libx32",
+            "/proc",
+            "/run",
+            "/sbin",
+            "/sys",
+            "/usr/bin",
+            "/usr/include",
+            "/usr/lib",
+            "/usr/lib32",
+            "/usr/lib64",
+            "/usr/libexec",
+            "/usr/sbin",
+            "/usr/share",
+            "/usr/src",
+            "/var/cache",
+            "/var/lock",
+            "/var/log",
+            "/var/run",
             "/var/spool",
         ]
         .iter()
@@ -409,7 +444,8 @@ impl RootFolders {
         let descriptor = self.registry.require(&new.media_type)?.clone();
         let given = normalize(&new.path)?;
         validate_path(&given)?;
-        let name = new.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(validate_name).transpose()?;
+        let name =
+            new.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(validate_name).transpose()?;
         let path = match self.resolve(&given).await {
             Ok(path) => path,
             Err(e) => return Err(Error::invalid(format!("{} cannot be used: {e}", given.display()))),
@@ -429,7 +465,10 @@ impl RootFolders {
         let name = match name {
             Some(name) => name,
             None => {
-                let own = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| shown.clone());
+                let own = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| shown.clone());
                 validate_name(&own)?
             }
         };
@@ -461,8 +500,10 @@ impl RootFolders {
     /// folder was removed from the configuration. Returns how many there were.
     async fn adopt_versions(&self, root: &root_folder::Model) -> Result<u64> {
         let conn = self.db.conn();
-        let orphans =
-            title_version::Entity::find().filter(title_version::Column::RootFolderId.is_null()).all(conn).await?;
+        let orphans = title_version::Entity::find()
+            .filter(title_version::Column::RootFolderId.is_null())
+            .all(conn)
+            .await?;
         let under: Vec<&title_version::Model> =
             orphans.iter().filter(|v| Path::new(&v.path).starts_with(&root.path)).collect();
         let mut adopted = 0u64;
@@ -661,13 +702,11 @@ impl RootFolders {
             if with_unmapped && let Some(entries) = probe.entries {
                 let others: HashSet<PathBuf> =
                     all_roots.iter().filter(|(id, _)| *id != row.id).map(|(_, path)| path.clone()).collect();
-                unmapped_folders = match self
-                    .within_limit(self.unmapped(entries, used.get(&row.id), &others))
-                    .await
-                {
-                    Some(found) => found,
-                    None => Vec::new(),
-                };
+                unmapped_folders =
+                    match self.within_limit(self.unmapped(entries, used.get(&row.id), &others)).await {
+                        Some(found) => found,
+                        None => Vec::new(),
+                    };
             }
             out.push(RootFolder {
                 id: row.id,
@@ -771,7 +810,11 @@ mod tests {
         assert_eq!(validate_path(Path::new("/media/films")).unwrap(), "/media/films");
         let long = format!("/{}", "p".repeat(MAX_PATH_CHARS));
         for bad in ["/media/fi\0lms", "/media/fi\nlms", long.as_str()] {
-            assert!(matches!(validate_path(Path::new(bad)), Err(Error::Invalid(_))), "{} characters", bad.len());
+            assert!(
+                matches!(validate_path(Path::new(bad)), Err(Error::Invalid(_))),
+                "{} characters",
+                bad.len()
+            );
         }
     }
 
@@ -821,7 +864,12 @@ mod tests {
         let first = one_per_filesystem(vec![("/data".into(), "Application data".into(), space(1, 100, 40))]);
         assert_eq!(
             first,
-            [DiskSpace { path: "/data".into(), label: "Application data".into(), free_space: 40, total_space: 100 }]
+            [DiskSpace {
+                path: "/data".into(),
+                label: "Application data".into(),
+                free_space: 40,
+                total_space: 100
+            }]
         );
     }
 }

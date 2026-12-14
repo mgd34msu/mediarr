@@ -565,7 +565,8 @@ async fn free_space_is_reported_once_per_filesystem() {
     let films = bed.root("film", "films").await;
     bed.root("show", "shows").await;
     // The build's own temporary folder, which may lie on another filesystem than the bed.
-    let elsewhere = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("space-{}", std::process::id()));
+    let elsewhere =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("space-{}", std::process::id()));
     std::fs::create_dir_all(&elsewhere).unwrap();
     let elsewhere = elsewhere.canonicalize().unwrap();
     let far = bed
@@ -737,8 +738,13 @@ async fn versions_that_lose_or_regain_their_root_folder_are_announced() {
     let bed = Bed::new().await;
     let films = bed.root("film", "films").await;
     let shows = bed.root("show", "shows").await;
-    let heat = bed.library.add_title(film("Heat", 1995, "tmdb:949", vec![version("1080p", films.id)])).await.unwrap();
-    let version_of = |detail: &mediarr_core::media::library::TitleDetail| detail.title.versions[0].root_folder_id;
+    let heat = bed
+        .library
+        .add_title(film("Heat", 1995, "tmdb:949", vec![version("1080p", films.id)]))
+        .await
+        .unwrap();
+    let version_of =
+        |detail: &mediarr_core::media::library::TitleDetail| detail.title.versions[0].root_folder_id;
     assert_eq!(version_of(&heat), Some(films.id));
 
     let mut sub = bed.events.subscribe();
@@ -813,10 +819,12 @@ async fn unmapped_folders_of_every_root_folder_are_found_in_work_that_grows_line
         std::fs::create_dir(show_dir.join(format!("Show {n:04}"))).unwrap();
     }
     for n in 0..300 {
-        let mut new = film(&format!("Film {n:04}"), 2000, &format!("tmdb:{n}"), vec![version("1080p", films.id)]);
+        let mut new =
+            film(&format!("Film {n:04}"), 2000, &format!("tmdb:{n}"), vec![version("1080p", films.id)]);
         new.year = None;
         bed.library.add_title(new).await.unwrap();
-        let mut new = show(&format!("Show {n:04}"), &format!("tvdb:{n}"), vec![], vec![version("1080p", shows.id)]);
+        let mut new =
+            show(&format!("Show {n:04}"), &format!("tvdb:{n}"), vec![], vec![version("1080p", shows.id)]);
         new.year = None;
         bed.library.add_title(new).await.unwrap();
     }

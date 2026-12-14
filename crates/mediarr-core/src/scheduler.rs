@@ -416,7 +416,10 @@ impl Scheduler {
         }
         // The queue returns the waiting or running command if there already is one, so a
         // slow task is never queued twice.
-        self.inner.commands.push(&task.name, serde_json::json!({}), Priority::Low, Trigger::Scheduled).await?;
+        self.inner
+            .commands
+            .push(&task.name, serde_json::json!({}), Priority::Low, Trigger::Scheduled)
+            .await?;
         Ok(true)
     }
 
@@ -564,10 +567,7 @@ mod tests {
             assert_eq!(next_run(last, interval, now), None, "{last:?} every {interval}");
         }
         // A last run in the future counts as now.
-        assert_eq!(
-            next_run(Some(at("2027-12-13T10:00:00Z")), 3600, now),
-            Some(at("2026-12-13T11:00:00Z"))
-        );
+        assert_eq!(next_run(Some(at("2027-12-13T10:00:00Z")), 3600, now), Some(at("2026-12-13T11:00:00Z")));
         // The extremes of both types give no time; they do not panic.
         let mut checked = 0;
         for last in [DateTime::<Utc>::MIN_UTC, now, DateTime::<Utc>::MAX_UTC] {

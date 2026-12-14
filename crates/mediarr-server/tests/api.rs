@@ -429,11 +429,16 @@ async fn scheduled_tasks_run_at_start_at_their_interval_and_on_request() {
     let ended = time(&scheduled["endedAt"]);
     let after = app
         .until("/api/v1/task/Housekeeping", |t| {
-            t["lastExecution"].is_string() && (time(&t["lastExecution"]) - ended).abs() < chrono::Duration::milliseconds(1)
+            t["lastExecution"].is_string()
+                && (time(&t["lastExecution"]) - ended).abs() < chrono::Duration::milliseconds(1)
         })
         .await;
     let next = time(&after["nextExecution"]);
-    assert_eq!(next - time(&after["lastExecution"]), chrono::Duration::seconds(7200), "the next run is an interval after this one");
+    assert_eq!(
+        next - time(&after["lastExecution"]),
+        chrono::Duration::seconds(7200),
+        "the next run is an interval after this one"
+    );
     app.stop().await;
 }
 
@@ -566,7 +571,8 @@ async fn command_history_is_kept_for_the_configured_number_of_days() {
         ended.push((days, row.id));
     }
 
-    let run = app.post("/api/v1/command", json!({ "name": "Housekeeping" })).await.expect(StatusCode::CREATED);
+    let run =
+        app.post("/api/v1/command", json!({ "name": "Housekeeping" })).await.expect(StatusCode::CREATED);
     let done = app.until(&format!("/api/v1/command/{}", run["id"]), |c| c["status"] == "completed").await;
     assert!(done["message"].as_str().unwrap().contains("removed 2 older than 5 days"), "{done}");
     let mut kept = Vec::new();
@@ -596,7 +602,11 @@ impl mediarr_core::commands::CommandHandler for HoldsTheQueue {
         mediarr_core::commands::Exclusivity::Global
     }
 
-    async fn run(&self, ctx: &mediarr_core::commands::CommandContext, _body: Value) -> Result<Option<String>, String> {
+    async fn run(
+        &self,
+        ctx: &mediarr_core::commands::CommandContext,
+        _body: Value,
+    ) -> Result<Option<String>, String> {
         ctx.cancelled().await;
         Ok(Some("stopped as asked".into()))
     }
@@ -619,7 +629,10 @@ async fn commands_wait_in_the_order_of_their_priority_and_cancel_while_waiting_o
             .post("/api/v1/command", json!({ "name": name, "priority": priority }))
             .await
             .expect(StatusCode::CREATED);
-        assert_eq!((command["priority"].as_str(), command["status"].as_str()), (Some(priority), Some("queued")));
+        assert_eq!(
+            (command["priority"].as_str(), command["status"].as_str()),
+            (Some(priority), Some("queued"))
+        );
         queued.push(command);
     }
     let waiting = app.get("/api/v1/command?finished=0").await.expect(StatusCode::OK);
@@ -631,22 +644,36 @@ async fn commands_wait_in_the_order_of_their_priority_and_cancel_while_waiting_o
         .collect();
     assert_eq!(
         order,
-        [("HoldsTheQueue", "started"), ("CheckHealth", "queued"), ("TrimLogs", "queued"), ("Housekeeping", "queued")]
+        [
+            ("HoldsTheQueue", "started"),
+            ("CheckHealth", "queued"),
+            ("TrimLogs", "queued"),
+            ("Housekeeping", "queued")
+        ]
     );
 
     // A waiting command is cancelled at once.
     let cancelled = app.delete(&format!("/api/v1/command/{}", queued[1]["id"])).await.expect(StatusCode::OK);
-    assert_eq!((cancelled["name"].as_str(), cancelled["status"].as_str()), (Some("TrimLogs"), Some("cancelled")));
+    assert_eq!(
+        (cancelled["name"].as_str(), cancelled["status"].as_str()),
+        (Some("TrimLogs"), Some("cancelled"))
+    );
     // A running one is asked to stop, and ends as cancelled when it stops because of that.
     let asked = app.delete(&holding_at).await.expect(StatusCode::OK);
     assert_eq!(asked["status"], "started");
     let stopped = app.until(&holding_at, |c| c["status"] != "started").await;
-    assert_eq!((stopped["status"].as_str(), stopped["message"].as_str()), (Some("cancelled"), Some("stopped as asked")));
+    assert_eq!(
+        (stopped["status"].as_str(), stopped["message"].as_str()),
+        (Some("cancelled"), Some("stopped as asked"))
+    );
 
     // The rest run, the higher priority first.
-    let high = app.until(&format!("/api/v1/command/{}", queued[2]["id"]), |c| c["status"] == "completed").await;
-    let low = app.until(&format!("/api/v1/command/{}", queued[0]["id"]), |c| c["status"] == "completed").await;
-    let start = |c: &Value| c["startedAt"].as_str().unwrap().parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+    let high =
+        app.until(&format!("/api/v1/command/{}", queued[2]["id"]), |c| c["status"] == "completed").await;
+    let low =
+        app.until(&format!("/api/v1/command/{}", queued[0]["id"]), |c| c["status"] == "completed").await;
+    let start =
+        |c: &Value| c["startedAt"].as_str().unwrap().parse::<chrono::DateTime<chrono::Utc>>().unwrap();
     assert!(start(&high) <= start(&low), "{high} started after {low}");
     let trimmed = app.get(&format!("/api/v1/command/{}", queued[1]["id"])).await.expect(StatusCode::OK);
     assert_eq!((trimmed["status"].as_str(), trimmed["startedAt"].is_null()), (Some("cancelled"), true));
@@ -666,7 +693,12 @@ async fn text_no_database_takes_is_refused_alike_on_every_engine() {
     let table: Vec<(Method, String, Value, StatusCode)> = vec![
         (Method::POST, "/api/v1/tag".into(), json!({ "label": "a\u{0}b" }), StatusCode::BAD_REQUEST),
         (Method::POST, "/api/v1/tag".into(), json!({ "label": long(101) }), StatusCode::BAD_REQUEST),
-        (Method::PUT, format!("/api/v1/tag/{}", tag["id"]), json!({ "label": "\u{0}" }), StatusCode::BAD_REQUEST),
+        (
+            Method::PUT,
+            format!("/api/v1/tag/{}", tag["id"]),
+            json!({ "label": "\u{0}" }),
+            StatusCode::BAD_REQUEST,
+        ),
         (
             Method::POST,
             "/api/v1/rootfolder".into(),
@@ -692,7 +724,12 @@ async fn text_no_database_takes_is_refused_alike_on_every_engine() {
             StatusCode::BAD_REQUEST,
         ),
         (Method::POST, "/api/v1/command".into(), json!({ "name": long(191) }), StatusCode::BAD_REQUEST),
-        (Method::POST, "/api/v1/command".into(), json!({ "name": "Housekeeping\u{0}" }), StatusCode::BAD_REQUEST),
+        (
+            Method::POST,
+            "/api/v1/command".into(),
+            json!({ "name": "Housekeeping\u{0}" }),
+            StatusCode::BAD_REQUEST,
+        ),
         (
             Method::POST,
             "/api/v1/command".into(),
@@ -705,10 +742,30 @@ async fn text_no_database_takes_is_refused_alike_on_every_engine() {
             json!({ "name": "Housekeeping", "body": { "deep": [{ "k\u{0}ey": 1 }] } }),
             StatusCode::BAD_REQUEST,
         ),
-        (Method::PUT, "/api/v1/settings/backup".into(), json!({ "folder": "back\u{0}ups" }), StatusCode::BAD_REQUEST),
-        (Method::PUT, "/api/v1/settings/backup".into(), json!({ "folder": long(1001) }), StatusCode::BAD_REQUEST),
-        (Method::PUT, "/api/v1/task/TrimLogs".into(), json!({ "intervalSecs": 8_639_999_999_913_600i64 }), StatusCode::BAD_REQUEST),
-        (Method::PUT, "/api/v1/task/TrimLogs".into(), json!({ "intervalSecs": i64::MAX }), StatusCode::BAD_REQUEST),
+        (
+            Method::PUT,
+            "/api/v1/settings/backup".into(),
+            json!({ "folder": "back\u{0}ups" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Method::PUT,
+            "/api/v1/settings/backup".into(),
+            json!({ "folder": long(1001) }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Method::PUT,
+            "/api/v1/task/TrimLogs".into(),
+            json!({ "intervalSecs": 8_639_999_999_913_600i64 }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            Method::PUT,
+            "/api/v1/task/TrimLogs".into(),
+            json!({ "intervalSecs": i64::MAX }),
+            StatusCode::BAD_REQUEST,
+        ),
         (Method::PUT, "/api/v1/task/TrimLogs".into(), json!({ "intervalSecs": -1 }), StatusCode::BAD_REQUEST),
     ];
     let mut checked = 0;
@@ -760,7 +817,10 @@ async fn after_a_restore_the_application_says_whether_it_must_be_restarted_first
     let required = app.get("/api/v1/system/status").await.expect(StatusCode::OK)["restartRequired"].clone();
     match mediarr_testkit::backend_under_test() {
         Backend::Postgres => {
-            assert!(required["reason"].as_str().unwrap().contains(backup["name"].as_str().unwrap()), "{required}");
+            assert!(
+                required["reason"].as_str().unwrap().contains(backup["name"].as_str().unwrap()),
+                "{required}"
+            );
             for (method, path, body) in [
                 (Method::POST, "/api/v1/tag", json!({ "label": "after" })),
                 (Method::POST, "/api/v1/command", json!({ "name": "Backup", "body": { "kind": "manual" } })),
@@ -776,7 +836,9 @@ async fn after_a_restore_the_application_says_whether_it_must_be_restarted_first
         }
         Backend::Sqlite => {
             assert_eq!(required, Value::Null);
-            app.post("/api/v1/tag", json!({ "label": "until-the-restart" })).await.expect(StatusCode::CREATED);
+            app.post("/api/v1/tag", json!({ "label": "until-the-restart" }))
+                .await
+                .expect(StatusCode::CREATED);
         }
     }
 
