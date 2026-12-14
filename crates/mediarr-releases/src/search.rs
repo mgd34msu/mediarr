@@ -29,6 +29,7 @@ use crate::kind::ReleaseKind;
 use crate::language::Language;
 use crate::parser::model::ParsedRelease;
 use crate::parser::{self, clean_title_for};
+use crate::pending::{NewPending, PendingReason, PendingStore, StoredGrab};
 use crate::service::Releases;
 
 /// How long releases found by an interactive search can be grabbed by their key.
@@ -366,17 +367,28 @@ pub struct ReleaseSearch {
     uses: Arc<HashMap<String, IndexerUse>>,
     cache: Arc<Mutex<HashMap<String, Cached>>>,
     planners: Planners,
+    pending: PendingStore,
 }
 
 impl ReleaseSearch {
     pub fn new(core: Core, releases: Arc<Releases>, uses: HashMap<String, IndexerUse>) -> Self {
         Self {
+            pending: PendingStore::new(core.db().clone()),
             core,
             releases,
             uses: Arc::new(uses),
             cache: Arc::new(Mutex::new(HashMap::new())),
             planners: Planners::default(),
         }
+    }
+
+    pub fn releases(&self) -> &Arc<Releases> {
+        &self.releases
+    }
+
+    /// The releases that wait to be grabbed.
+    pub fn pending(&self) -> &PendingStore {
+        &self.pending
     }
 
     /// Lets a media type take part in finding its releases.
@@ -469,7 +481,9 @@ impl ReleaseSearch {
         Ok(result)
     }
 
-    /// Grabs the best approved release of each part of what the decisions are about, once.
+    /// Grabs the best approved release of each part of what the decisions are about, once,
+    /// and keeps waiting those held back for now or that no download client could take
+    /// (upstream's `ProcessDecisions`).
     async fn grab_best(
         &self,
         ctx: &DecisionContext,
@@ -479,37 +493,138 @@ impl ReleaseSearch {
     ) -> Result<()> {
         let downloads = self.downloads()?;
         let target = grab_target(ctx);
-        // Upstream's ProcessDecisions: the best approved release of each item, once.
+        let covered = |set: &BTreeSet<i64>, whole: bool, items: &[i64]| {
+            whole || items.iter().any(|i| set.contains(i))
+        };
         let mut taken: BTreeSet<i64> = BTreeSet::new();
         let mut whole_taken = false;
-        for decision in decisions.iter().filter(|d| d.approved()) {
-            result.approved += 1;
-            let items = &decision.candidate.item_ids;
-            if whole_taken || items.iter().any(|i| taken.contains(i)) {
+        let mut waiting: BTreeSet<i64> = BTreeSet::new();
+        let mut whole_waiting = false;
+        let mut failed_protocols: Vec<mediarr_indexers::model::Protocol> = Vec::new();
+        let mut keep: Vec<NewPending> = Vec::new();
+        let mut grabbed: Vec<(Vec<i64>, i32)> = Vec::new();
+        let mut privacy: Option<HashMap<i64, mediarr_indexers::model::Privacy>> = None;
+        for decision in decisions.iter().filter(|d| d.approved() || d.temporarily_rejected()) {
+            let candidate = &decision.candidate;
+            let items = &candidate.item_ids;
+            if covered(&taken, whole_taken, items) {
                 continue;
             }
             let mut target = target.clone();
             target.item_ids = items.clone();
-            let request = GrabRequest {
-                release: downloads::grab_release(&decision.candidate, source),
-                target,
-                download_client_id: None,
+            let release = downloads::grab_release(candidate, source);
+            let reason = if decision.temporarily_rejected() {
+                Some(PendingReason::Delay)
+            } else {
+                result.approved += 1;
+                failed_protocols.contains(&candidate.protocol).then_some(PendingReason::DownloadClientUnavailable)
             };
-            match downloads.grab(request).await {
-                Ok(_) => {
-                    result.grabbed.push(decision.candidate.title().to_string());
-                    if items.is_empty() {
-                        whole_taken = true;
+            let reason = match reason {
+                Some(reason) => Some(reason),
+                None => {
+                    let request = GrabRequest { release: release.clone(), target: target.clone(), download_client_id: None };
+                    match downloads.grab(request).await {
+                        Ok(_) => {
+                            result.grabbed.push(candidate.title().to_string());
+                            if items.is_empty() {
+                                whole_taken = true;
+                            }
+                            taken.extend(items.iter().copied());
+                            grabbed.push((items.clone(), candidate.parsed.quality.quality.id));
+                            None
+                        }
+                        Err(
+                            e @ (mediarr_downloads::Error::Unreachable { .. }
+                            | mediarr_downloads::Error::Authentication { .. }
+                            | mediarr_downloads::Error::NoClient(_)),
+                        ) => {
+                            tracing::debug!(release = %candidate.title(), error = %e, "no download client took a release; it waits for the next RSS sync");
+                            result.failed.push(format!("{}: {e}", candidate.title()));
+                            failed_protocols.push(candidate.protocol);
+                            Some(PendingReason::DownloadClientUnavailable)
+                        }
+                        Err(e) => {
+                            tracing::warn!(release = %candidate.title(), error = %e, "a found release could not be grabbed");
+                            result.failed.push(format!("{}: {e}", candidate.title()));
+                            None
+                        }
                     }
-                    taken.extend(items.iter().copied());
                 }
-                Err(e) => {
-                    tracing::warn!(release = %decision.candidate.title(), error = %e, "a found release could not be grabbed");
-                    result.failed.push(format!("{}: {e}", decision.candidate.title()));
-                }
+            };
+            let Some(reason) = reason else { continue };
+            // Behind one grabbed or kept waiting for the same thing, it is kept in reserve.
+            let reason = if covered(&taken, whole_taken, items) || covered(&waiting, whole_waiting, items) {
+                PendingReason::Fallback
+            } else {
+                reason
+            };
+            if items.is_empty() {
+                whole_waiting = true;
+            }
+            waiting.extend(items.iter().copied());
+            let privacy = match &mut privacy {
+                Some(known) => known,
+                None => privacy.insert(match self.indexers() {
+                    Ok(indexers) => indexers.list().await?.into_iter().map(|i| (i.id, i.privacy)).collect(),
+                    Err(_) => HashMap::new(),
+                }),
+            };
+            keep.push(NewPending {
+                media_type: ctx.media_type.clone(),
+                title_id: ctx.target.title_id,
+                version_id: ctx.target.version_id.unwrap_or_default(),
+                item_ids: items.clone(),
+                resource: resource_of(candidate, privacy, ctx.now),
+                grab: StoredGrab { release, target },
+                reason,
+            });
+        }
+        self.settle_pending(ctx, decisions, source, &grabbed, keep).await;
+        Ok(())
+    }
+
+    /// After decisions were acted on: drops the waiting releases of what was grabbed that are
+    /// no better than it, and, after an RSS sync, those now refused for good; then keeps the
+    /// new ones waiting (upstream's `RemoveGrabbed`, `RemoveRejected` and `AddMany`).
+    async fn settle_pending(
+        &self,
+        ctx: &DecisionContext,
+        decisions: &[Decision],
+        source: DecisionSource,
+        grabbed: &[(Vec<i64>, i32)],
+        keep: Vec<NewPending>,
+    ) {
+        let waiting = match self.pending.for_title(ctx.target.title_id).await {
+            Ok(waiting) => waiting,
+            Err(error) => {
+                tracing::warn!(%error, "the waiting releases could not be read");
+                return;
+            }
+        };
+        let version_id = ctx.target.version_id.unwrap_or_default();
+        let mut drop: Vec<i64> = Vec::new();
+        for pending in waiting.iter().filter(|p| p.version_id == version_id) {
+            let quality = parser::parse(ctx.kind, &pending.title).quality.quality.id;
+            let replaced = grabbed.iter().any(|(items, grabbed_quality)| {
+                (items.is_empty() || (!pending.item_ids.is_empty() && pending.item_ids.iter().all(|i| items.contains(i))))
+                    && ctx.profile.compare_qualities(*grabbed_quality, quality, false).is_ge()
+            });
+            let refused = source == DecisionSource::Rss
+                && decisions.iter().filter(|d| d.permanently_rejected()).any(|d| {
+                    d.candidate.title() == pending.title
+                        && d.candidate.indexer.name == pending.indexer
+                        && d.candidate.release.publish_date == pending.published_at
+                });
+            if replaced || refused {
+                drop.push(pending.id);
             }
         }
-        Ok(())
+        if let Err(error) = self.pending.delete(drop).await {
+            tracing::warn!(%error, "waiting releases could not be dropped");
+        }
+        if let Err(error) = self.pending.add_many(keep).await {
+            tracing::warn!(%error, "releases could not be kept waiting");
+        }
     }
 
     /// Reads the newest releases of every indexer for every media type that searches them,
@@ -543,6 +658,16 @@ impl ReleaseSearch {
                 if let Some(title_id) = index.find(kind, &parsed, &resource) {
                     by_title.entry(title_id).or_default().push((resource, parsed));
                 }
+            }
+            // The releases that wait are decided on again with what the feeds brought.
+            let now = Utc::now();
+            for pending in self.pending.all(Some(media_type)).await? {
+                let Some(resource) = pending.fresh_resource(now) else { continue };
+                let pool = by_title.entry(pending.title_id).or_default();
+                if pool.iter().any(|(r, _)| pending.is_release(pending.title_id, r)) {
+                    continue;
+                }
+                pool.push((resource, parser::parse(kind, &pending.title)));
             }
             for (title_id, releases) in by_title {
                 total.mapped += releases.len();
@@ -873,7 +998,14 @@ impl ReleaseSearch {
             completed_download_handling: handling,
             target: target_of(kind, detail, version, tags),
             files: existing_files(&self.core, kind, version.id).await?,
-            pending: Vec::new(),
+            pending: self
+                .pending
+                .for_title(detail.title.id)
+                .await?
+                .into_iter()
+                .filter(|p| p.version_id == version.id)
+                .map(|p| crate::decision::PendingRelease { item_ids: p.item_ids, published_at: p.published_at })
+                .collect(),
             source,
             search,
             now: Utc::now(),
@@ -1132,6 +1264,28 @@ fn album_duration(detail: &TitleDetail, release: &Item) -> Option<i64> {
         .filter_map(|t| number(&t.data, "duration"))
         .sum();
     (total > 0).then_some(total)
+}
+
+/// The release a decision was about, as the indexer gave it, to be decided on again later.
+fn resource_of(
+    candidate: &Candidate,
+    privacy: &HashMap<i64, mediarr_indexers::model::Privacy>,
+    now: DateTime<Utc>,
+) -> ReleaseResource {
+    let age = candidate.release.publish_date.map(|p| now - p).unwrap_or_else(Duration::zero);
+    ReleaseResource {
+        release: candidate.release.clone(),
+        indexer_id: candidate.indexer.id,
+        indexer: candidate.indexer.name.clone(),
+        protocol: candidate.protocol,
+        privacy: privacy.get(&candidate.indexer.id).copied().unwrap_or(mediarr_indexers::model::Privacy::Public),
+        indexer_priority: candidate.indexer.priority,
+        age: age.num_days().max(0),
+        age_hours: (age.num_minutes().max(0) as f64) / 60.0,
+        leechers: candidate.release.peers.zip(candidate.release.seeders).map(|(p, s)| (p - s).max(0)),
+        proxied_download_url: None,
+        file_name: candidate.title().to_string(),
+    }
 }
 
 fn grab_target(ctx: &DecisionContext) -> GrabTarget {

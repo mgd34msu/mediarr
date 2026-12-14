@@ -1391,6 +1391,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/downloadclient/action/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks a client, with the settings of its form, for what a field offers to choose from
+         *     (upstream's provider action). `categories` lists the categories the client has.
+         */
+        post: operations["downloadClientAction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/downloadclient/bulk": {
         parameters: {
             query?: never;
@@ -4045,6 +4065,46 @@ export interface paths {
         post?: never;
         /** Removes several entries from the queue, each as `DELETE /queue/{id}` would. */
         delete: operations["removeManyFromQueue"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/queue/grab/bulk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sends several waiting releases of the queue to download clients, each as
+         *     `POST /queue/grab/{id}` would.
+         */
+        post: operations["grabManyFromQueue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/queue/grab/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sends a release that waits in the queue (held back by a delay, or refused by every
+         *     download client for now) to a download client at once.
+         */
+        post: operations["grabFromQueue"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -8137,6 +8197,11 @@ export interface components {
             /** Format: int64 */
             totalSpace: number;
         };
+        /** @description One choice a client offers for a field of its form. */
+        DownloadClientActionOption: {
+            value: string;
+            name: string;
+        };
         /** @description How a client has been doing. */
         DownloadClientHealth: {
             /**
@@ -8182,6 +8247,7 @@ export interface components {
             fields: components["schemas"]["ClientField"][];
             /** @description The media types per-media-type fields have a value for, and other grabs. */
             scopes: components["schemas"]["ClientScope"][];
+            message: components["schemas"]["ProviderMessage"] | null;
         };
         /**
          * @description How the tags of a bulk change apply to each client's tags.
@@ -8272,7 +8338,7 @@ export interface components {
          * @description Where a download is, as its client tells it.
          * @enum {string}
          */
-        DownloadItemStatus: "queued" | "paused" | "downloading" | "completed" | "failed" | "warning";
+        DownloadItemStatus: "queued" | "paused" | "downloading" | "completed" | "failed" | "warning" | "delay" | "downloadClientUnavailable" | "fallback";
         /**
          * @description How a release is downloaded.
          * @enum {string}
@@ -11300,6 +11366,7 @@ export interface components {
             singleTrackExample?: string | null;
             multiDiscTrackExample?: string | null;
             artistFolderExample?: string | null;
+            summary?: components["schemas"]["NamingSummary"] | null;
         };
         /**
          * @description How a file holding several episodes is numbered (Sonarr's `MultiEpisodeStyle`), shown for
@@ -11307,6 +11374,23 @@ export interface components {
          * @enum {string}
          */
         NamingMultiEpisodeStyle: "extend" | "duplicate" | "repeat" | "scene" | "range" | "prefixedRange";
+        /**
+         * @description What a file name format holds, at a glance (upstream's basic naming configuration, which
+         *     Lidarr reports with its naming settings).
+         */
+        NamingSummary: {
+            /** @description The film's, series' or artist's name is in it. */
+            includeTitleName: boolean;
+            /** @description The episode's or album's title is in it. */
+            includePartTitle: boolean;
+            includeQuality: boolean;
+            /** @description Words of a token are joined by something other than a space (`{Movie.Title}`). */
+            replaceSpaces: boolean;
+            /** @description What stands between the first two tokens, when only separators do. */
+            separator: string | null;
+            /** @description How the numbers are written, as for the first episode or track: `S01E01`, `1x01`, `01`. */
+            numberStyle: string | null;
+        };
         /** @description One token of the picker. */
         NamingToken: {
             /** @description The picker's section: `fileName`, `movie`, `series`, `season`, `quality`... */
@@ -12043,6 +12127,16 @@ export interface components {
          * @enum {string}
          */
         Protocol: "torrent" | "usenet";
+        /** @description Something to know about a kind of provider before using it (upstream's `ProviderMessage`). */
+        ProviderMessage: {
+            message: string;
+            type: components["schemas"]["ProviderMessageType"];
+        };
+        /**
+         * @description How much a provider's message matters (upstream's `ProviderMessageType`).
+         * @enum {string}
+         */
+        ProviderMessageType: "info" | "warning" | "error";
         /** @description A provider with what it can do and how it is doing. */
         ProviderStatus: {
             id: string;
@@ -22004,6 +22098,118 @@ export interface operations {
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    downloadClientAction: {
+        parameters: {
+            query?: {
+                /** @description The stored client being changed: its secrets stand in for those sent as `********`. */
+                id?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The action: `categories` */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DownloadClientInput"];
+            };
+        };
+        responses: {
+            /** @description The choices */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadClientActionOption"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: the download client, or the indexer the release is on, could not be
+             *     reached, refused the credentials or answered with an error. The message says which.
+             */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -34164,6 +34370,173 @@ export interface operations {
              *     instead: anything but text where one of a fixed set of words is expected.)
              */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: the download client, or the indexer the release is on, could not be
+             *     reached, refused the credentials or answered with an error. The message says which.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    grabManyFromQueue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DownloadIds"];
+            };
+        };
+        responses: {
+            /** @description The releases were sent to download clients */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `safe_mode`: safe mode is on, and this would change something in a download client. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: the download client, or the indexer the release is on, could not be
+             *     reached, refused the credentials or answered with an error. The message says which.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    grabFromQueue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the waiting entry */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The release was sent to a download client */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `safe_mode`: safe mode is on, and this would change something in a download client. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

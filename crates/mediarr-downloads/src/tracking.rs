@@ -895,14 +895,19 @@ impl Downloads {
         }
     }
 
-    /// One page of the queue: what Mediarr follows that is not finished, oldest first.
+    /// One page of the queue: what Mediarr follows that is not finished, and the releases
+    /// that wait to be grabbed, oldest first.
     pub async fn queue(
         &self,
         paging: Paging,
         media_type: Option<&str>,
         include_unknown: bool,
     ) -> Result<Page<QueueItem>> {
-        let mut entries: Vec<Tracked> = {
+        enum Entry {
+            Tracked(Box<Tracked>),
+            Pending(Box<QueueItem>),
+        }
+        let mut entries: Vec<(DateTime<Utc>, i64, Entry)> = {
             let tracker = self.inner.tracker.lock().await;
             tracker
                 .all()
@@ -912,36 +917,84 @@ impl Downloads {
                     media_type
                         .is_none_or(|m| t.grab.as_ref().and_then(|g| g.media_type.as_deref()) == Some(m))
                 })
-                .cloned()
+                .map(|t| {
+                    let added = t.grab.as_ref().map(|g| g.grabbed_at).unwrap_or(t.first_seen);
+                    (added, t.queue_id(), Entry::Tracked(Box::new(t.clone())))
+                })
                 .collect()
         };
-        entries
-            .sort_by_key(|t| (t.grab.as_ref().map(|g| g.grabbed_at).unwrap_or(t.first_seen), t.queue_id()));
+        if let Some(pending) = self.pending() {
+            entries.extend(
+                pending
+                    .queue_items(media_type)
+                    .await?
+                    .into_iter()
+                    .map(|item| (item.added, item.id, Entry::Pending(Box::new(item)))),
+            );
+        }
+        entries.sort_by_key(|(added, id, _)| (*added, *id));
         let total = entries.len() as u64;
         let start = usize::try_from(paging.offset()).unwrap_or(usize::MAX).min(entries.len());
         let end = start.saturating_add(paging.page_size() as usize).min(entries.len());
-        let page = &entries[start..end];
-        let ids: Vec<i64> = page.iter().filter_map(|t| t.grab.as_ref().and_then(|g| g.title_id)).collect();
+        let page: Vec<Entry> = entries.drain(start..end).map(|(_, _, entry)| entry).collect();
+        let ids: Vec<i64> = page
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Tracked(t) => t.grab.as_ref().and_then(|g| g.title_id),
+                Entry::Pending(_) => None,
+            })
+            .collect();
         let names = title_names(&self.inner.db, &ids).await?;
-        Ok(paging.page_of(total, page.iter().map(|t| Self::queue_item(t, &names)).collect()))
+        Ok(paging.page_of(
+            total,
+            page.into_iter()
+                .map(|e| match e {
+                    Entry::Tracked(t) => Self::queue_item(&t, &names),
+                    Entry::Pending(item) => *item,
+                })
+                .collect(),
+        ))
     }
 
     pub async fn queue_summary(&self) -> QueueSummary {
-        let tracker = self.inner.tracker.lock().await;
         let mut summary = QueueSummary::default();
-        for t in tracker.all().filter(|t| !matches!(t.state, TrackedState::Imported | TrackedState::Ignored))
         {
-            summary.total += 1;
-            match t.status {
-                TrackedStatus::Warning => summary.warnings += 1,
-                TrackedStatus::Error => summary.errors += 1,
-                TrackedStatus::Ok => {}
+            let tracker = self.inner.tracker.lock().await;
+            for t in
+                tracker.all().filter(|t| !matches!(t.state, TrackedState::Imported | TrackedState::Ignored))
+            {
+                summary.total += 1;
+                match t.status {
+                    TrackedStatus::Warning => summary.warnings += 1,
+                    TrackedStatus::Error => summary.errors += 1,
+                    TrackedStatus::Ok => {}
+                }
+                if t.grab.is_none() {
+                    summary.unknown += 1;
+                }
             }
-            if t.grab.is_none() {
-                summary.unknown += 1;
+        }
+        if let Some(pending) = self.pending() {
+            match pending.queue_items(None).await {
+                Ok(items) => summary.total += items.len() as u64,
+                Err(error) => tracing::debug!(%error, "the waiting releases could not be counted"),
             }
         }
         summary
+    }
+
+    /// Sends a release that waits to be grabbed to a download client now (upstream's
+    /// queue grab).
+    pub async fn grab_from_queue(&self, queue_id: i64) -> Result<()> {
+        self.inner.events.allow_change()?;
+        let Some(pending) = self.pending() else {
+            return Err(Error::not_found(format!("waiting release {queue_id}")));
+        };
+        if pending.grab(queue_id).await? {
+            Ok(())
+        } else {
+            Err(Error::not_found(format!("waiting release {queue_id}")))
+        }
     }
 
     async fn entry(&self, queue_id: i64) -> Result<(Tracked, Stored, Arc<dyn DownloadClient>)> {
@@ -965,6 +1018,13 @@ impl Downloads {
     /// Removes an entry from the queue.
     pub async fn remove_from_queue(&self, queue_id: i64, removal: QueueRemoval) -> Result<()> {
         self.inner.events.allow_change()?;
+        if queue_id < 0 {
+            // A release that waits to be grabbed.
+            return match self.pending() {
+                Some(pending) if pending.remove(queue_id, removal.blocklist).await? => Ok(()),
+                _ => Err(Error::not_found(format!("queue entry {queue_id}"))),
+            };
+        }
         let _running = self.inner.refreshing.lock().await;
         let (mut tracked, stored, client) = self.entry(queue_id).await?;
         if removal.remove_from_client {

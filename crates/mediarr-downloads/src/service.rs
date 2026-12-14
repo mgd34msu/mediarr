@@ -39,6 +39,27 @@ pub trait Redownload: Send + Sync + 'static {
     ) -> std::result::Result<(), String>;
 }
 
+/// The releases that wait to be grabbed (upstream's pending releases), kept by the search
+/// service and shown in the queue beside the downloads.
+#[async_trait::async_trait]
+pub trait PendingQueue: Send + Sync + 'static {
+    /// The waiting releases, as queue entries; their ids are negative.
+    async fn queue_items(&self, media_type: Option<&str>) -> Result<Vec<crate::tracking::QueueItem>>;
+    /// Drops a waiting release, and blocklists it when asked. False when there is no such entry.
+    async fn remove(&self, queue_id: i64, blocklist: bool) -> Result<bool>;
+    /// Sends a waiting release to a download client now. False when there is no such entry.
+    async fn grab(&self, queue_id: i64) -> Result<bool>;
+}
+
+/// One choice a client offers for a field of its form.
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = DownloadClientActionOption)]
+pub struct ActionOption {
+    pub value: String,
+    pub name: String,
+}
+
 /// The result of testing a client's settings.
 #[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -90,6 +111,7 @@ pub(crate) struct Inner {
     importers: RwLock<HashMap<String, Arc<dyn Importer>>>,
     default_importer: Arc<dyn Importer>,
     redownload: RwLock<Option<Arc<dyn Redownload>>>,
+    pending: RwLock<Option<Arc<dyn PendingQueue>>>,
     indexer_fetch: RwLock<Option<Arc<dyn crate::grab::IndexerFetch>>>,
     pub(crate) started_at: DateTime<Utc>,
     pub(crate) probe: tokio::sync::Mutex<Option<(std::time::Instant, Vec<crate::health::Probe>)>>,
@@ -132,6 +154,7 @@ impl Downloads {
                 importers: RwLock::default(),
                 default_importer,
                 redownload: RwLock::default(),
+                pending: RwLock::default(),
                 indexer_fetch: RwLock::default(),
                 started_at: mediarr_db::now(),
                 probe: tokio::sync::Mutex::default(),
@@ -151,6 +174,17 @@ impl Downloads {
         if let Ok(mut slot) = self.inner.redownload.write() {
             *slot = Some(redownload);
         }
+    }
+
+    /// Shows the releases that wait to be grabbed in the queue.
+    pub fn set_pending(&self, pending: Arc<dyn PendingQueue>) {
+        if let Ok(mut slot) = self.inner.pending.write() {
+            *slot = Some(pending);
+        }
+    }
+
+    pub(crate) fn pending(&self) -> Option<Arc<dyn PendingQueue>> {
+        self.inner.pending.read().ok().and_then(|p| p.clone())
     }
 
     /// Fetches releases' files through the indexers they were found on.
@@ -369,6 +403,38 @@ impl Downloads {
         let failures = client.test().await;
         let ok = failures.iter().all(|f| f.warning);
         Ok(DownloadClientTest { ok, failures })
+    }
+
+    /// Asks a client, with settings that need not be stored yet, for what its form offers to
+    /// choose from (upstream's provider actions). `categories` lists the categories the client
+    /// has. With `id`, the client being changed: its stored secrets stand in for those sent
+    /// as `********`.
+    pub async fn client_action(
+        &self,
+        name: &str,
+        input: DownloadClientInput,
+        id: Option<i64>,
+    ) -> Result<Vec<ActionOption>> {
+        if name != "categories" {
+            return Err(Error::not_found(format!("the action {name} of a download client")));
+        }
+        let stored = match id {
+            Some(id) => Some(self.inner.store.get(id).await?),
+            None => None,
+        };
+        let implementation =
+            stored.as_ref().map(|s| s.row.implementation.clone()).unwrap_or(input.implementation.clone());
+        let kind = self.kind(&implementation)?;
+        let checked =
+            store::check(&input, &kind, &self.inner.scopes, stored.as_ref().map(|s| &s.row.settings))?;
+        let definition = self.definition_of(id.unwrap_or(0), &checked.name, &kind, &input);
+        let client = self.build(&definition, &kind, &checked.settings, None).await?;
+        let Some(mut categories) = client.categories().await? else {
+            return Err(Error::Unsupported(format!("{} has no categories to list", kind.name)));
+        };
+        categories.sort_by_key(|c| c.to_lowercase());
+        categories.dedup();
+        Ok(categories.into_iter().map(|c| ActionOption { name: c.clone(), value: c }).collect())
     }
 
     fn definition_of(

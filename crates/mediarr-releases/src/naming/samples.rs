@@ -45,6 +45,95 @@ pub struct NamingExamples {
     pub multi_disc_track_example: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artist_folder_example: Option<String>,
+    /// What the standard file format holds, at a glance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<NamingSummary>,
+}
+
+/// What a file name format holds, at a glance (upstream's basic naming configuration, which
+/// Lidarr reports with its naming settings).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NamingSummary {
+    /// The film's, series' or artist's name is in it.
+    pub include_title_name: bool,
+    /// The episode's or album's title is in it.
+    pub include_part_title: bool,
+    pub include_quality: bool,
+    /// Words of a token are joined by something other than a space (`{Movie.Title}`).
+    pub replace_spaces: bool,
+    /// What stands between the first two tokens, when only separators do.
+    #[schema(required = true)]
+    pub separator: Option<String>,
+    /// How the numbers are written, as for the first episode or track: `S01E01`, `1x01`, `01`.
+    #[schema(required = true)]
+    pub number_style: Option<String>,
+}
+
+/// Reads what a file name format holds.
+pub fn summary(kind: ReleaseKind, format: &str) -> NamingSummary {
+    static TOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\{(?P<prefix>[- ._\[(]*)(?P<token>[a-z0-9]+(?:(?P<separator>[- ._]+)[a-z0-9]+)*)(?::(?P<custom>[^}]*))?(?P<suffix>[- ._)\]]*)\}",
+        )
+        .expect("the token pattern is valid")
+    });
+    let mut out = NamingSummary::default();
+    let name_prefix = match kind {
+        ReleaseKind::Movie => "movie",
+        ReleaseKind::Episode => "series",
+        ReleaseKind::Music => "artist",
+    };
+    let mut previous_end: Option<usize> = None;
+    for found in TOKEN.captures_iter(format) {
+        let whole = found.get(0).map(|m| (m.start(), m.end())).unwrap_or_default();
+        let token = found.name("token").map(|m| m.as_str().to_lowercase()).unwrap_or_default();
+        if let Some(separator) = found.name("separator")
+            && separator.as_str() != " "
+        {
+            out.replace_spaces = true;
+        }
+        if token.starts_with(name_prefix) {
+            out.include_title_name = true;
+        }
+        match kind {
+            ReleaseKind::Episode if token.starts_with("episode") && token.contains("title") => {
+                out.include_part_title = true;
+            }
+            ReleaseKind::Music if token.starts_with("album") => out.include_part_title = true,
+            _ => {}
+        }
+        if token.starts_with("quality") {
+            out.include_quality = true;
+        }
+        if out.separator.is_none()
+            && let Some(end) = previous_end
+        {
+            let between = &format[end..whole.0];
+            if !between.is_empty() && between.chars().all(|c| matches!(c, ' ' | '-' | '.' | '_')) {
+                out.separator = Some(between.to_string());
+            }
+        }
+        previous_end = Some(whole.1);
+    }
+    let lower = format.to_lowercase();
+    let padded = |token: &str| -> Option<bool> {
+        let at = lower.find(&format!("{{{token}"))?;
+        Some(lower[at..].split('}').next().is_some_and(|t| t.contains(":00")))
+    };
+    out.number_style = match kind {
+        ReleaseKind::Movie => None,
+        ReleaseKind::Episode => match (padded("season"), padded("episode")) {
+            (Some(season), Some(episode)) => {
+                let season = if season { "01" } else { "1" };
+                let episode = if episode { "01" } else { "1" };
+                Some(if lower.contains("x{episode") { format!("{season}x{episode}") } else { format!("S{season}E{episode}") })
+            }
+            _ => None,
+        },
+        ReleaseKind::Music => padded("track").map(|p| if p { "01" } else { "1" }.to_string()),
+    };
+    out
 }
 
 /// A sample file name with what it was built from, for upstream's check on saving that a
@@ -281,6 +370,12 @@ fn file_sample(kind: ReleaseKind, config: &NamingConfig, subject: &NamingSubject
 /// episode example its parser cannot read back; [`sample_checks`] gives what that check needs.
 pub fn examples(kind: ReleaseKind, config: &NamingConfig) -> NamingExamples {
     let mut out = NamingExamples::default();
+    let standard = match kind {
+        ReleaseKind::Movie => &config.standard_movie_format,
+        ReleaseKind::Episode => &config.standard_episode_format,
+        ReleaseKind::Music => &config.standard_track_format,
+    };
+    out.summary = standard.as_deref().filter(|f| !f.trim().is_empty()).map(|f| summary(kind, f));
     match kind {
         ReleaseKind::Movie => {
             if has(&config.standard_movie_format) {

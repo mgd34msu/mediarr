@@ -218,6 +218,45 @@ pub async fn test_new_client(
     Ok(Json(downloads(&core)?.test_client(input, None).await?))
 }
 
+/// Which stored client an action is asked of, when its form edits one.
+#[derive(Debug, Clone, Copy, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct ClientActionQuery {
+    /// The stored client being changed: its secrets stand in for those sent as `********`.
+    pub id: Option<i64>,
+}
+
+/// Asks a client, with the settings of its form, for what a field offers to choose from
+/// (upstream's provider action). `categories` lists the categories the client has.
+#[utoipa::path(
+    post,
+    path = "/downloadclient/action/{name}",
+    operation_id = "downloadClientAction",
+    tag = "Download clients",
+    params(("name", description = "The action: `categories`"), ClientActionQuery),
+    request_body = DownloadClientInput,
+    responses(
+        (status = 200, description = "The choices", body = Vec<mediarr_downloads::service::ActionOption>),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        Unavailable,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn client_action(
+    State(core): State<Core>,
+    Path(name): Path<String>,
+    Query(query): Query<ClientActionQuery>,
+    Body(input): Body<DownloadClientInput>,
+) -> ApiResult<Vec<mediarr_downloads::service::ActionOption>> {
+    Ok(Json(downloads(&core)?.client_action(&name, input, query.id).await?))
+}
+
 /// Tests changed settings of a stored client; secrets sent as `********` are the stored ones.
 #[utoipa::path(
     post,
@@ -438,6 +477,57 @@ pub async fn remove_from_queue(
     Query(removal): Query<QueueRemoval>,
 ) -> Result<StatusCode, ApiError> {
     downloads(&core)?.remove_from_queue(id, removal).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Sends a release that waits in the queue (held back by a delay, or refused by every
+/// download client for now) to a download client at once.
+#[utoipa::path(
+    post,
+    path = "/queue/grab/{id}",
+    operation_id = "grabFromQueue",
+    tag = "Queue",
+    params(("id", description = "Id of the waiting entry")),
+    responses(
+        (status = 204, description = "The release was sent to a download client"),
+        answers::Invalid,
+        answers::OtherSite,
+        SafeMode,
+        answers::NotFound,
+        Unavailable,
+        answers::Internal
+    )
+)]
+pub async fn grab_from_queue(State(core): State<Core>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
+    downloads(&core)?.grab_from_queue(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Sends several waiting releases of the queue to download clients, each as
+/// `POST /queue/grab/{id}` would.
+#[utoipa::path(
+    post,
+    path = "/queue/grab/bulk",
+    operation_id = "grabManyFromQueue",
+    tag = "Queue",
+    request_body = Ids,
+    responses(
+        (status = 204, description = "The releases were sent to download clients"),
+        answers::Invalid,
+        answers::OtherSite,
+        SafeMode,
+        answers::NotFound,
+        Unavailable,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn grab_many_from_queue(State(core): State<Core>, Body(ids): Body<Ids>) -> Result<StatusCode, ApiError> {
+    let downloads = downloads(&core)?;
+    for id in ids.ids {
+        downloads.grab_from_queue(id).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

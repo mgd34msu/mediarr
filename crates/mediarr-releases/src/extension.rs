@@ -71,7 +71,14 @@ impl Extension for ReleasesExtension {
         // A failed download is searched for again through here.
         if let Some(downloads) = core.service::<Downloads>() {
             downloads.set_redownload(Arc::new(SearchRedownload(search.clone())));
+            downloads.set_pending(Arc::new(crate::pending::PendingQueue {
+                core: core.clone(),
+                releases: search.releases().clone(),
+                store: search.pending().clone(),
+            }));
         }
+        core.housekeeping().register(Arc::new(crate::pending::OrphanedPendingJob(core.db().clone())));
+        core.housekeeping().register(Arc::new(crate::pending::StalePendingJob(core.db().clone())));
         if !search_uses_empty(&search) {
             core.commands().register(Arc::new(crate::search::RssSyncCommand(search.clone())))?;
             core.scheduler().register(

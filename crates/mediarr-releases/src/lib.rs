@@ -20,6 +20,7 @@ pub mod kind;
 pub mod language;
 pub mod naming;
 pub mod parser;
+pub mod pending;
 pub mod profiles;
 pub mod quality;
 pub mod search;

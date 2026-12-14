@@ -185,6 +185,41 @@ pub mod naming_config {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// A release that waits to be grabbed (upstream's pending release): held back by a delay, kept
+/// in reserve, or refused by every download client for now.
+pub mod pending_release {
+    use mediarr_db::sea_orm;
+    use mediarr_db::sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "pending_release")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        pub media_type: String,
+        pub title_id: i64,
+        pub version_id: i64,
+        pub item_ids: Json,
+        /// The release's name.
+        pub title: String,
+        pub indexer: String,
+        pub published_at: Option<DateTimeUtc>,
+        pub added: DateTimeUtc,
+        /// `delay`, `downloadClientUnavailable` or `fallback`.
+        pub reason: String,
+        pub quality: Option<String>,
+        /// The release as the indexer gave it, decided on again at every RSS sync.
+        pub resource: Json,
+        /// What is sent to a download client when it is grabbed.
+        pub grab: Json,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 macro_rules! migration {
     ($ty:ident, $name:literal) => {
         #[derive(Debug)]
@@ -198,7 +233,41 @@ macro_rules! migration {
 }
 
 pub fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Tables)]
+    vec![Box::new(Tables), Box::new(PendingReleases)]
+}
+
+migration!(PendingReleases, "releases_0002_pending_releases");
+#[async_trait::async_trait]
+impl MigrationTrait for PendingReleases {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(
+            Table::create()
+                .table("pending_release")
+                .col(big_pk_auto("id"))
+                .col(string_len("media_type", 60))
+                .col(big_integer("title_id"))
+                .col(big_integer("version_id"))
+                .col(json_binary("item_ids"))
+                .col(text("title"))
+                .col(string_len("indexer", 190))
+                .col(timestamp_with_time_zone_null("published_at"))
+                .col(timestamp_with_time_zone("added"))
+                .col(string_len("reason", 40))
+                .col(string_len_null("quality", 100))
+                .col(json_binary("resource"))
+                .col(json_binary("grab"))
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .name("ix_pending_release_title")
+                .table("pending_release")
+                .col("title_id")
+                .to_owned(),
+        )
+        .await
+    }
 }
 
 migration!(Tables, "releases_0001_tables");

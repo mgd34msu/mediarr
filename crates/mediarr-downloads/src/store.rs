@@ -42,6 +42,52 @@ pub struct DownloadClientKind {
     pub fields: Vec<Field>,
     /// The media types per-media-type fields have a value for, and other grabs.
     pub scopes: Vec<Scope>,
+    /// Something to know before choosing this kind of client, shown on its form.
+    #[schema(required = true)]
+    pub message: Option<ProviderMessage>,
+}
+
+/// How much a provider's message matters (upstream's `ProviderMessageType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderMessageType {
+    Info,
+    Warning,
+    Error,
+}
+
+/// Something to know about a kind of provider before using it (upstream's `ProviderMessage`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderMessage {
+    pub message: String,
+    #[serde(rename = "type")]
+    pub kind: ProviderMessageType,
+}
+
+impl ProviderMessage {
+    pub fn new(message: impl Into<String>, kind: ProviderMessageType) -> Self {
+        Self { message: message.into(), kind }
+    }
+}
+
+/// What upstream tells about a kind of client, where it holds for Mediarr too.
+fn message_of(id: &str) -> Option<ProviderMessage> {
+    match id {
+        "torrent_download_station" | "usenet_download_station" => Some(ProviderMessage::new(
+            "Mediarr cannot sign in to Download Station when two-factor authentication is on for the DSM account.",
+            ProviderMessageType::Warning,
+        )),
+        "utorrent" => Some(ProviderMessage::new(
+            "uTorrent has a history of including cryptominers, malware and ads; a different client is strongly recommended.",
+            ProviderMessageType::Warning,
+        )),
+        "flood" => Some(ProviderMessage::new(
+            "Flood removes torrents once they are done seeding only when Mediarr is set to remove completed downloads; the seed goals are those of the indexers.",
+            ProviderMessageType::Info,
+        )),
+        _ => None,
+    }
 }
 
 impl DownloadClientKind {
@@ -54,6 +100,7 @@ impl DownloadClientKind {
             info_url: kind.info_url.into(),
             fields: (kind.fields)(scopes),
             scopes: scopes.to_vec(),
+            message: message_of(kind.id),
         }
     }
 }

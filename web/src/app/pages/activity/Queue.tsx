@@ -27,7 +27,15 @@ const STATES: Record<TrackedState, [string, Tone]> = {
   ignored: ["Removed", "neutral"],
 };
 
+/** A release that waits to be grabbed, not a download. */
+function isWaiting(item: QueueItem): boolean {
+  return item.status === "delay" || item.status === "downloadClientUnavailable" || item.status === "fallback";
+}
+
 function stateOf(item: QueueItem): [string, Tone] {
+  if (item.status === "delay") return ["Delayed", "neutral"];
+  if (item.status === "downloadClientUnavailable") return ["Waiting for a download client", "warn"];
+  if (item.status === "fallback") return ["Kept in reserve", "neutral"];
   if (item.trackedState === "downloading") {
     if (item.status === "paused") return ["Paused", "neutral"];
     if (item.status === "queued") return ["Queued", "neutral"];
@@ -38,6 +46,14 @@ function stateOf(item: QueueItem): [string, Tone] {
 }
 
 function Progress({ item }: { item: QueueItem }) {
+  if (isWaiting(item)) {
+    return (
+      <p className="mt-2 flex flex-wrap gap-x-3 text-xs text-ink-muted">
+        <span>{formatBytes(item.size)}</span>
+        {item.estimatedCompletion ? <span title={item.estimatedCompletion}>Grabbed {formatRelative(item.estimatedCompletion)} unless a better release comes</span> : null}
+      </p>
+    );
+  }
   const done = item.size > 0 ? Math.min(100, Math.max(0, ((item.size - item.sizeLeft) / item.size) * 100)) : item.status === "completed" ? 100 : 0;
   return (
     <div className="mt-2">
@@ -95,8 +111,12 @@ function RemoveDialog({ item, onClose }: { item: QueueItem; onClose: () => void 
     >
       <div className="flex flex-col gap-3">
         <p className="text-sm wrap-anywhere text-ink-muted">{item.title}</p>
-        <Switch label="Remove from the download client" help="The download and its files are removed from the client." checked={removeFromClient} onChange={setRemoveFromClient} />
-        {!removeFromClient ? (
+        {isWaiting(item) ? (
+          <Switch label="Add the release to the blocklist" help="It is not grabbed again." checked={blocklist} onChange={setBlocklist} />
+        ) : (
+          <Switch label="Remove from the download client" help="The download and its files are removed from the client." checked={removeFromClient} onChange={setRemoveFromClient} />
+        )}
+        {!removeFromClient && !isWaiting(item) ? (
           <Switch
             label="Move to the post-import category"
             help="The download stays in the client but leaves Mediarr's category, so it is not found again."
@@ -122,6 +142,11 @@ function Entry({ item, onRemove }: { item: QueueItem; onRemove: () => void }) {
     done: (after) => (after.trackedState === "imported" ? `${item.title} was imported` : `${item.title} was tried again`),
     failed: "It could not be tried again.",
   });
+  const grabNow = useAction(() => apiPost(`/queue/grab/${item.id}`), {
+    refresh: REFRESH,
+    done: () => `${item.title} was sent to a download client`,
+    failed: "It could not be grabbed.",
+  });
   const canRetry = item.grabbed && (item.trackedState === "importBlocked" || item.trackedState === "importPending" || item.trackedState === "failed" || item.trackedState === "failedPending");
   return (
     <li className="px-4 py-3" data-testid="queue-item">
@@ -138,6 +163,7 @@ function Entry({ item, onRemove }: { item: QueueItem; onRemove: () => void }) {
           </p>
         </div>
         <div className="flex shrink-0 gap-1">
+          {isWaiting(item) ? <IconButton icon="download" label={`Grab ${item.title} now`} busy={grabNow.isPending} onClick={() => grabNow.mutate(undefined)} /> : null}
           {canRetry ? <IconButton icon="refresh" label={`Try ${item.title} again`} busy={retry.isPending} onClick={() => retry.mutate(undefined)} /> : null}
           <IconButton icon="trash" label={`Remove ${item.title}`} onClick={onRemove} />
         </div>
