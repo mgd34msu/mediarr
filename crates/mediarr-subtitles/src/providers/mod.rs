@@ -10,6 +10,9 @@
 pub mod util;
 
 mod altyazidb;
+mod animekalesi;
+mod animesubinfo;
+mod animetosho;
 mod assrt;
 mod avistaz;
 mod betaseries;
@@ -28,6 +31,7 @@ mod subsource;
 mod subsro;
 mod subtis;
 mod subx;
+mod tsukihime;
 mod whisperai;
 
 use std::collections::HashMap;
@@ -650,6 +654,10 @@ pub trait Provider: Send + Sync {
 pub fn all() -> Vec<Arc<dyn Provider>> {
     let mut list: Vec<Arc<dyn Provider>> = vec![
         Arc::new(altyazidb::AltyaziDb),
+        Arc::new(animekalesi::AnimeKalesi),
+        Arc::new(animesubinfo::AnimeSubInfo),
+        Arc::new(animetosho::ORG),
+        Arc::new(animetosho::NET),
         Arc::new(assrt::Assrt),
         Arc::new(avistaz::AVISTAZ),
         Arc::new(avistaz::CINEMAZ),
@@ -668,6 +676,7 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(subsro::SubsRo),
         Arc::new(subtis::Subtis),
         Arc::new(subx::Subx),
+        Arc::new(tsukihime::TsukiHime),
         Arc::new(whisperai::WhisperAi),
     ];
     list.sort_by_key(|p| p.info().key);

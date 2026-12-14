@@ -116,6 +116,14 @@ impl Video {
         imdb_number(self.series_imdb_id.as_deref()?)
     }
 
+    /// The episode's number on AniDB: the library's number moved by the season's offset.
+    pub fn anidb_episode_number(&self) -> Option<i32> {
+        match (self.episode, self.anidb_season_offset) {
+            (Some(e), Some(off)) => Some(e + off),
+            _ => None,
+        }
+    }
+
     /// The IMDb id that identifies what is searched for: the film's, or the series'.
     pub fn main_imdb_id(&self) -> Option<&str> {
         if self.is_movie() { self.imdb_id.as_deref() } else { self.series_imdb_id.as_deref() }
