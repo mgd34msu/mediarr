@@ -87,7 +87,7 @@ export interface LibraryView {
 
 export const PAGE_SIZE = 50;
 
-function withQuery(path: string, values: Record<string, string | number | undefined>): string {
+export function withQuery(path: string, values: Record<string, string | number | undefined>): string {
   const query = new URLSearchParams();
   for (const [name, value] of Object.entries(values)) {
     if (value !== undefined && value !== "") query.set(name, String(value));
@@ -246,6 +246,13 @@ const ALSO: Record<string, string[]> = {
   subtitleBlacklist: ["subtitleHistory"],
   subtitleProvider: ["health"],
   userWatchlist: ["discover"],
+  // Applying a sync changes what Mediarr has, and so the preview and what the sync wrote.
+  trashHistory: ["trashSync", "customFormat", "qualityProfile", "qualityDefinition", "naming"],
+  trashSelection: ["trashSync"],
+  trashOverride: ["trashSync"],
+  // A run changes when its rule last ran and how.
+  maintenanceRun: ["maintenanceRule"],
+  maintenanceRule: ["maintenanceRun"],
 };
 
 /** The first parts of the keys to refresh when the server announces a change to `resource`. */

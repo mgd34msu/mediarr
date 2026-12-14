@@ -171,6 +171,7 @@ pub const SLACK: Kind = Kind {
         AnnouncementKind::ManualInteractionRequired,
         AnnouncementKind::ImportComplete,
         AnnouncementKind::SubtitleDownload,
+        AnnouncementKind::Maintenance,
     ],
     fields: |_| {
         vec![

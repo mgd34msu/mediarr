@@ -110,10 +110,10 @@ pub fn formats_of(guide: &AppGuide, selection: &TrashProfileSelection) -> BTreeS
     out
 }
 
-/// The label of a naming place, and the setting it fills.
 /// The field of the naming settings a slot writes.
 pub type NamingField = fn(&mut NamingConfig) -> &mut Option<String>;
 
+/// The label of a naming place, and the setting it fills.
 pub fn naming_slot(slot: &str) -> Option<(&'static str, NamingField)> {
     Some(match slot {
         "folder" => ("Movie folder", |c| &mut c.movie_folder_format),
