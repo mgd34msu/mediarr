@@ -2329,6 +2329,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "mediarr-metafiles"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "hex",
+ "mediarr-core",
+ "mediarr-db",
+ "mediarr-fs",
+ "mediarr-metadata",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "utoipa",
+]
+
+[[package]]
 name = "mediarr-movies"
 version = "0.1.0"
 dependencies = [
@@ -2339,6 +2359,7 @@ dependencies = [
  "mediarr-import",
  "mediarr-indexers",
  "mediarr-metadata",
+ "mediarr-metafiles",
  "mediarr-releases",
  "serde",
  "serde_json",
@@ -2395,6 +2416,7 @@ dependencies = [
  "mediarr-import",
  "mediarr-indexers",
  "mediarr-metadata",
+ "mediarr-metafiles",
  "mediarr-movies",
  "mediarr-music",
  "mediarr-releases",

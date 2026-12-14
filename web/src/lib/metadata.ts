@@ -14,6 +14,7 @@ import type {
   ImageKind,
   MediaSources,
   MappingsAnswer,
+  MetadataConsumer,
   ProviderStatus,
   SettingsView,
   TitleAnswer,
@@ -32,6 +33,9 @@ export const metadataMediaTypesQuery = () =>
 
 export const metadataSettingsQuery = () =>
   queryOptions({ queryKey: ["metadataSettings", "document"], queryFn: ({ signal }) => apiGet<SettingsView>("/metadata/settings", signal) });
+
+export const metadataConsumersQuery = () =>
+  queryOptions({ queryKey: ["metadataConsumer", "list"], queryFn: ({ signal }) => apiGet<MetadataConsumer[]>("/metadata/consumer", signal) });
 
 export const metadataCacheQuery = () =>
   queryOptions({ queryKey: ["metadataCache"], queryFn: ({ signal }) => apiGet<CacheStatistics>("/metadata/cache", signal) });

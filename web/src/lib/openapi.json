@@ -6144,6 +6144,238 @@
         }
       }
     },
+    "/metadata/consumer": {
+      "get": {
+        "tags": [
+          "Metadata files"
+        ],
+        "summary": "The writers there are for the media types in use, each with its settings and the fields\nthey are edited with.",
+        "operationId": "listMetadataConsumers",
+        "responses": {
+          "200": {
+            "description": "The writers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MetadataConsumer"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/consumer/schema": {
+      "get": {
+        "tags": [
+          "Metadata files"
+        ],
+        "summary": "What each writer takes: its name, its fields and what they start as.",
+        "operationId": "getMetadataConsumerSchema",
+        "responses": {
+          "200": {
+            "description": "The writers' fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MetadataConsumerSchema"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/consumer/{id}": {
+      "get": {
+        "tags": [
+          "Metadata files"
+        ],
+        "summary": "One writer.",
+        "operationId": "getMetadataConsumer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the writer",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The writer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataConsumer"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Metadata files"
+        ],
+        "summary": "Turns a writer on or off and changes its settings. Settings that are left out keep their\nvalues. Once the writer is on, the files of every title are brought up to date in the\nbackground.",
+        "operationId": "updateMetadataConsumer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the writer",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MetadataConsumerInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The writer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataConsumer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/metadata/image": {
       "get": {
         "tags": [
@@ -13448,6 +13680,32 @@
           }
         }
       },
+      "CalendarDate": {
+        "type": "object",
+        "description": "A date of a title or of its items that the calendar shows, and that decides when a\nmonitored title or item is wanted.",
+        "required": [
+          "key",
+          "label",
+          "itemKind"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "The key of a date field: of the title's data, or of the data of items of `itemKind`."
+          },
+          "label": {
+            "type": "string",
+            "description": "What the date is called on the calendar, for example `In cinemas`."
+          },
+          "itemKind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The kind of item whose data holds the date; none for the title's own data."
+          }
+        }
+      },
       "Cancelled": {
         "type": "object",
         "required": [
@@ -17633,6 +17891,13 @@
               "$ref": "#/components/schemas/SortKey"
             },
             "description": "What the list of titles can be ordered by; the first is the usual order."
+          },
+          "calendar": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CalendarDate"
+            },
+            "description": "The dates the calendar shows for titles of this type."
           }
         }
       },
@@ -17674,6 +17939,222 @@
             }
           }
         }
+      },
+      "MetadataConsumer": {
+        "type": "object",
+        "description": "A metadata writer as the API gives it.",
+        "required": [
+          "id",
+          "implementation",
+          "name",
+          "message",
+          "enabled",
+          "settings",
+          "fields",
+          "kinds"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "implementation": {
+            "type": "string",
+            "description": "Which writer it is: `XbmcMetadata`, `MediaBrowserMetadata`, `RoksboxMetadata` or `WdtvMetadata`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A word of warning about the writer."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "settings": {
+            "description": "The settings, every one of the writer's fields."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MetadataConsumerField"
+            }
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MetadataFilesKind"
+            },
+            "description": "The kinds of media it writes files for."
+          }
+        }
+      },
+      "MetadataConsumerField": {
+        "type": "object",
+        "description": "One setting of a metadata writer, as the interface should offer it.",
+        "required": [
+          "key",
+          "label",
+          "help",
+          "kind",
+          "default",
+          "section",
+          "advanced"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Name of the property in the settings object."
+          },
+          "label": {
+            "type": "string"
+          },
+          "help": {
+            "type": "string",
+            "description": "A sentence for whoever fills it in."
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "checkbox"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "description": "One of the listed values.",
+                "required": [
+                  "options",
+                  "type"
+                ],
+                "properties": {
+                  "options": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/MetadataFieldOption"
+                    }
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "select"
+                    ]
+                  }
+                }
+              }
+            ],
+            "description": "What kind of value a field takes."
+          },
+          "default": {},
+          "section": {
+            "$ref": "#/components/schemas/MetadataFieldSection"
+          },
+          "advanced": {
+            "type": "boolean",
+            "description": "Shown only to those who ask for every setting."
+          }
+        }
+      },
+      "MetadataConsumerInput": {
+        "type": "object",
+        "description": "What of a writer can be changed.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "settings": {
+            "description": "Settings left out keep what is stored."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MetadataConsumerSchema": {
+        "type": "object",
+        "description": "What the interface needs to offer a writer: its fields and what they start as.",
+        "required": [
+          "implementation",
+          "name",
+          "message",
+          "fields",
+          "defaults",
+          "kinds"
+        ],
+        "properties": {
+          "implementation": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MetadataConsumerField"
+            }
+          },
+          "defaults": {},
+          "kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MetadataFilesKind"
+            }
+          }
+        }
+      },
+      "MetadataFieldOption": {
+        "type": "object",
+        "description": "One choice of a field that takes one of a fixed set of values.",
+        "required": [
+          "value",
+          "label"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
+      "MetadataFieldSection": {
+        "type": "string",
+        "description": "What a setting is about, as upstream groups them.",
+        "enum": [
+          "metadata",
+          "image"
+        ]
+      },
+      "MetadataFilesKind": {
+        "type": "string",
+        "description": "What a title is, as far as the files that describe it go.",
+        "enum": [
+          "movie",
+          "series",
+          "music"
+        ]
       },
       "Modifier": {
         "type": "string",
@@ -18302,6 +18783,16 @@
             "items": {
               "type": "integer",
               "format": "int64"
+            }
+          },
+          "links": {
+            "type": "object",
+            "description": "The title's identifiers at metadata providers, by provider (`tmdb`, `imdb`, `tvdb`).",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
             }
           }
         },
@@ -22017,6 +22508,7 @@
           "addedAt",
           "updatedAt",
           "tags",
+          "links",
           "versions"
         ],
         "properties": {
@@ -22063,6 +22555,16 @@
             "items": {
               "type": "integer",
               "format": "int64"
+            }
+          },
+          "links": {
+            "type": "object",
+            "description": "The title's identifiers at metadata providers, by provider.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
             }
           },
           "versions": {
@@ -22465,6 +22967,10 @@
     {
       "name": "Search",
       "description": "Searches across indexers, and each indexer as a Newznab or Torznab API"
+    },
+    {
+      "name": "Metadata files",
+      "description": "The writers of the files that media players read beside the media files: Kodi, Emby, Roksbox and WDTV"
     },
     {
       "name": "Releases",

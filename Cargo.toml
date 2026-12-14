@@ -17,6 +17,7 @@ mediarr-fs = { path = "crates/mediarr-fs" }
 mediarr-http = { path = "crates/mediarr-http" }
 mediarr-metadata = { path = "crates/mediarr-metadata" }
 mediarr-downloads = { path = "crates/mediarr-downloads" }
+mediarr-metafiles = { path = "crates/mediarr-metafiles" }
 mediarr-indexers = { path = "crates/mediarr-indexers" }
 mediarr-releases = { path = "crates/mediarr-releases" }
 mediarr-import = { path = "crates/mediarr-import" }
