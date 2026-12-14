@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Builds Mediarr for macOS on a Mac: the web interface, then the binary for Apple silicon
+# (aarch64-apple-darwin) and for Intel (x86_64-apple-darwin), joined into one universal binary
+# and packed with the licence, the documentation and the launchd file into
+# target/dist/mediarr-<version>-macos-universal.tar.gz.
+#
+#   scripts/build-macos                        universal (both architectures)
+#   scripts/build-macos aarch64-apple-darwin   one architecture
+#
+# Needs: Xcode command line tools (xcode-select --install), Rust from rustup, bun, and CMake
+# (brew install cmake) for the TLS library.
+#
+# Environment:
+#   PROFILE   cargo profile (default dist; release builds faster)
+#   SKIP_WEB  set to 1 to use web/dist as it is
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+[ "$(uname -s)" = "Darwin" ] || { echo "build-macos: run this on macOS" >&2; exit 1; }
+
+profile="${PROFILE:-dist}"
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+out="target/dist"
+if [ "$#" -gt 0 ]; then
+    targets=("$@")
+else
+    targets=(aarch64-apple-darwin x86_64-apple-darwin)
+fi
+
+if [ "${SKIP_WEB:-0}" != "1" ]; then
+    (cd web && bun install --frozen-lockfile && bun run build)
+fi
+[ -f web/dist/index.html ] || { echo "build-macos: web/dist/index.html is missing" >&2; exit 1; }
+
+binaries=()
+for target in "${targets[@]}"; do
+    case "$target" in
+        aarch64-apple-darwin | x86_64-apple-darwin) ;;
+        *) echo "build-macos: $target is not a macOS target" >&2; exit 1 ;;
+    esac
+    rustup target add "$target" > /dev/null
+    MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}" \
+        cargo build --locked --profile "$profile" --target "$target" -p mediarr-server --bin mediarr
+    binaries+=("target/$target/$profile/mediarr")
+done
+
+if [ "${#binaries[@]}" -gt 1 ]; then
+    suffix="macos-universal"
+    mkdir -p "target/universal-apple-darwin/$profile"
+    lipo -create -output "target/universal-apple-darwin/$profile/mediarr" "${binaries[@]}"
+    binary="target/universal-apple-darwin/$profile/mediarr"
+else
+    suffix="${targets[0]}"
+    binary="${binaries[0]}"
+fi
+
+name="mediarr-$version-$suffix"
+stage="$out/$name"
+rm -rf "$stage"
+mkdir -p "$stage/docs" "$stage/launchd"
+install -m 0755 "$binary" "$stage/mediarr"
+install -m 0644 LICENSE README.md "$stage/"
+install -m 0644 docs/*.md "$stage/docs/"
+install -m 0644 packaging/macos/local.mediarr.plist "$stage/launchd/"
+tar -C "$out" -czf "$out/$name.tar.gz" "$name"
+rm -rf "$stage"
+(cd "$out" && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+echo "build-macos: wrote $out/$name.tar.gz"

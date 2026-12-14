@@ -1,0 +1,47 @@
+<!--
+  Mediarr as a Windows service, through WinSW (https://github.com/winsw/winsw, version 2.x),
+  which answers the Service Control Manager for Mediarr and stops it with Ctrl+C so that it
+  shuts down cleanly.
+
+  Install (see docs/install.md), in an administrator PowerShell:
+    1. Put mediarr.exe in C:\Program Files\Mediarr.
+    2. Put WinSW-x64.exe there too, renamed to mediarr-service.exe, and this file beside it as
+       mediarr-service.xml.
+    3. C:\Program Files\Mediarr\mediarr-service.exe install
+    4. sc.exe start mediarr
+
+  The service runs as LocalSystem unless a <serviceaccount> is added. Folders on network shares
+  need an account that can reach them.
+-->
+<service>
+  <id>mediarr</id>
+  <name>Mediarr</name>
+  <description>Mediarr: movies, series, music, indexers, subtitles and requests.</description>
+
+  <executable>%BASE%\mediarr.exe</executable>
+  <arguments>--data-dir "%ProgramData%\Mediarr"</arguments>
+  <workingdirectory>%BASE%</workingdirectory>
+
+  <!-- Settings as environment variables; every one is in docs\configuration.md. -->
+  <env name="MEDIARR_PORT" value="7979"/>
+  <!-- Listen on the network, not only on this machine:
+  <env name="MEDIARR_BIND" value="0.0.0.0"/>
+  -->
+
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+  <depend>Tcpip</depend>
+
+  <!-- Ctrl+C first, then 45 seconds to finish running commands and close the database. -->
+  <stoptimeout>45 sec</stoptimeout>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="60 sec"/>
+  <resetfailure>1 hour</resetfailure>
+
+  <!-- What Mediarr writes to the console; its own logs are in the data directory. -->
+  <logpath>%ProgramData%\Mediarr\service</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>5</keepFiles>
+  </log>
+</service>

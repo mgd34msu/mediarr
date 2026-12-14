@@ -1,0 +1,47 @@
+# Traefik (v3, file provider) with Authelia (4.38 or newer) signing people in before they reach
+# Mediarr, which then trusts the user Authelia names in the Remote-User header.
+#
+# Mediarr side (see docs/configuration.md, "Forward authentication"):
+#   MEDIARR_AUTH_METHOD=external
+#   MEDIARR_TRUSTED_PROXIES=172.30.0.0/24  the network Traefik connects to Mediarr from
+#   MEDIARR_ALLOWED_HOSTS=mediarr.example.com
+#
+# Authelia's access control for API-key addresses is in authelia-access-control.yml.
+# With Docker labels, the same middlewares are named on the router with
+#   traefik.http.routers.mediarr.middlewares: "mediarr-strip-user@file,authelia@file"
+
+http:
+  middlewares:
+    # A Remote-User header sent by a browser is removed before Authelia is asked.
+    mediarr-strip-user:
+      headers:
+        customRequestHeaders:
+          Remote-User: ""
+          Remote-Groups: ""
+          Remote-Name: ""
+          Remote-Email: ""
+
+    authelia:
+      forwardAuth:
+        address: "http://authelia:9091/api/authz/forward-auth"
+        trustForwardHeader: true
+        authResponseHeaders:
+          - Remote-User
+          - Remote-Groups
+          - Remote-Name
+          - Remote-Email
+
+  routers:
+    mediarr:
+      rule: "Host(`mediarr.example.com`)"
+      entryPoints: [websecure]
+      middlewares: [mediarr-strip-user, authelia]
+      service: mediarr
+      tls:
+        certResolver: letsencrypt
+
+  services:
+    mediarr:
+      loadBalancer:
+        servers:
+          - url: "http://mediarr:7979"

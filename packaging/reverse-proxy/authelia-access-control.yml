@@ -1,0 +1,33 @@
+# Part of Authelia's configuration.yml for Mediarr at mediarr.example.com.
+#
+# People sign in with Authelia (one_factor or two_factor). Programs that talk to Mediarr with
+# an API key cannot: their addresses are let through, and Mediarr itself refuses a request
+# whose key is wrong. A request let through this way is not signed in as anyone unless its API
+# key says who it is, so letting it through gives nobody access.
+#
+# The rules are read in order; the first that matches applies.
+
+access_control:
+  default_policy: deny
+  rules:
+    # Newznab and Torznab feeds of the indexers: /<indexer id>/api and /<indexer id>/download.
+    - domain: mediarr.example.com
+      resources:
+        - '^/[0-9]+/(api|download)([?].*)?$'
+      policy: bypass
+
+    # The API with the key in the address (?apikey=...), as tools and scripts send it, and
+    # the liveness check of monitoring.
+    - domain: mediarr.example.com
+      resources:
+        - '^/api/v1/ping$'
+      policy: bypass
+    - domain: mediarr.example.com
+      query:
+        - - operator: present
+            key: apikey
+      policy: bypass
+
+    # Everyone else signs in.
+    - domain: mediarr.example.com
+      policy: two_factor

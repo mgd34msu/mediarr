@@ -1,0 +1,29 @@
+# Caddy with an Authentik proxy outpost signing people in before they reach Mediarr, which
+# then trusts the user Authentik names in X-authentik-username.
+#
+# In Authentik: a Proxy Provider in "Forward auth (single application)" mode for
+# https://mediarr.example.com, an Application using it, and the provider added to the
+# embedded outpost. Programs with an API key: see authentik-nginx.conf for the
+# "Unauthenticated paths" to add.
+#
+# Mediarr side (see docs/configuration.md, "Forward authentication"):
+#   MEDIARR_AUTH_METHOD=external
+#   MEDIARR_AUTH_USER_HEADER=X-authentik-username
+#   MEDIARR_TRUSTED_PROXIES=127.0.0.1      the address Caddy connects to Mediarr from
+#   MEDIARR_ALLOWED_HOSTS=mediarr.example.com
+
+mediarr.example.com {
+    # The outpost's own pages: sign-in callback and sign-out.
+    reverse_proxy /outpost.goauthentik.io/* 127.0.0.1:9000
+
+    # Dropped first, so only the header Authentik's answer carries is passed on.
+    request_header -X-authentik-username
+
+    forward_auth 127.0.0.1:9000 {
+        uri /outpost.goauthentik.io/auth/caddy
+        copy_headers X-Authentik-Username X-Authentik-Groups X-Authentik-Email X-Authentik-Name X-Authentik-Uid
+        trusted_proxies private_ranges
+    }
+
+    reverse_proxy 127.0.0.1:7979
+}

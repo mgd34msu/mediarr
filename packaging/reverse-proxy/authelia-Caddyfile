@@ -1,0 +1,25 @@
+# Caddy with Authelia (4.38 or newer) signing people in before they reach Mediarr, which then
+# trusts the user Authelia names in the Remote-User header.
+#
+# Mediarr side (see docs/configuration.md, "Forward authentication"):
+#   MEDIARR_AUTH_METHOD=external
+#   MEDIARR_TRUSTED_PROXIES=127.0.0.1      the address Caddy connects to Mediarr from
+#   MEDIARR_ALLOWED_HOSTS=mediarr.example.com
+#
+# Authelia's access control for API-key addresses is in authelia-access-control.yml.
+
+mediarr.example.com {
+    # A Remote-User header sent by a browser is dropped first; only the one Authelia's answer
+    # carries is passed on.
+    request_header -Remote-User
+    request_header -Remote-Groups
+    request_header -Remote-Name
+    request_header -Remote-Email
+
+    forward_auth 127.0.0.1:9091 {
+        uri /api/authz/forward-auth
+        copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
+    }
+
+    reverse_proxy 127.0.0.1:7979
+}

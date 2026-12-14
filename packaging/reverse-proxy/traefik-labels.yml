@@ -1,0 +1,29 @@
+# Traefik (v3) in front of Mediarr in Docker, configured by labels. Merge this into the
+# mediarr service of docker-compose.yml; Traefik and Mediarr share the network named proxy.
+#
+#   docker compose -f docker-compose.yml -f packaging/reverse-proxy/traefik-labels.yml up -d
+#
+# Traefik connects from its address on the proxy network, which Mediarr must trust. Give the
+# network a fixed subnet, as here, and name it in MEDIARR_TRUSTED_PROXIES.
+
+services:
+  mediarr:
+    environment:
+      MEDIARR_ALLOWED_HOSTS: "mediarr.example.com"
+      MEDIARR_TRUSTED_PROXIES: "172.30.0.0/24"
+    networks:
+      - proxy
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "proxy"
+      traefik.http.routers.mediarr.rule: "Host(`mediarr.example.com`)"
+      traefik.http.routers.mediarr.entrypoints: "websecure"
+      traefik.http.routers.mediarr.tls.certresolver: "letsencrypt"
+      traefik.http.services.mediarr.loadbalancer.server.port: "7979"
+    # Traefik reaches the port over the network; nothing needs publishing on the host.
+    ports: !reset []
+
+networks:
+  proxy:
+    external: true
+    # Made once with: docker network create --subnet 172.30.0.0/24 proxy

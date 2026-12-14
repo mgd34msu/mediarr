@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Mediarr as a launchd agent: it starts when you log in, restarts if it stops on an error, and
+  keeps its data in ~/Library/Application Support/Mediarr.
+
+  Install (see docs/install.md):
+    sudo install -m 0755 mediarr /usr/local/bin/mediarr
+    install -m 0644 local.mediarr.plist ~/Library/LaunchAgents/local.mediarr.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.mediarr.plist
+
+  Stop and remove:
+    launchctl bootout gui/$(id -u)/local.mediarr
+
+  Settings such as MEDIARR_BIND or MEDIARR_URL_BASE go into EnvironmentVariables below, or
+  into config.toml in the data directory.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>local.mediarr</string>
+
+    <!-- The shell only expands $HOME, which launchd sets for an agent, and then becomes Mediarr. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>mkdir -p "$HOME/Library/Application Support/Mediarr" &amp;&amp; exec /usr/local/bin/mediarr --data-dir "$HOME/Library/Application Support/Mediarr"</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- Homebrew's ffmpeg and chromaprint (fpcalc) are found on this PATH. -->
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>MEDIARR_PORT</key>
+        <string>7979</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <!-- Restart after a failure, not after a clean stop. -->
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <!-- Time to finish running commands and close the database on a stop. -->
+    <key>ExitTimeOut</key>
+    <integer>45</integer>
+
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>Umask</key>
+    <integer>2</integer>
+</dict>
+</plist>

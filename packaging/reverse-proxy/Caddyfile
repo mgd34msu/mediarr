@@ -1,0 +1,32 @@
+# Caddy in front of Mediarr. Caddy gets the certificate itself, passes the Host header on and
+# sets X-Forwarded-For, X-Forwarded-Proto and X-Forwarded-Host, and carries WebSockets
+# (the realtime channel) without further configuration.
+#
+# Mediarr side (environment, command line or config.toml; see docs/configuration.md):
+#   MEDIARR_ALLOWED_HOSTS=mediarr.example.com,example.com
+#   MEDIARR_TRUSTED_PROXIES=127.0.0.1         the address Caddy connects to Mediarr from
+#   MEDIARR_URL_BASE=/mediarr                 only for the second form, under a path
+#
+# Keep one of the two forms: Mediarr either has a URL base or not.
+
+# At its own host name.
+mediarr.example.com {
+    request_body {
+        max_size 2GB
+    }
+    reverse_proxy 127.0.0.1:7979 {
+        flush_interval -1
+        transport http {
+            read_timeout 300s
+        }
+    }
+}
+
+# Under a path of a shared host name. handle (not handle_path) keeps /mediarr on the address,
+# which is what Mediarr expects with its URL base set.
+example.com {
+    redir /mediarr /mediarr/ 301
+    handle /mediarr/* {
+        reverse_proxy 127.0.0.1:7979
+    }
+}
