@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use mediarr_core::events::EventBus;
 use mediarr_core::media::library::{Library, NewItem, NewTitle, NewVersion};
-use mediarr_core::media::{ItemKind, MediaModule, MediaRegistry, MediaTypeDescriptor};
+use mediarr_core::media::{
+    DataField, DataKind, ItemKind, MediaModule, MediaRegistry, MediaTypeDescriptor, SettingField, SortKey,
+};
 use mediarr_core::migrations;
 use mediarr_core::root_folders::{NewRootFolder, RootFolder, RootFolders};
 use mediarr_core::tags::Tags;
@@ -29,8 +31,38 @@ impl MediaModule for Films {
             title_label: "Film".into(),
             title_plural: "Films".into(),
             icon: "film".into(),
+            icon_path: "M3 4h18v16H3z".into(),
             item_kinds: Vec::new(),
             default_version_name: "Standard".into(),
+            title_fields: vec![
+                DataField::new("runtime", "Runtime", DataKind::Integer).in_list().sortable(),
+                DataField::new("studio", "Studio", DataKind::Text).sortable(),
+                DataField::new("premiere", "Premiere", DataKind::Date).sortable(),
+            ],
+            version_fields: vec![
+                SettingField::one_of(
+                    "cut",
+                    "Cut",
+                    "Which cut of the film this version is.",
+                    &[("theatrical", "Theatrical"), ("extended", "Extended")],
+                    "theatrical",
+                ),
+                SettingField::boolean(
+                    "subtitled",
+                    "Subtitled",
+                    "Whether this version carries subtitles.",
+                    false,
+                ),
+            ],
+            settings: Vec::new(),
+            sort_keys: vec![
+                SortKey::new("name", "Name"),
+                SortKey::new("added", "Added"),
+                SortKey::new("year", "Year"),
+                SortKey::new("data.runtime", "Runtime"),
+                SortKey::new("data.studio", "Studio"),
+                SortKey::new("data.premiere", "Premiere"),
+            ],
         }
     }
 }
@@ -47,11 +79,21 @@ impl MediaModule for Shows {
             title_label: "Show".into(),
             title_plural: "Shows".into(),
             icon: "tv".into(),
+            icon_path: "M3 6h18v12H3z".into(),
             item_kinds: vec![
                 ItemKind::new("season", "Season", "Seasons", true),
-                ItemKind::new("episode", "Episode", "Episodes", true),
+                ItemKind::new("episode", "Episode", "Episodes", true)
+                    .fields(vec![DataField::new("aired", "Aired", DataKind::Date).in_list()]),
             ],
             default_version_name: "Standard".into(),
+            title_fields: Vec::new(),
+            version_fields: Vec::new(),
+            settings: Vec::new(),
+            sort_keys: vec![
+                SortKey::new("name", "Name"),
+                SortKey::new("added", "Added"),
+                SortKey::new("year", "Year"),
+            ],
         }
     }
 }
@@ -78,7 +120,7 @@ impl Bed {
     }
 
     pub async fn with(safe_mode: bool) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = mediarr_testkit::scratch();
         // The real location: temporary directories are behind a link on some systems.
         let base = dir.path().canonicalize().unwrap();
         std::fs::create_dir_all(base.join("data")).unwrap();
@@ -118,7 +160,15 @@ pub fn text(path: &Path) -> String {
 }
 
 pub fn version(name: &str, root_folder_id: i64) -> NewVersion {
-    NewVersion { name: name.into(), root_folder_id, folder: None, profile_id: None, monitored: true }
+    NewVersion {
+        name: name.into(),
+        root_folder_id,
+        folder: None,
+        profile_id: None,
+        monitored: true,
+        data: serde_json::Value::Null,
+        tags: Vec::new(),
+    }
 }
 
 pub fn film(name: &str, year: i32, foreign_id: &str, versions: Vec<NewVersion>) -> NewTitle {

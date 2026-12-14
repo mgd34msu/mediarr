@@ -24,11 +24,19 @@
 //! `sandbox`). A disagreement between the decision and the disk, or a link swapped in after
 //! the decision, ends in an error, not in a write somewhere else.
 //!
+//! A data directory that does not exist yet is made by the first call that asks for it
+//! ([`Fs::create_dir_all`], [`Fs::mark_safe_mode`]). The directory that is to hold it must be
+//! there already: a directory above the data directory lies outside it, so in safe mode it is
+//! not made, and the call is refused with nothing created.
+//!
 //! Two further rules close the ways a file outside can be reached from inside:
 //!
 //! - a symbolic link may only be created when it leads to a place inside the data directory;
 //! - a file inside the data directory that has another name (a hard link) is not changed in
 //!   place, replaced or removed, because the other name may be in a library.
+//!
+//! One write is outside these rules: the line a test run records for each database connection,
+//! in the file its environment names (see [`Fs::append_connect_record`]).
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This crate is the gate the lints point everyone else to.
 
@@ -127,10 +135,65 @@ fn io(op: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> FsError {
 }
 
 /// Name of the file in the data directory that keeps safe mode on, whatever anyone asks for.
-/// It is written when data from real installs is imported (see [`Fs::mark_safe_mode`]); the
-/// application itself never removes or changes it. Only removing the file by hand turns safe
-/// mode off for that data directory.
+/// It is written when data from real installs is imported (see [`Fs::mark_safe_mode`]); no
+/// gate removes or changes it, and nothing in the running application can.
+///
+/// The file is one of two places the mark is kept: the application writes the same mark into
+/// its database, so that the imported data stays marked when it is reached from another data
+/// directory or travels in a backup. Removing the file by hand therefore does not turn safe
+/// mode off. The one way is the program's own `lift-safe-mode` command, which the user runs
+/// while the application is stopped; it clears both places (see [`lift_safe_mode_mark`]).
 pub const SAFE_MODE_MARKER: &str = "safe-mode";
+
+/// Name of the file in the data directory that a running application holds locked, so that a
+/// second process cannot use the same data directory.
+pub const INSTANCE_LOCK: &str = "mediarr.lock";
+
+/// The environment variable in which a test run names the file its database connections are
+/// recorded in. The verify script sets it for the test programs it starts and reads the file
+/// afterwards, to show which database engine each program really used. An installation has no
+/// use for it.
+pub const CONNECT_RECORD: &str = "MEDIARR_DB_CONNECT_LOG";
+
+/// A file held under an exclusive lock for as long as this value lives. The lock belongs to
+/// this handle: another handle on the same file cannot take it, in this process or another,
+/// and the operating system lets go of it when the process ends, however it ends.
+#[derive(Debug)]
+pub struct FileLock {
+    path: PathBuf,
+    _file: std::fs::File,
+}
+
+impl FileLock {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Removes the safe-mode mark from the data directory at `app_data`, and says whether there
+/// was one.
+///
+/// This is not a method of [`Fs`], and no gate can do it: it is the file half of the one
+/// deliberate way out of safe mode, the `lift-safe-mode` command that the user runs on a
+/// stopped application. Nothing else may call it. It refuses in a process that is held to
+/// safe mode: such a process runs the application, and the application never lifts its own
+/// rules.
+pub fn lift_safe_mode_mark(app_data: &Path) -> Result<bool> {
+    let app_data = resolve(app_data).unwrap_or_else(|_| app_data.to_path_buf());
+    let marker = app_data.join(SAFE_MODE_MARKER);
+    if PROCESS.get().is_some() {
+        return Err(io("lift safe mode", &marker)(std::io::Error::other(
+            "this process is held to safe mode; safe mode is lifted by the lift-safe-mode command while the application is stopped",
+        )));
+    }
+    match std::fs::symlink_metadata(&marker) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir(&marker).map_err(io("lift safe mode", &marker))?,
+        Ok(_) => std::fs::remove_file(&marker).map_err(io("lift safe mode", &marker))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(io("lift safe mode", &marker)(e)),
+    }
+    Ok(true)
+}
 
 /// The gate the whole process is held to (see [`Fs::hold_process_to_safe_mode`]).
 static PROCESS: OnceLock<Fs> = OnceLock::new();
@@ -301,7 +364,8 @@ impl Fs {
 
     /// Marks the data directory as holding imported data and puts this gate, and the process,
     /// in safe mode from this moment. The mark survives restarts; the application has no way
-    /// to take it back.
+    /// to take it back. Whoever calls this also writes the mark into the database (the core's
+    /// `mark_safe_mode` does both), so that the data stays marked wherever it is opened from.
     pub async fn mark_safe_mode(&self) -> Result<()> {
         let marker = self.inner.app_data.join(SAFE_MODE_MARKER);
         if !self.inner.app_data_usable {
@@ -316,11 +380,53 @@ impl Fs {
         let fs = self.clone();
         tokio::task::spawn_blocking(move || {
             let root = Self::root_with(&fs.inner, true)?;
-            sandbox::ensure_file(&root, Path::new(SAFE_MODE_MARKER))
+            Ok(sandbox::ensure_file(&root, Path::new(SAFE_MODE_MARKER))?)
         })
         .await
-        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
-        .map_err(io("mark", &marker))
+        .unwrap_or_else(|e| Err(Stop::Io(std::io::Error::other(e.to_string()))))
+        // A refusal here is about the data directory: the directory to make it in is missing.
+        .map_err(|stop| self.stopped(stop, Mutation::CreateDir, "mark", &marker))
+    }
+
+    /// Whether the data directory itself carries the mark (see [`SAFE_MODE_MARKER`]), as
+    /// distinct from safe mode having been asked for. Anything that is not a clear "there is
+    /// no marker" counts as marked.
+    pub fn data_dir_marked(&self) -> bool {
+        self.inner.app_data_usable && marked(&self.inner.app_data)
+    }
+
+    /// Opens `path`, creating the file if it is not there, and takes an exclusive lock on it
+    /// without waiting. The lock is held until the returned value is dropped.
+    ///
+    /// When someone else holds the lock, the error's [`FsError::io_kind`] is
+    /// [`std::io::ErrorKind::WouldBlock`]. In safe mode the file must be inside the data
+    /// directory, like any other file that is created.
+    pub async fn lock_exclusive(&self, path: &Path) -> Result<FileLock> {
+        let file = match self.target(Mutation::CreateFile, path, Last::Follow)? {
+            None => {
+                let owned = path.to_path_buf();
+                tokio::task::spawn_blocking(move || {
+                    std::fs::OpenOptions::new().create(true).append(true).open(owned)
+                })
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+                .map_err(io("lock", path))?
+            }
+            Some(rel) => {
+                self.sandboxed(Mutation::CreateFile, "lock", path, move |dir| {
+                    sandbox::open_write(dir, &at(&rel), Open::Append)
+                })
+                .await?
+            }
+        };
+        match file.try_lock() {
+            Ok(()) => Ok(FileLock { path: path.to_path_buf(), _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(io("lock", path)(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "the file is locked by another process",
+            ))),
+            Err(std::fs::TryLockError::Error(e)) => Err(io("lock", path)(e)),
+        }
     }
 
     pub fn app_data(&self) -> &Path {
@@ -396,14 +502,23 @@ impl Fs {
         Ok(rel)
     }
 
+    /// The error a caller sees for what stopped a safe-mode operation.
+    fn stopped(&self, stop: Stop, op: Mutation, name: &'static str, path: &Path) -> FsError {
+        match stop {
+            Stop::Refused => self.refuse(op, path),
+            Stop::Io(e) => io(name, path)(e),
+        }
+    }
+
     /// The handle on the data directory of `rule`. Opened once and kept: after that the path
     /// of the data directory is never used again to reach it.
-    fn root_of(rule: &Inner) -> std::io::Result<Arc<cap_std::fs::Dir>> {
+    fn root_of(rule: &Inner) -> Outcome<Arc<cap_std::fs::Dir>> {
         Self::root_with(rule, false)
     }
 
-    /// As [`Fs::root_of`], creating the data directory first if it is not there yet.
-    fn root_with(rule: &Inner, create: bool) -> std::io::Result<Arc<cap_std::fs::Dir>> {
+    /// As [`Fs::root_of`], creating the data directory first if it is not there yet. The
+    /// directory that is to hold it is not created: when that is missing, this is a refusal.
+    fn root_with(rule: &Inner, create: bool) -> Outcome<Arc<cap_std::fs::Dir>> {
         if let Some(root) = rule.root.get() {
             return Ok(root.clone());
         }
@@ -428,7 +543,8 @@ impl Fs {
             Some(rel) if !rel.as_os_str().is_empty() && !is_marker(&rel) => rel,
             _ => return Err(self.refuse(Mutation::CreateFile, path)),
         };
-        let root = Self::root_of(rule).map_err(io("open", &rule.app_data))?;
+        let root = Self::root_of(rule)
+            .map_err(|stop| self.stopped(stop, Mutation::CreateFile, "open", &rule.app_data))?;
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let mut name = rel.as_os_str().to_owned();
             name.push(suffix);
@@ -455,11 +571,7 @@ impl Fs {
         })
         .await
         .unwrap_or_else(|e| Err(Stop::Io(std::io::Error::other(e.to_string()))));
-        match outcome {
-            Ok(value) => Ok(value),
-            Err(Stop::Refused) => Err(self.refuse(op, path)),
-            Err(Stop::Io(e)) => Err(io(name, path)(e)),
-        }
+        outcome.map_err(|stop| self.stopped(stop, op, name, path))
     }
 
     // ----- reads -------------------------------------------------------------------------------
@@ -589,6 +701,52 @@ impl Fs {
         .await
     }
 
+    /// Adds `line` to the record of database connections that a test run keeps, and says
+    /// whether the environment asks for one (see [`CONNECT_RECORD`]).
+    ///
+    /// This is the one write that safe mode does not judge, and every gate answers it the
+    /// same way. The record is evidence about a test run: the test runner reads it to see
+    /// which database engine each program used, and a connection opened through a gate in
+    /// safe mode has to show there like any other. So that this cannot be used to write
+    /// anywhere else, it takes no path: the file is the one the environment of the process
+    /// names, which only whoever started the process chooses. The file is only ever added
+    /// to, one line at a time, and nothing is written through something that is not a
+    /// regular file.
+    pub async fn append_connect_record(&self, line: &str) -> Result<bool> {
+        let Some(named) = std::env::var_os(CONNECT_RECORD).filter(|v| !v.is_empty()) else {
+            return Ok(false);
+        };
+        let path = PathBuf::from(named);
+        if line.contains(['\n', '\r']) {
+            return Err(io("record", &path)(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a record is one line",
+            )));
+        }
+        let mut text = line.as_bytes().to_vec();
+        text.push(b'\n');
+        let target = path.clone();
+        tokio::task::spawn_blocking(move || {
+            use std::io::Write as _;
+            match std::fs::symlink_metadata(&target) {
+                Ok(meta) if !meta.is_file() => {
+                    return Err(std::io::Error::other("not a regular file; nothing is written through it"));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            // One write of a whole line to a file opened for appending: lines of programs that
+            // run at the same time do not mix.
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&target)?;
+            file.write_all(&text)
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+        .map_err(io("record", &path))?;
+        Ok(true)
+    }
+
     /// Creates (or truncates) a file for streaming writes.
     pub async fn create(&self, path: &Path) -> Result<WriteFile> {
         let Some(rel) = self.target(Mutation::CreateFile, path, Last::Follow)? else {
@@ -643,15 +801,16 @@ impl Fs {
             return tokio::fs::create_dir_all(path).await.map_err(io("mkdir", path));
         };
         // The data directory itself may not exist yet. It is made on the way to taking the
-        // handle on it, one step at a time and never through a link.
+        // handle on it, and never through a link. The directory that is to hold it is not
+        // made: it is outside the data directory, so when it is missing the call is refused.
         let fs = self.clone();
         tokio::task::spawn_blocking(move || match fs.held() {
             Some(rule) => Self::root_with(rule, true).map(drop),
             None => Ok(()),
         })
         .await
-        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
-        .map_err(io("mkdir", path))?;
+        .unwrap_or_else(|e| Err(Stop::Io(std::io::Error::other(e.to_string()))))
+        .map_err(|stop| self.stopped(stop, Mutation::CreateDir, "mkdir", path))?;
         self.sandboxed(Mutation::CreateDir, "mkdir", path, move |dir| Ok(dir.create_dir_all(at(&rel))?)).await
     }
 

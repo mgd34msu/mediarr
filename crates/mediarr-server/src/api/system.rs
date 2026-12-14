@@ -1,13 +1,17 @@
 //! System endpoints.
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Request, State};
+use axum::http::Method;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use mediarr_core::Core;
+use mediarr_core::events::RestartRequired;
 use mediarr_core::health::HealthIssue;
 use mediarr_core::media::MediaTypeDescriptor;
 
-use super::{ApiResult, answers};
+use super::{ApiError, ApiResult, answers};
 
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +51,31 @@ pub struct SystemStatus {
     /// Path the application is served under; empty when it is served at the root.
     pub url_base: String,
     pub media_types: Vec<MediaTypeDescriptor>,
+    /// Set when the application has to be restarted before it changes anything again, with
+    /// the reason: a backup was restored into the database it runs on (PostgreSQL). While it
+    /// is set the command queue and the scheduler are stopped, and every request that would
+    /// change something is answered with `409`, code `conflict`, and a message that says so.
+    /// The moment it becomes set is announced on the realtime channel as an event for the
+    /// resource `system`, whose body is this value.
+    // Written as null when no restart is required, never left out.
+    #[schema(required = true)]
+    pub restart_required: Option<RestartRequired>,
+}
+
+/// Refuses every request that would change something while changes are not accepted: while
+/// a backup is being loaded into the database, and from then until the application is
+/// restarted. Reading goes on. The services refuse the same on their own; this is the one
+/// place that holds for every operation there is and will be.
+pub async fn refuse_changes_when_none_are_accepted(
+    State(core): State<Core>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let reads = matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    if !reads && let Err(refusal) = core.events().allow_change() {
+        return ApiError::from(refusal).into_response();
+    }
+    next.run(request).await
 }
 
 /// What is running: version, platform, database, safe mode and the media types.
@@ -75,6 +104,7 @@ pub async fn status(State(core): State<Core>) -> ApiResult<SystemStatus> {
         data_dir: core.fs().app_data().display().to_string(),
         url_base: core.config().url_base.clone(),
         media_types: core.media_types().descriptors(),
+        restart_required: core.events().restart_required(),
     }))
 }
 

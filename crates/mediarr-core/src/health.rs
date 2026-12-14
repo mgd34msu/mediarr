@@ -51,10 +51,16 @@ pub trait HealthCheck: Send + Sync + 'static {
     async fn check(&self) -> Vec<HealthIssue>;
 }
 
+/// How long a check may take unless the service was built with another limit. A check that
+/// looks at a folder on a network share that has gone away can wait for it without end.
+pub const CHECK_TIME_LIMIT: Duration = Duration::from_secs(60);
+
 struct Inner {
     events: EventBus,
     checks: RwLock<Vec<Arc<dyn HealthCheck>>>,
     results: RwLock<BTreeMap<&'static str, Vec<HealthIssue>>>,
+    /// How long one check may take before it is given up and reported.
+    time_limit: Duration,
     started: AtomicBool,
     stopping: AtomicBool,
 }
@@ -72,11 +78,17 @@ impl std::fmt::Debug for Health {
 
 impl Health {
     pub fn new(events: EventBus) -> Self {
+        Self::with_time_limit(events, CHECK_TIME_LIMIT)
+    }
+
+    /// A health service whose checks may each take up to `time_limit`.
+    pub fn with_time_limit(events: EventBus, time_limit: Duration) -> Self {
         Self {
             inner: Arc::new(Inner {
                 events,
                 checks: RwLock::new(Vec::new()),
                 results: RwLock::new(BTreeMap::new()),
+                time_limit,
                 started: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),
             }),
@@ -108,10 +120,28 @@ impl Health {
         let name = check.name();
         // A check that fails must not hide the others, and must itself be visible.
         let runner = check.clone();
-        let mut found = match tokio::spawn(async move { runner.check().await }).await {
-            Ok(found) => found,
-            Err(_) => {
+        let work = tokio::spawn(async move { runner.check().await });
+        let stop = work.abort_handle();
+        let limit = self.inner.time_limit;
+        let mut found = match tokio::time::timeout(limit, work).await {
+            Ok(Ok(found)) => found,
+            Ok(Err(_)) => {
                 vec![HealthIssue::new(Level::Warning, format!("The health check {name} could not run"))]
+            }
+            // A check that does not come back is itself something to know about, and must not
+            // keep the other checks, or the next round, waiting.
+            Err(_) => {
+                stop.abort();
+                vec![HealthIssue::new(
+                    Level::Warning,
+                    format!(
+                        "The health check {name} did not finish within {}; what it looks at may be unreachable",
+                        match limit.as_secs() {
+                            0 | 1 => "a second".to_string(),
+                            n => format!("{n} seconds"),
+                        }
+                    ),
+                )]
             }
         };
         for issue in &mut found {
@@ -125,15 +155,8 @@ impl Health {
 
     /// Runs every check and returns all issues.
     pub async fn run_all(&self) -> Vec<HealthIssue> {
-        let mut changed = false;
-        for check in self.checks() {
-            changed |= self.run_check(&check).await;
-        }
-        let issues = self.issues();
-        if changed {
-            self.inner.events.publish("health", Action::Sync, None, &issues);
-        }
-        issues
+        self.run_where(|_| true).await;
+        self.issues()
     }
 
     /// Runs the checks that asked to be run again after a change to `resource`.
@@ -142,12 +165,21 @@ impl Health {
     }
 
     /// Runs the checks `wanted` picks, each once, and announces the issues if they changed.
+    /// The checks run side by side, each under the time limit, so the whole round takes no
+    /// longer than the limit however many checks hang.
     async fn run_where(&self, wanted: impl Fn(&Arc<dyn HealthCheck>) -> bool) {
+        let rounds: Vec<_> = self
+            .checks()
+            .into_iter()
+            .filter(|check| wanted(check))
+            .map(|check| {
+                let health = self.clone();
+                tokio::spawn(async move { health.run_check(&check).await })
+            })
+            .collect();
         let mut changed = false;
-        for check in self.checks() {
-            if wanted(&check) {
-                changed |= self.run_check(&check).await;
-            }
+        for round in rounds {
+            changed |= round.await.unwrap_or(false);
         }
         if changed {
             self.inner.events.publish("health", Action::Sync, None, &self.issues());

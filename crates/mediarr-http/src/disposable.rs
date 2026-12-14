@@ -333,9 +333,11 @@ mod tests {
 
     #[test]
     fn only_loopback_addresses_can_be_declared() {
-        assert!(declare("192.168.1.5:8989".parse().unwrap()).is_err());
-        assert!(declare("0.0.0.0:8989".parse().unwrap()).is_err());
-        assert!(declare("127.0.0.1:0".parse().unwrap()).is_err());
+        for elsewhere in ["192.168.1.5:8989", "0.0.0.0:8989"] {
+            let problem = declare(elsewhere.parse().unwrap()).unwrap_err();
+            assert!(problem.contains("is not a loopback address"), "{elsewhere}: {problem}");
+        }
+        assert_eq!(declare("127.0.0.1:0".parse().unwrap()).unwrap_err(), "port 0 cannot be declared");
         assert!(!is_declared(8989));
         let first = declare("127.0.0.1:601".parse().unwrap()).unwrap();
         let second = declare("[::1]:602".parse().unwrap()).unwrap();
@@ -358,10 +360,13 @@ mod tests {
 
     #[test]
     fn a_list_from_the_environment_is_taken_whole_or_not_at_all_and_held_for_the_process() {
-        assert!(declare_list("127.0.0.1:603, 10.0.0.5:604", None).is_err());
+        let problem = declare_list("127.0.0.1:603, 10.0.0.5:604", None).unwrap_err();
+        assert!(problem.contains("10.0.0.5:604 is not a loopback address with a port"), "{problem}");
         assert!(!is_declared(603), "nothing is declared from a list with a bad entry");
-        assert!(declare_list("127.0.0.1:603,localhost:605", None).is_err());
-        assert!(declare_list("127.0.0.1:603,127.0.0.1:0", None).is_err());
+        let problem = declare_list("127.0.0.1:603,localhost:605", None).unwrap_err();
+        assert!(problem.contains("\"localhost:605\" is not an address like"), "{problem}");
+        let problem = declare_list("127.0.0.1:603,127.0.0.1:0", None).unwrap_err();
+        assert!(problem.contains("127.0.0.1:0 is not a loopback address with a port"), "{problem}");
         assert!(!is_declared(603));
         assert_eq!(declare_list(" 127.0.0.1:603 ,, [::1]:606 ", None).unwrap().len(), 2);
         assert!(is_declared(603) && is_declared(606));
@@ -382,7 +387,11 @@ mod tests {
                 assert!(refused.is_err_and(|e| e.contains("SONARR")), "{url} {port}");
                 assert!(!is_declared(port), "{url} {port}");
             }
-            assert!(declare_list("127.0.0.1:621", Some(&live)).is_err(), "{url}");
+            let problem = declare_list("127.0.0.1:621", Some(&live)).unwrap_err();
+            assert!(
+                problem.contains("SONARR, a real service from the live environment file"),
+                "{url}: {problem}"
+            );
             assert!(!is_declared(621), "{url}");
         }
         // A real service somewhere else does not stand in the way.
@@ -476,7 +485,13 @@ mod tests {
         }
         for host in ["nas.lan", "192.168.0.51", "192.168.0.50", "[2002:7f00:1::1]", "[64:ff9b::127.0.0.1]"] {
             let decision = decide(&policy, "POST", &format!("http://{host}:{port}/x")).await;
-            assert!(matches!(decision, Decision::Rejected { .. }), "{host}: {decision:?}");
+            // Refused by the rule for unlisted private destinations, or as a port of the
+            // machine that hosts the listed services; not by anything else.
+            assert!(
+                matches!(&decision, Decision::Rejected { guard, .. }
+                    if guard == "live-guard" || guard.contains("SONARR") || guard.contains("RADARR")),
+                "{host}: {decision:?}"
+            );
         }
 
         // In safe mode a declaration opens nothing: only registered services are contacted.
@@ -489,9 +504,10 @@ mod tests {
 
         // Everything sent is on record, with the destination as the guard saw it.
         let audit = Arc::new(MemoryAudit::default());
-        let client = HttpClient::builder().policy(policy).audit(audit.clone()).build().unwrap();
+        let client = HttpClient::builder().policy(policy).audit(audit.clone()).build_apart().unwrap();
         client.execute(post(&format!("{}/x?apikey=S3cret", disposable.uri()))).await.unwrap();
-        assert!(client.execute(post(&format!("{}/x", undeclared.uri()))).await.unwrap_err().is_refused());
+        let err = client.execute(post(&format!("{}/x", undeclared.uri()))).await.unwrap_err();
+        assert!(matches!(&err, Error::Refused { guard, .. } if guard == "live-guard"), "{err}");
         assert_eq!(disposable.received_requests().await.unwrap().len(), 1);
         assert!(undeclared.received_requests().await.unwrap().is_empty());
         let records = audit.records();
@@ -536,7 +552,7 @@ mod tests {
             .await;
 
         let audit = Arc::new(MemoryAudit::default());
-        let client = HttpClient::builder().policy(web(names())).audit(audit.clone()).build().unwrap();
+        let client = HttpClient::builder().policy(web(names())).audit(audit.clone()).build_apart().unwrap();
         let wanted = "https://api.provider.example/3/movie/603?api_key=k&language=en";
 
         // No stand-in: the name has no address, and nothing is sent.
@@ -580,7 +596,8 @@ mod tests {
             ]
         );
         assert_eq!(attempts[0].host, "api.provider.example");
-        assert_eq!(stand.lookups(), vec!["api.provider.example", "img.provider.example", "other.example"]);
+        // A name nobody registered is refused in safe mode before it is looked up.
+        assert_eq!(stand.lookups(), vec!["api.provider.example", "img.provider.example"]);
         // The audit record names the public host, as the guard saw it.
         let allowed: Vec<_> = audit.records().into_iter().filter(|r| r.outcome == "allowed").collect();
         assert_eq!(allowed.len(), 3);
@@ -598,7 +615,7 @@ mod tests {
         // Not in safe mode, so the guard lets requests for unknown public names through.
         let mut policy = Policy::new().with_resolver(names(), Duration::from_secs(60));
         policy.allow_web_content("data", crate::WebContent::host("api.provider.example")).unwrap();
-        let client = HttpClient::builder().policy(policy).build().unwrap();
+        let client = HttpClient::builder().policy(policy).build_apart().unwrap();
         let stand = stand_in(&client);
         stand.route("api.provider.example", *server.address()).unwrap();
         client.get("https://api.provider.example/x").await.unwrap();
@@ -624,7 +641,7 @@ mod tests {
     #[tokio::test]
     async fn a_stand_in_is_a_server_on_this_machine_and_never_opens_a_servarr_host() {
         let server = server().await;
-        let client = HttpClient::builder().policy(web(names())).build().unwrap();
+        let client = HttpClient::builder().policy(web(names())).build_apart().unwrap();
         let stand = stand_in(&client);
         assert!(stand.route("api.provider.example", "192.168.1.5:80".parse().unwrap()).is_err());
         assert!(stand.route("api.provider.example", "127.0.0.1:0".parse().unwrap()).is_err());
@@ -647,10 +664,11 @@ mod tests {
         let disposable = server().await;
         let url = format!("{}/x", disposable.uri());
         let policy = live("SONARR_URL=http://192.168.0.50:8989\n");
-        let client = HttpClient::builder().policy(policy).build().unwrap();
+        let client = HttpClient::builder().policy(policy).build_apart().unwrap();
 
         // Not declared yet: closed.
-        assert!(client.execute(post(&url)).await.unwrap_err().is_refused());
+        let err = client.execute(post(&url)).await.unwrap_err();
+        assert!(matches!(&err, Error::Refused { guard, .. } if guard == "live-guard"), "{err}");
 
         let held = declare(*disposable.address()).unwrap();
         client.execute(post(&url)).await.unwrap();
@@ -678,7 +696,8 @@ mod tests {
             let _again = declare(*disposable.address()).unwrap();
             client.execute(post(&url)).await.unwrap();
         }
-        assert!(client.execute(post(&url)).await.unwrap_err().is_refused());
+        let err = client.execute(post(&url)).await.unwrap_err();
+        assert!(matches!(&err, Error::Refused { guard, .. } if guard == "live-guard"), "{err}");
         assert_eq!(disposable.received_requests().await.unwrap().len(), 2);
     }
 
@@ -689,7 +708,7 @@ mod tests {
         let _held = declare(*real.address()).unwrap();
         let _other_held = declare(*other.address()).unwrap();
         let policy = live(&format!("SONARR_URL={}\n", real.uri()));
-        let client = HttpClient::builder().policy(policy).build().unwrap();
+        let client = HttpClient::builder().policy(policy).build_apart().unwrap();
         let err = client.execute(post(&format!("{}/api/v3/command", real.uri()))).await.unwrap_err();
         assert!(matches!(&err, Error::Refused { guard, .. } if guard == "SONARR"), "{err}");
         assert!(real.received_requests().await.unwrap().is_empty());

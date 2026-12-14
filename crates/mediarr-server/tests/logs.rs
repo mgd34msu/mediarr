@@ -2,6 +2,8 @@
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // Tests inspect files with std::fs, start the program and talk to it over a local socket.
 
+mod program;
+
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -150,13 +152,13 @@ async fn ask(port: u16, method: &str, path: &str) -> Option<String> {
 /// log in by hand.
 #[tokio::test]
 async fn the_running_program_stores_what_it_reports() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = mediarr_testkit::scratch();
     let data = dir.path().join("data");
     let port = {
         let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         probe.local_addr().unwrap().port()
     };
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_mediarr"));
+    let mut command = tokio::process::Command::from(program::program());
     command
         .env_remove("MEDIARR_CONFIG")
         .env_remove("MEDIARR_LOG")

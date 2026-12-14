@@ -42,7 +42,22 @@ export interface RealtimeOptions {
   connect?: (url: string) => SocketLike;
   /** Waits between attempts, in milliseconds, by attempt number starting at 1. */
   retryDelay?: (attempt: number) => number;
+  /** How long a new connection has to say hello, in milliseconds, before it counts as lost. */
+  helloWithin?: number;
+  /** How long the server may say nothing at all, in milliseconds, before the connection is made anew. */
+  silence?: number;
 }
+
+/**
+ * A connection can die without either end being told: a sleeping laptop, a proxy that drops
+ * what is idle. Nothing arrives then, and nothing says so. A server that is there says
+ * something at least every 25 seconds; three of those missed and the page stops believing
+ * the connection and makes a new one.
+ */
+export const SILENCE_MS = 75_000;
+
+/** A server that accepted the connection greets at once; this allows for a slow network. */
+export const HELLO_WITHIN_MS = 15_000;
 
 /** Where the channel lives for a page at `location`, under the given URL base. */
 export function realtimeUrl(location: { protocol: string; host: string }, base: string): string {
@@ -70,27 +85,61 @@ function asChange(frame: Record<string, unknown>): Change | null {
 }
 
 /**
- * Keeps a connection to the realtime channel for as long as it is not stopped, reconnecting
- * when it drops. Returns the function that stops it.
+ * Keeps a connection to the realtime channel for as long as it is not stopped: reconnecting
+ * when it drops, and also when it has gone silent for longer than a live server would be.
+ * Returns the function that stops it.
  */
 export function startRealtime(url: string, handlers: RealtimeHandlers, options: RealtimeOptions = {}): () => void {
   const connect = options.connect ?? ((target: string) => new WebSocket(target) as SocketLike);
   const retryDelay = options.retryDelay ?? defaultRetryDelay;
+  const helloWithin = options.helloWithin ?? HELLO_WITHIN_MS;
+  const silence = options.silence ?? SILENCE_MS;
   let stopped = false;
   let socket: SocketLike | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;
   let everConnected = false;
   let lastSeq: number | null = null;
 
-  const open = () => {
+  const watch = (wait: number, expired: () => void) => {
+    if (watchdog !== undefined) clearTimeout(watchdog);
+    watchdog = setTimeout(expired, wait);
+  };
+
+  // The connection is gone, or as good as gone: say so, and try again after a wait.
+  const lost = (current: SocketLike) => {
+    if (current !== socket || stopped) return;
+    socket = null;
+    if (watchdog !== undefined) clearTimeout(watchdog);
+    current.close();
+    handlers.onState("offline");
+    attempt += 1;
+    timer = setTimeout(open, retryDelay(attempt));
+  };
+
+  // Nothing was heard for too long. The server may be there and have nothing to say, so
+  // this is not called a lost connection until a new one fails to be greeted.
+  const silent = (current: SocketLike) => {
+    if (current !== socket || stopped) return;
+    socket = null;
+    current.close();
+    open(true);
+  };
+
+  function open(quietly = false) {
     if (stopped) return;
-    handlers.onState(everConnected ? "offline" : "connecting");
+    if (!quietly) handlers.onState(everConnected ? "offline" : "connecting");
     const current = connect(url);
     socket = current;
+    let greeted = false;
+    watch(helloWithin, () => lost(current));
 
     current.onmessage = (event) => {
-      if (current !== socket || typeof event.data !== "string") return;
+      if (current !== socket) return;
+      // Whatever it says, a server that says something is there.
+      if (greeted) watch(silence, () => silent(current));
+      if (typeof event.data !== "string") return;
       let frame: unknown;
       try {
         frame = JSON.parse(event.data);
@@ -102,11 +151,15 @@ export function startRealtime(url: string, handlers: RealtimeHandlers, options: 
       if (!isRecord(frame)) return;
       if (frame.type === "hello") {
         attempt = 0;
-        handlers.onState("online");
-        // Changes made while the page was not listening were never announced to it.
-        if (everConnected) handlers.onStale();
+        greeted = true;
         everConnected = true;
         lastSeq = null;
+        watch(silence, () => silent(current));
+        handlers.onState("online");
+        // Only what happens from now on is announced. Whatever the page read before this
+        // moment may have changed since without a word: the first time as well, because the
+        // page starts reading before it starts listening.
+        handlers.onStale();
         if (typeof frame.version === "string" && typeof frame.safeMode === "boolean") {
           handlers.onHello?.({ version: frame.version, safeMode: frame.safeMode });
         }
@@ -124,25 +177,22 @@ export function startRealtime(url: string, handlers: RealtimeHandlers, options: 
         lastSeq = null;
         handlers.onStale();
       }
+      // Any other kind of message, such as one sent only to show that the server is there,
+      // has done its work by arriving.
     };
 
-    current.onclose = () => {
-      if (current !== socket || stopped) return;
-      socket = null;
-      handlers.onState("offline");
-      attempt += 1;
-      timer = setTimeout(open, retryDelay(attempt));
-    };
+    current.onclose = () => lost(current);
     // A failed connection also closes; reconnecting is handled there.
     current.onerror = () => undefined;
     current.onopen = () => undefined;
-  };
+  }
 
   open();
 
   return () => {
     stopped = true;
     if (timer !== undefined) clearTimeout(timer);
+    if (watchdog !== undefined) clearTimeout(watchdog);
     const current = socket;
     socket = null;
     current?.close();

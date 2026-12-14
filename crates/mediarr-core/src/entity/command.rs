@@ -2,7 +2,6 @@ use mediarr_db::sea_orm;
 use mediarr_db::sea_orm::entity::prelude::*;
 
 /// A unit of background work: queued, running or finished.
-#[sea_orm::model]
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "command")]
 pub struct Model {
@@ -22,6 +21,11 @@ pub struct Model {
     pub ended_at: Option<DateTimeUtc>,
     #[sea_orm(column_type = "Text", nullable)]
     pub message: Option<String>,
+    /// The dispatcher that started the command; null while it waits.
+    pub run_id: Option<String>,
 }
+
+#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+pub enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}

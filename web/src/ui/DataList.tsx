@@ -27,6 +27,9 @@ export interface DataListProps<Row> {
  * Rows of records: a table where there is room for one, a list of cards where there is not.
  * Both are in the page so that neither size is a degraded version of the other; styles show
  * one of them.
+ *
+ * A name of any length fits: in the table the column that names the row gives way and breaks
+ * its text wherever it must, while the other columns keep their words whole.
  */
 export function DataList<Row>({ label, columns, rows, rowKey, actions }: DataListProps<Row>) {
   const primary = columns.find((column) => column.primary) ?? columns[0];
@@ -35,7 +38,7 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions }: DataLis
   return (
     <>
       <div className="hidden overflow-x-auto rounded-xl border border-line bg-surface md:block">
-        <table className="w-full text-left text-sm" aria-label={label}>
+        <table className="w-full text-left text-sm wrap-break-word" aria-label={label}>
           <thead className="border-b border-line text-ink-muted">
             <tr>
               {columns.map((column) => (
@@ -54,7 +57,7 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions }: DataLis
             {rows.map((row) => (
               <tr key={rowKey(row)} className="border-b border-line last:border-b-0">
                 {columns.map((column) => (
-                  <td key={column.id} className={cn("px-4 py-2.5 align-middle", column.align === "end" && "text-right", column.primary && "font-medium")}>
+                  <td key={column.id} className={cn("px-4 py-2.5 align-middle", column.align === "end" && "text-right", column === primary && "font-medium wrap-anywhere")}>
                     {column.cell(row)}
                   </td>
                 ))}
@@ -73,7 +76,7 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions }: DataLis
         {rows.map((row) => (
           <li key={rowKey(row)} className="rounded-xl border border-line bg-surface p-4">
             <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0 flex-1 font-medium break-words">{primary ? primary.cell(row) : null}</div>
+              <div className="min-w-0 flex-1 font-medium">{primary ? primary.cell(row) : null}</div>
               {actions ? <div className="-my-2 -mr-2 flex shrink-0 gap-1">{actions(row)}</div> : null}
             </div>
             {details.length > 0 ? (
@@ -81,7 +84,7 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions }: DataLis
                 {details.map((column) => (
                   <div key={column.id} className="contents">
                     <dt className="text-ink-muted">{column.header}</dt>
-                    <dd className="min-w-0 text-right break-words">{column.cell(row)}</dd>
+                    <dd className="min-w-0 text-right">{column.cell(row)}</dd>
                   </div>
                 ))}
               </dl>

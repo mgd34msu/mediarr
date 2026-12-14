@@ -54,7 +54,7 @@
           "Backups"
         ],
         "summary": "Takes a backup archive and keeps it as a manual backup.",
-        "description": "The archive is the request's body, as it is: not JSON and not a form. It is kept once it\nhas been checked to be a backup; nothing is restored by this.",
+        "description": "The archive is the request's body, as it is: not JSON and not a form. It is kept once it\nhas been checked to be a backup; nothing is restored by this.\n\nAn upload that says how long it is (`Content-Length`) is refused with `409` before any of\nit is read when the filesystem of the backup folder has not that much room and 64 MiB to\nspare. Whatever it says, an upload is given up with `409` when the room runs out while it\nis written; nothing of it is kept then. No upload may be longer than 64 GiB (`400`).",
         "operationId": "uploadBackup",
         "parameters": [
           {
@@ -101,6 +101,16 @@
           },
           "403": {
             "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -164,6 +174,7 @@
           "Backups"
         ],
         "summary": "Gives up the restore waiting for the next start.",
+        "description": "Answered with `409` after a restore that requires a restart (PostgreSQL), until the\nrestart: that restore cannot be given up.",
         "operationId": "cancelPendingRestore",
         "responses": {
           "200": {
@@ -178,6 +189,16 @@
           },
           "403": {
             "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -267,6 +288,7 @@
           "Backups"
         ],
         "summary": "Deletes a backup's archive from the backup folder.",
+        "description": "Answered with `409` while a backup is being made or restored, and after a restore that\nrequires a restart, until the restart.",
         "operationId": "deleteBackup",
         "parameters": [
           {
@@ -304,6 +326,16 @@
               }
             }
           },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -323,6 +355,7 @@
           "Backups"
         ],
         "summary": "The archive itself, as a file to save.",
+        "description": "An archive holds the database, a manifest, and a copy of the configuration file the\napplication was started with. That copy holds no secret: the values of settings named\nlike a secret and the passwords inside addresses (the PostgreSQL password among them) are\nreplaced by `(removed)`, and comments are left out. The manifest says under `config` what\nthe archive holds of the file. Archives made by versions that did not say (`unstated`)\nhold the file as it was.",
         "operationId": "downloadBackup",
         "parameters": [
           {
@@ -376,7 +409,7 @@
           "Backups"
         ],
         "summary": "Replaces the application's data with the backup's.",
-        "description": "The application has to be restarted afterwards. With SQLite the data is only replaced at\nthat restart, and until then the restore can be given up; with PostgreSQL it has been\nreplaced when this answers.",
+        "description": "The application has to be restarted afterwards. With SQLite the data is only replaced at\nthat restart, and until then the restore can be given up; the application goes on as\nbefore until it is restarted. With PostgreSQL the data has been replaced when this\nanswers, and from that moment until the restart the application changes nothing: its\ncommand queue and scheduler are stopped, every request that would change something is\nanswered with `409`, and `GET /system/status` says so under `restartRequired`.\n\nCommands that were waiting or running when the backup was made are not carried on: after\nthe restore they are `orphaned`, with a message that says they came from the backup.",
         "operationId": "restoreBackup",
         "parameters": [
           {
@@ -423,6 +456,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -505,7 +548,7 @@
           "Commands"
         ],
         "summary": "Queues a command.",
-        "description": "If the same command with the same body is already waiting or running, that one is\nreturned instead of queueing the work twice.",
+        "description": "If the same command with the same body is already waiting or running, that one is\nreturned instead of queueing the work twice.\n\nAnswered with `409` while a backup is being restored, and after a restore that requires a\nrestart, until the restart.",
         "operationId": "pushCommand",
         "requestBody": {
           "content": {
@@ -540,6 +583,16 @@
           },
           "403": {
             "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -672,7 +725,7 @@
           "Commands"
         ],
         "summary": "Cancels a command.",
-        "description": "A waiting command is cancelled at once; a running one is asked to stop and reports\n`cancelled` when it does.",
+        "description": "A waiting command is cancelled at once and is returned as `cancelled`. A running one is\nasked to stop and is returned as it is, still `started`: what becomes of it is seen when it\nends. It ends as `cancelled` if it stopped because it was asked to, and as `completed` (or\n`failed`) if it finished its work without looking at the request. A command that has\nalready ended is answered with `409`.\n\nThe statuses a command ends with say what happened: `completed`, `failed`, `cancelled`\n(stopped because a person asked), `stopped` (stopped because the application was shutting\ndown; a scheduled task stopped this way runs again after the next start) and `orphaned`\n(the application went away while it ran, or it was unfinished in a backup that was\nrestored).",
         "operationId": "cancelCommand",
         "parameters": [
           {
@@ -780,7 +833,7 @@
           "Events"
         ],
         "summary": "Opens the realtime channel: a WebSocket that carries every change to a resource.",
-        "description": "The server only sends. Each message is a JSON text frame of the shape `EventFrame`\n(`#/components/schemas/EventFrame`): first `hello`, then an `event` for each change, with\nthe resource as the API returns it. A client that falls too far behind is told to\n`resync`: it missed events and should fetch what it shows again.\n\nA request that is not a WebSocket upgrade is turned away in plain text, not in the usual\nerror shape.",
+        "description": "The server only sends. Each message is a JSON text frame of the shape `EventFrame`\n(`#/components/schemas/EventFrame`): first `hello`, then an `event` for each change, with\nthe resource as the API returns it. A client that falls too far behind is told to\n`resync`: it missed events and should fetch what it shows again. A `ping` comes at least\nevery 25 seconds, whatever else is sent.\n\nA request that is not a WebSocket upgrade is turned away in plain text, not in the usual\nerror shape.",
         "operationId": "connectEvents",
         "responses": {
           "101": {
@@ -912,18 +965,19 @@
           {
             "name": "page",
             "in": "query",
-            "description": "Page to return, counted from 1.",
+            "description": "Page to return, counted from 1; 0 counts as 1. There is no page above the maximum.",
             "required": false,
             "schema": {
               "type": "integer",
               "format": "int64",
+              "maximum": 1000000000000,
               "minimum": 0
             }
           },
           {
             "name": "pageSize",
             "in": "query",
-            "description": "Titles per page, at most 1000.",
+            "description": "Titles per page. 0 counts as 1, and anything above 1000 as 1000.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -934,14 +988,10 @@
           {
             "name": "sortBy",
             "in": "query",
+            "description": "One of the media type's sort keys (`sortKeys` of the media type): `name`, `added`,\n`year`, or `data.<key>` for a sortable field of the title's data. Titles without a\nvalue for the key come first, and last when descending.",
             "required": false,
             "schema": {
-              "type": "string",
-              "enum": [
-                "name",
-                "added",
-                "year"
-              ]
+              "type": "string"
             }
           },
           {
@@ -955,7 +1005,7 @@
           {
             "name": "search",
             "in": "query",
-            "description": "Case-insensitive text the name must contain.",
+            "description": "Text the name must contain. Case, accents and punctuation make no difference.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1017,18 +1067,19 @@
           {
             "name": "page",
             "in": "query",
-            "description": "Page to return, counted from 1.",
+            "description": "Page to return, counted from 1; 0 counts as 1. There is no page above the maximum.",
             "required": false,
             "schema": {
               "type": "integer",
               "format": "int64",
+              "maximum": 1000000000000,
               "minimum": 0
             }
           },
           {
             "name": "pageSize",
             "in": "query",
-            "description": "Records per page, at most 1000.",
+            "description": "Records per page. 0 counts as 1, and anything above 1000 as 1000.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -1298,7 +1349,7 @@
         "tags": [
           "Root folders"
         ],
-        "summary": "Every root folder with its free space.",
+        "summary": "Every root folder with its free space, by media type and then by path.",
         "operationId": "listRootFolders",
         "parameters": [
           {
@@ -1309,11 +1360,20 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "unmapped",
+            "in": "query",
+            "description": "`true` to list, for every root folder, the folders in it that no tracked version\nuses. One request then answers for all root folders, and the versions are read once\nfor all of them.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "The root folders, without their unmapped folders",
+            "description": "The root folders; their unmapped folders are listed only when asked for",
             "content": {
               "application/json": {
                 "schema": {
@@ -1352,7 +1412,7 @@
           "Root folders"
         ],
         "summary": "Makes an existing directory the home of a media type's library.",
-        "description": "The directory must exist, be readable and, outside safe mode, writable. Nothing in it is\nchanged.",
+        "description": "The directory must exist, be readable and, outside safe mode, writable. Nothing in it is\nchanged. Links in the path are followed, and the path that is kept and returned is where\nthey lead: two paths to one directory are one root folder.\n\nA directory is refused (`400`) when it is, contains or lies inside the application's data\ndirectory, the folder the application runs from, or a directory of the operating system,\nand (`409`) when it is, contains or lies inside another root folder, of any media type.\nThis holds in safe mode too. The name is at most 190 characters, the path at most 1000.",
         "operationId": "addRootFolder",
         "requestBody": {
           "content": {
@@ -1505,7 +1565,7 @@
           "Root folders"
         ],
         "summary": "Removes a root folder from the configuration.",
-        "description": "Nothing on disk is touched, and versions that lived under it keep their paths.",
+        "description": "Nothing on disk is touched, and versions that lived under it keep their paths.\n\nAnswered with `409` while a backup is being restored, and after a restore that requires a\nrestart, until the restart.",
         "operationId": "deleteRootFolder",
         "parameters": [
           {
@@ -1535,6 +1595,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1636,7 +1706,7 @@
           "Settings"
         ],
         "summary": "Saves one section of settings.",
-        "description": "Fields that are left out get their defaults; a field of the wrong type or a value the\nsection refuses is an error and nothing is saved.",
+        "description": "Fields that are left out get their defaults; a field of the wrong type or a value the\nsection refuses is an error and nothing is saved.\n\nAnswered with `409` while a backup is being restored, and after a restore that requires a\nrestart, until the restart.",
         "operationId": "putSettings",
         "parameters": [
           {
@@ -1692,6 +1762,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2108,7 +2188,8 @@
         "tags": [
           "Tags"
         ],
-        "summary": "Deletes a tag and detaches it from everything that carried it.",
+        "summary": "Deletes a tag that nothing carries.",
+        "description": "A tag that is in use is not deleted: the answer is `409`, and its message names the kinds\nof resource that carry the tag, how many of each, and their ids. `GET /tag/detail` lists\nthe same. Take the tag off those first, then delete it.",
         "operationId": "deleteTag",
         "parameters": [
           {
@@ -2138,6 +2219,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2312,6 +2403,16 @@
               }
             }
           },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "413": {
             "description": "`invalid`: the body is larger than the server reads (2 MiB).",
             "content": {
@@ -2414,6 +2515,16 @@
               }
             }
           },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
@@ -2433,7 +2544,7 @@
           "Library"
         ],
         "summary": "Adds a title with its items and at least one version to track.",
-        "description": "No folder is created: that happens when something is imported.",
+        "description": "No folder is created: that happens when something is imported. A title whose foreign id\nthe media type already has (in any case) is a conflict, and so are two items with the\nsame number beside each other, two items with the same foreign id, and two versions with\nthe same name.",
         "operationId": "addTitle",
         "requestBody": {
           "content": {
@@ -2643,7 +2754,7 @@
           "Library"
         ],
         "summary": "Adds items to a title, below one of its items or directly below the title.",
-        "description": "They start in each version's own monitored state.",
+        "description": "They start in each version's own monitored state. An item whose number another item of\nits kind already has below the same parent, or whose foreign id another item of the title\nhas, is a conflict, and then none of the items is added.",
         "operationId": "addItems",
         "parameters": [
           {
@@ -2700,6 +2811,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2870,7 +2991,7 @@
           "Library"
         ],
         "summary": "Adds another tracked version to a title.",
-        "description": "Every item starts in the version's monitored state.",
+        "description": "Every item starts in the version's monitored state, except items of an exclusive kind: of\nthose the version starts with the same ones monitored as the title's first version.",
         "operationId": "addVersion",
         "parameters": [
           {
@@ -2993,8 +3114,8 @@
         "tags": [
           "Library"
         ],
-        "summary": "Changes a version's name, profile or monitored state.",
-        "description": "What is left out stays as it is.",
+        "summary": "Changes a version.",
+        "description": "Its name, where it lives, whether it is monitored, its settings and its tags can change;\nwhat is left out stays as it is. Nothing on disk is moved: giving a root folder or a\nfolder tells the application where the version's folder is. The folder must lie inside a\nroot folder of the title's media type.",
         "operationId": "updateVersion",
         "parameters": [
           {
@@ -3183,6 +3304,7 @@
           "Library"
         ],
         "summary": "Sets whether items are monitored in one version.",
+        "description": "Some kinds of item are exclusive (see the media type): of those below one parent, exactly\none is the monitored one. Monitoring one of them takes the place of the one that was;\nasking for one of them not to be monitored is a conflict; and they keep their state when\na change is carried down to descendants.",
         "operationId": "setItemsMonitored",
         "parameters": [
           {
@@ -3232,6 +3354,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3422,6 +3554,24 @@
           }
         }
       },
+      "Choice": {
+        "type": "object",
+        "description": "One choice of a setting that takes one of a fixed set of values.",
+        "required": [
+          "value",
+          "label"
+        ],
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "What is stored."
+          },
+          "label": {
+            "type": "string",
+            "description": "What is shown."
+          }
+        }
+      },
       "Cleared": {
         "type": "object",
         "required": [
@@ -3504,6 +3654,59 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "ConfigCopy": {
+        "type": "string",
+        "description": "What an archive holds of the configuration file.",
+        "enum": [
+          "unstated",
+          "absent",
+          "secretsRemoved",
+          "leftOut"
+        ]
+      },
+      "DataField": {
+        "type": "object",
+        "description": "One field of the data a title or an item carries, as the interface should show it.",
+        "required": [
+          "key",
+          "label",
+          "kind",
+          "inList",
+          "inDetail",
+          "sortable"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Name of the property inside `data`."
+          },
+          "label": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "What kind of value a field of `title.data` or `item.data` holds.",
+            "enum": [
+              "text",
+              "integer",
+              "boolean",
+              "date"
+            ]
+          },
+          "inList": {
+            "type": "boolean",
+            "description": "Whether the field is a column where titles, or the items of a title, are listed."
+          },
+          "inDetail": {
+            "type": "boolean",
+            "description": "Whether the field is shown on the page of the title, or with the item when it is\nlooked at on its own."
+          },
+          "sortable": {
+            "type": "boolean",
+            "description": "Whether lists can be ordered by this field. For a field of a title this makes\n`data.<key>` one of the list's sort keys."
           }
         }
       },
@@ -3662,6 +3865,21 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "The connection is alive. Sent at least every 25 seconds; a client that hears nothing\nfor much longer can take the connection as lost and connect again.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ping"
+                ]
+              }
+            }
           }
         ],
         "description": "One message on the realtime channel; `type` says which kind."
@@ -3765,7 +3983,9 @@
           "id",
           "label",
           "plural",
-          "numbered"
+          "numbered",
+          "exclusive",
+          "fields"
         ],
         "properties": {
           "id": {
@@ -3780,6 +4000,17 @@
           "numbered": {
             "type": "boolean",
             "description": "Whether items of this kind are ordered by number (seasons, episodes, tracks)."
+          },
+          "exclusive": {
+            "type": "boolean",
+            "description": "Whether exactly one item of this kind below the same parent is the monitored one, in\neach version: the release of an album that is wanted, out of the releases there are.\nMonitoring another one takes the place of the one before; the last cannot be given up."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DataField"
+            },
+            "description": "The fields of the data an item of this kind carries (`item.data`)."
           }
         }
       },
@@ -3934,7 +4165,8 @@
           "createdAt",
           "engine",
           "migrations",
-          "tables"
+          "tables",
+          "config"
         ],
         "properties": {
           "format": {
@@ -3973,12 +4205,16 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "config": {
+            "$ref": "#/components/schemas/ConfigCopy",
+            "description": "What the archive holds of the configuration file. Read as `unstated` from archives\nmade before it was written; always written."
           }
         }
       },
       "MediaTypeDescriptor": {
         "type": "object",
-        "description": "How a media type presents itself. Everything the interface needs to give the type its own\narea comes from here.",
+        "description": "How a media type presents itself. Everything the interface needs to give the type its own\narea comes from here: nothing about a media type is written into the interface.",
         "required": [
           "id",
           "area",
@@ -3987,8 +4223,13 @@
           "titleLabel",
           "titlePlural",
           "icon",
+          "iconPath",
           "itemKinds",
-          "defaultVersionName"
+          "defaultVersionName",
+          "titleFields",
+          "versionFields",
+          "settings",
+          "sortKeys"
         ],
         "properties": {
           "id": {
@@ -4014,7 +4255,11 @@
           },
           "icon": {
             "type": "string",
-            "description": "Name of an icon in the interface's icon set."
+            "description": "Name of the icon, for interfaces that have a drawing of their own under that name."
+          },
+          "iconPath": {
+            "type": "string",
+            "description": "The icon itself: SVG path data for a drawing 24 units wide and high, drawn as an\noutline (stroked, not filled). Path commands and numbers only."
           },
           "itemKinds": {
             "type": "array",
@@ -4026,6 +4271,34 @@
           "defaultVersionName": {
             "type": "string",
             "description": "Name given to a title's first version."
+          },
+          "titleFields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DataField"
+            },
+            "description": "The fields of the data a title carries (`title.data`)."
+          },
+          "versionFields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingField"
+            },
+            "description": "The settings each version of a title has (`version.data`)."
+          },
+          "settings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingsSection"
+            },
+            "description": "The sections of settings the media type owns, as the settings API serves them."
+          },
+          "sortKeys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SortKey"
+            },
+            "description": "What the list of titles can be ordered by; the first is the usual order."
           }
         }
       },
@@ -4088,16 +4361,20 @@
               "integer",
               "null"
             ],
-            "format": "int32"
+            "format": "int32",
+            "description": "Unique among the items of the same kind below the same parent.",
+            "minimum": 0
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "At most 500 characters. An item needs a name or a number."
           },
           "foreignId": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "At most 190 characters; unique within the title, without regard to case."
           },
           "data": {},
           "children": {
@@ -4106,7 +4383,8 @@
               "$ref": "#/components/schemas/NewItem"
             }
           }
-        }
+        },
+        "additionalProperties": false
       },
       "NewRootFolder": {
         "type": "object",
@@ -4119,15 +4397,18 @@
             "type": "string"
           },
           "path": {
-            "type": "string"
+            "type": "string",
+            "description": "An absolute path to an existing directory, at most 1000 characters once links in it\nare followed."
           },
           "name": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "What to call the root folder, at most 190 characters; the directory's own name when\nleft out."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "NewTitle": {
         "type": "object",
@@ -4142,31 +4423,39 @@
             "type": "string"
           },
           "foreignId": {
-            "type": "string"
+            "type": "string",
+            "description": "The id the title has at its metadata source, at most 190 characters. Compared without\nregard to case."
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "At most 500 characters."
           },
           "sortName": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The name the title is sorted by. Derived from the name when left out."
           },
           "year": {
             "type": [
               "integer",
               "null"
             ],
-            "format": "int32"
+            "format": "int32",
+            "maximum": 9999,
+            "minimum": 1
           },
           "overview": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "At most 20000 characters."
           },
-          "data": {},
+          "data": {
+            "description": "What only this media type knows about the title. The fields the media type declares\n(`titleFields`) must be of their kinds."
+          },
           "items": {
             "type": "array",
             "items": {
@@ -4186,7 +4475,8 @@
               "format": "int64"
             }
           }
-        }
+        },
+        "additionalProperties": false
       },
       "NewVersion": {
         "type": "object",
@@ -4196,7 +4486,8 @@
         ],
         "properties": {
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "At most 100 characters; unique within the title, without regard to case."
           },
           "rootFolderId": {
             "type": "integer",
@@ -4210,16 +4501,25 @@
             "description": "Folder name inside the root folder. Derived from the title when left out."
           },
           "profileId": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64"
+            "type": "null",
+            "description": "Profiles do not exist yet: leave this out, or give null."
           },
           "monitored": {
             "type": "boolean"
+          },
+          "data": {
+            "description": "The settings of this version that its media type declares (`versionFields`). Those\nleft out get their defaults."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Tags of this version alone, besides the tags of its title."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "Page_LogRecord": {
         "type": "object",
@@ -4325,6 +4625,24 @@
           "low"
         ]
       },
+      "RestartRequired": {
+        "type": "object",
+        "description": "Why the application has to be restarted before it changes anything again.",
+        "required": [
+          "reason",
+          "since"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "What happened, in a sentence for people."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "RestoreOutcome": {
         "type": "object",
         "description": "How a restore ended.",
@@ -4377,7 +4695,8 @@
             "type": "string"
           },
           "path": {
-            "type": "string"
+            "type": "string",
+            "description": "The directory, with every link in the path that was given followed."
           },
           "name": {
             "type": "string"
@@ -4415,6 +4734,120 @@
           }
         }
       },
+      "SettingField": {
+        "type": "object",
+        "description": "One setting, as the interface should offer it.",
+        "required": [
+          "key",
+          "label",
+          "help",
+          "kind",
+          "default"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Name of the property in the settings document."
+          },
+          "label": {
+            "type": "string"
+          },
+          "help": {
+            "type": "string",
+            "description": "A sentence or two for whoever is about to change the setting."
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "boolean"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "description": "A whole number from `min` to `max`.",
+                "required": [
+                  "min",
+                  "max",
+                  "type"
+                ],
+                "properties": {
+                  "min": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "max": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "integer"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "description": "One line of text of at most `maxLength` characters.",
+                "required": [
+                  "maxLength",
+                  "type"
+                ],
+                "properties": {
+                  "maxLength": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "text"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "description": "One of the listed values.",
+                "required": [
+                  "options",
+                  "type"
+                ],
+                "properties": {
+                  "options": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Choice"
+                    }
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "oneOf"
+                    ]
+                  }
+                }
+              }
+            ],
+            "description": "What kind of value a setting takes, with its limits."
+          },
+          "default": {
+            "description": "The value the setting has until it is changed."
+          }
+        }
+      },
       "SettingsDocument": {
         "type": "object",
         "description": "One section of settings, as a document.\n\nWhat is in it depends on the section: each section has a schema of its own among the\ncomponents (`history` is a `HistorySettings`, `logs` a `LogSettings`), and media types\nbring sections of their own. A field left out when saving gets its default.",
@@ -4423,14 +4856,57 @@
           "type": "string"
         }
       },
+      "SettingsSection": {
+        "type": "object",
+        "description": "A section of settings a module owns, with the fields the interface offers for it.",
+        "required": [
+          "key",
+          "label",
+          "fields"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Name of the section in the settings API."
+          },
+          "label": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingField"
+            }
+          }
+        }
+      },
+      "SortKey": {
+        "type": "object",
+        "description": "Something the list of a media type's titles can be ordered by.",
+        "required": [
+          "id",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "What is given as `sortBy`: `name`, `added`, `year`, or `data.<key>` for a sortable\nfield of the title's data."
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
       "Status": {
         "type": "string",
+        "description": "Where a command is in its life.\n\nA command only ever moves forward: from `queued` to `started` to one of the final values,\nor from `queued` straight to `cancelled`. Nothing moves it back.",
         "enum": [
           "queued",
           "started",
           "completed",
           "failed",
           "cancelled",
+          "stopped",
           "orphaned"
         ]
       },
@@ -4448,7 +4924,8 @@
           "databaseVersion",
           "dataDir",
           "urlBase",
-          "mediaTypes"
+          "mediaTypes",
+          "restartRequired"
         ],
         "properties": {
           "appName": {
@@ -4496,6 +4973,17 @@
             "items": {
               "$ref": "#/components/schemas/MediaTypeDescriptor"
             }
+          },
+          "restartRequired": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RestartRequired",
+                "description": "Set when the application has to be restarted before it changes anything again, with\nthe reason: a backup was restored into the database it runs on (PostgreSQL). While it\nis set the command queue and the scheduler are stopped, and every request that would\nchange something is answered with `409`, code `conflict`, and a message that says so.\nThe moment it becomes set is announced on the realtime channel as an event for the\nresource `system`, whose body is this value."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -4560,7 +5048,7 @@
         "properties": {
           "label": {
             "type": "string",
-            "description": "Letters, digits and dashes, at most 100 characters; stored in lower case."
+            "description": "Letters, digits and dashes, at most 100 characters; stored in lower case and in\nUnicode's composed form, so a letter typed as a letter and a separate accent is the\nsame label as the accented letter."
           }
         },
         "additionalProperties": false
@@ -4589,6 +5077,7 @@
           "label",
           "intervalSecs",
           "minIntervalSecs",
+          "maxIntervalSecs",
           "lastExecution",
           "lastStart",
           "lastDurationMs",
@@ -4608,7 +5097,13 @@
           },
           "minIntervalSecs": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "The fewest seconds between runs the task can be set to."
+          },
+          "maxIntervalSecs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The most seconds between runs the task can be set to."
           },
           "lastExecution": {
             "type": [
@@ -4649,7 +5144,7 @@
           "intervalSecs": {
             "type": "integer",
             "format": "int64",
-            "description": "Seconds between runs, no fewer than the task's `minIntervalSecs`; 0 turns scheduling\noff for the task."
+            "description": "Seconds between runs, no fewer than the task's `minIntervalSecs` and no more than its\n`maxIntervalSecs`; 0 turns scheduling off for the task. Anything else is answered\nwith `400`."
           }
         },
         "additionalProperties": false
@@ -4779,6 +5274,8 @@
           "rootFolderId",
           "path",
           "monitored",
+          "data",
+          "tags",
           "addedAt"
         ],
         "properties": {
@@ -4809,13 +5306,25 @@
               "integer",
               "null"
             ],
-            "format": "int64"
+            "format": "int64",
+            "description": "Null when the root folder was removed; it comes back when a root folder that contains\nthe path is added again."
           },
           "path": {
             "type": "string"
           },
           "monitored": {
             "type": "boolean"
+          },
+          "data": {
+            "description": "The settings of this version, every one its media type declares."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Tags of this version alone."
           },
           "addedAt": {
             "type": "string",
@@ -4832,21 +5341,47 @@
               "null"
             ]
           },
-          "profileId": {
+          "rootFolderId": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int64",
-            "description": "Left out: the profile stays as it is. Null clears it. (`Some(None)` clears the profile.)"
+            "description": "The root folder the version lives under from now on. Without `folder`, the version\nkeeps its folder name and moves to this root folder."
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder of the version: a name inside the root folder, or a whole path, which must\nlie inside the root folder (the one given, else the one of this media type that\ncontains the path)."
+          },
+          "profileId": {
+            "type": "null",
+            "description": "Profiles do not exist yet: leave this out, or give null."
           },
           "monitored": {
             "type": [
               "boolean",
               "null"
             ]
+          },
+          "data": {
+            "description": "Settings to change. Those given replace the stored ones of the same name; the others\nstay as they are."
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The tags the version carries from now on."
           }
-        }
+        },
+        "additionalProperties": false
       }
     }
   },

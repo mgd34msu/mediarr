@@ -79,7 +79,7 @@ test("what changes on the server shows without reloading, also after the connect
   await expect(rows(page, "Tags").filter({ hasText: missed })).toHaveCount(1, { timeout: 30_000 });
 });
 
-test("a tag that is in use says by what, and deleting it takes it off", async ({ page, request }, info) => {
+test("a tag that is in use says by what, is not deleted, and is deleted once nothing carries it", async ({ page, request }, info) => {
   const label = unique("used");
   const tag = await api(request).post<{ id: number }>("/tag", { label });
   const folder = await api(request).post<{ id: number }>("/rootfolder", { mediaType: "movie", path: mediaFolder(info, unique("movies")) });
@@ -96,9 +96,22 @@ test("a tag that is in use says by what, and deleting it takes it off", async ({
   const row = rows(page, "Tags").filter({ hasText: label });
   await expect(row).toContainText("1 title");
   await row.getByRole("button", { name: `Delete ${label}` }).click();
+  const inUse = page.getByRole("dialog", { name: `${label} is in use` });
+  await expect(inUse).toContainText("It cannot be deleted while something carries it (1 title).");
+  await expect(inUse.getByRole("button", { name: "Delete tag" })).toHaveCount(0);
+  await inUse.getByRole("button", { name: "Close" }).click();
+  await expect(inUse).toHaveCount(0);
+  // The server says the same to a client that asks anyway.
+  const refused = await request.delete(`/api/v1/tag/${tag.id}`);
+  expect(refused.status()).toBe(409);
+  expect((await api(request).get<{ tags: number[] }>(`/title/${title.id}`)).tags).toEqual([tag.id]);
+
+  // Taken off the title, it can be deleted.
+  await api(request).put(`/title/${title.id}/tags`, { tags: [] });
+  await expect(row).toContainText("Not used");
+  await row.getByRole("button", { name: `Delete ${label}` }).click();
   const confirm = page.getByRole("dialog", { name: `Delete ${label}?` });
-  await expect(confirm).toContainText("It is taken off everything that carries it (1 title).");
+  await expect(confirm).toContainText("Nothing carries it.");
   await confirm.getByRole("button", { name: "Delete tag" }).click();
   await expect(rows(page, "Tags").filter({ hasText: label })).toHaveCount(0);
-  expect((await api(request).get<{ tags: number[] }>(`/title/${title.id}`)).tags).toEqual([]);
 });

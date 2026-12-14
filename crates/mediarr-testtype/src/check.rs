@@ -2,7 +2,6 @@ use mediarr_db::sea_orm;
 use mediarr_db::sea_orm::entity::prelude::*;
 
 /// One audiobook as one check found it.
-#[sea_orm::model]
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "audiobook_check")]
 pub struct Model {
@@ -12,5 +11,8 @@ pub struct Model {
     pub chapters: i32,
     pub checked_at: DateTimeUtc,
 }
+
+#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+pub enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}

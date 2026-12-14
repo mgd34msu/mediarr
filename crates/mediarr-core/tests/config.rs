@@ -214,7 +214,7 @@ fn fs_in(dir: &Path) -> Fs {
 
 #[tokio::test]
 async fn the_file_in_the_data_directory_is_read_when_present() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = mediarr_testkit::scratch();
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
     let fs = fs_in(dir.path());
@@ -242,7 +242,7 @@ async fn the_file_in_the_data_directory_is_read_when_present() {
 
 #[tokio::test]
 async fn a_named_file_must_exist_and_may_place_the_data_directory() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = mediarr_testkit::scratch();
     let fs = fs_in(dir.path());
     let elsewhere = dir.path().join("etc");
     std::fs::create_dir_all(&elsewhere).unwrap();

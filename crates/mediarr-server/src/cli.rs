@@ -50,7 +50,10 @@ pub struct Cli {
     #[arg(long, env = "MEDIARR_SQLITE_PATH", value_name = "FILE")]
     pub sqlite_path: Option<PathBuf>,
 
-    /// Log level: trace, debug, info, warn or error [default: info].
+    /// Lowest level shown on the console: trace, debug, info, warn or error [default: info].
+    /// For single components, set the environment variable MEDIARR_LOG to levels separated
+    /// by commas, for example warn,mediarr_db=debug. What is stored in the log files and the
+    /// database has levels of its own in the settings.
     #[arg(long, env = "MEDIARR_LOG_LEVEL", value_name = "LEVEL")]
     pub log_level: Option<LogLevel>,
 
@@ -67,6 +70,29 @@ pub struct Cli {
     /// anything.
     #[arg(long)]
     pub openapi: bool,
+
+    /// Something to do instead of running the application.
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// What the program can do besides running the application.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum Command {
+    /// Take the safe-mode mark off the data directory and the database the options above
+    /// name, while the application is stopped. Data that was imported from real installs is
+    /// marked so that Mediarr only ever runs on it in safe mode; after this it runs with full
+    /// rights and can change files and other programs for real.
+    LiftSafeMode(LiftSafeMode),
+}
+
+/// The flags of `lift-safe-mode`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct LiftSafeMode {
+    /// Required: says that you know that Mediarr will then change real files and real
+    /// programs when it is started on this data.
+    #[arg(long = "real-data-may-change", required = true)]
+    pub real_data_may_change: bool,
 }
 
 impl Cli {

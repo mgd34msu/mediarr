@@ -21,10 +21,14 @@
 //! database libraries and of this module are never stored in the database, whichever task
 //! they come from.
 //!
-//! **Secrets are removed first.** Messages and field values pass through [`cleanse`] before
-//! either sink sees them.
+//! **Secrets are removed first.** An event becomes a record on the thread that reports it, and
+//! becoming a record means passing through [`cleanse`]. Nothing that leaves that thread, to
+//! the queue, to a file, to the database or to the console, has seen anything else. The
+//! console of the running program is fed by [`ProcessLog`], which hands the same cleansed
+//! record to the console and to the stored log.
 
 mod cleanse;
+mod process;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -42,12 +46,13 @@ use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::{Context, Layer};
 
 pub use self::cleanse::{REMOVED, cleanse};
+pub use self::process::{Console, ConsoleFilter, ProcessLog};
 use crate::commands::{CommandContext, CommandHandler, Exclusivity};
 use crate::config::LogLevel;
 use crate::entity::log;
 use crate::error::{Error, Result};
 use crate::events::{Action, EventBus, Received, Subscription};
-use crate::media::library::Page;
+use crate::paging::{Page, Paging};
 use crate::settings::{Section, SettingsStore};
 
 /// Name of the directory inside the data directory that holds the log files.
@@ -207,9 +212,12 @@ impl From<log::Model> for LogRecord {
 #[serde(default, rename_all = "camelCase")]
 #[into_params(parameter_in = Query)]
 pub struct LogQuery {
-    /// Page to return, counted from 1.
+    /// Page to return, counted from 1; 0 counts as 1. There is no page above the maximum.
+    #[param(maximum = 1_000_000_000_000u64)]
+    #[serde(deserialize_with = "crate::paging::count")]
     pub page: u64,
-    /// Records per page, at most 1000.
+    /// Records per page. 0 counts as 1, and anything above 1000 as 1000.
+    #[serde(deserialize_with = "crate::paging::count")]
     pub page_size: u64,
     /// Only records at this level or above.
     // An address has no way to say null: a parameter is given or it is not.
@@ -250,7 +258,7 @@ struct Raw {
 
 #[derive(Debug)]
 enum Message {
-    Record(Raw),
+    Record(Entry),
     /// Answered once everything queued before it has been written.
     Flush(oneshot::Sender<()>),
     /// As `Flush`, after which the writer stops.
@@ -326,27 +334,41 @@ impl<S: tracing::Subscriber> Layer<S> for LogLayer {
         if WRITING.try_with(|_| ()).is_ok() {
             return;
         }
-        let metadata = event.metadata();
-        let level = level_of(metadata.level());
-        if !self.shared.wants(rank(level) as u8) {
+        if !self.wants(level_of(event.metadata().level())) {
             return;
         }
-        let mut capture = Capture { bridged: metadata.target() == "log", ..Capture::default() };
-        event.record(&mut capture);
-        let raw = Raw {
-            time: mediarr_db::now(),
-            level,
-            logger: capture.logger.unwrap_or_else(|| metadata.target().to_string()),
-            message: capture.message,
-            fields: capture.fields,
-        };
-        match self.queue.try_send(Message::Record(raw)) {
+        self.take(Entry::of(event));
+    }
+}
+
+impl LogLayer {
+    /// Whether a sink takes records of this level at the moment.
+    fn wants(&self, level: LogLevel) -> bool {
+        self.shared.wants(rank(level) as u8)
+    }
+
+    /// Queues a record for the writer without waiting. A record that finds the queue full is
+    /// counted and dropped.
+    fn take(&self, entry: Entry) {
+        match self.queue.try_send(Message::Record(entry)) {
             Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                self.shared.dropped.fetch_add(1, Ordering::Relaxed);
-            }
+            Err(mpsc::error::TrySendError::Full(_)) => self.count_dropped(1),
             // The writer has been shut down; nothing is written any more.
             Err(mpsc::error::TrySendError::Closed(_)) => {}
+        }
+    }
+
+    /// Adds to the number of records that were not written, which the writer reports.
+    fn count_dropped(&self, records: u64) {
+        self.shared.dropped.fetch_add(records, Ordering::Relaxed);
+    }
+
+    /// Returns once every record taken before the call has been written to the sinks, or at
+    /// once when the writer has been shut down.
+    pub async fn flush(&self) {
+        let (done, written) = oneshot::channel();
+        if self.queue.send(Message::Flush(done)).await.is_ok() {
+            let _ = written.await;
         }
     }
 }
@@ -448,7 +470,9 @@ impl Visit for Capture {
 
 // ----- records on their way to the sinks ----------------------------------------------------------
 
-/// A record ready to be written: cleansed, and in a form both sinks accept.
+/// A record ready to be written: cleansed, and in a form every target accepts. This is the
+/// only thing a target is ever given, so no target can show what cleansing removes.
+#[derive(Debug)]
 struct Entry {
     time: DateTime<Utc>,
     level: LogLevel,
@@ -461,6 +485,20 @@ struct Entry {
 }
 
 impl Entry {
+    /// The record of an event: what it says, cleansed.
+    fn of(event: &tracing::Event<'_>) -> Self {
+        let metadata = event.metadata();
+        let mut capture = Capture { bridged: metadata.target() == "log", ..Capture::default() };
+        event.record(&mut capture);
+        Self::from_raw(Raw {
+            time: mediarr_db::now(),
+            level: level_of(metadata.level()),
+            logger: capture.logger.unwrap_or_else(|| metadata.target().to_string()),
+            message: capture.message,
+            fields: capture.fields,
+        })
+    }
+
     fn from_raw(raw: Raw) -> Self {
         let fields = raw
             .fields
@@ -509,6 +547,35 @@ impl Entry {
         line.push('|');
         line.extend(self.logger.chars().map(|c| if c.is_control() || c == '|' { '_' } else { c }));
         line.push('|');
+        self.push_message_and_fields(&mut line);
+        line.push('\n');
+        line
+    }
+
+    /// The record as one line of the console: time, level and logger, then the message and
+    /// the fields exactly as the log file has them.
+    fn console_line(&self) -> String {
+        let mut line = String::with_capacity(64 + self.logger.len() + self.message.len());
+        line.push_str(&self.time.to_rfc3339_opts(SecondsFormat::Micros, true));
+        line.push(' ');
+        line.push_str(match self.level {
+            LogLevel::Trace => "TRACE",
+            LogLevel::Debug => "DEBUG",
+            LogLevel::Info => " INFO",
+            LogLevel::Warn => " WARN",
+            LogLevel::Error => "ERROR",
+        });
+        line.push(' ');
+        line.extend(self.logger.chars().map(|c| if c.is_control() { '_' } else { c }));
+        line.push_str(": ");
+        self.push_message_and_fields(&mut line);
+        line.push('\n');
+        line
+    }
+
+    /// Adds the message and then the fields as `name=value`, values in JSON. A line break
+    /// inside the message is followed by a tab.
+    fn push_message_and_fields(&self, line: &mut String) {
         for c in self.message.chars() {
             match c {
                 '\n' => line.push_str("\n\t"),
@@ -522,8 +589,6 @@ impl Entry {
             line.push('=');
             line.push_str(&value.to_string());
         }
-        line.push('\n');
-        line
     }
 
     fn row(&self) -> log::ActiveModel {
@@ -770,14 +835,14 @@ struct Writer {
 
 impl Writer {
     async fn run(mut self) {
-        let mut batch = Vec::with_capacity(BATCH);
+        let mut batch: Vec<Entry> = Vec::with_capacity(BATCH);
         while let Some(first) = self.queue.recv().await {
             let mut stopped = Vec::new();
             let mut next = Some(first);
             while let Some(message) = next {
                 match message {
-                    Message::Record(raw) => {
-                        batch.push(raw);
+                    Message::Record(entry) => {
+                        batch.push(entry);
                         if batch.len() >= BATCH {
                             self.write(&mut batch).await;
                         }
@@ -806,9 +871,9 @@ impl Writer {
 
     /// Writes a batch to both sinks. Never fails: a sink that does not work is reported
     /// through the other one.
-    async fn write(&mut self, batch: &mut Vec<Raw>) {
+    async fn write(&mut self, batch: &mut Vec<Entry>) {
         let settings = self.shared.current();
-        let mut entries: Vec<Entry> = batch.drain(..).map(Entry::from_raw).collect();
+        let mut entries: Vec<Entry> = std::mem::take(batch);
         let dropped = self.shared.dropped.swap(0, Ordering::Relaxed);
         if dropped > 0 {
             entries.push(Entry::notice(
@@ -992,8 +1057,7 @@ impl Logs {
 
     /// One page of database records, newest first.
     pub async fn list(&self, query: &LogQuery) -> Result<Page<LogRecord>> {
-        let page_size = query.page_size.clamp(1, 1000);
-        let page = query.page.max(1);
+        let paging = Paging::new(query.page, query.page_size)?;
         let mut find = log::Entity::find();
         if let Some(level) = query.min_level {
             find = find.filter(log::Column::Level.gte(rank(level)));
@@ -1003,14 +1067,16 @@ impl Logs {
                 return Err(Error::invalid(format!("search text can be at most {MAX_SEARCH} characters")));
             }
             // The search column is stored folded the same way, so this ignores case on every
-            // database. `%` and `_` in the text stand for themselves.
-            let needle = fold(search).replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+            // database. `%` and `_` in the text stand for themselves, and a NUL stands for what
+            // a stored NUL became (PostgreSQL refuses it in text).
+            let search = search.replace('\0', "\u{fffd}");
+            let needle = fold(&search).replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
             find = find.filter(log::Column::Search.like(LikeExpr::new(format!("%{needle}%")).escape('\\')));
         }
         find = find.order_by_desc(log::Column::Time).order_by_desc(log::Column::Id);
         let total = find.clone().count(self.db.conn()).await?;
-        let rows = find.offset((page - 1) * page_size).limit(page_size).all(self.db.conn()).await?;
-        Ok(Page { page, page_size, total, records: rows.into_iter().map(LogRecord::from).collect() })
+        let rows = find.offset(paging.offset()).limit(paging.page_size()).all(self.db.conn()).await?;
+        Ok(paging.page_of(total, rows.into_iter().map(LogRecord::from).collect()))
     }
 
     /// The log files, newest first: the one being written, then those set aside, most recent

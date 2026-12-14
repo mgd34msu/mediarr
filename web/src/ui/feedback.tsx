@@ -13,10 +13,18 @@ const badgeTones: Record<Tone, string> = {
   accent: "border-accent/50 text-accent",
 };
 
+/**
+ * A word or a short name in a pill. It keeps to one line and is never squeezed; a name too
+ * long for the room there is, or for a pill at all, is cut short with an ellipsis.
+ */
 export function Badge({ tone = "neutral", children }: { tone?: Tone; children: ReactNode }) {
   return (
-    <span className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap", badgeTones[tone])}>
-      {children}
+    // Two limits, each its own element's: never wider than the room there is, and never
+    // wider than a pill should be however much room there is. The pill is also where words
+    // kept for screen readers are placed: left to the page, they would sit at the end of the
+    // whole name, past what is cut off, and widen the page.
+    <span className="inline-flex max-w-full shrink-0 align-middle">
+      <span className={cn("relative max-w-64 min-w-0 truncate rounded-full border px-2 py-0.5 text-xs font-medium", badgeTones[tone])}>{children}</span>
     </span>
   );
 }
@@ -43,9 +51,9 @@ export function Banner({
 }) {
   const look = bannerTones[tone];
   return (
-    <div role={tone === "danger" ? "alert" : "note"} className={cn("flex gap-3 rounded-xl border p-4", look.box)} data-testid={testId}>
+    <div role={tone === "danger" ? "alert" : "note"} className={cn("flex flex-wrap gap-3 rounded-xl border p-4", look.box)} data-testid={testId}>
       <Icon name={look.icon} className={cn("mt-0.5 size-5 shrink-0", tone === "ok" ? "text-ok" : tone === "warn" ? "text-warn" : "text-danger")} />
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 basis-40">
         <p className="font-medium">{title}</p>
         {children ? <div className="mt-1 text-sm text-ink-muted">{children}</div> : null}
       </div>
@@ -54,10 +62,14 @@ export function Banner({
   );
 }
 
-export function Loading({ label }: { label: string }) {
+/**
+ * Says that something is on its way. `compact` is for a part of a page, where the usual room
+ * around it would push everything else about.
+ */
+export function Loading({ label, compact = false }: { label: string; compact?: boolean }) {
   return (
-    <p role="status" className="flex items-center gap-3 py-8 text-ink-muted">
-      <Spinner />
+    <p role="status" data-loading="" className={cn("flex items-center gap-3 text-ink-muted", compact ? "text-sm" : "py-8")}>
+      <Spinner className="shrink-0" />
       {label}
     </p>
   );
@@ -66,7 +78,7 @@ export function Loading({ label }: { label: string }) {
 /** Shown where a list would be when there is nothing in it. */
 export function EmptyState({ icon, title, children, action }: { icon: string; title: string; children?: ReactNode; action?: ReactNode }) {
   return (
-    <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-line px-6 py-12 text-center">
+    <div data-empty="" className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-line px-6 py-12 text-center">
       <Icon name={icon} className="size-8 text-ink-muted" />
       <p className="font-medium">{title}</p>
       {children ? <p className="max-w-md text-sm text-ink-muted">{children}</p> : null}
@@ -75,21 +87,25 @@ export function EmptyState({ icon, title, children, action }: { icon: string; ti
   );
 }
 
-/** A failed request, with the reason the server gave and a way to try again. */
-export function ErrorState({ title, error, onRetry }: { title: string; error: Error; onRetry?: () => void }) {
+/**
+ * A failed request, with the reason the server gave and a way to try again. `stale` says
+ * that what was loaded before is still shown beside it.
+ */
+export function ErrorState({ title, error, onRetry, stale = false }: { title: string; error: Error; onRetry?: () => void; stale?: boolean }) {
   return (
     <Banner
       tone="danger"
       title={title}
       action={
         onRetry ? (
-          <Button onClick={onRetry} icon="refresh">
+          <Button onClick={onRetry} icon="refresh" className="self-center">
             Try again
           </Button>
         ) : undefined
       }
     >
       {error.message}
+      {stale ? " What is shown is what was loaded before, and may have changed since." : null}
     </Banner>
   );
 }

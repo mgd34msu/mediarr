@@ -7,7 +7,7 @@ mod common;
 use common::{Bed, episode, film, season, show, text, version};
 use mediarr_core::Error;
 use mediarr_core::events::{Action, Received};
-use mediarr_core::media::library::{ListQuery, NewItem, NewVersion, SortBy, VersionChange};
+use mediarr_core::media::library::{ListQuery, NewItem, NewVersion, VersionChange};
 use mediarr_core::root_folders::NewRootFolder;
 
 fn invalid(result: Result<impl std::fmt::Debug, Error>, needle: &str) {
@@ -53,24 +53,22 @@ async fn a_title_is_tracked_in_several_versions_each_with_its_own_folder_profile
             "Mission: Impossible",
             1996,
             "tmdb:954",
-            vec![
-                NewVersion { profile_id: Some(1), ..version("1080p", hd.id) },
-                NewVersion { profile_id: Some(2), monitored: false, ..version("4K", uhd.id) },
-            ],
+            vec![version("1080p", hd.id), NewVersion { monitored: false, ..version("4K", uhd.id) }],
         ))
         .await
         .unwrap();
     let title = &added.title;
-    assert_eq!(title.sort_name, "mission: impossible");
+    // Sorted as upstream sorts: lower case, without punctuation or a leading article.
+    assert_eq!(title.sort_name, "mission impossible");
     assert_eq!(title.versions.len(), 2);
     let (first, second) = (&title.versions[0], &title.versions[1]);
     assert_eq!(
         (first.name.as_str(), first.position, first.profile_id, first.monitored),
-        ("1080p", 0, Some(1), true)
+        ("1080p", 0, None, true)
     );
     assert_eq!(
         (second.name.as_str(), second.position, second.profile_id, second.monitored),
-        ("4K", 1, Some(2), false)
+        ("4K", 1, None, false)
     );
     assert_eq!(first.path, format!("{}/Mission - Impossible (1996)", hd.path));
     assert_eq!(second.path, format!("{}/Mission - Impossible (1996) [4K]", uhd.path));
@@ -100,16 +98,13 @@ async fn a_title_is_tracked_in_several_versions_each_with_its_own_folder_profile
         .library
         .update_version(
             second.id,
-            VersionChange { name: Some("UHD".into()), profile_id: Some(None), monitored: Some(true) },
+            VersionChange { name: Some("UHD".into()), monitored: Some(true), ..Default::default() },
         )
         .await
         .unwrap();
     assert_eq!((changed.name.as_str(), changed.profile_id, changed.monitored), ("UHD", None, true));
     let unchanged = bed.library.update_version(first.id, VersionChange::default()).await.unwrap();
-    assert_eq!(
-        (unchanged.name.as_str(), unchanged.profile_id, unchanged.monitored),
-        ("1080p", Some(1), true)
-    );
+    assert_eq!((unchanged.name.as_str(), unchanged.profile_id, unchanged.monitored), ("1080p", None, true));
     conflict(
         bed.library
             .update_version(first.id, VersionChange { name: Some("uhd".into()), ..Default::default() })
@@ -370,12 +365,12 @@ async fn titles_are_listed_in_pages_sorted_and_searched_per_media_type() {
 
     let by_year = bed
         .library
-        .list("film", &ListQuery { sort_by: SortBy::Year, descending: true, ..Default::default() })
+        .list("film", &ListQuery { sort_by: "year".into(), descending: true, ..Default::default() })
         .await
         .unwrap();
     assert_eq!(names(&by_year)[..3], ["100% Wolf", "A Quiet Place", "Zodiac"]);
     let by_added =
-        bed.library.list("film", &ListQuery { sort_by: SortBy::Added, ..Default::default() }).await.unwrap();
+        bed.library.list("film", &ListQuery { sort_by: "added".into(), ..Default::default() }).await.unwrap();
     assert_eq!(names(&by_added)[0], "The Matrix");
 
     let search = |text: &str| ListQuery { search: Some(text.into()), ..Default::default() };
@@ -453,11 +448,13 @@ async fn root_folders_must_be_usable_directories_outside_the_data_directory() {
     invalid(add("film", "films".into()).await, "not an absolute path");
     invalid(add("film", format!("{}/../films", text(&films))).await, "..");
     invalid(add("film", "/".into()).await, "root of a filesystem");
-    invalid(add("film", "/usr/bin/films".into()).await, "system folder");
+    invalid(add("film", "/usr/bin".into()).await, "is the system folder /usr/bin");
+    invalid(add("film", "/usr".into()).await, "contains the system folder");
     invalid(add("film", text(&bed.base().join("missing"))).await, "cannot be used");
     std::fs::write(bed.base().join("a-file"), b"x").unwrap();
     invalid(add("film", text(&bed.base().join("a-file"))).await, "not a directory");
     // Neither inside the data directory nor around it.
+    std::fs::create_dir_all(bed.fs.app_data().join("library")).unwrap();
     invalid(
         add("film", text(&bed.fs.app_data().join("library"))).await,
         "overlaps the application data directory",
@@ -557,22 +554,48 @@ async fn folders_no_version_uses_are_reported_as_unmapped() {
 
 #[tokio::test]
 async fn free_space_is_reported_once_per_filesystem() {
-    let bed = Bed::new().await;
-    bed.root("film", "films").await;
+    // In safe mode, so that a folder outside the bed can be a root folder without anything
+    // being written into it.
+    let bed = Bed::with(true).await;
+    let films = bed.root("film", "films").await;
     bed.root("show", "shows").await;
+    // The build's own temporary folder, which may lie on another filesystem than the bed.
+    let elsewhere =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("space-{}", std::process::id()));
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let elsewhere = elsewhere.canonicalize().unwrap();
+    let far = bed
+        .roots
+        .add(NewRootFolder { media_type: "film".into(), path: text(&elsewhere), name: Some("Far".into()) })
+        .await
+        .unwrap();
     let space = bed.roots.disk_space().await.unwrap();
-    // Everything in the bed is on one filesystem: the data directory stands for all of it.
-    assert_eq!(space.len(), 1);
-    assert_eq!(space[0].label, "Application data");
+    use std::os::unix::fs::MetadataExt;
+    let device = |path: &str| std::fs::metadata(path).unwrap().dev();
+    let far_apart = device(&films.path) != device(&far.path);
+    std::fs::remove_dir(&elsewhere).unwrap();
+
+    // The data directory and both bed folders are on one filesystem: one entry stands for
+    // all three, the data directory's. The far folder has an entry of its own exactly when
+    // it is on another filesystem.
+    let labels: Vec<&str> = space.iter().map(|s| s.label.as_str()).collect();
+    if far_apart {
+        assert_eq!(labels, ["Application data", "Far"]);
+        assert_eq!(space[1].path, far.path);
+    } else {
+        assert_eq!(labels, ["Application data"]);
+    }
     assert_eq!(space[0].path, text(bed.fs.app_data()));
-    assert!(space[0].free_space > 0 && space[0].total_space >= space[0].free_space);
+    assert!(space.iter().all(|s| s.free_space > 0 && s.total_space >= s.free_space));
 }
 
 #[tokio::test]
 async fn in_safe_mode_adding_a_root_folder_writes_nothing_into_it() {
+    use std::os::unix::fs::PermissionsExt;
     let bed = Bed::with(true).await;
     let films = bed.folder("films");
     // Read-only for everyone: a write test would fail here, and must not be attempted.
+    std::fs::set_permissions(&films, std::fs::Permissions::from_mode(0o555)).unwrap();
     let before = std::fs::metadata(&films).unwrap().modified().unwrap();
     let added = bed
         .roots
@@ -585,4 +608,264 @@ async fn in_safe_mode_adding_a_root_folder_writes_nothing_into_it() {
     // Tracking titles is bookkeeping and still works.
     bed.library.add_title(film("Heat", 1995, "tmdb:949", vec![version("1080p", added.id)])).await.unwrap();
     assert_eq!(std::fs::read_dir(&films).unwrap().count(), 0);
+
+    // Outside safe mode the same folder is refused, because the write test fails there: the
+    // folder really is read-only.
+    let normal = Bed::new().await;
+    let locked = normal.folder("films");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    invalid(
+        normal.roots.add(NewRootFolder { media_type: "film".into(), path: text(&locked), name: None }).await,
+        "is not writable",
+    );
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&films, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A root folder is a directory, not a spelling of one: every check is made on where the path
+/// leads, so a link, a second spelling or a folder inside another gets past none of them, in
+/// safe mode as anywhere else.
+#[tokio::test]
+async fn a_root_folder_is_compared_as_a_folder_whatever_path_leads_to_it() {
+    use std::os::unix::fs::symlink;
+    for safe_mode in [false, true] {
+        let bed = Bed::with(safe_mode).await;
+        let add = |media_type: &str, path: &std::path::Path| {
+            bed.roots.add(NewRootFolder { media_type: media_type.into(), path: text(path), name: None })
+        };
+        let films = bed.folder("films");
+        let links = bed.folder("links");
+
+        // A link to the data directory, or to a folder inside it.
+        symlink(bed.fs.app_data(), links.join("data")).unwrap();
+        invalid(add("film", &links.join("data")).await, "overlaps the application data directory");
+        std::fs::create_dir_all(bed.fs.app_data().join("logs")).unwrap();
+        symlink(bed.fs.app_data().join("logs"), links.join("logs")).unwrap();
+        invalid(add("film", &links.join("logs")).await, "overlaps the application data directory");
+        // A link to a system folder, and a system folder itself, also in safe mode where no
+        // write test is made.
+        symlink("/etc", links.join("etc")).unwrap();
+        invalid(add("film", &links.join("etc")).await, "system folder");
+        invalid(add("film", std::path::Path::new("/etc")).await, "is the system folder /etc");
+
+        // What is kept is where the path leads.
+        symlink(&films, links.join("films")).unwrap();
+        let added = add("film", &links.join("films")).await.unwrap();
+        assert_eq!(added.path, text(&films));
+        // The same folder again through the link, through its own path, or for another media
+        // type: one folder, one root folder.
+        conflict(add("show", &links.join("films")).await, "is already a root folder");
+        conflict(add("show", &films).await, "is already a root folder");
+        // Nested either way, of any media type, also through a link.
+        std::fs::create_dir(films.join("inner")).unwrap();
+        conflict(add("show", &films.join("inner")).await, "is inside the root folder");
+        symlink(films.join("inner"), links.join("inner")).unwrap();
+        conflict(add("film", &links.join("inner")).await, "is inside the root folder");
+        invalid(add("show", &bed.base()).await, "overlaps the application data directory");
+        let outer = bed.folder("outer");
+        let shows = bed.folder("outer/shows");
+        add("show", &shows).await.unwrap();
+        conflict(add("film", &outer).await, "contains the root folder");
+        assert_eq!(bed.roots.list(None).await.unwrap().len(), 2, "safe mode {safe_mode}");
+    }
+}
+
+#[tokio::test]
+async fn the_folder_the_program_runs_from_cannot_be_a_root_folder() {
+    let bed = Bed::new().await;
+    let program = bed.folder("opt/mediarr");
+    std::fs::create_dir(program.join("web")).unwrap();
+    let roots = mediarr_core::root_folders::RootFolders::new(
+        bed.db.db().clone(),
+        bed.fs.clone(),
+        bed.events.clone(),
+        common::registry(),
+        bed.library.clone(),
+    )
+    .with_program_dir(&program);
+    let add = |path: std::path::PathBuf| {
+        roots.add(NewRootFolder { media_type: "film".into(), path: text(&path), name: None })
+    };
+    let mut checked = 0;
+    for (path, how) in [
+        (program.clone(), "is the folder Mediarr itself runs from"),
+        (program.join("web"), "is inside the folder Mediarr itself runs from"),
+        (bed.base().join("opt"), "contains the folder Mediarr itself runs from"),
+    ] {
+        invalid(add(path).await, how);
+        checked += 1;
+    }
+    assert_eq!(checked, 3);
+    // Beside it is fine.
+    add(bed.folder("opt/films")).await.unwrap();
+}
+
+#[tokio::test]
+async fn names_and_paths_too_long_or_with_control_characters_are_refused_on_every_engine() {
+    let bed = Bed::new().await;
+    let films = bed.folder("films");
+    let named = |name: String| {
+        bed.roots.add(NewRootFolder { media_type: "film".into(), path: text(&films), name: Some(name) })
+    };
+    invalid(named("n".repeat(191)).await, "at most 190 characters");
+    invalid(named("Fi\0lms".into()).await, "control characters");
+    invalid(named("Fi\nlms".into()).await, "control characters");
+    // A path that exists but is longer than can be stored.
+    let mut deep = bed.base();
+    while text(&deep).chars().count() <= 1000 {
+        deep = deep.join("d".repeat(200));
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    invalid(
+        bed.roots.add(NewRootFolder { media_type: "film".into(), path: text(&deep), name: None }).await,
+        "at most 1000 characters",
+    );
+    assert!(bed.roots.list(None).await.unwrap().is_empty());
+    // The longest name that is allowed is stored, in its composed form.
+    let added = named(format!("{}e\u{301}", "n".repeat(189))).await.unwrap();
+    assert_eq!(added.name, format!("{}\u{e9}", "n".repeat(189)));
+}
+
+/// Deleting a root folder changes what the versions under it show, and so does adding it again:
+/// both are announced for titles as well.
+#[tokio::test]
+async fn versions_that_lose_or_regain_their_root_folder_are_announced() {
+    let bed = Bed::new().await;
+    let films = bed.root("film", "films").await;
+    let shows = bed.root("show", "shows").await;
+    let heat = bed
+        .library
+        .add_title(film("Heat", 1995, "tmdb:949", vec![version("1080p", films.id)]))
+        .await
+        .unwrap();
+    let version_of =
+        |detail: &mediarr_core::media::library::TitleDetail| detail.title.versions[0].root_folder_id;
+    assert_eq!(version_of(&heat), Some(films.id));
+
+    let mut sub = bed.events.subscribe();
+    bed.roots.delete(films.id).await.unwrap();
+    let mut seen = Vec::new();
+    while let Some(Received::Event(e)) = sub.try_recv() {
+        seen.push((e.resource.clone(), e.action));
+    }
+    assert_eq!(seen, [("rootFolder".to_string(), Action::Deleted), ("title".to_string(), Action::Sync)]);
+    assert_eq!(version_of(&bed.library.get_title(heat.title.id).await.unwrap()), None);
+
+    // A root folder nothing lived in goes without a word about titles.
+    bed.roots.delete(shows.id).await.unwrap();
+    assert!(matches!(sub.try_recv(), Some(Received::Event(e)) if e.resource == "rootFolder"));
+    assert_eq!(sub.try_recv(), None);
+
+    // The same folder added again, for the same media type, is the versions' root folder again.
+    let again = bed
+        .roots
+        .add(NewRootFolder { media_type: "film".into(), path: films.path.clone(), name: None })
+        .await
+        .unwrap();
+    assert_eq!(version_of(&bed.library.get_title(heat.title.id).await.unwrap()), Some(again.id));
+    let mut seen = Vec::new();
+    while let Some(Received::Event(e)) = sub.try_recv() {
+        seen.push((e.resource.clone(), e.action));
+    }
+    assert_eq!(seen, [("rootFolder".to_string(), Action::Created), ("title".to_string(), Action::Sync)]);
+    // A folder of another media type takes nothing that is not its own.
+    bed.roots.delete(again.id).await.unwrap();
+    let as_shows = bed
+        .roots
+        .add(NewRootFolder { media_type: "show".into(), path: films.path.clone(), name: None })
+        .await
+        .unwrap();
+    assert_ne!(version_of(&bed.library.get_title(heat.title.id).await.unwrap()), Some(as_shows.id));
+}
+
+/// A title kept on another disk is often a link in the root folder; it is found like any
+/// folder. A link that leads to another root folder is that root folder, not a title.
+#[tokio::test]
+async fn links_to_directories_are_discovered_and_other_root_folders_are_not() {
+    use std::os::unix::fs::symlink;
+    let bed = Bed::new().await;
+    let films = bed.root("film", "films").await;
+    let shows = bed.root("show", "shows").await;
+    let elsewhere = bed.folder("other-disk/Ronin (1998)");
+    let path = std::path::PathBuf::from(&films.path);
+    std::fs::create_dir(path.join("Heat (1995)")).unwrap();
+    symlink(&elsewhere, path.join("Ronin (1998)")).unwrap();
+    symlink(&shows.path, path.join("shows")).unwrap();
+    std::fs::write(bed.base().join("a-file"), b"x").unwrap();
+    symlink(bed.base().join("a-file"), path.join("not-a-folder")).unwrap();
+    symlink(bed.base().join("missing"), path.join("dangling")).unwrap();
+
+    let described = bed.roots.get(films.id).await.unwrap();
+    let names: Vec<&str> = described.unmapped_folders.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["Heat (1995)", "Ronin (1998)"]);
+}
+
+/// Looking for unmapped folders makes one comparison per folder and a few per version, never
+/// one per folder and version: with 3000 folders and 600 versions over two root folders that
+/// is some thousands, where comparing each with each would be millions.
+#[tokio::test]
+async fn unmapped_folders_of_every_root_folder_are_found_in_work_that_grows_linearly() {
+    let bed = Bed::new().await;
+    let films = bed.root("film", "films").await;
+    let shows = bed.root("show", "shows").await;
+    let (film_dir, show_dir) = (std::path::PathBuf::from(&films.path), std::path::PathBuf::from(&shows.path));
+    for n in 0..1500 {
+        std::fs::create_dir(film_dir.join(format!("Film {n:04}"))).unwrap();
+        std::fs::create_dir(show_dir.join(format!("Show {n:04}"))).unwrap();
+    }
+    for n in 0..300 {
+        let mut new =
+            film(&format!("Film {n:04}"), 2000, &format!("tmdb:{n}"), vec![version("1080p", films.id)]);
+        new.year = None;
+        bed.library.add_title(new).await.unwrap();
+        let mut new =
+            show(&format!("Show {n:04}"), &format!("tvdb:{n}"), vec![], vec![version("1080p", shows.id)]);
+        new.year = None;
+        bed.library.add_title(new).await.unwrap();
+    }
+    let paths = bed.library.version_paths().await.unwrap();
+    assert_eq!(paths.len(), 600);
+
+    let before = bed.roots.discovery_work();
+    // One call for all root folders.
+    let listed = bed.roots.list_with(None, true).await.unwrap();
+    let work = bed.roots.discovery_work() - before;
+    let unmapped: Vec<usize> = listed.iter().map(|r| r.unmapped_folders.len()).collect();
+    assert_eq!(unmapped, [1200, 1200]);
+    assert_eq!(listed[0].unmapped_folders[0].name, "Film 0300");
+    // Every folder is looked at once; every version's path is walked up two steps, from its
+    // own folder to its root folder.
+    assert_eq!(work, 3000 + 2 * 600);
+    // Without asking for them, nothing is walked.
+    let plain = bed.roots.list(None).await.unwrap();
+    assert!(plain.iter().all(|r| r.unmapped_folders.is_empty()));
+    assert_eq!(bed.roots.discovery_work() - before, work);
+}
+
+/// Root folders are listed in one order on every engine: by their path read as text, without
+/// regard to case or to how an accented letter was typed, never in the byte order of one
+/// database or the collation of another.
+#[tokio::test]
+async fn root_folders_are_listed_in_the_same_order_on_every_engine() {
+    let bed = Bed::new().await;
+    let base = bed.folder("order");
+    // Decomposed on purpose: the same folder name typed the other way sorts the same.
+    for name in ["ab", "a-c", "b", "10", "9", "a-b-c", "abc", "E\u{301}te\u{301}", "Zz", "e"] {
+        let path = base.join(name);
+        std::fs::create_dir(&path).unwrap();
+        bed.roots
+            .add(NewRootFolder { media_type: "film".into(), path: text(&path), name: None })
+            .await
+            .unwrap();
+    }
+    let listed: Vec<String> = bed
+        .roots
+        .list(None)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|root| root.path.rsplit('/').next().unwrap().to_string())
+        .collect();
+    // Read without case and composed, the accented name begins with a letter after `z`.
+    assert_eq!(listed, ["10", "9", "a-b-c", "a-c", "ab", "abc", "b", "e", "Zz", "E\u{301}te\u{301}"]);
 }

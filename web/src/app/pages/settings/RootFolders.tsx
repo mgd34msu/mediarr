@@ -71,11 +71,11 @@ function AddForm({ types, initialType, onClose }: { types: MediaTypeDescriptor[]
 
 function Folder({ folder, onRemove }: { folder: RootFolder; onRemove: () => void }) {
   // The list of root folders does not say what is inside each; that is asked folder by folder.
-  const unmapped = useQuery(rootFolderQuery(folder.id)).data?.unmappedFolders ?? [];
+  const inside = useQuery(rootFolderQuery(folder.id));
   return (
     <li className="px-4 py-3" data-testid="root-folder">
       <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <p className="font-medium">{folder.name}</p>
           <p className="text-sm wrap-anywhere text-ink-muted">{folder.path}</p>
           <p className="mt-1.5 flex flex-wrap items-center gap-2 text-sm text-ink-muted">
@@ -92,21 +92,28 @@ function Folder({ folder, onRemove }: { folder: RootFolder; onRemove: () => void
         </div>
         <IconButton icon="trash" label={`Remove ${folder.path}`} onClick={onRemove} />
       </div>
-      {unmapped.length > 0 ? (
-        <details className="group mt-2">
-          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-sm text-accent [&::-webkit-details-marker]:hidden">
-            <Icon name="more" className="size-4 transition-transform group-open:rotate-90" />
-            {unmapped.length === 1 ? "1 folder in it belongs to nothing in the library" : `${unmapped.length.toLocaleString()} folders in it belong to nothing in the library`}
-          </summary>
-          <ul className="mt-1 ml-6 flex flex-col gap-1 text-sm text-ink-muted">
-            {unmapped.map((inside) => (
-              <li key={inside.path} className="wrap-anywhere">
-                {inside.name}
-              </li>
-            ))}
-          </ul>
-        </details>
-      ) : null}
+      {/* Nothing is said only once it is known that there is nothing to say. */}
+      {inside.data?.unmappedFolders.length === 0 && !inside.isError ? null : (
+        <div className="mt-2">
+          <QueryView query={inside} loading="Looking at what is in it" failure="What is in this folder could not be read." compact>
+            {({ unmappedFolders: unmapped }) =>
+              unmapped.length > 0 ? (
+                <details className="group">
+                  <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-sm text-accent [&::-webkit-details-marker]:hidden">
+                    <Icon name="more" className="size-4 shrink-0 transition-transform group-open:rotate-90" />
+                    {unmapped.length === 1 ? "1 folder in it belongs to nothing in the library" : `${unmapped.length.toLocaleString()} folders in it belong to nothing in the library`}
+                  </summary>
+                  <ul className="mt-1 ml-6 flex flex-col gap-1 text-sm text-ink-muted">
+                    {unmapped.map((folderInside) => (
+                      <li key={folderInside.path}>{folderInside.name}</li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null
+            }
+          </QueryView>
+        </div>
+      )}
     </li>
   );
 }

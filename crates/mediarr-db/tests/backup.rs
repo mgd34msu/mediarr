@@ -265,7 +265,7 @@ async fn the_tables_and_contents_of_a_database_are_listed_with_the_migration_rec
 #[tokio::test]
 async fn a_sqlite_snapshot_is_a_complete_copy_taken_while_the_database_is_in_use() {
     let db = TestDb::empty().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = mediarr_testkit::scratch();
     let dest = dir.path().join("copy.db");
     let fs = mediarr_testkit::fs();
     if db.backend() != Backend::Sqlite {
@@ -306,7 +306,7 @@ async fn a_sqlite_snapshot_is_a_complete_copy_taken_while_the_database_is_in_use
 #[tokio::test]
 async fn a_sqlite_snapshot_refuses_a_destination_that_exists_or_is_not_absolute() {
     let db = TestDb::empty().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = mediarr_testkit::scratch();
     let fs = mediarr_testkit::fs();
     let taken = dir.path().join("taken.db");
     let empty = dir.path().join("empty.db");
@@ -343,7 +343,7 @@ async fn a_sqlite_snapshot_refuses_a_destination_that_exists_or_is_not_absolute(
 #[tokio::test]
 async fn a_sqlite_snapshot_takes_its_destination_literally_whatever_characters_it_contains() {
     let db = TestDb::empty().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = mediarr_testkit::scratch();
     let fs = mediarr_testkit::fs();
     let odd = [
         "it's.db",
@@ -375,7 +375,7 @@ async fn a_sqlite_snapshot_takes_its_destination_literally_whatever_characters_i
 #[tokio::test]
 async fn a_sqlite_snapshot_nobody_waits_for_any_more_is_removed() {
     let db = TestDb::empty().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = mediarr_testkit::scratch();
     let fs = mediarr_testkit::fs();
     let dest = dir.path().join("copy.db");
     if db.backend() != Backend::Sqlite {
@@ -425,7 +425,7 @@ async fn a_sqlite_snapshot_nobody_waits_for_any_more_is_removed() {
 #[tokio::test]
 async fn in_safe_mode_a_sqlite_snapshot_outside_the_data_directory_is_refused_unwritten() {
     let db = TestDb::empty().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = mediarr_testkit::scratch();
     let base = dir.path().canonicalize().unwrap();
     std::fs::create_dir_all(base.join("data")).unwrap();
     std::fs::create_dir_all(base.join("outside")).unwrap();
@@ -455,7 +455,7 @@ async fn in_safe_mode_a_sqlite_snapshot_outside_the_data_directory_is_refused_un
 #[tokio::test]
 async fn a_file_that_is_not_a_sound_sqlite_database_is_reported_as_damaged() {
     let db = TestDb::empty().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = mediarr_testkit::scratch();
     let fs = mediarr_testkit::fs();
     let good = dir.path().join("good.db");
     if db.backend() != Backend::Sqlite {
@@ -698,6 +698,80 @@ async fn rows_load_into_a_fresh_database_whose_sequences_have_never_run() {
         ["1"],
         "an empty table starts at the start"
     );
+}
+
+/// An id handed out before the copy was made is not handed out again after it is loaded, also
+/// when its row had been deleted before the copy: the copy carries where each sequence stood.
+#[tokio::test]
+async fn ids_of_rows_deleted_before_the_copy_are_not_handed_out_again() {
+    let source = TestDb::empty().await;
+    let target = TestDb::empty().await;
+    if source.backend() != Backend::Postgres {
+        wrong_engine(export(&source).await.0, Backend::Postgres);
+        return;
+    }
+    for db in [&source, &target] {
+        db.migrate(set(vec![Box::new(Shop), Box::new(Shelves)])).await.unwrap();
+    }
+    fill_shop(&source).await;
+    // The last author and the last two shelves go: the largest ids left are below the ones
+    // the sequences handed out.
+    exec(&source, "DELETE FROM author WHERE name = 'Cy'").await;
+    exec(&source, "INSERT INTO shelf (label) VALUES ('a'), ('b'), ('c')").await;
+    exec(&source, "DELETE FROM shelf WHERE label <> 'a'").await;
+    let (contents, items) = export(&source).await;
+    let contents = contents.unwrap();
+    // The copy is loaded into a database whose sequences never ran, and back into the source,
+    // whose sequences moved on after the copy.
+    exec(&source, "INSERT INTO author (name) VALUES ('After the copy')").await;
+    for db in [&target, &source] {
+        import(db, None, &contents, as_incoming(&items)).await.unwrap();
+        exec(db, "INSERT INTO author (name) VALUES ('Next')").await;
+        exec(db, "INSERT INTO shelf (label) VALUES ('next')").await;
+        assert_eq!(texts(db, "SELECT id::text FROM author WHERE name = 'Next'").await, ["4"]);
+        assert_eq!(texts(db, "SELECT id::text FROM shelf WHERE label = 'next'").await, ["4"]);
+    }
+}
+
+/// A table in the schema that Mediarr did not make is not Mediarr's to copy or replace: an
+/// export leaves it out, and neither kind of restore drops it, changes it or refuses
+/// because of it, even when it points at one of Mediarr's tables.
+#[tokio::test]
+async fn a_restore_leaves_tables_it_did_not_make_alone() {
+    let db = TestDb::empty().await;
+    if db.backend() != Backend::Postgres {
+        wrong_engine(export(&db).await.0, Backend::Postgres);
+        return;
+    }
+    db.migrate(shop()).await.unwrap();
+    fill_shop(&db).await;
+    exec(
+        &db,
+        "CREATE TABLE stranger (id INTEGER PRIMARY KEY, author_id BIGINT REFERENCES author (id), note TEXT)",
+    )
+    .await;
+    exec(&db, "INSERT INTO stranger VALUES (1, 1, 'kept'), (2, NULL, 'also kept')").await;
+    let stranger = || async { texts(&db, "SELECT id::text || ' ' || note FROM stranger ORDER BY id").await };
+    let before = stranger().await;
+
+    let (contents, items) = export(&db).await;
+    let contents = contents.unwrap();
+    assert!(!contents.tables.contains_key("stranger"), "{:?}", contents.tables);
+    assert!(
+        !items.iter().any(|i| matches!(i, Exported::Table(t) if t == "stranger")),
+        "the export holds a table that is not Mediarr's"
+    );
+
+    // Restoring the same version, and restoring by making the schema again.
+    exec(&db, "INSERT INTO author (name) VALUES ('Later')").await;
+    import(&db, None, &contents, as_incoming(&items)).await.unwrap();
+    assert_eq!(stranger().await, before);
+    import(&db, Some(shop()), &contents, as_incoming(&items)).await.unwrap();
+    assert_eq!(stranger().await, before);
+    assert_eq!(texts(&db, "SELECT name FROM author ORDER BY id").await, ["Ann", "Bo", "Cy"]);
+    // Its reference to Mediarr's table is there and enforced.
+    let dangling = db.conn().execute_unprepared("INSERT INTO stranger VALUES (3, 999999, 'x')").await;
+    assert!(dangling.is_err(), "the stranger's foreign key is enforced again");
 }
 
 #[tokio::test]

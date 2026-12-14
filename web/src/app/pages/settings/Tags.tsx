@@ -2,8 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
-import { mediaTypesQuery, tagsQuery } from "@/lib/queries";
-import type { MediaTypeDescriptor, Tag, TagDetail } from "@/lib/shapes";
+import { tagsQuery } from "@/lib/queries";
+import type { Tag, TagDetail } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
 import { type Column, DataList } from "@/ui/DataList";
@@ -74,7 +74,6 @@ function TagForm({ tag, others, onClose }: { tag: Tag | undefined; others: Tag[]
 
 export function TagsPage() {
   const tags = useQuery(tagsQuery());
-  const types: MediaTypeDescriptor[] = useQuery(mediaTypesQuery()).data ?? [];
   const [editing, setEditing] = useState<Tag | "new" | null>(null);
   const [removing, setRemoving] = useState<TagDetail | null>(null);
   const remove = useAction((tag: TagDetail) => apiDelete(`/tag/${tag.id}`), {
@@ -100,7 +99,7 @@ export function TagsPage() {
         {(list) =>
           list.length === 0 ? (
             <EmptyState icon="tag" title="No tags yet">
-              A tag ties {types.length > 0 ? types.map((type) => type.titlePlural.toLowerCase()).join(", ") : "titles"} to the settings that should apply to them.
+              A tag ties titles in the library to the settings that should apply to them.
             </EmptyState>
           ) : (
             <DataList
@@ -119,16 +118,20 @@ export function TagsPage() {
         }
       </QueryView>
       {editing ? <TagForm tag={editing === "new" ? undefined : editing} others={tags.data ?? []} onClose={() => setEditing(null)} /> : null}
+      {/* A tag something carries is not deleted: the server refuses it, as the upstream applications do,
+          so the dialog says what carries it instead of offering to delete it. */}
       <ConfirmDialog
         open={removing !== null}
-        title={`Delete ${removing?.label ?? "this tag"}?`}
+        title={removing && removing.usageCount > 0 ? `${removing.label} is in use` : `Delete ${removing?.label ?? "this tag"}?`}
         confirmLabel="Delete tag"
         destructive
         busy={remove.isPending}
-        onConfirm={() => removing && remove.mutate(removing)}
+        onConfirm={removing && removing.usageCount > 0 ? undefined : () => void (removing && remove.mutate(removing))}
         onClose={() => setRemoving(null)}
       >
-        {removing && removing.usageCount > 0 ? `It is taken off everything that carries it (${usedBy(removing)}).` : "Nothing carries it."}
+        {removing && removing.usageCount > 0
+          ? `It cannot be deleted while something carries it (${usedBy(removing)}). Take it off those first.`
+          : "Nothing carries it."}
       </ConfirmDialog>
     </>
   );

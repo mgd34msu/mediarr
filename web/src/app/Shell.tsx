@@ -1,12 +1,13 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, type LinkProps, Outlet, useLocation } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { healthQuery, mediaTypesQuery, statusQuery } from "@/lib/queries";
 import type { ConnectionState } from "@/lib/realtime";
 import type { HealthIssue, MediaTypeDescriptor } from "@/lib/shapes";
-import { chooseTheme, currentTheme, type Theme } from "@/lib/theme";
+import { keepKeyboard } from "@/lib/keepKeyboard";
+import { chooseTheme, type Theme, useTheme } from "@/lib/theme";
 import { useRealtimeSync } from "@/lib/useRealtimeSync";
-import { IconButton } from "@/ui/Button";
+import { Button, IconButton, Spinner } from "@/ui/Button";
 import { cn } from "@/ui/cn";
 import { Dialog } from "@/ui/Dialog";
 import { Icon } from "@/ui/Icon";
@@ -26,7 +27,19 @@ function worst(issues: HealthIssue[]): "error" | "warning" | null {
   return issues.some((issue) => issue.level === "warning") ? "warning" : null;
 }
 
-function HealthDot({ issues }: { issues: HealthIssue[] }) {
+/** What is known of the system's health: its issues, or `null` when that could not be read. */
+type Health = HealthIssue[] | null;
+
+function HealthDot({ issues }: { issues: Health }) {
+  if (issues === null) {
+    // Not the same as nothing to report: say that it is not known.
+    return (
+      <span className="inline-flex min-w-5 items-center justify-center rounded-full border border-line px-1.5 text-xs font-semibold text-ink-muted" data-unknown="" data-testid="health-unknown">
+        <span aria-hidden="true">?</span>
+        <span className="sr-only">health not known</span>
+      </span>
+    );
+  }
   const level = worst(issues);
   if (!level) return null;
   const count = issues.filter((issue) => issue.level !== "notice").length;
@@ -51,19 +64,11 @@ function AreaLink({ type, className, onClick, children }: { type: MediaTypeDescr
   );
 }
 
-function ThemeButton() {
-  const [theme, setTheme] = useState<Theme>(currentTheme);
+/** Switches the theme. However many of these a page has, they show the same theme: it is the page's, not the button's. */
+export function ThemeButton() {
+  const theme = useTheme();
   const other: Theme = theme === "dark" ? "light" : "dark";
-  return (
-    <IconButton
-      icon={theme === "dark" ? "sun" : "moon"}
-      label={`Switch to the ${other} theme`}
-      onClick={() => {
-        chooseTheme(other);
-        setTheme(other);
-      }}
-    />
-  );
+  return <IconButton icon={theme === "dark" ? "sun" : "moon"} label={`Switch to the ${other} theme`} onClick={() => chooseTheme(other)} />;
 }
 
 function Connection({ state }: { state: ConnectionState }) {
@@ -76,7 +81,51 @@ function Connection({ state }: { state: ConnectionState }) {
   );
 }
 
-function Sidebar({ types, issues, version }: { types: MediaTypeDescriptor[]; issues: HealthIssue[]; version: string | undefined }) {
+/** The dot on an icon that says something needs attention, where there is no room for the count. */
+function AttentionDot({ issues, className }: { issues: Health; className?: string }) {
+  const level = issues === null ? null : worst(issues);
+  if (issues !== null && !level) return null;
+  return <span className={cn("absolute -top-1 -right-1.5 size-2.5 rounded-full", issues === null ? "border border-ink-muted bg-surface" : level === "error" ? "bg-danger" : "bg-warn", className)} />;
+}
+
+/** The media types the navigation leads to: the list, or why there is none to show yet. */
+type Areas = { types: MediaTypeDescriptor[]; state: "known" | "loading" | "failed" };
+
+/** Stands where the media types would be in the navigation while they are not known. */
+function AreasUnknown({ state, className }: { state: "loading" | "failed"; className: string }) {
+  if (state === "loading") {
+    return (
+      <span role="status" data-loading="" className={className}>
+        <Spinner className="shrink-0" />
+        <span>
+          Loading<span className="sr-only"> the media types</span>
+        </span>
+      </span>
+    );
+  }
+  return (
+    <span className={className} data-unknown="" data-testid="areas-unknown">
+      <Icon name="warning" className="size-5 shrink-0 text-danger" />
+      <span>
+        Not loaded<span className="sr-only">: the media types</span>
+      </span>
+    </span>
+  );
+}
+
+/** A turning mark for what the frame of the page is still reading; words for those who do not see it. */
+function ShellLoading({ what }: { what: string[] }) {
+  if (what.length === 0) return null;
+  return (
+    <span role="status" data-loading="" className="inline-flex size-11 shrink-0 items-center justify-center text-ink-muted" data-testid="shell-loading">
+      <Spinner />
+      <span className="sr-only">Loading {what.join(" and ")}</span>
+    </span>
+  );
+}
+
+function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: Health; version: string | undefined; loading: string[] }) {
+  const { types } = areas;
   return (
     <nav aria-label="Main" className="sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-line bg-surface md:flex md:w-24 lg:w-60">
       <div className="flex h-16 items-center gap-2 px-4 md:justify-center lg:justify-start">
@@ -94,12 +143,13 @@ function Sidebar({ types, issues, version }: { types: MediaTypeDescriptor[]; iss
             <span className="max-w-full truncate">{type.plural}</span>
           </AreaLink>
         ))}
+        {areas.state === "known" ? null : <AreasUnknown state={areas.state} className={cn(sideItem, "hover:bg-transparent hover:text-ink-muted")} />}
         <div className="my-2 border-t border-line" />
         <Link to="/system" className={sideItem}>
           <span className="relative">
             <Icon name="system" />
             {/* Beside the label where there is room for it, on the icon where there is not. */}
-            {worst(issues) ? <span className={cn("absolute -top-1 -right-1.5 size-2.5 rounded-full lg:hidden", worst(issues) === "error" ? "bg-danger" : "bg-warn")} /> : null}
+            <AttentionDot issues={issues} className="lg:hidden" />
           </span>
           <span className="flex items-center gap-2">
             System
@@ -114,17 +164,18 @@ function Sidebar({ types, issues, version }: { types: MediaTypeDescriptor[]; iss
         </Link>
       </div>
       <div className="flex items-center justify-between gap-2 border-t border-line p-2 md:flex-col lg:flex-row">
-        <span className="px-2 text-xs text-ink-muted md:hidden lg:inline">{version ? `Version ${version}` : ""}</span>
+        <span className="min-w-0 px-2 text-xs text-ink-muted md:hidden lg:inline">{version ? `Version ${version}` : ""}</span>
+        <ShellLoading what={loading} />
         <ThemeButton />
       </div>
     </nav>
   );
 }
 
-function BottomBar({ types, issues }: { types: MediaTypeDescriptor[]; issues: HealthIssue[] }) {
+function BottomBar({ areas, issues }: { areas: Areas; issues: Health }) {
   const [open, setOpen] = useState(false);
-  const shown = types.slice(0, AREAS_IN_BAR);
-  const rest = types.slice(AREAS_IN_BAR);
+  const shown = areas.types.slice(0, AREAS_IN_BAR);
+  const rest = areas.types.slice(AREAS_IN_BAR);
   const close = () => setOpen(false);
   return (
     <>
@@ -139,10 +190,11 @@ function BottomBar({ types, issues }: { types: MediaTypeDescriptor[]; issues: He
             <span className="max-w-full truncate">{type.plural}</span>
           </AreaLink>
         ))}
+        {areas.state === "known" ? null : <AreasUnknown state={areas.state} className={barItem} />}
         <button type="button" className={barItem} aria-haspopup="dialog" onClick={() => setOpen(true)}>
           <span className="relative">
             <Icon name="menu" />
-            {worst(issues) ? <span className={cn("absolute -top-1 -right-1.5 size-2.5 rounded-full", worst(issues) === "error" ? "bg-danger" : "bg-warn")} /> : null}
+            <AttentionDot issues={issues} />
           </span>
           More
         </button>
@@ -169,14 +221,80 @@ function BottomBar({ types, issues }: { types: MediaTypeDescriptor[]; issues: He
   );
 }
 
+/** One of the reads the frame itself makes, with what to say about it. */
+interface ShellRead {
+  query: UseQueryResult<unknown>;
+  /** What it is, as in "Loading the media types". */
+  what: string;
+  /** Said when it failed and there is nothing from before: what the page cannot know now. */
+  unknown: string;
+  /** Said when it failed but an earlier answer is still shown. */
+  kept: string;
+}
+
+/**
+ * Says which of the frame's own reads failed, what that leaves unknown, and offers to try
+ * again. Without this the frame would look the same as when all is well: a shorter
+ * navigation, no safe mode banner, no health count.
+ */
+function ShellProblems({ reads }: { reads: ShellRead[] }) {
+  const failed = reads.filter((read) => read.query.isError);
+  if (failed.length === 0) return null;
+  const busy = failed.some((read) => read.query.isFetching);
+  return (
+    <div role="alert" className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 border-b border-danger/40 bg-danger/10 px-4 py-3 text-sm" data-testid="shell-problems">
+      <Icon name="warning" className="size-5 shrink-0 text-danger" />
+      <ul className="min-w-0 flex-1 basis-60">
+        {failed.map((read) => (
+          <li key={read.what}>
+            <strong className="font-semibold">{read.query.data === undefined ? read.unknown : read.kept}</strong> {read.query.error?.message}
+          </li>
+        ))}
+      </ul>
+      <Button
+        icon="refresh"
+        busy={busy}
+        onClick={() => {
+          for (const read of failed) void read.query.refetch();
+        }}
+      >
+        Try again
+      </Button>
+    </div>
+  );
+}
+
 /** The frame around every page: navigation, and what is true wherever one is. */
 export function Shell() {
   const connection = useRealtimeSync();
   const status = useQuery(statusQuery());
   const mediaTypes = useQuery(mediaTypesQuery());
   const health = useQuery(healthQuery());
-  const types = mediaTypes.data ?? [];
-  const issues = health.data ?? [];
+  const areas: Areas = { types: mediaTypes.data ?? [], state: mediaTypes.data !== undefined ? "known" : mediaTypes.isError ? "failed" : "loading" };
+  // No answer is not the answer "nothing to report".
+  const issues: Health = health.data ?? (health.isError ? null : []);
+  const reads: ShellRead[] = [
+    {
+      query: mediaTypes,
+      what: "the media types",
+      unknown: "The media types could not be loaded: the navigation is without them.",
+      kept: "The media types could not be loaded again: the navigation shows them as they were.",
+    },
+    {
+      query: status,
+      what: "the status of the server",
+      unknown: "The status of the server could not be read: it is not known whether safe mode is on.",
+      kept: "The status of the server could not be read again: safe mode is shown as it was.",
+    },
+    {
+      query: health,
+      what: "the health of the system",
+      unknown: "The health of the system could not be read: it is not known whether something needs attention.",
+      kept: "The health of the system could not be read again: what is shown of it is from before.",
+    },
+  ];
+  // The navigation says for itself that the media types are loading.
+  const loading = reads.filter((read) => read.query !== mediaTypes && read.query.data === undefined && !read.query.isError).map((read) => read.what);
 
   // After moving to another page, reading starts at its content, not back at the navigation.
   const { pathname } = useLocation();
@@ -187,24 +305,30 @@ export function Shell() {
     arrivedAt.current = pathname;
     content.current?.focus({ preventScroll: true });
   }, [pathname]);
+  // And when what had the keyboard is taken away, the keyboard comes back to the content.
+  useEffect(() => keepKeyboard(() => content.current), []);
 
   return (
     <div className="flex min-h-dvh flex-col md:flex-row">
       <a href="#content" className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-accent focus:px-4 focus:py-2 focus:text-on-accent">
         Skip to the content
       </a>
-      <Sidebar types={types} issues={issues} version={status.data?.version} />
+      <Sidebar areas={areas} issues={issues} version={status.data?.version} loading={loading} />
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-surface pr-2 pl-4 md:hidden">
           <span className="flex items-center gap-2 text-lg font-semibold">
             <Icon name="library" className="size-6 text-accent" />
             Mediarr
           </span>
-          <ThemeButton />
+          <span className="flex items-center">
+            <ShellLoading what={loading} />
+            <ThemeButton />
+          </span>
         </header>
         <main id="content" ref={content} tabIndex={-1} className="flex-1 outline-none">
           {/* Inside the content, so that someone moving from landmark to landmark comes past them. The
               words are in the colour of text: the warning colour on its own tint is too faint to read. */}
+          <ShellProblems reads={reads} />
           {status.data?.safeMode ? (
             <p role="note" className="flex items-center justify-center gap-2 bg-warn/15 px-4 py-2 text-center text-sm" data-testid="safe-mode-banner">
               <Icon name="shield" className="size-4 shrink-0 text-warn" />
@@ -214,12 +338,12 @@ export function Shell() {
             </p>
           ) : null}
           <Connection state={connection} />
-          <div className="mx-auto w-full max-w-6xl px-4 pt-6 pb-28 sm:px-6 md:pb-10">
+          <div className="mx-auto w-full max-w-6xl px-4 pt-6 pb-28 sm:px-6 md:pb-10" data-testid="page">
             <Outlet />
           </div>
         </main>
       </div>
-      <BottomBar types={types} issues={issues} />
+      <BottomBar areas={areas} issues={issues} />
     </div>
   );
 }
@@ -240,7 +364,17 @@ export function SectionTabs({ label, tabs }: { label: string; tabs: SectionTab[]
     if (current && typeof current.scrollIntoView === "function") current.scrollIntoView({ block: "nearest", inline: "center" });
   }, [pathname]);
   return (
-    <nav ref={strip} aria-label={label} className="-mx-4 mb-6 overflow-x-auto border-b border-line px-4 sm:-mx-6 sm:px-6">
+    <nav
+      ref={strip}
+      aria-label={label}
+      data-scrolls-sideways=""
+      className="-mx-4 mb-6 scroll-px-4 overflow-x-auto border-b border-line px-4 sm:-mx-6 sm:scroll-px-6 sm:px-6"
+      // A tab reached with the keyboard is brought wholly into sight; the browser stops at
+      // any part of it, and the rest may be past the edge of the window.
+      onFocus={(event) => {
+        if (typeof event.target.scrollIntoView === "function") event.target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }}
+    >
       <ul className="flex gap-1">
         {tabs.map((tab) => (
           <li key={tab.to}>

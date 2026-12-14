@@ -73,8 +73,37 @@ async fn the_fourth_media_type_is_served_like_the_three_that_ship() {
     assert_eq!(described["icon"], "headphones");
     assert_eq!(
         described["itemKinds"],
-        json!([{ "id": "chapter", "label": "Chapter", "plural": "Chapters", "numbered": true }])
+        json!([{
+            "id": "chapter",
+            "label": "Chapter",
+            "plural": "Chapters",
+            "numbered": true,
+            "exclusive": false,
+            "fields": [{
+                "key": "minutes",
+                "label": "Minutes",
+                "kind": "integer",
+                "inList": true,
+                "inDetail": true,
+                "sortable": true
+            }]
+        }])
     );
+
+    // Everything the type declares is served as it declares it: the drawing of its icon,
+    // the fields of its titles and items, the settings of a version and of the type, and the
+    // keys a list is sorted by. That is what an interface draws a type it does not know from.
+    assert_eq!(described, &serde_json::to_value(Audiobooks.descriptor()).unwrap());
+    assert!(described["iconPath"].as_str().is_some_and(|p| p.starts_with('M')), "{described}");
+    let keys = |list: &Value, key: &str| names(list, key).join(",");
+    assert_eq!(keys(&described["titleFields"], "key"), "narrator,hours,published,dramatised");
+    assert_eq!(keys(&described["versionFields"], "key"), "abridged,format,speedPercent,shelf");
+    assert_eq!(keys(&described["sortKeys"], "id"), "name,added,year,data.narrator,data.hours");
+    assert_eq!(keys(&described["settings"], "key"), "audiobooks");
+    // The other types are served from their own descriptors in the same way.
+    for (served, module) in types.as_array().unwrap().iter().zip(mediarr_server::media_modules()) {
+        assert_eq!(served, &serde_json::to_value(module.descriptor()).unwrap());
+    }
 
     // Titles, items, versions, tags, root folders and counts: the core's own, unchanged.
     let root = shelf(&app).await;
@@ -107,6 +136,11 @@ async fn the_fourth_media_type_is_served_like_the_three_that_ship() {
     assert_eq!(names(&listed["records"], "name"), ["The Long Walk", "A Short One"]);
     assert_eq!(app.get("/api/v1/library/counts").await.expect(StatusCode::OK)["audiobook"], 2);
     assert_eq!(app.get("/api/v1/library/movie").await.expect(StatusCode::OK)["total"], 0);
+    // The keys the type declares sort its lists; others are refused.
+    let by_hours = app.get("/api/v1/library/audiobook?sortBy=data.hours&descending=true").await;
+    assert_eq!(by_hours.expect(StatusCode::OK)["total"], 2);
+    let refused = app.get("/api/v1/library/audiobook?sortBy=data.published").await;
+    assert_eq!(refused.error(StatusCode::BAD_REQUEST), "invalid");
 
     // The type's own rules about what is below a title are the core's to enforce.
     let wrong = json!({
@@ -221,28 +255,92 @@ async fn the_application_as_shipped_knows_nothing_of_it() {
     app.stop().await;
 }
 
+/// Every file below `dir` that a build reads or embeds, whatever its kind: what is not text
+/// is passed over when it is read. Folders a build writes are not inputs, and neither is the
+/// browser suite (`e2e` and its configuration), which drives this crate's program on purpose.
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap().to_string();
         if path.is_dir() {
-            if !["node_modules", "dist", "target", "test-results", "playwright-report"]
+            if !["node_modules", "dist", "target", "test-results", "playwright-report", ".git", "e2e"]
                 .contains(&name.as_str())
             {
                 sources(&path, out);
             }
-        } else if [".rs", ".toml", ".ts", ".tsx", ".css", ".html", ".json"].iter().any(|e| name.ends_with(e))
-        {
+        } else if !name.ends_with(".tsbuildinfo") && name != "playwright.config.ts" {
             out.push(path);
         }
     }
 }
 
+/// The words of a text, lower case: split at everything that is not a letter or a digit, and
+/// where a lower-case letter is followed by a capital (`AudioBook` is `audio`, `book`).
+fn words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut previous_lower = false;
+    for c in text.chars() {
+        if !c.is_alphanumeric() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            previous_lower = false;
+            continue;
+        }
+        if c.is_uppercase() && previous_lower {
+            words.push(std::mem::take(&mut word));
+        }
+        previous_lower = c.is_lowercase() || c.is_ascii_digit();
+        word.extend(c.to_lowercase());
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+/// Whether `text` names any of `terms` (written as one lower-case word) in any spelling: as
+/// one word, split into words by spaces, dashes, underscores or capitals, singular or plural.
+fn names_any(text: &str, terms: &[String]) -> Option<String> {
+    let words = words(text);
+    for start in 0..words.len() {
+        let mut joined = String::new();
+        for word in words[start..].iter().take(3) {
+            joined.push_str(word);
+            if let Some(term) = terms.iter().find(|term| joined.starts_with(term.as_str())) {
+                return Some(term.clone());
+            }
+        }
+    }
+    None
+}
+
 /// The point of the exercise: nothing outside this crate was written with audiobooks in mind.
-/// Not the core, not the server, not the three shipped media types, and not the interface.
+/// Not the core, not the server, not the three shipped media types, and not the interface:
+/// none of its sources, pages, styles, pictures, scripts or documents.
 #[test]
 fn nothing_outside_this_crate_mentions_the_fourth_media_type() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf();
+    // What the fourth type calls itself, taken from the type, and the name of its crate.
+    let descriptor = Audiobooks.descriptor();
+    let mut terms: Vec<String> = [
+        descriptor.id.as_str(),
+        descriptor.area.as_str(),
+        descriptor.label.as_str(),
+        descriptor.title_plural.as_str(),
+        descriptor.icon.as_str(),
+        descriptor.default_version_name.as_str(),
+        mediarr_testtype::CHECK_AUDIOBOOKS,
+        env!("CARGO_PKG_NAME").trim_start_matches("mediarr-"),
+    ]
+    .iter()
+    .map(|name| words(name).concat())
+    .collect();
+    terms.sort();
+    terms.dedup();
+    assert_eq!(terms, ["audiobook", "audiobooks", "checkaudiobooks", "headphones", "testtype", "unabridged"]);
+
     let mut files = Vec::new();
     for entry in std::fs::read_dir(root.join("crates")).unwrap() {
         let path = entry.unwrap().path();
@@ -250,19 +348,43 @@ fn nothing_outside_this_crate_mentions_the_fourth_media_type() {
             sources(&path, &mut files);
         }
     }
-    sources(&root.join("web/src"), &mut files);
+    sources(&root.join("web"), &mut files);
     assert!(files.len() > 40, "the source tree was not found: {} files", files.len());
-    assert!(files.iter().any(|f| f.ends_with("mediarr-core/src/media/mod.rs")));
-    assert!(files.iter().any(|f| f.starts_with(root.join("web/src"))));
+    for embedded in [
+        "crates/mediarr-core/src/media/mod.rs",
+        "web/index.html",
+        "web/public/favicon.svg",
+        "web/eslint.config.js",
+    ] {
+        assert!(files.contains(&root.join(embedded)), "{embedded} is not among the files read");
+    }
 
-    let mentions: Vec<String> = files
-        .iter()
-        .filter(|f| {
-            let text = std::fs::read_to_string(f).unwrap().to_lowercase();
-            text.contains("audiobook") || text.contains("testtype") || text.contains("headphones")
-        })
-        .map(|f| f.strip_prefix(&root).unwrap().display().to_string())
-        .collect();
+    // The scan finds every spelling it is meant to find.
+    for spelling in [
+        "an Audiobook",
+        "audio-book",
+        "AUDIO_BOOKS",
+        "AudioBook",
+        "test type",
+        "mediarr_testtype",
+        "Head Phones",
+    ] {
+        assert!(names_any(spelling, &terms).is_some(), "{spelling:?} is not found");
+    }
+    for innocent in ["the latest type", "headline phones", "audio and books"] {
+        assert_eq!(names_any(innocent, &terms), None, "{innocent:?}");
+    }
+
+    let mut read = 0;
+    let mut mentions: Vec<String> = Vec::new();
+    for file in &files {
+        let Ok(text) = std::fs::read_to_string(file) else { continue };
+        read += 1;
+        if let Some(term) = names_any(&text, &terms) {
+            mentions.push(format!("{} ({term})", file.strip_prefix(&root).unwrap().display()));
+        }
+    }
+    assert!(read > 40, "only {read} files could be read as text");
     assert_eq!(mentions, Vec::<String>::new());
 
     // The shipped program is built without this crate.

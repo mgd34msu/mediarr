@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { QueryView } from "@/app/QueryView";
 import { formatRelative } from "@/lib/format";
@@ -13,10 +13,29 @@ import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
 import { NotFound } from "./NotFound";
 
-/** The media type whose area of the interface this is; undefined while unknown or when there is none. */
-export function useArea(area: string): { type: MediaTypeDescriptor | undefined; known: boolean } {
+/**
+ * The media type whose area of the interface this is; undefined while the media types are
+ * not known, and when they are known and none has this area. `known` tells the two apart.
+ */
+export function useArea(area: string): { type: MediaTypeDescriptor | undefined; known: boolean; types: UseQueryResult<MediaTypeDescriptor[]> } {
   const types = useQuery(mediaTypesQuery());
-  return { type: types.data?.find((candidate) => candidate.area === area), known: types.data !== undefined };
+  return { type: types.data?.find((candidate) => candidate.area === area), known: types.data !== undefined, types };
+}
+
+/** What a page of an area shows for as long as it is not known which media type the area is: that it is loading, or that it failed. */
+export function AreaUnknown({ types }: { types: UseQueryResult<MediaTypeDescriptor[]> }) {
+  return (
+    <>
+      {/* The page still has its heading, for those who find their way by headings; it names
+          no more than the library, because which part of it this is is not known yet. */}
+      <div data-unknown="">
+        <PageHeader title="Library" />
+      </div>
+      <QueryView query={types} loading="Loading the library" failure="The media types could not be loaded, so this part of the library cannot be shown.">
+        {() => null}
+      </QueryView>
+    </>
+  );
 }
 
 function columns(type: MediaTypeDescriptor): Column<Title>[] {
@@ -55,14 +74,14 @@ export function LibraryPage() {
   const { area } = useParams({ from: "/$area" });
   const view = useSearch({ from: "/$area" });
   const navigate = useNavigate({ from: "/$area" });
-  const { type, known } = useArea(area);
+  const { type, known, types } = useArea(area);
 
   const list = useQuery({ ...libraryQuery(type?.id ?? "", { page: view.page, search: view.q }), enabled: type !== undefined });
   usePageTitle(known && !type ? "Not found" : type?.plural);
   usePageWithinRange(list, view.page, (page) => void navigate({ search: { page, q: view.q }, replace: true }));
 
   if (known && !type) return <NotFound />;
-  if (!type) return null;
+  if (!type) return <AreaUnknown types={types} />;
 
   return (
     <>

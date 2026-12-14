@@ -2,8 +2,14 @@
 //!
 //! Log files get attached to bug reports and read over shoulders. API keys, passwords,
 //! tracker passkeys, webhook addresses and the name in a home directory path must not be in
-//! them. The rules are those of Sonarr's `CleanseLogMessage`, in the same order, and its test
-//! corpus passes against them.
+//! them. The first rules are those of Sonarr's `CleanseLogMessage`, in the same order, and its
+//! test corpus passes against them.
+//!
+//! Upstream's rules name the keys they know. After them come this application's own rules,
+//! which go by what a name says instead: a value is removed when the name it is given under
+//! contains one of the words in [`SECRET_WORDS`], in every form a name and a value are written
+//! in ([`OWN_RULES`]), and the name and password in front of the host of an address are
+//! removed whatever they are.
 //!
 //! The upstream rules are written for a pattern language with lookaround, which the `regex`
 //! crate leaves out to guarantee linear running time. Each such rule is expressed here with
@@ -33,6 +39,8 @@ enum Check {
     TokenKey,
     /// The match holds one or more `key=secret` pairs; the pattern here finds each secret.
     Pairs(Regex),
+    /// The name the value is given under must say that it is a secret.
+    SecretName,
 }
 
 struct Rule {
@@ -124,6 +132,11 @@ impl Rule {
                     if ends_with_ignoring_case(before, "use") || ends_with_ignoring_case(before, "get_") {
                         return false;
                     }
+                }
+            }
+            Check::SecretName => {
+                if !found.name("name").is_some_and(|name| names_a_secret(name.as_str())) {
+                    return false;
                 }
             }
             Check::Pairs(each) => {
@@ -248,6 +261,62 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     ]
 });
 
+/// Words that make a name the name of a secret, wherever in the name they stand and however
+/// the name is capitalised: `client_secret`, `X-Api-Key`, `refreshToken`, `PGPASSWORD`,
+/// `session_id`. Written as a pattern; words made of two parts are accepted joined, or with a
+/// dash, an underscore or a space between the parts.
+const SECRET_WORDS: &str = "secret|token|passwo?rd|passwd|(?:api|pass|auth|rss|private)[-_ ]?key|authorization|cookie|session|credential";
+
+static SECRET_WORD: LazyLock<Regex> = LazyLock::new(|| compile(&format!("(?i){SECRET_WORDS}")));
+
+/// Whether a value given under this name is a secret because of the name alone.
+///
+/// A name that reads `usetoken` or `get_token` is a switch that mentions a token, not one,
+/// as in upstream's rule for tokens.
+pub(super) fn names_a_secret(name: &str) -> bool {
+    SECRET_WORD.find_iter(name).any(|word| {
+        let before = &name[..word.start()];
+        let switch = word.as_str().eq_ignore_ascii_case("token")
+            && (ends_with_ignoring_case(before, "use") || ends_with_ignoring_case(before, "get_"));
+        !switch
+    })
+}
+
+/// This application's own rules, applied after upstream's.
+static OWN_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
+    // A name: the characters names are written with, around one of the words, starting
+    // where a word starts. A candidate that is refused is tried again one character on; the
+    // boundary keeps that from finding `token` inside `usetoken`. Between quotes a name is
+    // everything up to the closing quote.
+    let name = format!(r"\b(?P<name>[\w.-]*(?:{SECRET_WORDS})[\w.-]*)");
+    let quoted = format!(r#"(?P<name>[^"\\]*(?:{SECRET_WORDS})[^"\\]*)"#);
+    let by_name = |pattern: String, needs: u8| Rule::new(&pattern, Some(needs), Check::SecretName);
+    vec![
+        // The name and password in front of the host of an address: `scheme://name:password@host`.
+        Rule::new(r#"(?i)\b[a-z][a-z0-9+.-]*://(?P<secret>[^/?#\s"'<>]+)@"#, Some(b'@'), Check::None),
+        // A JSON member, and the same inside a JSON string, where every quote has a backslash.
+        by_name(
+            format!(
+                r#"(?i)"{quoted}"\s*:\s*(?:"(?P<secret>(?:[^"\\]|\\.)+)"|(?P<secret2>-?[0-9][0-9.eE+-]*))"#
+            ),
+            b'"',
+        ),
+        by_name(format!(r#"(?i)\\"{quoted}\\"\s*:\s*\\"(?P<secret>[^"\\]+)\\""#), b'"'),
+        // `name=value`: a parameter of an address, a part of a connection string, a setting.
+        // The value ends at a space, `&` or `;`, or at its closing quote. `==` and `=>`
+        // compare and point; they give nothing a value.
+        by_name(
+            format!(
+                r#"(?i){name}[ \t]*=[ \t]*(?:"(?P<secret>[^"]+)"|'(?P<secret2>[^']+)'|(?P<secret3>[^&\s;"'=>][^&\s;"']*))"#
+            ),
+            b'=',
+        ),
+        // `Name: value`, as a header is written: the value is the rest of the line, or what
+        // is between quotes when it is quoted.
+        by_name(format!(r#"(?i){name}:[ \t]+(?:"(?P<secret>[^"]+)"|(?P<secret2>[^\s"][^\r\n]*))"#), b':'),
+    ]
+});
+
 /// A remote address after `from` or after an authentication event other than a failed one.
 static REMOTE_ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
     compile(r"(?:Auth-(?P<kind>\w+) ip|from) (?P<address>\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})")
@@ -263,7 +332,7 @@ pub fn cleanse(text: &str) -> String {
         return text.to_string();
     }
     let mut current = Cow::Borrowed(text);
-    for rule in RULES.iter() {
+    for rule in RULES.iter().chain(OWN_RULES.iter()) {
         if let Some(changed) = rule.apply(&current) {
             current = Cow::Owned(changed);
         }
@@ -277,12 +346,17 @@ pub fn cleanse(text: &str) -> String {
 /// Removes secrets from the value of a named field.
 ///
 /// A value is cleansed as text of its own, which catches addresses and the like. A value can
-/// also be a secret only because of its name (`password = hunter2`): the rules see that when
-/// name and value are put to them the two ways they are written in messages, as a query
-/// parameter and as a JSON member. A value that the rules remove in either form is removed
-/// whole.
+/// also be a secret only because of its name (`password = hunter2`). When the name says so
+/// ([`names_a_secret`]), the value is removed whole, whatever it is made of; yes, no and
+/// nothing are not secrets and stay. For the names upstream's rules know in one position
+/// only, the rules are asked: name and value are put to them the two ways they are written
+/// in messages, as a query parameter and as a JSON member, and a value they remove in either
+/// form is removed whole.
 pub(super) fn cleanse_field(name: &str, value: serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
+    if names_a_secret(name) && !matches!(value, Value::Bool(_) | Value::Null) {
+        return Value::String(REMOVED.to_string());
+    }
     match value {
         Value::String(text) => {
             let text = cleanse(&text);

@@ -20,10 +20,74 @@ describe("Button", () => {
       </Button>,
     );
     const button = screen.getByRole("button", { name: "Save" });
-    expect(button).toBeDisabled();
+    // Said to be unavailable, rather than switched off: see the next test for why.
+    expect(button).toHaveAttribute("aria-disabled", "true");
     expect(button).toHaveAttribute("aria-busy", "true");
     await userEvent.click(button);
     expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it("keeps the keyboard while its action is under way, and does not send its form again", async () => {
+    const sent = vi.fn((event: SubmitEvent) => event.preventDefault());
+    function Form() {
+      const [busy, setBusy] = useState(false);
+      return (
+        <form onSubmit={(event) => sent(event.nativeEvent as SubmitEvent)}>
+          <TextField label="Label" defaultValue="anime" />
+          <Button type="submit" busy={busy} onClick={() => setBusy(true)}>
+            Save
+          </Button>
+        </form>
+      );
+    }
+    render(<Form />);
+    const button = screen.getByRole("button", { name: "Save" });
+    button.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(button).toHaveAttribute("aria-busy", "true");
+    expect(button).toHaveFocus();
+    // Neither the button nor Enter in a field of its form sends it a second time.
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(screen.getByLabelText("Label"));
+    await userEvent.keyboard("{Enter}");
+    expect(sent).toHaveBeenCalledTimes(1);
+  });
+
+  it("is switched off when it is not to be used at all", () => {
+    render(
+      <Button busy disabled>
+        Save
+      </Button>,
+    );
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("with only an icon, also keeps the keyboard and refuses a second press while its action is under way", async () => {
+    const pressed = vi.fn();
+    function Run() {
+      const [busy, setBusy] = useState(false);
+      return (
+        <IconButton
+          icon="play"
+          label="Run Housekeeping now"
+          busy={busy}
+          onClick={() => {
+            pressed();
+            setBusy(true);
+          }}
+        />
+      );
+    }
+    render(<Run />);
+    const button = screen.getByRole("button", { name: "Run Housekeeping now" });
+    button.focus();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard(" ");
+    expect(pressed).toHaveBeenCalledTimes(1);
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveFocus();
   });
 
   it("has a name even when it shows only an icon", () => {
@@ -108,6 +172,149 @@ describe("Dialog", () => {
       </Dialog>,
     );
     expect(screen.queryByText("Body")).not.toBeInTheDocument();
+  });
+});
+
+describe("where a dialog puts the reader", () => {
+  it("starts at the first thing in its body that can be used, not at the cross in its corner", async () => {
+    function Form() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <Button onClick={() => setOpen(true)}>Add tag</Button>
+          {open ? (
+            <Dialog open title="Add a tag" onClose={() => setOpen(false)} footer={<Button onClick={() => setOpen(false)}>Cancel</Button>}>
+              <TextField label="Label" defaultValue="" />
+            </Dialog>
+          ) : null}
+        </>
+      );
+    }
+    render(<Form />);
+    await userEvent.click(screen.getByRole("button", { name: "Add tag" }));
+    expect(screen.getByLabelText("Label")).toHaveFocus();
+  });
+
+  it("starts at the button that changes nothing when its body has nothing to use", async () => {
+    function Ask() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <Button onClick={() => setOpen(true)}>Delete</Button>
+          <ConfirmDialog open={open} title="Delete the tag?" confirmLabel="Delete tag" destructive onConfirm={() => undefined} onClose={() => setOpen(false)}>
+            Nothing carries it.
+          </ConfirmDialog>
+        </>
+      );
+    }
+    render(<Ask />);
+    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
+
+  it("returns to what opened it when it closes, whether it stays in the page or is taken off it", async () => {
+    function Both() {
+      const [kept, setKept] = useState(false);
+      const [made, setMade] = useState(false);
+      return (
+        <>
+          <Button onClick={() => setKept(true)}>Open the one that stays</Button>
+          <Button onClick={() => setMade(true)}>Open the one that is made</Button>
+          <Dialog open={kept} title="Stays in the page" onClose={() => setKept(false)}>
+            <p>Body</p>
+          </Dialog>
+          {made ? (
+            <Dialog open title="Made for the occasion" onClose={() => setMade(false)}>
+              <p>Body</p>
+            </Dialog>
+          ) : null}
+        </>
+      );
+    }
+    render(<Both />);
+    for (const [opener, title] of [
+      ["Open the one that stays", "Stays in the page"],
+      ["Open the one that is made", "Made for the occasion"],
+    ] as const) {
+      const button = screen.getByRole("button", { name: opener });
+      await userEvent.click(button);
+      const dialog = screen.getByRole("dialog", { name: title });
+      expect(dialog.contains(document.activeElement), `${title}: the reader is inside it`).toBe(true);
+      await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(button, `${title}: back at what opened it`).toHaveFocus();
+    }
+  });
+
+  it("returns to the content of the page when what opened it is gone", async () => {
+    function Row() {
+      const [there, setThere] = useState(true);
+      const [asking, setAsking] = useState(false);
+      return (
+        <main tabIndex={-1}>
+          {there ? <Button onClick={() => setAsking(true)}>Delete anime</Button> : null}
+          <ConfirmDialog
+            open={asking}
+            title="Delete anime?"
+            confirmLabel="Delete tag"
+            destructive
+            onConfirm={() => {
+              setThere(false);
+              setAsking(false);
+            }}
+            onClose={() => setAsking(false)}
+          >
+            Nothing carries it.
+          </ConfirmDialog>
+        </main>
+      );
+    }
+    render(<Row />);
+    await userEvent.click(screen.getByRole("button", { name: "Delete anime" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete tag" }));
+    expect(screen.queryByRole("button", { name: "Delete anime" })).not.toBeInTheDocument();
+    expect(screen.getByRole("main")).toHaveFocus();
+  });
+});
+
+describe("a switch whose change is being made", () => {
+  it("keeps the keyboard, takes no other change until it is made, and then takes the next", async () => {
+    const asked: boolean[] = [];
+    function Monitored() {
+      const [on, setOn] = useState(true);
+      const [busy, setBusy] = useState(false);
+      return (
+        <>
+          <Switch
+            label="Monitored"
+            checked={on}
+            busy={busy}
+            onChange={(next) => {
+              asked.push(next);
+              setBusy(true);
+              setOn(next);
+            }}
+          />
+          <Button onClick={() => setBusy(false)}>Made</Button>
+        </>
+      );
+    }
+    render(<Monitored />);
+    const toggle = screen.getByRole("switch", { name: "Monitored" });
+    toggle.focus();
+    await userEvent.keyboard(" ");
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toHaveAttribute("aria-disabled", "true");
+    expect(toggle).toHaveFocus();
+    // Pressed again before the change was made: not taken, and still showing the change being made.
+    await userEvent.keyboard(" ");
+    expect(asked).toEqual([false]);
+    expect(toggle).not.toBeChecked();
+    act(() => screen.getByRole("button", { name: "Made" }).click());
+    toggle.focus();
+    await userEvent.keyboard(" ");
+    expect(asked).toEqual([false, true]);
+    expect(toggle).toBeChecked();
   });
 });
 

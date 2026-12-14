@@ -93,6 +93,14 @@ describe("api client", () => {
     expect(await apiGet("/x").catch((e: unknown) => e)).toMatchObject({ status: 503, message: "The server answered 503." });
   });
 
+  it("says so when an answer that claims success is not the server's", async () => {
+    // What a proxy or a sign-in wall in front of the server sends in its place.
+    mockFetch(200, "<!doctype html><title>Sign in</title>");
+    const error = await apiGet("/tag").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 200, code: "unreadable", message: "The answer was not one the server gives. Something between this page and the server may have answered in its place." });
+  });
+
   it("says so when the server cannot be reached", async () => {
     vi.stubGlobal(
       "fetch",

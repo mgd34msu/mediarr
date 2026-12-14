@@ -7,6 +7,7 @@ use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::sea_query::OnConflict;
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseTransaction, EntityTrait, ModelTrait, QueryFilter, QueryOrder,
+    QuerySelect,
 };
 
 use crate::entity::{tag, tag_link};
@@ -37,18 +38,32 @@ impl From<tag::Model> for Tag {
     }
 }
 
+/// Longest label, in characters.
+pub const MAX_LABEL_CHARS: usize = 100;
+
 /// Labels are lower case and made of letters, digits and dashes, so they can be typed,
 /// compared and used in file names without surprises.
+///
+/// A label is one text however it was typed: it is brought into Unicode's composed form
+/// before anything else, so a letter typed as a base letter and a separate accent is the same
+/// label as the one typed with the accented letter, and is accepted like it. A mark that has
+/// no composed form (many scripts write vowels this way) is part of the letter it follows.
 pub fn normalize_label(raw: &str) -> Result<String> {
-    let label = raw.trim().to_lowercase();
+    // Composed again after lower-casing, which can take a composed letter apart.
+    let label = crate::text::order_key(raw.trim());
     if label.is_empty() {
         return Err(Error::invalid("a tag needs a label"));
     }
-    if label.chars().count() > 100 {
-        return Err(Error::invalid("a tag label can be at most 100 characters"));
+    if label.chars().count() > MAX_LABEL_CHARS {
+        return Err(Error::invalid(format!("a tag label can be at most {MAX_LABEL_CHARS} characters")));
     }
-    if !label.chars().all(|c| c.is_alphanumeric() || c == '-') {
-        return Err(Error::invalid("a tag label may contain only letters, digits and dashes"));
+    let mut after_letter = false;
+    for c in label.chars() {
+        let fits = c.is_alphanumeric() || c == '-' || (after_letter && crate::text::is_combining_mark(c));
+        if !fits {
+            return Err(Error::invalid("a tag label may contain only letters, digits and dashes"));
+        }
+        after_letter = c != '-';
     }
     Ok(label)
 }
@@ -64,9 +79,13 @@ impl Tags {
         Self { db, events }
     }
 
+    /// Every tag, by label. The order is made here and not by the database, whose order
+    /// depends on the engine and its collation.
     pub async fn list(&self) -> Result<Vec<Tag>> {
-        let rows = tag::Entity::find().order_by_asc(tag::Column::Label).all(self.db.conn()).await?;
-        Ok(rows.into_iter().map(Tag::from).collect())
+        let mut tags: Vec<Tag> =
+            tag::Entity::find().all(self.db.conn()).await?.into_iter().map(Tag::from).collect();
+        tags.sort_by_cached_key(|tag| (crate::text::order_key(&tag.label), tag.id));
+        Ok(tags)
     }
 
     pub async fn get(&self, id: i64) -> Result<Tag> {
@@ -83,6 +102,7 @@ impl Tags {
     }
 
     pub async fn create(&self, label: &str) -> Result<Tag> {
+        self.events.allow_change()?;
         let label = normalize_label(label)?;
         let row = tag::ActiveModel { label: Set(label.clone()), ..Default::default() }
             .insert(self.db.conn())
@@ -109,6 +129,7 @@ impl Tags {
     }
 
     pub async fn rename(&self, id: i64, label: &str) -> Result<Tag> {
+        self.events.allow_change()?;
         let label = normalize_label(label)?;
         let existing = tag::Entity::find_by_id(id)
             .one(self.db.conn())
@@ -125,13 +146,11 @@ impl Tags {
         Ok(tag)
     }
 
-    /// Deletes the tag and detaches it from everything that carried it.
+    /// Deletes a tag nothing carries. A tag that is in use is not deleted: the refusal says
+    /// what carries it, and it has to be taken off those first.
     pub async fn delete(&self, id: i64) -> Result<()> {
-        let existing = tag::Entity::find_by_id(id)
-            .one(self.db.conn())
-            .await?
-            .ok_or_else(|| Error::not_found(format!("tag {id}")))?;
-        existing.delete(self.db.conn()).await?;
+        self.events.allow_change()?;
+        self.db.write(|txn| async move { delete_unused(&txn, id).await }).await?;
         self.events.deleted("tag", id);
         Ok(())
     }
@@ -218,12 +237,12 @@ impl Tags {
 
     /// Makes the resource carry exactly these tags. Every tag must exist.
     pub async fn set_for(&self, kind: &str, resource_id: i64, tag_ids: &[i64]) -> Result<()> {
-        if kind.is_empty() || kind.len() > 60 {
+        self.events.allow_change()?;
+        if kind.is_empty() {
             return Err(Error::invalid("a resource kind must be 1 to 60 characters"));
         }
-        let txn = self.db.begin().await?;
-        let outcome = replace_links(&txn, kind, resource_id, tag_ids).await;
-        mediarr_db::settle(txn, outcome).await?;
+        crate::text::check("a resource kind", kind, 60)?;
+        self.db.write(|txn| async move { replace_links(&txn, kind, resource_id, tag_ids).await }).await?;
         self.events.publish("tag", Action::Sync, None, &serde_json::Value::Null);
         Ok(())
     }
@@ -232,6 +251,46 @@ impl Tags {
     pub async fn clear_for(&self, kind: &str, resource_id: i64) -> Result<()> {
         self.set_for(kind, resource_id, &[]).await
     }
+}
+
+/// Deletes the tag unless something carries it, as part of a transaction the caller ends.
+async fn delete_unused(txn: &DatabaseTransaction, id: i64) -> Result<()> {
+    // The row is locked where the engine can: a link made at the same moment either is seen
+    // below or waits and then finds the tag gone.
+    let existing = tag::Entity::find_by_id(id)
+        .lock_exclusive()
+        .one(txn)
+        .await?
+        .ok_or_else(|| Error::not_found(format!("tag {id}")))?;
+    let links = tag_link::Entity::find()
+        .filter(tag_link::Column::TagId.eq(id))
+        .order_by_asc(tag_link::Column::ResourceKind)
+        .order_by_asc(tag_link::Column::ResourceId)
+        .all(txn)
+        .await?;
+    if !links.is_empty() {
+        let used = detail(Tag::from(existing), links);
+        return Err(Error::conflict(format!(
+            "the tag {} is still in use and cannot be deleted; it is carried by {}",
+            used.label,
+            in_words(&used.usage)
+        )));
+    }
+    existing.delete(txn).await?;
+    Ok(())
+}
+
+/// What carries a tag, for a message: `2 of kind title (ids 3, 7)`.
+fn in_words(usage: &BTreeMap<String, Vec<i64>>) -> String {
+    let kinds: Vec<String> = usage
+        .iter()
+        .map(|(kind, ids)| {
+            let shown: Vec<String> = ids.iter().take(10).map(i64::to_string).collect();
+            let more = if ids.len() > shown.len() { ", ..." } else { "" };
+            format!("{} of kind {kind} (ids {}{more})", ids.len(), shown.join(", "))
+        })
+        .collect();
+    kinds.join(" and ")
 }
 
 fn detail(tag: Tag, links: Vec<tag_link::Model>) -> TagDetail {

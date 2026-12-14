@@ -1,41 +1,105 @@
 //! The library: titles, the items they consist of, and the versions tracked of each title.
 //!
 //! A title can be tracked in several versions at once, for example a 1080p copy and a 4K copy
-//! of the same movie. Each version has its own profile, folder and monitored state, and each
-//! item of the title (a season, an episode, a track) is monitored per version.
+//! of the same movie. Each version has its own profile, folder, settings, tags and monitored
+//! state, and each item of the title (a season, an episode, a track) is monitored per version.
+//!
+//! The rules the model keeps, whatever arrives and however many requests arrive at once:
+//!
+//! - a title has at least one version;
+//! - every item of a title has a state in every version of the title;
+//! - no two versions of a title have the same name (in any case), and no two versions
+//!   anywhere the same folder;
+//! - no two items of one kind below the same parent have the same number, and no two items
+//!   of a title the same foreign id;
+//! - no two titles of a media type have the same foreign id (in any case);
+//! - of the items of an exclusive kind below one parent (the releases of an album), exactly
+//!   one is the monitored one in each version.
+//!
+//! Each change runs through [`mediarr_db::Db::write`], which keeps what a change read true
+//! until it has written, on both database engines.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::sea_query::{Expr, Func, LikeExpr};
+use mediarr_db::sea_orm::sea_query::{Expr, ExprTrait, LikeExpr, Query, SubQueryStatement};
 use mediarr_db::sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseTransaction, EntityTrait, ModelTrait,
-    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, ModelTrait, Order,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, sea_query::NullOrdering,
 };
 
-use super::MediaRegistry;
-use crate::entity::{item, root_folder, title, title_version, version_item};
+use super::{MediaModule, MediaRegistry, MediaTypeDescriptor, fields};
+use crate::entity::{item, root_folder, title, title_sort, title_version, version_item};
 use crate::error::{Error, Result, unique_as_conflict};
 use crate::events::{Action, EventBus};
+pub use crate::paging::Page;
+use crate::paging::Paging;
 use crate::tags::Tags;
+use crate::text;
 
 /// Resource kind under which titles carry tags.
 pub const TAG_KIND: &str = "title";
+/// Resource kind under which versions carry tags of their own.
+pub const VERSION_TAG_KIND: &str = "version";
+
+/// The most characters the name of a title or of an item can have.
+pub const NAME_MAX: usize = 500;
+/// The most characters a foreign id can have.
+pub const FOREIGN_ID_MAX: usize = 190;
+/// The most characters the name of a version can have.
+pub const VERSION_NAME_MAX: usize = 100;
+/// The most characters the path of a version can have.
+pub const PATH_MAX: usize = 1500;
+
+/// Stands where the id of a profile will be given once there are profiles. Until then there
+/// is no value to give: only leaving the property out, or null, is accepted, so that no
+/// number is stored now that would later point at nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoProfile {}
+
+impl<'de> serde::Deserialize<'de> for NoProfile {
+    fn deserialize<D: serde::Deserializer<'de>>(_: D) -> std::result::Result<Self, D::Error> {
+        Err(serde::de::Error::custom("profiles do not exist yet: leave profileId out or give null"))
+    }
+}
+
+impl serde::Serialize for NoProfile {
+    fn serialize<S: serde::Serializer>(&self, _: S) -> std::result::Result<S::Ok, S::Error> {
+        match *self {}
+    }
+}
+
+/// Described as what it accepts: null.
+fn no_profile() -> utoipa::openapi::schema::Object {
+    utoipa::openapi::schema::ObjectBuilder::new()
+        .schema_type(utoipa::openapi::schema::Type::Null)
+        .description(Some("Profiles do not exist yet: leave this out, or give null."))
+        .build()
+}
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NewTitle {
     pub media_type: String,
+    /// The id the title has at its metadata source, at most 190 characters. Compared without
+    /// regard to case.
     pub foreign_id: String,
+    /// At most 500 characters.
     pub name: String,
+    /// The name the title is sorted by. Derived from the name when left out.
     #[serde(default)]
     pub sort_name: Option<String>,
+    #[schema(minimum = 1, maximum = 9999)]
     #[serde(default)]
     pub year: Option<i32>,
+    /// At most 20000 characters.
     #[serde(default)]
     pub overview: Option<String>,
+    /// What only this media type knows about the title. The fields the media type declares
+    /// (`titleFields`) must be of their kinds.
     #[serde(default)]
     pub data: serde_json::Value,
     #[serde(default)]
@@ -46,12 +110,16 @@ pub struct NewTitle {
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NewItem {
     pub kind: String,
+    /// Unique among the items of the same kind below the same parent.
+    #[schema(minimum = 0)]
     #[serde(default)]
     pub number: Option<i32>,
+    /// At most 500 characters. An item needs a name or a number.
     pub name: String,
+    /// At most 190 characters; unique within the title, without regard to case.
     #[serde(default)]
     pub foreign_id: Option<String>,
     #[serde(default)]
@@ -63,17 +131,26 @@ pub struct NewItem {
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NewVersion {
+    /// At most 100 characters; unique within the title, without regard to case.
     pub name: String,
     pub root_folder_id: i64,
     /// Folder name inside the root folder. Derived from the title when left out.
     #[serde(default)]
     pub folder: Option<String>,
+    #[schema(schema_with = no_profile)]
     #[serde(default)]
-    pub profile_id: Option<i64>,
+    pub profile_id: Option<NoProfile>,
     #[serde(default = "yes")]
     pub monitored: bool,
+    /// The settings of this version that its media type declares (`versionFields`). Those
+    /// left out get their defaults.
+    #[serde(default)]
+    pub data: serde_json::Value,
+    /// Tags of this version alone, besides the tags of its title.
+    #[serde(default)]
+    pub tags: Vec<i64>,
 }
 
 fn yes() -> bool {
@@ -81,37 +158,31 @@ fn yes() -> bool {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VersionChange {
     #[serde(default)]
     pub name: Option<String>,
-    /// Left out: the profile stays as it is. Null clears it. (`Some(None)` clears the profile.)
-    #[schema(value_type = Option<i64>)]
-    #[serde(default, with = "double_option")]
-    pub profile_id: Option<Option<i64>>,
+    /// The root folder the version lives under from now on. Without `folder`, the version
+    /// keeps its folder name and moves to this root folder.
+    #[serde(default)]
+    pub root_folder_id: Option<i64>,
+    /// The folder of the version: a name inside the root folder, or a whole path, which must
+    /// lie inside the root folder (the one given, else the one of this media type that
+    /// contains the path).
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[schema(schema_with = no_profile)]
+    #[serde(default)]
+    pub profile_id: Option<NoProfile>,
     #[serde(default)]
     pub monitored: Option<bool>,
-}
-
-/// Distinguishes a field that is absent from one that is present and null.
-mod double_option {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    pub fn serialize<T: Serialize, S: Serializer>(
-        value: &Option<Option<T>>,
-        s: S,
-    ) -> Result<S::Ok, S::Error> {
-        match value {
-            Some(inner) => inner.serialize(s),
-            None => s.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
-        d: D,
-    ) -> Result<Option<Option<T>>, D::Error> {
-        Option::<T>::deserialize(d).map(Some)
-    }
+    /// Settings to change. Those given replace the stored ones of the same name; the others
+    /// stay as they are.
+    #[serde(default)]
+    pub data: Option<serde_json::Value>,
+    /// The tags the version carries from now on.
+    #[serde(default)]
+    pub tags: Option<Vec<i64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
@@ -125,27 +196,17 @@ pub struct Version {
     // optional fields here.
     #[schema(required = true)]
     pub profile_id: Option<i64>,
+    /// Null when the root folder was removed; it comes back when a root folder that contains
+    /// the path is added again.
     #[schema(required = true)]
     pub root_folder_id: Option<i64>,
     pub path: String,
     pub monitored: bool,
+    /// The settings of this version, every one its media type declares.
+    pub data: serde_json::Value,
+    /// Tags of this version alone.
+    pub tags: Vec<i64>,
     pub added_at: DateTime<Utc>,
-}
-
-impl From<title_version::Model> for Version {
-    fn from(m: title_version::Model) -> Self {
-        Version {
-            id: m.id,
-            title_id: m.title_id,
-            name: m.name,
-            position: m.position,
-            profile_id: m.profile_id,
-            root_folder_id: m.root_folder_id,
-            path: m.path,
-            monitored: m.monitored,
-            added_at: m.added_at,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
@@ -197,29 +258,23 @@ pub struct TitleDetail {
     pub items: Vec<Item>,
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
-)]
-#[serde(rename_all = "camelCase")]
-pub enum SortBy {
-    #[default]
-    Name,
-    Added,
-    Year,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::IntoParams)]
 #[serde(default, rename_all = "camelCase")]
 #[into_params(parameter_in = Query)]
 pub struct ListQuery {
-    /// Page to return, counted from 1.
+    /// Page to return, counted from 1; 0 counts as 1. There is no page above the maximum.
+    #[param(maximum = 1_000_000_000_000u64)]
+    #[serde(deserialize_with = "crate::paging::count")]
     pub page: u64,
-    /// Titles per page, at most 1000.
+    /// Titles per page. 0 counts as 1, and anything above 1000 as 1000.
+    #[serde(deserialize_with = "crate::paging::count")]
     pub page_size: u64,
-    #[param(inline)]
-    pub sort_by: SortBy,
+    /// One of the media type's sort keys (`sortKeys` of the media type): `name`, `added`,
+    /// `year`, or `data.<key>` for a sortable field of the title's data. Titles without a
+    /// value for the key come first, and last when descending.
+    pub sort_by: String,
     pub descending: bool,
-    /// Case-insensitive text the name must contain.
+    /// Text the name must contain. Case, accents and punctuation make no difference.
     // An address has no way to say null: the parameter is given or it is not.
     #[param(value_type = String, required = false)]
     pub search: Option<String>,
@@ -227,62 +282,13 @@ pub struct ListQuery {
 
 impl Default for ListQuery {
     fn default() -> Self {
-        Self { page: 1, page_size: 50, sort_by: SortBy::Name, descending: false, search: None }
+        Self { page: 1, page_size: 50, sort_by: "name".into(), descending: false, search: None }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Page<T> {
-    pub page: u64,
-    pub page_size: u64,
-    pub total: u64,
-    pub records: Vec<T>,
-}
-
-// Written out rather than derived: the derive would copy the whole description of `T` into
-// every kind of page, where this names it. A page of titles is described as `Page_Title`.
-impl<T: utoipa::ToSchema> utoipa::PartialSchema for Page<T> {
-    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
-        use utoipa::openapi::schema::{ArrayBuilder, ObjectBuilder, Ref};
-
-        let count = <u64 as utoipa::PartialSchema>::schema;
-        ObjectBuilder::new()
-            .description(Some("One page of a longer list."))
-            .property("page", count())
-            .required("page")
-            .property("pageSize", count())
-            .required("pageSize")
-            .property("total", count())
-            .required("total")
-            .property("records", ArrayBuilder::new().items(Ref::from_schema_name(T::name())))
-            .required("records")
-            .into()
-    }
-}
-
-impl<T: utoipa::ToSchema> utoipa::ToSchema for Page<T> {
-    fn name() -> std::borrow::Cow<'static, str> {
-        format!("Page_{}", T::name()).into()
-    }
-
-    fn schemas(schemas: &mut Vec<(String, utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>)>) {
-        schemas.push((T::name().into_owned(), T::schema()));
-        T::schemas(schemas);
-    }
-}
-
-/// The name a title is sorted by: lower case, without a leading article.
+/// The name a title is sorted by when none is given: see [`text::sort_name`].
 pub fn sort_name(name: &str) -> String {
-    let lower = name.trim().to_lowercase();
-    for article in ["the ", "a ", "an "] {
-        if let Some(rest) = lower.strip_prefix(article)
-            && !rest.trim().is_empty()
-        {
-            return rest.trim().to_string();
-        }
-    }
-    lower
+    text::sort_name(name)
 }
 
 /// A folder name that is valid on every supported filesystem.
@@ -322,6 +328,63 @@ fn join(root: &str, folder: &str) -> String {
     format!("{}{sep}{folder}", root.trim_end_matches(['/', '\\']))
 }
 
+/// Whether `folder` is written as a whole path and not as one folder name.
+fn is_whole_path(folder: &str) -> bool {
+    let bytes = folder.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\');
+    folder.starts_with(['/', '\\']) || drive
+}
+
+/// One line of text that must be there; `missing` is what is said when it is not.
+fn named(what: &str, value: &str, max: usize, missing: &str) -> Result<String> {
+    let text = text::line(what, value, max)?;
+    if text.is_empty() {
+        return Err(Error::invalid(missing));
+    }
+    Ok(text)
+}
+
+/// An item as it will be stored: checked against the media type, with the forms its number
+/// and foreign id are compared in.
+#[derive(Debug)]
+struct CheckedItem {
+    kind: String,
+    number: Option<i32>,
+    name: String,
+    foreign_id: Option<String>,
+    data: serde_json::Value,
+    children: Vec<CheckedItem>,
+}
+
+/// A version as it will be stored, but for the folder, which depends on the root folder and
+/// on the title.
+#[derive(Debug)]
+struct CheckedVersion {
+    name: String,
+    root_folder_id: i64,
+    folder: Option<String>,
+    monitored: bool,
+    data: serde_json::Value,
+    tags: Vec<i64>,
+}
+
+/// A title as it will be stored.
+#[derive(Debug)]
+struct CheckedTitle {
+    name: String,
+    foreign_id: String,
+    sort_name: String,
+    year: Option<i32>,
+    overview: Option<String>,
+    data: serde_json::Value,
+    items: Vec<CheckedItem>,
+    versions: Vec<CheckedVersion>,
+    tags: Vec<i64>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Library {
     db: Db,
@@ -339,208 +402,188 @@ impl Library {
         &self.registry
     }
 
+    fn module(&self, descriptor: &MediaTypeDescriptor) -> Result<&dyn MediaModule> {
+        self.registry
+            .module(&descriptor.id)
+            .map(|module| module.as_ref())
+            .ok_or_else(|| Error::Internal(format!("the media type {} has no module", descriptor.id)))
+    }
+
     /// Adds a title with its items and at least one version.
     pub async fn add_title(&self, new: NewTitle) -> Result<TitleDetail> {
         let descriptor = self.registry.require(&new.media_type)?.clone();
-        let name = new.name.trim();
-        if name.is_empty() {
-            return Err(Error::invalid("a title needs a name"));
-        }
-        let foreign_id = new.foreign_id.trim();
-        if foreign_id.is_empty() || foreign_id.len() > 190 {
-            return Err(Error::invalid("a title needs the id it has at its metadata source"));
+        let module = self.module(&descriptor)?;
+        let name = named("the name of a title", &new.name, NAME_MAX, "a title needs a name")?;
+        let foreign_id = named(
+            "the id a title has at its metadata source",
+            &new.foreign_id,
+            FOREIGN_ID_MAX,
+            "a title needs the id it has at its metadata source",
+        )?;
+        let sort_name = match text::optional("the sort name of a title", new.sort_name.as_deref(), NAME_MAX)?
+        {
+            Some(given) => given.to_lowercase(),
+            None => text::sort_name(&name),
+        };
+        if let Some(year) = new.year.filter(|year| !(1..=9999).contains(year)) {
+            return Err(Error::invalid(format!("{year} is not a year: years go from 1 to 9999")));
         }
         if new.versions.is_empty() {
             return Err(Error::invalid("a title needs at least one version to track"));
         }
-        check_items(&descriptor, &new.items, 0)?;
+        let data = object_or_empty(&new.data);
+        text::json("the data of a title", &data)?;
+        fields::check_data(&descriptor.title_fields, &data).map_err(Error::invalid)?;
+        module.check_title_data(&data).map_err(Error::invalid)?;
+        let checked = CheckedTitle {
+            sort_name,
+            year: new.year,
+            overview: text::block("the overview of a title", new.overview.as_deref())?,
+            data,
+            items: check_items(&descriptor, module, &new.items, 0)?,
+            versions: new
+                .versions
+                .iter()
+                .map(|version| check_version(&descriptor, module, version))
+                .collect::<Result<_>>()?,
+            tags: new.tags.clone(),
+            name,
+            foreign_id,
+        };
+        let mut seen = HashSet::new();
+        check_foreign_ids(&checked.items, &mut seen)?;
 
-        let txn = self.db.begin().await?;
-        let outcome = self.store_title(&txn, &descriptor, &new, name, foreign_id).await;
-        let row = mediarr_db::settle(txn, outcome).await?;
-        let detail = self.get_title(row.id).await?;
-        self.events.publish("title", Action::Created, Some(row.id), &detail.title);
+        let (descriptor, checked) = (&descriptor, &checked);
+        let id = self.db.write(|txn| async move { store_title(&txn, descriptor, checked).await }).await?;
+        let detail = self.get_title(id).await?;
+        self.events.publish("title", Action::Created, Some(id), &detail.title);
         Ok(detail)
     }
 
-    async fn store_title(
-        &self,
-        txn: &DatabaseTransaction,
-        descriptor: &super::MediaTypeDescriptor,
-        new: &NewTitle,
-        name: &str,
-        foreign_id: &str,
-    ) -> Result<title::Model> {
-        let now = mediarr_db::now();
-        let row = title::ActiveModel {
-            media_type: Set(descriptor.id.clone()),
-            foreign_id: Set(foreign_id.to_string()),
-            name: Set(name.to_string()),
-            sort_name: Set(new
-                .sort_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_lowercase)
-                .unwrap_or_else(|| sort_name(name))),
-            year: Set(new.year),
-            overview: Set(new.overview.clone().filter(|o| !o.trim().is_empty())),
-            data: Set(object_or_empty(new.data.clone())),
-            added_at: Set(now),
-            updated_at: Set(now),
-            ..Default::default()
-        }
-        .insert(txn)
-        .await
-        .map_err(unique_as_conflict(|| {
-            format!("{name} is already in the {} library", descriptor.plural.to_lowercase())
-        }))?;
-
-        let mut item_ids = Vec::new();
-        insert_items(txn, row.id, None, &new.items, &mut item_ids).await?;
-        for (position, version) in new.versions.iter().enumerate() {
-            let created = self.insert_version(txn, &row, version, position as i32).await?;
-            insert_version_items(txn, created.id, &item_ids, created.monitored).await?;
-        }
-        crate::tags::replace_links(txn, TAG_KIND, row.id, &new.tags).await?;
-        Ok(row)
-    }
-
-    async fn insert_version(
-        &self,
-        txn: &DatabaseTransaction,
-        title: &title::Model,
-        new: &NewVersion,
-        position: i32,
-    ) -> Result<title_version::Model> {
-        let name = new.name.trim();
-        if name.is_empty() || name.chars().count() > 100 {
-            return Err(Error::invalid("a version needs a name of at most 100 characters"));
-        }
-        let root = root_folder::Entity::find_by_id(new.root_folder_id)
-            .one(txn)
-            .await?
-            .ok_or_else(|| Error::invalid(format!("root folder {} does not exist", new.root_folder_id)))?;
-        if root.media_type != title.media_type {
-            return Err(Error::invalid(format!(
-                "root folder {} belongs to {}, not to {}",
-                root.path, root.media_type, title.media_type
-            )));
-        }
-        let folder = match new.folder.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
-            Some(folder) => folder.to_string(),
-            None => {
-                let base = match title.year {
-                    Some(year) => format!("{} ({year})", title.name),
-                    None => title.name.clone(),
-                };
-                // Later versions in the same root folder get their own folder.
-                if position == 0 {
-                    clean_folder_name(&base)
-                } else {
-                    clean_folder_name(&format!("{base} [{name}]"))
-                }
-            }
-        };
-        check_folder(&folder)?;
-        let path = join(&root.path, &folder);
-        let row = title_version::ActiveModel {
-            title_id: Set(title.id),
-            name: Set(name.to_string()),
-            name_key: Set(name.to_lowercase()),
-            position: Set(position),
-            profile_id: Set(new.profile_id),
-            root_folder_id: Set(Some(root.id)),
-            path: Set(path.clone()),
-            monitored: Set(new.monitored),
-            added_at: Set(mediarr_db::now()),
-            ..Default::default()
-        }
-        .insert(txn)
-        .await
-        .map_err(unique_as_conflict(|| {
-            format!(
-                "{} already has a version named {name}, or the folder {path} is used by another version",
-                title.name
-            )
-        }))?;
-        Ok(row)
-    }
-
-    /// Adds another tracked version to a title. Every item starts in the version's monitored state.
+    /// Adds another tracked version to a title. Every item starts in the version's monitored
+    /// state, except the items of which one is always the monitored one: of those the version
+    /// starts with the ones the title's first version has.
     pub async fn add_version(&self, title_id: i64, new: NewVersion) -> Result<Version> {
-        let txn = self.db.begin().await?;
-        let outcome = self.store_version(&txn, title_id, &new).await;
-        let version = Version::from(mediarr_db::settle(txn, outcome).await?);
-        self.announce(title_id).await?;
-        Ok(version)
-    }
-
-    async fn store_version(
-        &self,
-        txn: &DatabaseTransaction,
-        title_id: i64,
-        new: &NewVersion,
-    ) -> Result<title_version::Model> {
-        let title = find_title(txn, title_id).await?;
-        let position = title_version::Entity::find()
-            .filter(title_version::Column::TitleId.eq(title_id))
-            .order_by_desc(title_version::Column::Position)
-            .one(txn)
-            .await?
-            .map(|v| v.position + 1)
-            .unwrap_or(0);
-        let created = self.insert_version(txn, &title, new, position).await?;
-        let items: Vec<i64> = item::Entity::find()
-            .filter(item::Column::TitleId.eq(title_id))
-            .all(txn)
-            .await?
+        let title = find_title(self.db.conn(), title_id).await?;
+        let descriptor = self.registry.require(&title.media_type)?.clone();
+        let checked = check_version(&descriptor, self.module(&descriptor)?, &new)?;
+        let (descriptor, checked) = (&descriptor, &checked);
+        let row = self
+            .db
+            .write(|txn| async move {
+                let title = find_title(&*txn, title_id).await?;
+                let position = title_version::Entity::find()
+                    .filter(title_version::Column::TitleId.eq(title_id))
+                    .order_by_desc(title_version::Column::Position)
+                    .one(&*txn)
+                    .await?
+                    .map(|v| v.position + 1)
+                    .unwrap_or(0);
+                let created = insert_version(&txn, &title, checked, position).await?;
+                let items =
+                    item::Entity::find().filter(item::Column::TitleId.eq(title_id)).all(&*txn).await?;
+                insert_version_items(&txn, descriptor, &created, &items).await?;
+                settle_exclusive(&txn, descriptor, title_id).await?;
+                touch(&txn, title_id).await?;
+                Ok::<_, Error>(created)
+            })
+            .await?;
+        let title = self.announce(title_id).await?;
+        title
+            .versions
             .into_iter()
-            .map(|i| i.id)
-            .collect();
-        insert_version_items(txn, created.id, &items, created.monitored).await?;
-        touch(txn, title_id).await?;
-        Ok(created)
+            .find(|v| v.id == row.id)
+            .ok_or_else(|| Error::not_found(format!("version {}", row.id)))
     }
 
+    /// Changes a version: its name, where it lives, whether it is monitored, its settings and
+    /// its tags. Nothing on disk is moved: the version is told where its folder is.
     pub async fn update_version(&self, version_id: i64, change: VersionChange) -> Result<Version> {
-        let existing = find_version(self.db.conn(), version_id).await?;
-        let title_id = existing.title_id;
-        let mut active: title_version::ActiveModel = existing.into();
-        if let Some(name) = change.name.as_deref() {
-            let name = name.trim();
-            if name.is_empty() || name.chars().count() > 100 {
-                return Err(Error::invalid("a version needs a name of at most 100 characters"));
+        let name = match change.name.as_deref() {
+            Some(name) => Some(named(
+                "the name of a version",
+                name,
+                VERSION_NAME_MAX,
+                "a version needs a name of at most 100 characters",
+            )?),
+            None => None,
+        };
+        let folder = text::optional("the folder of a version", change.folder.as_deref(), PATH_MAX)?;
+        if let Some(data) = &change.data {
+            text::json("the settings of a version", data)?;
+            if !data.is_object() {
+                return Err(Error::invalid("settings are given as an object"));
             }
-            active.name = Set(name.to_string());
-            active.name_key = Set(name.to_lowercase());
         }
-        if let Some(profile_id) = change.profile_id {
-            active.profile_id = Set(profile_id);
-        }
-        if let Some(monitored) = change.monitored {
-            active.monitored = Set(monitored);
-        }
-        let row = active
-            .update(self.db.conn())
-            .await
-            .map_err(unique_as_conflict(|| "the title already has a version with that name".to_string()))?;
-        touch(self.db.conn(), title_id).await?;
-        self.announce(title_id).await?;
-        Ok(Version::from(row))
+        let (name, folder, change) = (&name, &folder, &change);
+        let title_id = self
+            .db
+            .write(|txn| async move {
+                let existing = find_version(&*txn, version_id).await?;
+                let title = find_title(&*txn, existing.title_id).await?;
+                let descriptor = self.registry.require(&title.media_type)?;
+                let mut active: title_version::ActiveModel = existing.clone().into();
+                if let Some(name) = name {
+                    active.name = Set(name.clone());
+                    active.name_key = Set(text::id_key(name));
+                }
+                if change.root_folder_id.is_some() || folder.is_some() {
+                    let (root, path) =
+                        place(&txn, &title, &existing, change.root_folder_id, folder.as_deref()).await?;
+                    active.root_folder_id = Set(Some(root));
+                    active.path = Set(path);
+                }
+                if let Some(monitored) = change.monitored {
+                    active.monitored = Set(monitored);
+                }
+                if let Some(given) = &change.data {
+                    // What is given replaces the stored setting of the same name; the rest
+                    // stays. The whole document is then checked as a new one would be.
+                    let mut merged = fields::stored_settings(&descriptor.version_fields, &existing.data);
+                    if let (Some(merged), Some(given)) = (merged.as_object_mut(), given.as_object()) {
+                        merged.extend(given.iter().map(|(key, value)| (key.clone(), value.clone())));
+                    }
+                    let data =
+                        fields::complete_settings(&descriptor.version_fields, &merged).map_err(Error::invalid)?;
+                    self.module(descriptor)?.check_version_data(&data).map_err(Error::invalid)?;
+                    active.data = Set(data);
+                }
+                let path = active.path.clone().unwrap();
+                active.update(&*txn).await.map_err(unique_as_conflict(|| {
+                    format!(
+                        "{} already has a version with that name, or the folder {path} is used by another version",
+                        title.name
+                    )
+                }))?;
+                if let Some(tags) = &change.tags {
+                    crate::tags::replace_links(&txn, VERSION_TAG_KIND, version_id, tags).await?;
+                }
+                touch(&txn, title.id).await?;
+                Ok::<_, Error>(title.id)
+            })
+            .await?;
+        let title = self.announce(title_id).await?;
+        title
+            .versions
+            .into_iter()
+            .find(|v| v.id == version_id)
+            .ok_or_else(|| Error::not_found(format!("version {version_id}")))
     }
 
     /// Stops tracking a version. The last version of a title cannot be removed; delete the
     /// title instead.
     pub async fn delete_version(&self, version_id: i64) -> Result<()> {
-        let txn = self.db.begin().await?;
-        let outcome = remove_version(&txn, version_id).await;
-        let title_id = mediarr_db::settle(txn, outcome).await?;
-        self.announce(title_id).await
+        let title_id = self.db.write(|txn| async move { remove_version(&txn, version_id).await }).await?;
+        self.announce(title_id).await?;
+        Ok(())
     }
 
     /// Sets whether items are monitored in one version. With `with_descendants`, everything
     /// below each item follows.
+    ///
+    /// Items of a kind of which exactly one below each parent is the monitored one work
+    /// differently: monitoring one takes the place of the one that was, giving one up is
+    /// refused, and they are passed over when a change is carried down to descendants.
     pub async fn set_items_monitored(
         &self,
         version_id: i64,
@@ -548,10 +591,19 @@ impl Library {
         monitored: bool,
         with_descendants: bool,
     ) -> Result<()> {
-        let txn = self.db.begin().await?;
-        let outcome = store_monitored(&txn, version_id, item_ids, monitored, with_descendants).await;
-        let title_id = mediarr_db::settle(txn, outcome).await?;
-        self.announce(title_id).await
+        let title_id = self
+            .db
+            .write(|txn| async move {
+                let version = find_version(&*txn, version_id).await?;
+                let title = find_title(&*txn, version.title_id).await?;
+                let descriptor = self.registry.require(&title.media_type)?;
+                store_monitored(&txn, descriptor, &version, item_ids, monitored, with_descendants).await?;
+                touch(&txn, title.id).await?;
+                Ok::<_, Error>(title.id)
+            })
+            .await?;
+        self.announce(title_id).await?;
+        Ok(())
     }
 
     /// Adds items to a title, below `parent_id` or directly below the title. They start in
@@ -562,9 +614,11 @@ impl Library {
         parent_id: Option<i64>,
         items: Vec<NewItem>,
     ) -> Result<Vec<i64>> {
-        let txn = self.db.begin().await?;
-        let outcome = self.store_items(&txn, title_id, parent_id, &items).await;
-        let ids = mediarr_db::settle(txn, outcome).await?;
+        let items = &items;
+        let ids = self
+            .db
+            .write(|txn| async move { self.store_items(&txn, title_id, parent_id, items).await })
+            .await?;
         self.announce(title_id).await?;
         Ok(ids)
     }
@@ -577,7 +631,7 @@ impl Library {
         items: &[NewItem],
     ) -> Result<Vec<i64>> {
         let title = find_title(txn, title_id).await?;
-        let descriptor = self.registry.require(&title.media_type)?.clone();
+        let descriptor = self.registry.require(&title.media_type)?;
         let depth = match parent_id {
             None => 0,
             Some(parent_id) => {
@@ -593,32 +647,129 @@ impl Library {
                 )?
             }
         };
-        check_items(&descriptor, items, depth)?;
-        let mut ids = Vec::new();
-        insert_items(txn, title_id, parent_id, items, &mut ids).await?;
+        let checked = check_items(descriptor, self.module(descriptor)?, items, depth)?;
+        check_foreign_ids(&checked, &mut HashSet::new())?;
+        let mut created = Vec::new();
+        insert_items(txn, title_id, parent_id, &checked, &mut created).await?;
         let versions = title_version::Entity::find()
             .filter(title_version::Column::TitleId.eq(title_id))
             .all(txn)
             .await?;
-        for version in versions {
-            insert_version_items(txn, version.id, &ids, version.monitored).await?;
+        for version in &versions {
+            insert_version_items(txn, descriptor, version, &created).await?;
         }
+        settle_exclusive(txn, descriptor, title_id).await?;
         touch(txn, title_id).await?;
-        Ok(ids)
+        Ok(created.into_iter().map(|item| item.id).collect())
     }
 
     pub async fn set_tags(&self, title_id: i64, tags: &[i64]) -> Result<()> {
-        find_title(self.db.conn(), title_id).await?;
-        self.tags.set_for(TAG_KIND, title_id, tags).await?;
-        self.announce(title_id).await
+        self.db
+            .write(|txn| async move {
+                find_title(&*txn, title_id).await?;
+                crate::tags::replace_links(&txn, TAG_KIND, title_id, tags).await?;
+                touch(&txn, title_id).await
+            })
+            .await?;
+        self.announce(title_id).await?;
+        Ok(())
     }
 
     pub async fn delete_title(&self, title_id: i64) -> Result<()> {
-        let txn = self.db.begin().await?;
-        let outcome = remove_title(&txn, title_id).await;
-        mediarr_db::settle(txn, outcome).await?;
+        self.db.write(|txn| async move { remove_title(&txn, title_id).await }).await?;
         self.events.deleted("title", title_id);
         Ok(())
+    }
+
+    /// Gives a version whose root folder was removed its root folder back, once a root folder
+    /// of its media type that contains its path exists again. Returns the titles that changed;
+    /// an event goes out for each.
+    pub async fn relink_versions(&self) -> Result<Vec<i64>> {
+        let orphaned = title_version::Entity::find()
+            .filter(title_version::Column::RootFolderId.is_null())
+            .count(self.db.conn())
+            .await?;
+        if orphaned == 0 {
+            return Ok(Vec::new());
+        }
+        let titles = self
+            .db
+            .write(|txn| async move {
+                let roots = root_folder::Entity::find().all(&*txn).await?;
+                let versions = title_version::Entity::find()
+                    .filter(title_version::Column::RootFolderId.is_null())
+                    .order_by_asc(title_version::Column::Id)
+                    .all(&*txn)
+                    .await?;
+                let mut changed = Vec::new();
+                for version in versions {
+                    let title = find_title(&*txn, version.title_id).await?;
+                    let Some(root) = containing_root(&roots, &title.media_type, &version.path) else {
+                        continue;
+                    };
+                    let mut active: title_version::ActiveModel = version.into();
+                    active.root_folder_id = Set(Some(root.id));
+                    active.update(&*txn).await?;
+                    if !changed.contains(&title.id) {
+                        touch(&txn, title.id).await?;
+                        changed.push(title.id);
+                    }
+                }
+                Ok::<_, Error>(changed)
+            })
+            .await?;
+        for title_id in &titles {
+            self.announce(*title_id).await?;
+        }
+        Ok(titles)
+    }
+
+    /// Makes sure every title has an entry for each field its list can be sorted by. Titles
+    /// stored before a field was declared sortable get theirs here; run when the application
+    /// starts. Returns how many entries were written.
+    pub async fn index_sort_fields(&self) -> Result<u64> {
+        let mut written = 0;
+        for descriptor in self.registry.descriptors() {
+            for field in descriptor.title_fields.iter().filter(|f| f.sortable) {
+                loop {
+                    let have = Query::select()
+                        .column(title_sort::Column::TitleId)
+                        .from(title_sort::Entity)
+                        .and_where(title_sort::Column::Field.eq(field.key.clone()))
+                        .to_owned();
+                    let missing = title::Entity::find()
+                        .filter(title::Column::MediaType.eq(descriptor.id.clone()))
+                        .filter(title::Column::Id.not_in_subquery(have))
+                        .order_by_asc(title::Column::Id)
+                        .limit(500)
+                        .all(self.db.conn())
+                        .await?;
+                    if missing.is_empty() {
+                        break;
+                    }
+                    let missing = &missing;
+                    self.db
+                        .write(|txn| async move {
+                            let rows = missing.iter().map(|title| sort_row(title.id, field, &title.data));
+                            title_sort::Entity::insert_many(rows)
+                                .on_conflict(
+                                    mediarr_db::sea_orm::sea_query::OnConflict::columns([
+                                        title_sort::Column::TitleId,
+                                        title_sort::Column::Field,
+                                    ])
+                                    .do_nothing()
+                                    .to_owned(),
+                                )
+                                .exec_without_returning(&*txn)
+                                .await?;
+                            Ok::<_, Error>(())
+                        })
+                        .await?;
+                    written += missing.len() as u64;
+                }
+            }
+        }
+        Ok(written)
     }
 
     pub async fn get_title(&self, title_id: i64) -> Result<TitleDetail> {
@@ -631,8 +782,8 @@ impl Library {
             .ok_or_else(|| Error::not_found(format!("title {title_id}")))?;
         let items = item::Entity::find()
             .filter(item::Column::TitleId.eq(title_id))
-            .order_by_asc(item::Column::ParentId)
-            .order_by_asc(item::Column::Number)
+            .order_by_asc(item::Column::ParentKey)
+            .order_by_with_nulls(item::Column::Number, Order::Asc, NullOrdering::First)
             .order_by_asc(item::Column::Id)
             .all(conn)
             .await?;
@@ -669,40 +820,61 @@ impl Library {
     /// One page of a media type's titles.
     pub async fn list(&self, media_type: &str, query: &ListQuery) -> Result<Page<Title>> {
         let descriptor = self.registry.require(media_type)?;
-        let page_size = query.page_size.clamp(1, 1000);
-        let page = query.page.max(1);
-        let mut find = title::Entity::find().filter(title::Column::MediaType.eq(descriptor.id.clone()));
-        if let Some(search) = query.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            // Brought in here only: its methods have the names of ordinary ones on numbers.
-            use mediarr_db::sea_orm::sea_query::ExprTrait as _;
-            let containing = |text: &str| {
-                let needle = text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-                LikeExpr::new(format!("%{needle}%")).escape('\\')
-            };
-            let folded = search.to_lowercase();
-            // The name is what is searched. It is compared in three ways because no single one
-            // ignores case everywhere: sort_name is stored in lower case, which ignores case in
-            // every alphabet on every database but lacks a leading article ("the matrix" must
-            // still find The Matrix); the database's own lower case of the name knows the
-            // article but, on SQLite, only the unaccented letters; and the name as it is finds
-            // whatever was typed exactly as it is written.
-            find = find.filter(
-                Condition::any()
-                    .add(title::Column::SortName.like(containing(&folded)))
-                    .add(Expr::expr(Func::lower(Expr::col(title::Column::Name))).like(containing(&folded)))
-                    .add(title::Column::Name.like(containing(search))),
-            );
+        let paging = Paging::new(query.page, query.page_size)?;
+        if !descriptor.sort_keys.iter().any(|key| key.id == query.sort_by) {
+            return Err(Error::invalid(format!(
+                "{} cannot be sorted by {:?}; the sort keys are: {}",
+                descriptor.title_plural.to_lowercase(),
+                query.sort_by,
+                descriptor.sort_keys.iter().map(|key| key.id.as_str()).collect::<Vec<_>>().join(", ")
+            )));
         }
-        let column = match query.sort_by {
-            SortBy::Name => title::Column::SortName,
-            SortBy::Added => title::Column::AddedAt,
-            SortBy::Year => title::Column::Year,
-        };
-        find = if query.descending { find.order_by_desc(column) } else { find.order_by_asc(column) };
-        find = find.order_by_asc(title::Column::Id);
+        let mut find = title::Entity::find().filter(title::Column::MediaType.eq(descriptor.id.clone()));
+        if let Some(search) = text::optional("the search text", query.search.as_deref(), NAME_MAX)? {
+            // The name is searched by its key: lower case, without accents or punctuation,
+            // computed here for both sides, so both engines find the same titles. A search
+            // for punctuation alone has no key and is looked for in the name as it is written.
+            let key = text::search_key(&search);
+            find = if key.is_empty() {
+                let needle = search.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+                find.filter(title::Column::Name.like(LikeExpr::new(format!("%{needle}%")).escape('\\')))
+            } else {
+                find.filter(title::Column::SearchKey.like(format!("%{key}%")))
+            };
+        }
         let total = find.clone().count(self.db.conn()).await?;
-        let rows = find.offset((page - 1) * page_size).limit(page_size).all(self.db.conn()).await?;
-        Ok(Page { page, page_size, total, records: self.hydrate(rows).await? })
+        // Whatever the key, a title without a value for it comes before those that have one,
+        // and after them when descending: as upstream orders a year that is not known.
+        let (order, nulls) = match query.descending {
+            false => (Order::Asc, NullOrdering::First),
+            true => (Order::Desc, NullOrdering::Last),
+        };
+        find = match (query.sort_by.as_str(), descriptor.sort_field(&query.sort_by)) {
+            (_, Some(field)) => {
+                let value = Query::select()
+                    .column(title_sort::Column::Value)
+                    .from(title_sort::Entity)
+                    .and_where(
+                        Expr::col((title_sort::Entity, title_sort::Column::TitleId))
+                            .equals((title::Entity, title::Column::Id)),
+                    )
+                    .and_where(title_sort::Column::Field.eq(field.key.clone()))
+                    .to_owned();
+                let value = Expr::SubQuery(None, Box::new(SubQueryStatement::SelectStatement(value)));
+                find.order_by_with_nulls(value, order, nulls)
+            }
+            ("added", _) => find.order_by(title::Column::AddedAt, order),
+            ("year", _) => find.order_by_with_nulls(title::Column::Year, order, nulls),
+            _ => find.order_by(title::Column::SortKey, order),
+        };
+        // Titles that are equal by the key are ordered by name, and titles of one name by
+        // when they were added.
+        if query.sort_by != "name" {
+            find = find.order_by_asc(title::Column::SortKey);
+        }
+        find = find.order_by_asc(title::Column::Id);
+        let rows = find.offset(paging.offset()).limit(paging.page_size()).all(self.db.conn()).await?;
+        Ok(paging.page_of(total, self.hydrate(rows).await?))
     }
 
     /// How many titles each media type has.
@@ -729,24 +901,53 @@ impl Library {
             return Ok(Vec::new());
         }
         let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
-        let mut versions: HashMap<i64, Vec<Version>> = HashMap::new();
+        let mut found = Vec::new();
         for chunk in ids.chunks(500) {
-            let found = title_version::Entity::find()
-                .filter(title_version::Column::TitleId.is_in(chunk.iter().copied()))
-                .order_by_asc(title_version::Column::Position)
-                .order_by_asc(title_version::Column::Id)
-                .all(self.db.conn())
-                .await?;
-            for v in found {
-                versions.entry(v.title_id).or_default().push(Version::from(v));
-            }
+            found.extend(
+                title_version::Entity::find()
+                    .filter(title_version::Column::TitleId.is_in(chunk.iter().copied()))
+                    .order_by_asc(title_version::Column::Position)
+                    .order_by_asc(title_version::Column::Id)
+                    .all(self.db.conn())
+                    .await?,
+            );
         }
+        let version_ids: Vec<i64> = found.iter().map(|v| v.id).collect();
+        let mut version_tags = self.tags.of_many(VERSION_TAG_KIND, &version_ids).await?;
         let mut tags = self.tags.of_many(TAG_KIND, &ids).await?;
+        let mut versions: HashMap<i64, Vec<title_version::Model>> = HashMap::new();
+        for version in found {
+            versions.entry(version.title_id).or_default().push(version);
+        }
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
+            // A title of a media type that is not built in any more is still listed; its
+            // versions then show the settings as they are stored.
+            let declared = self.registry.get(&row.media_type).map(|d| d.version_fields.as_slice());
+            let versions = versions
+                .remove(&row.id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|v| Version {
+                    data: match declared {
+                        Some(declared) => fields::stored_settings(declared, &v.data),
+                        None => v.data,
+                    },
+                    tags: version_tags.remove(&v.id).unwrap_or_default(),
+                    id: v.id,
+                    title_id: v.title_id,
+                    name: v.name,
+                    position: v.position,
+                    profile_id: v.profile_id,
+                    root_folder_id: v.root_folder_id,
+                    path: v.path,
+                    monitored: v.monitored,
+                    added_at: v.added_at,
+                })
+                .collect();
             out.push(Title {
                 tags: tags.remove(&row.id).unwrap_or_default(),
-                versions: versions.remove(&row.id).unwrap_or_default(),
+                versions,
                 id: row.id,
                 media_type: row.media_type,
                 foreign_id: row.foreign_id,
@@ -762,23 +963,62 @@ impl Library {
         Ok(out)
     }
 
-    async fn announce(&self, title_id: i64) -> Result<()> {
+    /// Tells everyone listening how the title is now, and returns it.
+    async fn announce(&self, title_id: i64) -> Result<Title> {
         let row = find_title(self.db.conn(), title_id).await?;
-        if let Some(title) = self.hydrate(vec![row]).await?.pop() {
-            self.events.publish("title", Action::Updated, Some(title_id), &title);
-        }
-        Ok(())
+        let title = self
+            .hydrate(vec![row])
+            .await?
+            .pop()
+            .ok_or_else(|| Error::not_found(format!("title {title_id}")))?;
+        self.events.publish("title", Action::Updated, Some(title_id), &title);
+        Ok(title)
     }
 }
 
-fn object_or_empty(value: serde_json::Value) -> serde_json::Value {
-    if value.is_null() { serde_json::json!({}) } else { value }
+fn object_or_empty(value: &serde_json::Value) -> serde_json::Value {
+    if value.is_null() { serde_json::json!({}) } else { value.clone() }
 }
 
-/// Every item must be of the kind its depth calls for.
-fn check_items(descriptor: &super::MediaTypeDescriptor, items: &[NewItem], depth: usize) -> Result<()> {
+/// Checks a version as it was given, apart from where it will live.
+fn check_version(
+    descriptor: &MediaTypeDescriptor,
+    module: &dyn MediaModule,
+    new: &NewVersion,
+) -> Result<CheckedVersion> {
+    let name = named(
+        "the name of a version",
+        &new.name,
+        VERSION_NAME_MAX,
+        "a version needs a name of at most 100 characters",
+    )?;
+    let folder = text::optional("the folder of a version", new.folder.as_deref(), 255)?;
+    if let Some(folder) = &folder {
+        check_folder(folder)?;
+    }
+    text::json("the settings of a version", &new.data)?;
+    let data = fields::complete_settings(&descriptor.version_fields, &new.data).map_err(Error::invalid)?;
+    module.check_version_data(&data).map_err(Error::invalid)?;
+    Ok(CheckedVersion {
+        name,
+        root_folder_id: new.root_folder_id,
+        folder,
+        monitored: new.monitored,
+        data,
+        tags: new.tags.clone(),
+    })
+}
+
+/// Every item must be of the kind its depth calls for, and no two beside each other may have
+/// the same number.
+fn check_items(
+    descriptor: &MediaTypeDescriptor,
+    module: &dyn MediaModule,
+    items: &[NewItem],
+    depth: usize,
+) -> Result<Vec<CheckedItem>> {
     if items.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let Some(expected) = descriptor.kind_at(depth) else {
         return Err(Error::invalid(match depth {
@@ -788,64 +1028,426 @@ fn check_items(descriptor: &super::MediaTypeDescriptor, items: &[NewItem], depth
             }
         }));
     };
+    let mut numbers = HashSet::new();
+    let mut checked = Vec::with_capacity(items.len());
     for item in items {
         if item.kind != expected.id {
-            return Err(Error::invalid(format!("expected a {} here, found a {}", expected.id, item.kind)));
+            // The kind is shown as the program writes it, whatever was sent.
+            return Err(Error::invalid(format!("expected a {} here, found a {:?}", expected.id, item.kind)));
         }
-        if item.name.trim().is_empty() && item.number.is_none() {
+        let name = text::line(&format!("the name of a {}", expected.id), &item.name, NAME_MAX)?;
+        if name.is_empty() && item.number.is_none() {
             return Err(Error::invalid(format!("a {} needs a name or a number", expected.id)));
         }
-        check_items(descriptor, &item.children, depth + 1)?;
+        if let Some(number) = item.number {
+            if number < 0 {
+                return Err(Error::invalid(format!("a {} cannot have the number {number}", expected.id)));
+            }
+            if !numbers.insert(number) {
+                return Err(Error::conflict(format!(
+                    "two {} here have the number {number}",
+                    expected.plural.to_lowercase()
+                )));
+            }
+        }
+        let data = object_or_empty(&item.data);
+        text::json(&format!("the data of a {}", expected.id), &data)?;
+        fields::check_data(&expected.fields, &data).map_err(Error::invalid)?;
+        module.check_item_data(&expected.id, &data).map_err(Error::invalid)?;
+        checked.push(CheckedItem {
+            kind: expected.id.clone(),
+            number: item.number,
+            name,
+            foreign_id: text::optional(
+                &format!("the foreign id of a {}", expected.id),
+                item.foreign_id.as_deref(),
+                FOREIGN_ID_MAX,
+            )?,
+            data,
+            children: check_items(descriptor, module, &item.children, depth + 1)?,
+        });
+    }
+    Ok(checked)
+}
+
+/// No two items sent together may have the same foreign id, wherever they are in the tree.
+fn check_foreign_ids(items: &[CheckedItem], seen: &mut HashSet<String>) -> Result<()> {
+    for item in items {
+        if let Some(foreign_id) = &item.foreign_id
+            && !seen.insert(text::id_key(foreign_id))
+        {
+            return Err(Error::conflict(format!("two items here have the foreign id {foreign_id}")));
+        }
+        check_foreign_ids(&item.children, seen)?;
     }
     Ok(())
+}
+
+fn sort_row(title_id: i64, field: &fields::DataField, data: &serde_json::Value) -> title_sort::ActiveModel {
+    title_sort::ActiveModel {
+        title_id: Set(title_id),
+        field: Set(field.key.clone()),
+        value: Set(data.get(&field.key).and_then(|value| field.sort_value(value))),
+    }
+}
+
+async fn store_title(
+    txn: &DatabaseTransaction,
+    descriptor: &MediaTypeDescriptor,
+    new: &CheckedTitle,
+) -> Result<i64> {
+    let now = mediarr_db::now();
+    let row = title::ActiveModel {
+        media_type: Set(descriptor.id.clone()),
+        foreign_id: Set(new.foreign_id.clone()),
+        foreign_key: Set(Some(text::id_key(&new.foreign_id))),
+        name: Set(new.name.clone()),
+        sort_name: Set(new.sort_name.clone()),
+        search_key: Set(text::search_key(&new.name)),
+        sort_key: Set(text::sort_key(&new.sort_name)),
+        year: Set(new.year),
+        overview: Set(new.overview.clone()),
+        data: Set(new.data.clone()),
+        added_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(txn)
+    .await
+    .map_err(unique_as_conflict(|| {
+        format!("{} is already in the {} library", new.name, descriptor.plural.to_lowercase())
+    }))?;
+
+    let sortable: Vec<_> = descriptor.title_fields.iter().filter(|f| f.sortable).collect();
+    if !sortable.is_empty() {
+        title_sort::Entity::insert_many(sortable.iter().map(|field| sort_row(row.id, field, &row.data)))
+            .exec_without_returning(txn)
+            .await?;
+    }
+    let mut items = Vec::new();
+    insert_items(txn, row.id, None, &new.items, &mut items).await?;
+    for (position, version) in new.versions.iter().enumerate() {
+        let created = insert_version(txn, &row, version, position as i32).await?;
+        insert_version_items(txn, descriptor, &created, &items).await?;
+    }
+    settle_exclusive(txn, descriptor, row.id).await?;
+    crate::tags::replace_links(txn, TAG_KIND, row.id, &new.tags).await?;
+    Ok(row.id)
+}
+
+async fn insert_version(
+    txn: &DatabaseTransaction,
+    title: &title::Model,
+    new: &CheckedVersion,
+    position: i32,
+) -> Result<title_version::Model> {
+    let root = find_root(txn, new.root_folder_id, &title.media_type).await?;
+    let name = &new.name;
+    let folder = match &new.folder {
+        Some(folder) => folder.clone(),
+        None => {
+            let base = match title.year {
+                Some(year) => format!("{} ({year})", title.name),
+                None => title.name.clone(),
+            };
+            // Later versions in the same root folder get their own folder. A name too long
+            // for a folder is cut to what every filesystem takes.
+            let long = if position == 0 {
+                clean_folder_name(&base)
+            } else {
+                clean_folder_name(&format!("{base} [{name}]"))
+            };
+            let cut: String = long.chars().take(200).collect();
+            cut.trim_end_matches([' ', '.']).to_string()
+        }
+    };
+    check_folder(&folder)?;
+    let path = join(&root.path, &folder);
+    check_path_length(&path)?;
+    let row = title_version::ActiveModel {
+        title_id: Set(title.id),
+        name: Set(name.clone()),
+        name_key: Set(text::id_key(name)),
+        position: Set(position),
+        profile_id: Set(None),
+        root_folder_id: Set(Some(root.id)),
+        path: Set(path.clone()),
+        monitored: Set(new.monitored),
+        data: Set(new.data.clone()),
+        added_at: Set(mediarr_db::now()),
+        ..Default::default()
+    }
+    .insert(txn)
+    .await
+    .map_err(unique_as_conflict(|| {
+        format!(
+            "{} already has a version named {name}, or the folder {path} is used by another version",
+            title.name
+        )
+    }))?;
+    crate::tags::replace_links(txn, VERSION_TAG_KIND, row.id, &new.tags).await?;
+    Ok(row)
+}
+
+fn check_path_length(path: &str) -> Result<()> {
+    if path.chars().count() > PATH_MAX {
+        return Err(Error::invalid(format!("the path of a version can be at most {PATH_MAX} characters")));
+    }
+    Ok(())
+}
+
+/// The root folder with this id, which must be one of the title's media type.
+async fn find_root(txn: &DatabaseTransaction, id: i64, media_type: &str) -> Result<root_folder::Model> {
+    let root = root_folder::Entity::find_by_id(id)
+        .one(txn)
+        .await?
+        .ok_or_else(|| Error::invalid(format!("root folder {id} does not exist")))?;
+    if root.media_type != media_type {
+        return Err(Error::invalid(format!(
+            "root folder {} belongs to {}, not to {}",
+            root.path, root.media_type, media_type
+        )));
+    }
+    Ok(root)
+}
+
+/// The root folder of the media type that contains `path` and is not `path` itself: the
+/// innermost one when root folders lie inside each other.
+fn containing_root<'r>(
+    roots: &'r [root_folder::Model],
+    media_type: &str,
+    path: &str,
+) -> Option<&'r root_folder::Model> {
+    roots
+        .iter()
+        .filter(|root| root.media_type == media_type)
+        .filter(|root| Path::new(path) != Path::new(&root.path) && Path::new(path).starts_with(&root.path))
+        .max_by_key(|root| root.path.len())
+}
+
+/// Where a version lives after a change: the root folder and the path.
+///
+/// `folder` is one folder name inside the root folder, or a whole path, which must lie inside
+/// the root folder: the one given, else the one of the title's media type that contains it.
+/// With a root folder and no folder, the version keeps the name of its folder.
+async fn place(
+    txn: &DatabaseTransaction,
+    title: &title::Model,
+    existing: &title_version::Model,
+    root_folder_id: Option<i64>,
+    folder: Option<&str>,
+) -> Result<(i64, String)> {
+    let given_root = match root_folder_id {
+        Some(id) => Some(find_root(txn, id, &title.media_type).await?),
+        None => None,
+    };
+    let (root, path) = match folder {
+        Some(whole) if is_whole_path(whole) => {
+            let path = crate::root_folders::normalize(whole)?.display().to_string();
+            let root = match given_root {
+                Some(root) => root,
+                None => {
+                    let roots = root_folder::Entity::find().all(txn).await?;
+                    containing_root(&roots, &title.media_type, &path).cloned().ok_or_else(|| {
+                        Error::invalid(format!("{path} is not inside a root folder of this media type"))
+                    })?
+                }
+            };
+            if containing_root(std::slice::from_ref(&root), &title.media_type, &path).is_none() {
+                return Err(Error::invalid(format!("{path} is not inside the root folder {}", root.path)));
+            }
+            (root, path)
+        }
+        folder => {
+            let root = match (given_root, existing.root_folder_id) {
+                (Some(root), _) => root,
+                (None, Some(current)) => find_root(txn, current, &title.media_type).await?,
+                (None, None) => {
+                    return Err(Error::invalid(
+                        "this version has no root folder: give rootFolderId, or the folder as a whole path",
+                    ));
+                }
+            };
+            let name = match folder {
+                Some(name) => name.to_string(),
+                None => Path::new(&existing.path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .ok_or_else(|| {
+                        Error::Internal(format!("the path {} has no folder name", existing.path))
+                    })?,
+            };
+            check_folder(&name)?;
+            let path = join(&root.path, &name);
+            (root, path)
+        }
+    };
+    check_path_length(&path)?;
+    Ok((root.id, path))
 }
 
 async fn insert_items(
     txn: &DatabaseTransaction,
     title_id: i64,
     parent_id: Option<i64>,
-    items: &[NewItem],
-    ids: &mut Vec<i64>,
+    items: &[CheckedItem],
+    created: &mut Vec<item::Model>,
 ) -> Result<()> {
     for new in items {
         let row = item::ActiveModel {
             title_id: Set(title_id),
             parent_id: Set(parent_id),
+            parent_key: Set(parent_id.unwrap_or(0)),
             kind: Set(new.kind.clone()),
             number: Set(new.number),
-            name: Set(new.name.trim().to_string()),
+            number_key: Set(new.number),
+            name: Set(new.name.clone()),
             foreign_id: Set(new.foreign_id.clone()),
-            data: Set(object_or_empty(new.data.clone())),
+            foreign_key: Set(new.foreign_id.as_deref().map(text::id_key)),
+            data: Set(new.data.clone()),
             ..Default::default()
         }
         .insert(txn)
-        .await?;
-        ids.push(row.id);
-        Box::pin(insert_items(txn, title_id, Some(row.id), &new.children, ids)).await?;
+        .await
+        .map_err(unique_as_conflict(|| match (new.number, &new.foreign_id) {
+            (Some(number), Some(foreign_id)) => format!(
+                "there is already a {} with the number {number} here, or the title already has an item with the foreign id {foreign_id}",
+                new.kind
+            ),
+            (Some(number), None) => format!("there is already a {} with the number {number} here", new.kind),
+            (None, Some(foreign_id)) => {
+                format!("the title already has an item with the foreign id {foreign_id}")
+            }
+            (None, None) => format!("this {} is already there", new.kind),
+        }))?;
+        let id = row.id;
+        created.push(row);
+        Box::pin(insert_items(txn, title_id, Some(id), &new.children, created)).await?;
     }
     Ok(())
 }
 
+/// Gives each item its state in a version: the version's own, except for items of a kind of
+/// which one is the monitored one, which start unmonitored and are settled afterwards.
 async fn insert_version_items(
     txn: &DatabaseTransaction,
-    version_id: i64,
-    item_ids: &[i64],
-    monitored: bool,
+    descriptor: &MediaTypeDescriptor,
+    version: &title_version::Model,
+    items: &[item::Model],
 ) -> Result<()> {
-    for chunk in item_ids.chunks(500) {
-        let rows = chunk.iter().map(|item_id| version_item::ActiveModel {
-            version_id: Set(version_id),
-            item_id: Set(*item_id),
-            monitored: Set(monitored),
+    let exclusive = exclusive_kinds(descriptor);
+    for chunk in items.chunks(500) {
+        let rows = chunk.iter().map(|item| version_item::ActiveModel {
+            version_id: Set(version.id),
+            item_id: Set(item.id),
+            monitored: Set(version.monitored && !exclusive.contains(item.kind.as_str())),
         });
         version_item::Entity::insert_many(rows).exec_without_returning(txn).await?;
     }
     Ok(())
 }
 
+fn exclusive_kinds(descriptor: &MediaTypeDescriptor) -> HashSet<&str> {
+    descriptor.item_kinds.iter().filter(|kind| kind.exclusive).map(|kind| kind.id.as_str()).collect()
+}
+
+/// Sets whether the given items of one version are monitored. All of them must change: an
+/// item without a state in the version would mean the library is not whole.
+async fn set_states(
+    txn: &DatabaseTransaction,
+    version_id: i64,
+    items: &[i64],
+    monitored: bool,
+) -> Result<()> {
+    for chunk in items.chunks(500) {
+        let changed = version_item::Entity::update_many()
+            .col_expr(version_item::Column::Monitored, monitored.into())
+            .filter(version_item::Column::VersionId.eq(version_id))
+            .filter(version_item::Column::ItemId.is_in(chunk.iter().copied()))
+            .exec(txn)
+            .await?;
+        mediarr_db::expect_rows(
+            changed.rows_affected,
+            chunk.len() as u64,
+            &format!("the state of items in version {version_id}"),
+        )?;
+    }
+    Ok(())
+}
+
+/// Makes the rule of exclusive kinds hold in every version of a title: of the items of such
+/// a kind below one parent, exactly one is monitored. Where none is, the one the title's
+/// first version has is taken, and failing that the first that was added; where several are,
+/// the first that was added stays.
+async fn settle_exclusive(
+    txn: &DatabaseTransaction,
+    descriptor: &MediaTypeDescriptor,
+    title_id: i64,
+) -> Result<()> {
+    let kinds = exclusive_kinds(descriptor);
+    if kinds.is_empty() {
+        return Ok(());
+    }
+    let items = item::Entity::find()
+        .filter(item::Column::TitleId.eq(title_id))
+        .filter(item::Column::Kind.is_in(kinds.iter().copied()))
+        .order_by_asc(item::Column::Id)
+        .all(txn)
+        .await?;
+    if items.is_empty() {
+        return Ok(());
+    }
+    let mut groups: BTreeMap<(i64, &str), Vec<i64>> = BTreeMap::new();
+    for item in &items {
+        groups.entry((item.parent_key, item.kind.as_str())).or_default().push(item.id);
+    }
+    let ids: Vec<i64> = items.iter().map(|item| item.id).collect();
+    let versions = title_version::Entity::find()
+        .filter(title_version::Column::TitleId.eq(title_id))
+        .order_by_asc(title_version::Column::Position)
+        .order_by_asc(title_version::Column::Id)
+        .all(txn)
+        .await?;
+    let mut preferred: HashMap<(i64, &str), i64> = HashMap::new();
+    for version in &versions {
+        let mut on: HashSet<i64> = HashSet::new();
+        for chunk in ids.chunks(500) {
+            let states = version_item::Entity::find()
+                .filter(version_item::Column::VersionId.eq(version.id))
+                .filter(version_item::Column::ItemId.is_in(chunk.iter().copied()))
+                .filter(version_item::Column::Monitored.eq(true))
+                .all(txn)
+                .await?;
+            on.extend(states.into_iter().map(|state| state.item_id));
+        }
+        let (mut turn_on, mut turn_off) = (Vec::new(), Vec::new());
+        for (group, members) in &groups {
+            let selected: Vec<i64> = members.iter().copied().filter(|id| on.contains(id)).collect();
+            let keep = match selected.first() {
+                Some(first) => *first,
+                None => preferred.get(group).copied().unwrap_or(members[0]),
+            };
+            if selected.is_empty() {
+                turn_on.push(keep);
+            }
+            turn_off.extend(selected.into_iter().filter(|id| *id != keep));
+            preferred.entry(*group).or_insert(keep);
+        }
+        set_states(txn, version.id, &turn_on, true).await?;
+        set_states(txn, version.id, &turn_off, false).await?;
+    }
+    Ok(())
+}
+
 async fn remove_title(txn: &DatabaseTransaction, title_id: i64) -> Result<()> {
     let existing = find_title(txn, title_id).await?;
-    existing.delete(txn).await?;
+    let versions =
+        title_version::Entity::find().filter(title_version::Column::TitleId.eq(title_id)).all(txn).await?;
+    for version in versions {
+        crate::tags::replace_links(txn, VERSION_TAG_KIND, version.id, &[]).await?;
+    }
+    let removed = existing.delete(txn).await?;
+    mediarr_db::expect_rows(removed.rows_affected, 1, &format!("removing title {title_id}"))?;
     crate::tags::replace_links(txn, TAG_KIND, title_id, &[]).await
 }
 
@@ -859,51 +1461,72 @@ async fn remove_version(txn: &DatabaseTransaction, version_id: i64) -> Result<i6
             "this is the title's only version; delete the title to stop tracking it",
         ));
     }
-    existing.delete(txn).await?;
+    let removed = existing.delete(txn).await?;
+    mediarr_db::expect_rows(removed.rows_affected, 1, &format!("removing version {version_id}"))?;
+    crate::tags::replace_links(txn, VERSION_TAG_KIND, version_id, &[]).await?;
     touch(txn, title_id).await?;
     Ok(title_id)
 }
 
 async fn store_monitored(
     txn: &DatabaseTransaction,
-    version_id: i64,
+    descriptor: &MediaTypeDescriptor,
+    version: &title_version::Model,
     item_ids: &[i64],
     monitored: bool,
     with_descendants: bool,
-) -> Result<i64> {
-    let version = find_version(txn, version_id).await?;
+) -> Result<()> {
+    let exclusive = exclusive_kinds(descriptor);
     let all = item::Entity::find().filter(item::Column::TitleId.eq(version.title_id)).all(txn).await?;
+    let by_id: HashMap<i64, &item::Model> = all.iter().map(|item| (item.id, item)).collect();
     let mut targets: Vec<i64> = Vec::new();
+    // The items of an exclusive kind that were named themselves, by the group they are in.
+    let mut chosen: HashMap<(i64, &str), i64> = HashMap::new();
     for id in item_ids {
-        if !all.iter().any(|i| i.id == *id) {
+        let Some(item) = by_id.get(id) else {
             return Err(Error::invalid(format!("item {id} does not belong to this title")));
+        };
+        if exclusive.contains(item.kind.as_str()) {
+            if !monitored {
+                return Err(Error::conflict(format!(
+                    "one {} is always the monitored one: monitor another {} instead of giving this one up",
+                    item.kind, item.kind
+                )));
+            }
+            if chosen
+                .insert((item.parent_key, item.kind.as_str()), item.id)
+                .is_some_and(|other| other != item.id)
+            {
+                return Err(Error::invalid(format!(
+                    "only one {} below the same parent can be the monitored one",
+                    item.kind
+                )));
+            }
         }
         targets.push(*id);
     }
     if with_descendants {
-        let mut frontier = targets.clone();
+        let mut frontier: HashSet<i64> = targets.iter().copied().collect();
         while !frontier.is_empty() {
-            let children: Vec<i64> = all
-                .iter()
-                .filter(|i| i.parent_id.is_some_and(|p| frontier.contains(&p)))
-                .map(|i| i.id)
-                .collect();
-            targets.extend(children.iter().copied());
-            frontier = children;
+            let children: Vec<&item::Model> =
+                all.iter().filter(|i| i.parent_id.is_some_and(|p| frontier.contains(&p))).collect();
+            // The change passes through an exclusive item to what is below it and leaves
+            // the item itself as it is.
+            targets.extend(children.iter().filter(|i| !exclusive.contains(i.kind.as_str())).map(|i| i.id));
+            frontier = children.iter().map(|i| i.id).collect();
         }
     }
     targets.sort_unstable();
     targets.dedup();
-    for chunk in targets.chunks(500) {
-        version_item::Entity::update_many()
-            .col_expr(version_item::Column::Monitored, monitored.into())
-            .filter(version_item::Column::VersionId.eq(version_id))
-            .filter(version_item::Column::ItemId.is_in(chunk.iter().copied()))
-            .exec(txn)
-            .await?;
-    }
-    touch(txn, version.title_id).await?;
-    Ok(version.title_id)
+    set_states(txn, version.id, &targets, monitored).await?;
+    let replaced: Vec<i64> = all
+        .iter()
+        .filter(|item| {
+            chosen.get(&(item.parent_key, item.kind.as_str())).is_some_and(|kept| *kept != item.id)
+        })
+        .map(|item| item.id)
+        .collect();
+    set_states(txn, version.id, &replaced, false).await
 }
 
 async fn find_title<C: ConnectionTrait>(conn: &C, id: i64) -> Result<title::Model> {
@@ -917,12 +1540,15 @@ async fn find_version<C: ConnectionTrait>(conn: &C, id: i64) -> Result<title_ver
         .ok_or_else(|| Error::not_found(format!("version {id}")))
 }
 
-async fn touch<C: ConnectionTrait>(conn: &C, title_id: i64) -> Result<()> {
-    title::Entity::update_many()
+/// Marks the title as changed now. The title is there: every caller has just read it in the
+/// same transaction.
+async fn touch(txn: &DatabaseTransaction, title_id: i64) -> Result<()> {
+    let changed = title::Entity::update_many()
         .col_expr(title::Column::UpdatedAt, mediarr_db::now().into())
         .filter(title::Column::Id.eq(title_id))
-        .exec(conn)
+        .exec(txn)
         .await?;
+    mediarr_db::expect_rows(changed.rows_affected, 1, &format!("marking title {title_id} as changed"))?;
     Ok(())
 }
 
@@ -931,13 +1557,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sort_names_drop_a_leading_article_only() {
+    fn sort_names_drop_a_leading_article_and_punctuation() {
         assert_eq!(sort_name("The Matrix"), "matrix");
         assert_eq!(sort_name("A Quiet Place"), "quiet place");
         assert_eq!(sort_name("An Education"), "education");
-        assert_eq!(sort_name("Them!"), "them!");
+        assert_eq!(sort_name("Them!"), "them");
         assert_eq!(sort_name("The "), "the");
         assert_eq!(sort_name("  Andor "), "andor");
+    }
+
+    #[test]
+    fn a_folder_given_as_a_whole_path_is_told_from_a_folder_name() {
+        for whole in ["/media/films/X", "\\\\nas\\films\\X", "D:\\Films\\X", "d:/films/x"] {
+            assert!(is_whole_path(whole), "{whole}");
+        }
+        for name in ["X", "The Matrix (1999)", "D", "M: The Beginning", "a/b"] {
+            assert!(!is_whole_path(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_root_folder_of_a_path_is_the_innermost_of_its_media_type_that_contains_it() {
+        let root = |id: i64, media_type: &str, path: &str| root_folder::Model {
+            id,
+            media_type: media_type.into(),
+            path: path.into(),
+            name: path.into(),
+            created_at: mediarr_db::now(),
+        };
+        let roots = [
+            root(1, "film", "/media/films"),
+            root(2, "film", "/media/films/kids"),
+            root(3, "show", "/media/films/kids/shows"),
+            root(4, "film", "/media/film"),
+        ];
+        let found = |path: &str| containing_root(&roots, "film", path).map(|root| root.id);
+        assert_eq!(found("/media/films/Heat (1995)"), Some(1));
+        assert_eq!(found("/media/films/kids/Up (2009)"), Some(2));
+        // A root folder of another media type is not this one's, however well it fits.
+        assert_eq!(found("/media/films/kids/shows/Bluey"), Some(2));
+        // A folder is inside by its components, not by its spelling.
+        assert_eq!(found("/media/filmsX/Heat"), None);
+        assert_eq!(found("/media/film/Heat"), Some(4));
+        // The root folder itself is not inside itself.
+        assert_eq!(found("/media/films"), None);
+        assert_eq!(found("/elsewhere/Heat"), None);
     }
 
     #[test]

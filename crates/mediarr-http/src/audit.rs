@@ -56,7 +56,11 @@ pub struct AuditRecord {
     pub outcome: String,
     /// Matching rule for allowed requests, refusal reason for rejected ones.
     pub detail: String,
-    /// True only if the request was put on the wire. Always false for rejected requests.
+    /// Whether the request was handed to the transport. False for a refused request: it was
+    /// never handed over, and nothing of it left the process. True for a request the policy
+    /// let pass. The record is written just before the hand-over, so that nothing leaves
+    /// without one; `true` therefore does not say that a connection was made or that the
+    /// request arrived, only that sending it was attempted.
     pub sent: bool,
 }
 
@@ -246,16 +250,23 @@ mod tests {
             "sid",
             "SessionId",
             "X-Emby-Authorization",
-            "sig",
             "signature",
         ] {
             let u = Url::parse(&format!("http://host/x?{name}=S3cretValue&mode=queue")).unwrap();
             let r = redact(&u);
-            if name == "sig" {
-                continue; // too short to tell from an ordinary word; listed to show the limit
-            }
             assert!(!r.contains("S3cretValue"), "{name}: {r}");
             assert!(r.contains("mode=queue"), "{name}: {r}");
         }
+    }
+
+    #[test]
+    fn a_parameter_name_that_holds_none_of_the_known_parts_is_not_redacted() {
+        // The limit of telling credentials by the parts of their names: `sig` is too short to
+        // tell from an ordinary word, so it is not on the list, and its value stays.
+        let short = redact(&Url::parse("http://host/x?sig=S3cretValue&mode=queue").unwrap());
+        assert_eq!(short, "http://host/x?sig=S3cretValue&mode=queue");
+        // Matching by part still takes more than it must, which costs nothing.
+        let wide = redact(&Url::parse("http://host/x?keyword=ubuntu&monkey=1").unwrap());
+        assert_eq!(wide, "http://host/x?keyword=REDACTED&monkey=REDACTED");
     }
 }

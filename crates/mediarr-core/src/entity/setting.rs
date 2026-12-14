@@ -2,7 +2,6 @@ use mediarr_db::sea_orm;
 use mediarr_db::sea_orm::entity::prelude::*;
 
 /// One settings section, stored as a JSON document under its key.
-#[sea_orm::model]
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "setting")]
 pub struct Model {
@@ -11,5 +10,8 @@ pub struct Model {
     pub value: Json,
     pub updated_at: DateTimeUtc,
 }
+
+#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+pub enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}

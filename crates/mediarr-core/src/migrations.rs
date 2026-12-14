@@ -19,6 +19,8 @@ macro_rules! migration {
     };
 }
 
+mod command_run;
+
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
     vec![
         Box::new(Settings),
@@ -27,8 +29,13 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(Library),
         Box::new(Commands),
         Box::new(Logs),
+        Box::new(mediarr_db::SafeModeMark),
+        Box::new(library_keys::LibraryKeys),
+        Box::new(command_run::CommandRun),
     ]
 }
+
+mod library_keys;
 
 migration!(Settings, "core_0001_settings");
 #[async_trait::async_trait]

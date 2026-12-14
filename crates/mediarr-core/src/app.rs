@@ -12,7 +12,7 @@ use mediarr_http::HttpClient;
 use crate::backups::{BackupSettings, Backups, StartupRestore};
 use crate::commands::CommandQueue;
 use crate::config::Config;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::events::EventBus;
 use crate::events::Received;
 use crate::extension::{Declarations, Extension};
@@ -64,7 +64,95 @@ struct Inner {
     provided: std::sync::Mutex<Declarations>,
     /// Tasks that follow events for as long as the core runs; ended at shutdown.
     followers: std::sync::Mutex<Vec<tokio::task::AbortHandle>>,
+    /// What makes this process the only one on its data directory and database; let go of
+    /// when the core is closed.
+    instance: tokio::sync::Mutex<Option<Instance>>,
     started_at: DateTime<Utc>,
+}
+
+/// The locks that make this process the only one working on a data directory and on a
+/// database.
+struct Instance {
+    data_dir: mediarr_fs::FileLock,
+    database: mediarr_db::InstanceLock,
+}
+
+impl Instance {
+    async fn release(self) {
+        self.database.release().await;
+        drop(self.data_dir);
+    }
+}
+
+/// Takes the data directory and the database for this process, or says who has them. Nothing
+/// but the lock file is created, and nothing in the database is read.
+async fn hold_instance(fs: &Fs, database: &mediarr_db::DbConfig) -> Result<Instance> {
+    let lock = fs.app_data().join(mediarr_fs::INSTANCE_LOCK);
+    let data_dir = match fs.lock_exclusive(&lock).await {
+        Ok(held) => held,
+        Err(e) if e.io_kind() == Some(std::io::ErrorKind::WouldBlock) => {
+            return Err(Error::AlreadyRunning(format!(
+                "the data directory {} is in use by another Mediarr process (its lock file {} is held); \
+             stop that one first, or give this one a data directory of its own",
+                fs.app_data().display(),
+                lock.display()
+            )));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let database = match mediarr_db::lock_instance(database, fs).await {
+        Ok(held) => held,
+        Err(mediarr_db::Error::InUse(who)) => {
+            return Err(Error::AlreadyRunning(format!(
+                "{who}; stop that one first, or give this one a database of its own"
+            )));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    Ok(Instance { data_dir, database })
+}
+
+fn marked_database(database: &mediarr_db::DbConfig) -> Error {
+    Error::SafeModeRequired(format!(
+        "the database {} holds data imported from real installs and carries the safe-mode mark, \
+             but safe mode is not on here; start with safe mode on. Nothing was changed. \
+             (Only the lift-safe-mode command, run by you on the stopped application, takes the mark away.)",
+        database.describe()
+    ))
+}
+
+/// Refuses to go on when the data is marked for safe mode and the filesystem gate is not in
+/// safe mode. The mark is a property of the data: it is looked for in the database, and for a
+/// SQLite database also beside its file, which may lie in a data directory other than the one
+/// this process was given.
+async fn require_safe_mode_where_marked(fs: &Fs, database: &mediarr_db::DbConfig) -> Result<()> {
+    if fs.safe_mode() {
+        return Ok(());
+    }
+    if let mediarr_db::DbConfig::Sqlite { path } = database {
+        let file = fs.database_file(path)?;
+        if let Some(folder) = file.parent() {
+            let mark = folder.join(mediarr_fs::SAFE_MODE_MARKER);
+            // Anything but a plain "there is none" counts as a mark.
+            let none = matches!(
+                fs.metadata(&mark).await,
+                Err(e) if e.io_kind() == Some(std::io::ErrorKind::NotFound)
+            );
+            if !none {
+                return Err(Error::SafeModeRequired(format!(
+                    "the database {} lies in a data directory that carries the safe-mode mark ({}), \
+             but safe mode is not on here; start with safe mode on. Nothing was changed. \
+             (Only the lift-safe-mode command, run by you on the stopped application, takes the mark away.)",
+                    file.display(),
+                    mark.display()
+                )));
+            }
+        }
+    }
+    if mediarr_db::safe_mode_marked(database, fs).await? {
+        return Err(marked_database(database));
+    }
+    Ok(())
 }
 
 /// The migrations of this build, the core's, then each module's, then each extension's, in
@@ -120,15 +208,24 @@ impl Core {
     ) -> Result<Self> {
         let registry = MediaRegistry::new(modules)?;
         let database = config.database.to_db_config();
+        // Before anything is read or changed: this process must be the only one working on
+        // the data directory and on the database, and data that carries the safe-mode mark
+        // is opened in safe mode or not at all.
+        let instance = hold_instance(&fs, &database).await?;
+        require_safe_mode_where_marked(&fs, &database).await?;
         // A restore asked for before the last stop takes effect now, before anything reads
         // the database it replaces.
+        let mut restored = false;
         match Backups::apply_pending_restore(&fs, &database).await? {
             StartupRestore::Nothing => {}
-            StartupRestore::Applied { backup, previous } => tracing::warn!(
-                %backup,
-                kept = ?previous,
-                "the database was replaced by the restored backup; the one it replaced was kept"
-            ),
+            StartupRestore::Applied { backup, previous } => {
+                restored = true;
+                tracing::warn!(
+                    %backup,
+                    kept = ?previous,
+                    "the database was replaced by the restored backup; the one it replaced was kept"
+                );
+            }
             StartupRestore::NothingStaged { backup } => {
                 tracing::warn!(%backup, "a restore was asked for, but its data was gone; nothing was changed");
             }
@@ -137,7 +234,26 @@ impl Core {
             }
         }
         let db = Db::connect(&database, &fs).await?;
+        // Asked again of the database that is now open: a restore may just have put a marked
+        // one in its place.
+        if db.safe_mode_marked().await? && !fs.safe_mode() {
+            let refusal = marked_database(&database);
+            if let Err(e) = db.close().await {
+                tracing::warn!(error = %e, "the database did not close cleanly");
+            }
+            return Err(refusal);
+        }
         db.migrate(migration_set(&registry, &extensions)?).await?;
+        // A data directory marked before the mark was also kept in the database, or marked
+        // by hand, marks its database: from here on the data is marked wherever it goes.
+        if fs.data_dir_marked() {
+            db.mark_safe_mode().await?;
+        }
+        if restored {
+            // The backup brought the command queue of its own moment with it; none of that
+            // is carried on.
+            CommandQueue::end_unfinished_from_backup(&db).await?;
+        }
 
         let events = EventBus::default();
         let settings = SettingsStore::load(db.clone(), events.clone()).await?;
@@ -210,6 +326,7 @@ impl Core {
                 backups,
                 provided: std::sync::Mutex::new(Declarations::new()),
                 followers: std::sync::Mutex::new(Vec::new()),
+                instance: tokio::sync::Mutex::new(Some(instance)),
                 started_at: mediarr_db::now(),
             }),
         };
@@ -228,6 +345,13 @@ impl Core {
                 core.inner.housekeeping.register(job);
             }
         }
+        // What a module says about its settings is what the interface offers; it has to be
+        // what the module really registered.
+        core.inner.registry.check_declared_settings(&core.inner.settings)?;
+        // Titles from before a field became sortable get their place in the order, and
+        // versions whose root folder is back get it back.
+        core.inner.library.index_sort_fields().await?;
+        core.inner.library.relink_versions().await?;
         for extension in &extensions {
             extension.attach(&core).await?;
         }
@@ -245,6 +369,15 @@ impl Core {
         self.inner.provided.lock().unwrap_or_else(|e| e.into_inner()).get::<T>()
     }
 
+    /// Marks the data as imported from real installs: the data directory, which holds this
+    /// process and every later one to safe mode, and the database, which carries the mark
+    /// wherever it is opened or restored. There is no way back from inside the application.
+    pub async fn mark_safe_mode(&self) -> Result<()> {
+        self.inner.fs.mark_safe_mode().await?;
+        self.inner.db.mark_safe_mode().await?;
+        Ok(())
+    }
+
     /// Starts the command queue, the scheduler and the health checks.
     pub async fn start(&self, background: &Background) -> Result<()> {
         self.inner.commands.start().await?;
@@ -252,7 +385,31 @@ impl Core {
         self.inner.health.start();
         self.inner.backups.sync_schedule(&self.inner.scheduler).await?;
         self.follow_backup_settings();
+        self.follow_root_folders();
         Ok(())
+    }
+
+    /// Gives versions their root folder back when one that contains them is added again.
+    fn follow_root_folders(&self) {
+        let library = self.inner.library.clone();
+        let mut events = self.inner.events.subscribe();
+        let follower = tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Received::Event(event)
+                        if event.resource == "rootFolder"
+                            && event.action == crate::events::Action::Created => {}
+                    Received::Event(_) => continue,
+                    // Events were missed: a new root folder may be among them.
+                    Received::Skipped(_) => {}
+                    Received::Closed => return,
+                }
+                if let Err(error) = library.relink_versions().await {
+                    tracing::error!(%error, "versions could not be given their root folder back");
+                }
+            }
+        });
+        self.inner.followers.lock().unwrap_or_else(|e| e.into_inner()).push(follower.abort_handle());
     }
 
     /// Keeps the backup task's interval in step with the backup settings.
@@ -277,18 +434,35 @@ impl Core {
     }
 
     /// Stops background work, giving running commands up to `grace` to end, and closes the
-    /// database.
+    /// stored log and the database: [`Core::stop`], then [`Core::close`].
     pub async fn shutdown(&self, grace: Duration) {
+        self.stop(grace).await;
+        self.close().await;
+    }
+
+    /// Stops background work, giving running commands up to `grace` to end. The stored log
+    /// and the database stay open: what is reported after this, such as the process saying
+    /// that it stopped, is still stored. [`Core::close`] ends that.
+    pub async fn stop(&self, grace: Duration) {
         for follower in self.inner.followers.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
             follower.abort();
         }
         self.inner.scheduler.shutdown();
         self.inner.health.shutdown();
         self.inner.commands.shutdown(grace).await;
-        // Last, so that what the others reported while stopping is written too.
+    }
+
+    /// Writes everything reported so far to the stored log, stops it, and closes the
+    /// database. Nothing reported afterwards is stored: the stored log needs the database.
+    pub async fn close(&self) {
+        // Before the database goes, so that the last thing reported is written too.
         self.inner.logs.shutdown().await;
         if let Err(e) = self.inner.db.close().await {
             tracing::warn!(error = %e, "the database did not close cleanly");
+        }
+        // Last: from here on another process may take the data directory and the database.
+        if let Some(instance) = self.inner.instance.lock().await.take() {
+            instance.release().await;
         }
     }
 

@@ -1,7 +1,6 @@
 use mediarr_db::sea_orm;
 use mediarr_db::sea_orm::entity::prelude::*;
 
-#[sea_orm::model]
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "scheduled_task")]
 pub struct Model {
@@ -13,5 +12,8 @@ pub struct Model {
     pub last_start: Option<DateTimeUtc>,
     pub last_duration_ms: Option<i64>,
 }
+
+#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+pub enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}

@@ -40,9 +40,26 @@ pub struct TestDb {
 }
 
 /// A filesystem gate for tests that need one and do not care which: not in safe mode, with the
-/// system's temporary directory as its data directory.
+/// folder of [`scratch`] directories as its data directory.
 pub fn fs() -> mediarr_fs::Fs {
-    mediarr_fs::Fs::new(mediarr_fs::FsConfig { safe_mode: false, app_data: std::env::temp_dir() })
+    mediarr_fs::Fs::new(mediarr_fs::FsConfig { safe_mode: false, app_data: scratch_root() })
+}
+
+/// The folder that holds every test's temporary directories: `tmp` in the build folder the
+/// running test program was built in (`<target>/<profile>/deps/<test>`), where cargo also puts
+/// `CARGO_TARGET_TMPDIR`. Not the machine's shared temporary folder: other work runs on the same
+/// machine, and what a test leaves behind is then found, and cleared, with the build.
+pub fn scratch_root() -> std::path::PathBuf {
+    let program = std::env::current_exe().expect("the path of the running test program");
+    let target = program.ancestors().nth(3).expect("the test program is in <target>/<profile>/deps");
+    let root = target.join("tmp");
+    std::fs::create_dir_all(&root).expect("the build folder's tmp folder");
+    root
+}
+
+/// A temporary directory of a test, below [`scratch_root`], removed when dropped.
+pub fn scratch() -> tempfile::TempDir {
+    tempfile::Builder::new().prefix("mediarr-").tempdir_in(scratch_root()).expect("temporary directory")
 }
 
 impl TestDb {
@@ -54,7 +71,7 @@ impl TestDb {
     async fn create() -> Self {
         match backend_under_test() {
             Backend::Sqlite => {
-                let dir = tempfile::tempdir().expect("temporary directory");
+                let dir = scratch();
                 let config = DbConfig::Sqlite { path: dir.path().join("test.db") };
                 let db = Db::connect(&config, &fs()).await.expect("open SQLite test database");
                 Self { db, config, _dir: Some(dir) }

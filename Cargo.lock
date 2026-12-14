@@ -2149,6 +2149,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "url",
  "utoipa",
 ]
@@ -2235,6 +2236,7 @@ name = "mediarr-movies"
 version = "0.1.0"
 dependencies = [
  "mediarr-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -2242,6 +2244,7 @@ name = "mediarr-music"
 version = "0.1.0"
 dependencies = [
  "mediarr-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -2271,6 +2274,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-tungstenite",
+ "toml",
  "tower",
  "tracing",
  "tracing-subscriber",
@@ -2312,6 +2316,7 @@ name = "mediarr-tv"
 version = "0.1.0"
 dependencies = [
  "mediarr-core",
+ "serde_json",
 ]
 
 [[package]]
