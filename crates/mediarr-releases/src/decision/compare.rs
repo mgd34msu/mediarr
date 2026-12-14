@@ -48,14 +48,18 @@ fn indexer_priority(x: &Decision, y: &Decision) -> Ordering {
 /// halfleech 1.
 fn flag_score(ctx: &DecisionContext, d: &Decision) -> i32 {
     let release = &d.candidate.release;
-    let bits =
-        indexer_flag_bits(ctx.kind, &release.indexer_flags, release.download_volume_factor, release.upload_volume_factor);
+    let bits = indexer_flag_bits(
+        ctx.kind,
+        &release.indexer_flags,
+        release.download_volume_factor,
+        release.upload_volume_factor,
+    );
     crate::custom_formats::indexer_flags(ctx.kind)
         .into_iter()
         .filter(|(bit, _)| bits & bit == *bit)
         .map(|(_, name)| match name {
-            "G_DoubleUpload" | "G_Freeleech" | "PTP_Approved" | "PTP_Golden" | "G_Internal" | "DoubleUpload"
-            | "Freeleech" | "Internal" => 2,
+            "G_DoubleUpload" | "G_Freeleech" | "PTP_Approved" | "PTP_Golden" | "G_Internal"
+            | "DoubleUpload" | "Freeleech" | "Internal" => 2,
             "G_Halfleech" | "Halfleech" => 1,
             _ => 0,
         })
@@ -113,7 +117,8 @@ fn size_score(ctx: &DecisionContext, d: &Decision) -> i64 {
     let size = c.size();
     match ctx.kind {
         ReleaseKind::Music => {
-            let duration: i64 = ctx.target.items.iter().filter(|i| c.item_ids.contains(&i.id)).map(|i| i.max_duration).sum();
+            let duration: i64 =
+                ctx.target.items.iter().filter(|i| c.item_ids.contains(&i.id)).map(|i| i.max_duration).sum();
             match preferred {
                 Some(p) if duration > 0 => {
                     let wanted = duration.saturating_mul((p * 128.0) as i64);
@@ -151,7 +156,13 @@ fn episode_count(ctx: &DecisionContext, x: &Decision, y: &Decision) -> Ordering 
 
 fn episode_number(ctx: &DecisionContext, x: &Decision, y: &Decision) -> Ordering {
     let first = |d: &Decision| {
-        ctx.target.items.iter().filter(|i| d.candidate.item_ids.contains(&i.id)).map(|i| i.number).min().unwrap_or(0)
+        ctx.target
+            .items
+            .iter()
+            .filter(|i| d.candidate.item_ids.contains(&i.id))
+            .map(|i| i.number)
+            .min()
+            .unwrap_or(0)
     };
     first(y).cmp(&first(x))
 }

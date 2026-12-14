@@ -82,7 +82,9 @@ async fn resolve_profile(
             Ok(Some(id))
         }
         (Some(profiles), None) => profiles.default_profile(txn, media_type).await,
-        (None, Some(_)) => Err(Error::invalid("this media type has no quality profiles: leave profileId out")),
+        (None, Some(_)) => {
+            Err(Error::invalid("this media type has no quality profiles: leave profileId out"))
+        }
         (None, None) => Ok(None),
     }
 }

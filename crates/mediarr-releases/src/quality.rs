@@ -142,8 +142,14 @@ pub enum Modifier {
 }
 
 impl Modifier {
-    pub const ALL: [Modifier; 6] =
-        [Modifier::None, Modifier::Regional, Modifier::Screener, Modifier::RawHd, Modifier::BrDisk, Modifier::Remux];
+    pub const ALL: [Modifier; 6] = [
+        Modifier::None,
+        Modifier::Regional,
+        Modifier::Screener,
+        Modifier::RawHd,
+        Modifier::BrDisk,
+        Modifier::Remux,
+    ];
 
     /// Radarr's number for the modifier.
     pub fn upstream_id(self) -> i32 {
@@ -190,7 +196,13 @@ pub struct Quality {
     pub modifier: Modifier,
 }
 
-const fn q(id: i32, name: &'static str, source: QualitySource, resolution: i32, modifier: Modifier) -> Quality {
+const fn q(
+    id: i32,
+    name: &'static str,
+    source: QualitySource,
+    resolution: i32,
+    modifier: Modifier,
+) -> Quality {
     Quality { id, name, source, resolution, modifier }
 }
 
@@ -236,10 +248,36 @@ pub mod movie {
     pub const RAWHD: Quality = q(10, "Raw-HD", S::Television, 1080, M::RawHd);
 
     pub const ALL: [Quality; 30] = [
-        UNKNOWN, WORKPRINT, CAM, TELESYNC, TELECINE, DVDSCR, REGIONAL, SDTV, DVD, DVDR, HDTV720P, HDTV1080P,
-        HDTV2160P, WEBDL480P, WEBDL720P, WEBDL1080P, WEBDL2160P, WEBRIP480P, WEBRIP720P, WEBRIP1080P,
-        WEBRIP2160P, BLURAY480P, BLURAY576P, BLURAY720P, BLURAY1080P, BLURAY2160P, REMUX1080P, REMUX2160P,
-        BRDISK, RAWHD,
+        UNKNOWN,
+        WORKPRINT,
+        CAM,
+        TELESYNC,
+        TELECINE,
+        DVDSCR,
+        REGIONAL,
+        SDTV,
+        DVD,
+        DVDR,
+        HDTV720P,
+        HDTV1080P,
+        HDTV2160P,
+        WEBDL480P,
+        WEBDL720P,
+        WEBDL1080P,
+        WEBDL2160P,
+        WEBRIP480P,
+        WEBRIP720P,
+        WEBRIP1080P,
+        WEBRIP2160P,
+        BLURAY480P,
+        BLURAY576P,
+        BLURAY720P,
+        BLURAY1080P,
+        BLURAY2160P,
+        REMUX1080P,
+        REMUX2160P,
+        BRDISK,
+        RAWHD,
     ];
 }
 
@@ -270,9 +308,28 @@ pub mod episode {
     pub const BLURAY576P: Quality = q(22, "Bluray-576p", S::Bluray, 576, M::None);
 
     pub const ALL: [Quality; 22] = [
-        UNKNOWN, SDTV, DVD, WEBRIP480P, WEBDL480P, BLURAY480P, BLURAY576P, HDTV720P, WEBRIP720P, WEBDL720P,
-        BLURAY720P, BLURAY1080P, HDTV1080P, WEBRIP1080P, WEBDL1080P, RAWHD, HDTV2160P, WEBRIP2160P, WEBDL2160P,
-        BLURAY2160P, BLURAY1080P_REMUX, BLURAY2160P_REMUX,
+        UNKNOWN,
+        SDTV,
+        DVD,
+        WEBRIP480P,
+        WEBDL480P,
+        BLURAY480P,
+        BLURAY576P,
+        HDTV720P,
+        WEBRIP720P,
+        WEBDL720P,
+        BLURAY720P,
+        BLURAY1080P,
+        HDTV1080P,
+        WEBRIP1080P,
+        WEBDL1080P,
+        RAWHD,
+        HDTV2160P,
+        WEBRIP2160P,
+        WEBDL2160P,
+        BLURAY2160P,
+        BLURAY1080P_REMUX,
+        BLURAY2160P_REMUX,
     ];
 }
 

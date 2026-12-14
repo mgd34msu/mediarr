@@ -1,0 +1,548 @@
+import { useQuery } from "@tanstack/react-query";
+import { Link, useParams, useSearch } from "@tanstack/react-router";
+import { useState } from "react";
+import { QueryView } from "@/app/QueryView";
+import { apiDelete, apiPost } from "@/lib/api";
+import { useCan, useMe } from "@/lib/auth";
+import { mediaTypesQuery } from "@/lib/queries";
+import {
+  AVAILABILITY_LABEL,
+  AVAILABILITY_TONE,
+  discoverListQuery,
+  discoverTitleQuery,
+  myWatchlistQuery,
+  pictureOf,
+  requestable,
+  usersQuery,
+} from "@/lib/requests";
+import type { Album, Credit, DiscoverPartStatus, DiscoverTitle, Image, MediaAvailability, MediaRequestView, Season } from "@/lib/shapes";
+import { useAction } from "@/lib/useAction";
+import { usePageTitle } from "@/lib/usePageTitle";
+import { Button } from "@/ui/Button";
+import { Dialog } from "@/ui/Dialog";
+import { Badge, Banner } from "@/ui/feedback";
+import { SelectField } from "@/ui/form";
+import { Icon } from "@/ui/Icon";
+import { ReportIssueDialog } from "../requests/Issues";
+import { type Placement, PlacementFields, RequestCard } from "../requests/RequestCard";
+import { PosterShelf, Shelf } from "./Cards";
+
+interface Shown {
+  name: string;
+  overview: string | null;
+  tagline: string | null;
+  images: Image[];
+  facts: string[];
+  genres: string[];
+  credits: Credit[];
+  seasons: Season[];
+  albums: Album[];
+  trailer: string | null;
+  collection: { id: string; name: string } | null;
+}
+
+function shownOf(title: DiscoverTitle): Shown {
+  if (title.movie) {
+    const movie = title.movie;
+    const collectionId = movie.collection ? (movie.collection.ids.tmdb ?? Object.values(movie.collection.ids)[0]) : undefined;
+    return {
+      name: movie.title,
+      overview: movie.overview,
+      tagline: movie.tagline,
+      images: movie.images,
+      facts: [movie.year ? String(movie.year) : "", movie.runtime ? `${movie.runtime} min` : "", movie.certifications[0]?.rating ?? "", movie.status ?? ""].filter(Boolean),
+      genres: movie.genres,
+      credits: movie.credits,
+      seasons: [],
+      albums: [],
+      trailer: movie.trailer,
+      collection: movie.collection && collectionId ? { id: collectionId, name: movie.collection.title } : null,
+    };
+  }
+  if (title.series) {
+    const series = title.series;
+    return {
+      name: series.title,
+      overview: series.overview,
+      tagline: null,
+      images: series.images,
+      facts: [
+        series.year ? String(series.year) : "",
+        series.networks[0]?.name ?? "",
+        `${series.seasons.filter((season) => season.number > 0).length} seasons`,
+        series.status ?? "",
+      ].filter(Boolean),
+      genres: series.genres,
+      credits: series.credits,
+      seasons: series.seasons,
+      albums: [],
+      trailer: null,
+      collection: null,
+    };
+  }
+  const artist = title.artist;
+  return {
+    name: artist?.name ?? title.foreignId,
+    overview: artist?.overview ?? null,
+    tagline: artist?.disambiguation ?? null,
+    images: artist?.images ?? [],
+    facts: [artist?.kind ?? "", artist?.country ?? "", artist?.begin ? `${artist.begin}${artist.end ? `–${artist.end}` : ""}` : ""].filter(Boolean),
+    genres: artist?.genres ?? [],
+    credits: [],
+    seasons: [],
+    albums: artist?.albums ?? [],
+    trailer: null,
+    collection: null,
+  };
+}
+
+function partOf(parts: DiscoverPartStatus[], season?: number, album?: string): DiscoverPartStatus | undefined {
+  return parts.find((part) => (season !== undefined ? part.number === season : part.foreignId === album));
+}
+
+function AvailabilityBadge({ availability, label }: { availability: MediaAvailability; label?: string }) {
+  if (availability === "unknown") return null;
+  return (
+    <Badge tone={AVAILABILITY_TONE[availability]}>
+      {label ? `${label}: ` : ""}
+      {AVAILABILITY_LABEL[availability]}
+    </Badge>
+  );
+}
+
+/** Asking for a title: which seasons or albums, which version, and (for those who may) where it goes. */
+function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle; shown: Shown; fourK: boolean; onClose: () => void }) {
+  const can = useCan();
+  const advanced = can("REQUEST_ADVANCED", "MANAGE_REQUESTS");
+  const manage = can("MANAGE_REQUESTS");
+  const availabilityOf = (part: DiscoverPartStatus | undefined) => (part ? (fourK ? part.availability4k : part.availability) : "unknown");
+  const open = (availability: MediaAvailability) => availability === "unknown";
+  const seasons = shown.seasons.filter((season) => open(availabilityOf(partOf(title.parts, season.number))));
+  const albums = shown.albums.filter((album) => {
+    const id = album.ids.musicbrainz;
+    return id !== undefined && open(availabilityOf(partOf(title.parts, undefined, id)));
+  });
+  const [chosenSeasons, setChosenSeasons] = useState<Set<number>>(() => new Set(seasons.filter((season) => season.number > 0).map((season) => season.number)));
+  const [chosenAlbums, setChosenAlbums] = useState<Set<string>>(
+    () => new Set(albums.filter((album) => (album.kind ?? "album").toLowerCase() === "album" && album.secondaryTypes.length === 0).map((album) => album.ids.musicbrainz ?? "")),
+  );
+  const [placement, setPlacement] = useState<Placement>({ rootFolderId: null, profileId: null, tags: [] });
+  const [userId, setUserId] = useState<number | null>(null);
+  const users = useQuery({ ...usersQuery({ page: 1, search: "", sort: "name" }), enabled: manage });
+  const isSeries = title.mediaType === "series" || title.series !== null;
+  const isArtist = title.artist !== null;
+  const nothing = (isSeries && chosenSeasons.size === 0) || (isArtist && chosenAlbums.size === 0);
+
+  const send = useAction(
+    () =>
+      apiPost<MediaRequestView>("/request", {
+        mediaType: title.mediaType,
+        source: title.source,
+        foreignId: title.foreignId,
+        is4k: fourK,
+        seasons: isSeries ? [...chosenSeasons].sort((a, b) => a - b) : [],
+        albums: isArtist ? [...chosenAlbums] : [],
+        ...(userId !== null ? { userId } : {}),
+        ...(advanced ? { rootFolderId: placement.rootFolderId, profileId: placement.profileId, tags: placement.tags.length > 0 ? placement.tags : null } : {}),
+      }),
+    {
+      refresh: ["mediaRequest", "discover"],
+      done: (request) => (request.status === "pending" ? `${shown.name} was requested` : `${shown.name} was requested and approved`),
+      failed: `${shown.name} was not requested.`,
+      onDone: onClose,
+    },
+  );
+
+  const toggle = <T,>(set: Set<T>, value: T, on: boolean) => {
+    const next = new Set(set);
+    if (on) next.add(value);
+    else next.delete(value);
+    return next;
+  };
+
+  return (
+    <Dialog
+      open
+      title={`Request ${shown.name}${fourK ? " in 4K" : ""}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" icon="inbox" busy={send.isPending} disabled={nothing} onClick={() => send.mutate(undefined)}>
+            Request
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-5">
+        <p className="text-sm text-ink-muted">Into the version “{fourK ? title.fourKVersionName : title.versionName}”.</p>
+        {isSeries ? (
+          <fieldset>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <legend className="text-sm font-medium">Seasons</legend>
+              <Button
+                variant="quiet"
+                onClick={() =>
+                  setChosenSeasons(chosenSeasons.size === seasons.length ? new Set() : new Set(seasons.map((season) => season.number)))
+                }
+              >
+                {chosenSeasons.size === seasons.length ? "None" : "All"}
+              </Button>
+            </div>
+            <ul className="divide-y divide-line rounded-lg border border-line">
+              {shown.seasons.map((season) => {
+                const part = partOf(title.parts, season.number);
+                const availability = availabilityOf(part);
+                const free = open(availability);
+                return (
+                  <li key={season.number}>
+                    <label className="flex min-h-12 items-center gap-3 px-3 text-sm">
+                      <input
+                        type="checkbox"
+                        className="size-5 accent-(--color-accent)"
+                        disabled={!free}
+                        checked={free && chosenSeasons.has(season.number)}
+                        onChange={(event) => setChosenSeasons(toggle(chosenSeasons, season.number, event.target.checked))}
+                      />
+                      <span className="flex-1">
+                        {season.number === 0 ? "Specials" : (season.title ?? `Season ${season.number}`)}
+                        {season.episodeCount ? <span className="text-ink-muted"> · {season.episodeCount} episodes</span> : null}
+                      </span>
+                      <AvailabilityBadge availability={availability} />
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+          </fieldset>
+        ) : null}
+        {isArtist ? (
+          <fieldset>
+            <legend className="mb-2 text-sm font-medium">Albums</legend>
+            <ul className="max-h-80 divide-y divide-line overflow-y-auto rounded-lg border border-line">
+              {shown.albums.map((album) => {
+                const id = album.ids.musicbrainz ?? "";
+                const availability = availabilityOf(partOf(title.parts, undefined, id));
+                const free = id !== "" && open(availability);
+                return (
+                  <li key={id || album.title}>
+                    <label className="flex min-h-12 items-center gap-3 px-3 text-sm">
+                      <input
+                        type="checkbox"
+                        className="size-5 accent-(--color-accent)"
+                        disabled={!free}
+                        checked={free && chosenAlbums.has(id)}
+                        onChange={(event) => setChosenAlbums(toggle(chosenAlbums, id, event.target.checked))}
+                      />
+                      <span className="flex-1">
+                        {album.title}
+                        <span className="text-ink-muted"> · {[album.releaseDate?.slice(0, 4), album.kind, ...album.secondaryTypes].filter(Boolean).join(" · ")}</span>
+                      </span>
+                      <AvailabilityBadge availability={availability} />
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+          </fieldset>
+        ) : null}
+        {manage ? (
+          <SelectField label="Request for" value={userId === null ? "" : String(userId)} onChange={(event) => setUserId(event.target.value === "" ? null : Number(event.target.value))}>
+            <option value="">Myself</option>
+            {(users.data?.records ?? []).map((user) => (
+              <option key={user.id} value={user.id}>
+                {user.displayName}
+              </option>
+            ))}
+          </SelectField>
+        ) : null}
+        {advanced ? (
+          <details className="rounded-lg border border-line p-3">
+            <summary className="min-h-8 cursor-pointer text-sm font-medium">Where it goes</summary>
+            <div className="mt-3">
+              <PlacementFields mediaType={title.mediaType} value={placement} onChange={setPlacement} />
+            </div>
+          </details>
+        ) : null}
+      </div>
+    </Dialog>
+  );
+}
+
+function CastShelf({ credits }: { credits: Credit[] }) {
+  const cast = credits.filter((credit) => credit.kind === "cast").slice(0, 24);
+  if (cast.length === 0) return null;
+  return (
+    <Shelf title="Cast">
+      {cast.map((credit) => {
+        const id = credit.ids.tmdb ?? Object.values(credit.ids)[0];
+        const picture = pictureOf(credit.images, 250, "headshot");
+        const body = (
+          <>
+            <div className="aspect-square overflow-hidden rounded-full bg-surface-raised">
+              {picture ? <img src={picture} alt="" loading="lazy" className="size-full object-cover" /> : <Icon name="user" className="m-auto mt-6 size-10 text-ink-muted" />}
+            </div>
+            <p className="mt-2 line-clamp-2 text-sm font-medium">{credit.name}</p>
+            {credit.character ? <p className="line-clamp-2 text-xs text-ink-muted">{credit.character}</p> : null}
+          </>
+        );
+        return id ? (
+          <Link key={`${credit.name}:${credit.character ?? ""}`} to="/discover/person/$id" params={{ id }} className="w-24 shrink-0 snap-start text-center sm:w-28">
+            {body}
+          </Link>
+        ) : (
+          <div key={`${credit.name}:${credit.character ?? ""}`} className="w-24 shrink-0 snap-start text-center sm:w-28">
+            {body}
+          </div>
+        );
+      })}
+    </Shelf>
+  );
+}
+
+function Watchlist({ title, name }: { title: DiscoverTitle; name: string }) {
+  const watchlist = useQuery(myWatchlistQuery());
+  const entry = watchlist.data?.find((one) => one.mediaType === title.mediaType && one.foreignId === title.foreignId);
+  const add = useAction(() => apiPost("/me/watchlist", { mediaType: title.mediaType, source: title.source, foreignId: title.foreignId, title: name }), {
+    refresh: ["userWatchlist"],
+    done: () => `${name} is on your watchlist`,
+    failed: `${name} was not put on your watchlist.`,
+  });
+  const remove = useAction((id: number) => apiDelete(`/me/watchlist/${id}`), {
+    refresh: ["userWatchlist"],
+    done: () => `${name} is off your watchlist`,
+    failed: `${name} was not taken off your watchlist.`,
+  });
+  if (!watchlist.data) return null;
+  return entry ? (
+    <Button icon="star" busy={remove.isPending} onClick={() => remove.mutate(entry.id)}>
+      On your watchlist
+    </Button>
+  ) : (
+    <Button icon="star" busy={add.isPending} onClick={() => add.mutate(undefined)}>
+      Watchlist
+    </Button>
+  );
+}
+
+function TitleView({ title }: { title: DiscoverTitle }) {
+  const me = useMe();
+  const can = useCan();
+  const shown = shownOf(title);
+  usePageTitle(shown.name, "Discover");
+  const [dialog, setDialog] = useState<"request" | "request4k" | "issue" | null>(null);
+  const mediaTypes = useQuery(mediaTypesQuery());
+  const area = mediaTypes.data?.find((type) => type.id === title.mediaType)?.area;
+  const kind = title.movie ? "MOVIE" : title.series ? "TV" : "MUSIC";
+  const mayRequest =
+    kind === "MOVIE" ? can("REQUEST", "REQUEST_MOVIE") : kind === "TV" ? can("REQUEST", "REQUEST_TV") : can("REQUEST", "REQUEST_MUSIC");
+  const mayRequest4k = title.fourKVersionName !== null && (kind === "MOVIE" ? can("REQUEST_4K", "REQUEST_4K_MOVIE") : kind === "TV" ? can("REQUEST_4K", "REQUEST_4K_TV") : false);
+  const backdrop = pictureOf(shown.images, undefined, "fanart", "banner");
+  const poster = pictureOf(shown.images, 500, title.artist ? "thumb" : "poster", "poster", "cover", "thumb");
+  const logo = pictureOf(shown.images, 70, "logo");
+  const available = title.status.availability === "available" || title.status.availability === "partiallyAvailable";
+  const block = useAction(() => apiPost("/request/blocklist", { mediaType: title.mediaType, source: title.source, foreignId: title.foreignId, title: shown.name }), {
+    refresh: ["mediaRequestBlock", "discover"],
+    done: () => `${shown.name} is on the request blocklist`,
+    failed: `${shown.name} was not put on the request blocklist.`,
+  });
+  const playable = title.presence.filter((presence) => presence.link);
+  const isMovieOrSeries = title.movie !== null || title.series !== null;
+  const tmdb = title.source === "tmdb" ? title.foreignId : (title.movie?.ids.tmdb ?? title.series?.ids.tmdb);
+  const media = title.movie ? "movie" : "series";
+
+  return (
+    <article>
+      <header className="relative -mx-4 -mt-6 mb-8 overflow-hidden sm:-mx-6">
+        {backdrop ? <img src={backdrop} alt="" className="absolute inset-0 size-full object-cover" /> : <div className="absolute inset-0 bg-surface" />}
+        <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/80 to-canvas/20" />
+        <div className="relative flex flex-col gap-6 px-4 pt-28 pb-6 sm:flex-row sm:items-end sm:px-6 sm:pt-56">
+          {poster ? (
+            <img src={poster} alt="" className={`w-36 shrink-0 rounded-xl object-cover shadow-2xl ring-1 ring-line sm:w-52 ${title.artist ? "aspect-square" : "aspect-[2/3]"}`} />
+          ) : null}
+          <div className="min-w-0 flex-1">
+            <div className="mb-2 flex flex-wrap gap-2">
+              <AvailabilityBadge availability={title.status.availability} />
+              {title.fourKVersionName ? <AvailabilityBadge availability={title.status.availability4k} label="4K" /> : null}
+              {title.blocklisted ? <Badge tone="danger">On the request blocklist</Badge> : null}
+              {title.openIssues > 0 ? <Badge tone="warn">{title.openIssues === 1 ? "1 open issue" : `${title.openIssues} open issues`}</Badge> : null}
+            </div>
+            {logo ? <img src={logo} alt="" className="mb-2 h-14 w-auto max-w-full object-contain object-left sm:h-20" /> : null}
+            <h1 className={logo ? "sr-only" : "text-3xl font-bold tracking-tight sm:text-5xl"}>{shown.name}</h1>
+            {shown.facts.length > 0 ? <p className="mt-2 text-ink-muted">{shown.facts.join(" · ")}</p> : null}
+            {shown.genres.length > 0 ? <p className="mt-1 text-sm text-ink-muted">{shown.genres.join(", ")}</p> : null}
+            <div className="mt-5 flex flex-wrap gap-2">
+              {playable.map((presence) => (
+                <a
+                  key={`${presence.serverId}:${presence.is4k}`}
+                  href={presence.link ?? undefined}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-ok px-4 text-sm font-semibold text-canvas hover:opacity-90"
+                >
+                  <Icon name="play" className="size-5" />
+                  Play on {presence.serverName}
+                  {presence.is4k ? " (4K)" : ""}
+                </a>
+              ))}
+              {mayRequest && !title.blocklisted && requestable(title.status) ? (
+                <Button variant="primary" icon="inbox" onClick={() => setDialog("request")}>
+                  {title.status.availability === "partiallyAvailable" ? "Request more" : "Request"}
+                </Button>
+              ) : null}
+              {mayRequest4k && !title.blocklisted && requestable(title.status, true) ? (
+                <Button icon="inbox" onClick={() => setDialog("request4k")}>
+                  Request in 4K
+                </Button>
+              ) : null}
+              {can("CREATE_ISSUES") && (available || title.presence.length > 0 || title.status.titleId !== null) ? (
+                <Button icon="flag" onClick={() => setDialog("issue")}>
+                  Report an issue
+                </Button>
+              ) : null}
+              <Watchlist title={title} name={shown.name} />
+              {title.status.titleId !== null && area && can("MANAGE_SETTINGS") ? (
+                <Link
+                  to="/$area/$titleId"
+                  params={{ area, titleId: String(title.status.titleId) }}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-line bg-surface-raised px-4 text-sm hover:bg-line"
+                >
+                  <Icon name="library" className="size-5" />
+                  In the library
+                </Link>
+              ) : null}
+              {can("MANAGE_BLOCKLIST") && !title.blocklisted ? (
+                <Button variant="quiet" icon="shield" busy={block.isPending} onClick={() => block.mutate(undefined)}>
+                  Blocklist
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {title.stale ? <Banner tone="warn" title="Some of this is from the cache: the provider could not be reached." /> : null}
+
+      <div className="grid gap-8 lg:grid-cols-[1fr_18rem]">
+        <div className="min-w-0">
+          {shown.tagline ? <p className="mb-2 text-lg text-ink-muted italic">{shown.tagline}</p> : null}
+          {shown.overview ? <p className="max-w-3xl whitespace-pre-line">{shown.overview}</p> : <p className="text-ink-muted">There is no overview.</p>}
+          {title.requests.length > 0 ? (
+            <section className="mt-8">
+              <h2 className="mb-3 text-lg font-semibold">Requests</h2>
+              <div className="flex flex-col gap-3">
+                {title.requests.map((request) => (
+                  <RequestCard key={request.id} request={request} showTitle={false} />
+                ))}
+              </div>
+            </section>
+          ) : null}
+        </div>
+        <aside className="flex flex-col gap-4 text-sm">
+          {shown.collection ? (
+            <Link to="/discover/collection/$id" params={{ id: shown.collection.id }} className="rounded-xl border border-line bg-surface p-4 hover:border-accent">
+              <span className="text-xs text-ink-muted uppercase">Part of</span>
+              <span className="block font-medium">{shown.collection.name}</span>
+            </Link>
+          ) : null}
+          {shown.trailer ? (
+            <a href={shown.trailer} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-2 text-accent hover:underline">
+              <Icon name="play" className="size-4" />
+              Trailer
+            </a>
+          ) : null}
+          {title.presence.length > 0 ? (
+            <div className="rounded-xl border border-line bg-surface p-4">
+              <h2 className="mb-2 font-medium">On the media servers</h2>
+              <ul className="flex flex-col gap-2">
+                {title.presence.map((presence) => (
+                  <li key={`${presence.serverId}:${presence.externalId}`}>
+                    {presence.serverName}
+                    {presence.is4k ? " (4K)" : ""}
+                    <span className="text-ink-muted">{presence.playCount > 0 ? ` · played ${presence.playCount}×` : ""}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {me.user.permissions === 0 ? <p className="text-ink-muted">Your account may not request anything yet.</p> : null}
+        </aside>
+      </div>
+
+      {shown.seasons.length > 0 ? (
+        <section className="mt-10">
+          <h2 className="mb-3 text-lg font-semibold">Seasons</h2>
+          <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
+            {shown.seasons.map((season) => {
+              const part = partOf(title.parts, season.number);
+              return (
+                <li key={season.number} className="flex min-h-12 flex-wrap items-center gap-3 px-4 py-2">
+                  <span className="flex-1 font-medium">{season.number === 0 ? "Specials" : (season.title ?? `Season ${season.number}`)}</span>
+                  <span className="text-sm text-ink-muted">
+                    {[season.airDate?.slice(0, 4), season.episodeCount ? `${season.episodeCount} episodes` : null].filter(Boolean).join(" · ")}
+                  </span>
+                  {part ? <AvailabilityBadge availability={part.availability} /> : null}
+                  {part && title.fourKVersionName ? <AvailabilityBadge availability={part.availability4k} label="4K" /> : null}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
+
+      {shown.albums.length > 0 ? (
+        <section className="mt-10">
+          <h2 className="mb-3 text-lg font-semibold">Albums</h2>
+          <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
+            {shown.albums.map((album) => {
+              const part = partOf(title.parts, undefined, album.ids.musicbrainz);
+              return (
+                <li key={album.ids.musicbrainz ?? album.title} className="flex min-h-12 flex-wrap items-center gap-3 px-4 py-2">
+                  <span className="flex-1 font-medium">{album.title}</span>
+                  <span className="text-sm text-ink-muted">{[album.releaseDate?.slice(0, 4), album.kind, ...album.secondaryTypes].filter(Boolean).join(" · ")}</span>
+                  {part ? <AvailabilityBadge availability={part.availability} /> : null}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
+
+      <div className="mt-10 flex flex-col gap-10">
+        <CastShelf credits={shown.credits} />
+        {isMovieOrSeries && tmdb ? (
+          <>
+            <PosterShelf title="Recommended" query={discoverListQuery({ media, list: "recommendations", id: tmdb })} />
+            <PosterShelf title="Similar" query={discoverListQuery({ media, list: "similar", id: tmdb })} />
+          </>
+        ) : null}
+      </div>
+
+      {dialog === "request" || dialog === "request4k" ? <RequestDialog title={title} shown={shown} fourK={dialog === "request4k"} onClose={() => setDialog(null)} /> : null}
+      {dialog === "issue" ? (
+        <ReportIssueDialog
+          mediaType={title.mediaType}
+          source={title.source}
+          foreignId={title.foreignId}
+          name={shown.name}
+          seasons={shown.seasons.map((season) => season.number)}
+          fourK={title.fourKVersionName !== null}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+    </article>
+  );
+}
+
+/** A title's request page: everything about it, what of it is there, and asking for it. */
+export function TitleRequestPage() {
+  const { mediaType, id } = useParams({ from: "/discover/title/$mediaType/$id" });
+  const { source } = useSearch({ from: "/discover/title/$mediaType/$id" });
+  const title = useQuery(discoverTitleQuery(mediaType, id, source || undefined));
+  return (
+    <QueryView query={title} loading="Loading the title" failure="The title could not be loaded.">
+      {(data) => <TitleView title={data} />}
+    </QueryView>
+  );
+}
+

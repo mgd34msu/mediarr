@@ -17,21 +17,36 @@ re_list!(
     REPORT_ALBUM_TITLE,
     [
         // ruTracker: (Genre) [Source]? Artist - Discography.
-        (I, r"^(?:\(.+?\))(?:\W*(?:\[(?<source>.+?)\]))?\W*(?<artist>.+?)(?: - )(?<discography>Discography|Discografia).+?(?<startyear>\d{4}).+?(?<endyear>\d{4})"),
+        (
+            I,
+            r"^(?:\(.+?\))(?:\W*(?:\[(?<source>.+?)\]))?\W*(?<artist>.+?)(?: - )(?<discography>Discography|Discografia).+?(?<startyear>\d{4}).+?(?<endyear>\d{4})"
+        ),
         // Artist - Discography with two years.
-        (I, r"^(?<artist>.+?)(?: - )(?:.+?)?(?<discography>Discography|Discografia).+?(?<startyear>\d{4}).+?(?<endyear>\d{4})"),
+        (
+            I,
+            r"^(?<artist>.+?)(?: - )(?:.+?)?(?<discography>Discography|Discografia).+?(?<startyear>\d{4}).+?(?<endyear>\d{4})"
+        ),
         // Artist - Discography with an end year.
         (I, r"^(?<artist>.+?)(?: - )(?:.+?)?(?<discography>Discography|Discografia).+?(?<endyear>\d{4})"),
         // Artist Discography with two years.
-        (I, r"^(?<artist>.+?)\W*(?<discography>Discography|Discografia).+?(?<startyear>\d{4}).+?(?<endyear>\d{4})"),
+        (
+            I,
+            r"^(?<artist>.+?)\W*(?<discography>Discography|Discografia).+?(?<startyear>\d{4}).+?(?<endyear>\d{4})"
+        ),
         // Artist Discography with an end year.
         (I, r"^(?<artist>.+?)\W*(?<discography>Discography|Discografia).+?(?<endyear>\d{4})"),
         // Artist Discography.
         (I, r"^(?<artist>.+?)\W*(?<discography>Discography|Discografia)"),
         // ruTracker: (Genre) [Source]? Artist - Album - Year.
-        (I, r"^(?:\(.+?\))(?:\W*(?:\[(?<source>.+?)\]))?\W*(?<artist>.+?)(?: - )(?<album>.+?)(?: - )(?<releaseyear>\d{4})"),
+        (
+            I,
+            r"^(?:\(.+?\))(?:\W*(?:\[(?<source>.+?)\]))?\W*(?<artist>.+?)(?: - )(?<album>.+?)(?: - )(?<releaseyear>\d{4})"
+        ),
         // Artist-Album-Version-Source-Year: Imagine Dragons-Smoke And Mirrors-Deluxe Edition-2CD-FLAC-2015-JLM.
-        (I, r"^(?<artist>.+?)[-](?<album>.+?)[-](?:[\(|\[]?)(?<version>.+?(?:Edition)?)(?:[\)|\]]?)[-](?<source>\d?CD|WEB).+?(?<releaseyear>\d{4})"),
+        (
+            I,
+            r"^(?<artist>.+?)[-](?<album>.+?)[-](?:[\(|\[]?)(?<version>.+?(?:Edition)?)(?:[\)|\]]?)[-](?<source>\d?CD|WEB).+?(?<releaseyear>\d{4})"
+        ),
         // Artist-Album-Source-Year: Dani_Sbert-Togheter-WEB-2017-FURY.
         (I, r"^(?<artist>.+?)[-](?<album>.+?)[-](?<source>\d?CD|WEB).+?(?<releaseyear>\d{4})"),
         // Artist - Album (Year), strict.
@@ -87,13 +102,21 @@ re!(
     I,
     r"^(?:\[\s*)?(?:www\.)?[-a-z0-9-]{1,256}\.(?:[a-z]{2,6}\.[a-z]{2,6}|xn--[a-z0-9-]{4,}|[a-z]{2,})\b(?:\s*\]|[ -]{2,})[ -]*"
 );
-re!(WEBSITE_POSTFIX, I, r"(?:\[\s*)?(?:www\.)?[-a-z0-9-]{1,256}\.(?:xn--[a-z0-9-]{4,}|[a-z]{2,6})\b(?:\s*\])$");
+re!(
+    WEBSITE_POSTFIX,
+    I,
+    r"(?:\[\s*)?(?:www\.)?[-a-z0-9-]{1,256}\.(?:xn--[a-z0-9-]{4,}|[a-z]{2,6})\b(?:\s*\])$"
+);
 re!(
     AIR_DATE,
     I,
     r"^(.*?)(?<!\d)((?<airyear>\d{4})[_.-](?<airmonth>[0-1][0-9])[_.-](?<airday>[0-3][0-9])|(?<airmonth>[0-1][0-9])[_.-](?<airday>[0-3][0-9])[_.-](?<airyear>\d{4}))(?!\d)"
 );
-re!(SIX_DIGIT_AIR_DATE, I, r"(?<=[_.-])(?<airdate>(?<!\d)(?<airyear>[1-9]\d{1})(?<airmonth>[0-1][0-9])(?<airday>[0-3][0-9]))(?=[_.-])");
+re!(
+    SIX_DIGIT_AIR_DATE,
+    I,
+    r"(?<=[_.-])(?<airdate>(?<!\d)(?<airyear>[1-9]\d{1})(?<airmonth>[0-1][0-9])(?<airday>[0-3][0-9]))(?=[_.-])"
+);
 re!(CLEAN_TORRENT_SUFFIX, I, r"\[(?:ettv|rartv|rarbg|cttv)\]$");
 re!(WORD_DELIMITER, CS, r"(\s|\.|,|_|-|=|\|)+");
 re!(PUNCTUATION, CS, r"[^\w\s]");

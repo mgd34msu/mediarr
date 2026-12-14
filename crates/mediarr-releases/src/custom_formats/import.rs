@@ -7,8 +7,8 @@ use serde_json::{Map, Value, json};
 use utoipa::ToSchema;
 
 use super::model::{
-    Condition, ConditionKind, CustomFormat, LanguageField, NumberField, PatternField, RangeField, Specification,
-    YearField,
+    Condition, ConditionKind, CustomFormat, LanguageField, NumberField, PatternField, RangeField,
+    Specification, YearField,
 };
 
 /// A custom format read from an export, not stored yet.

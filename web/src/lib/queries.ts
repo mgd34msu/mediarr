@@ -153,7 +153,7 @@ const ALSO: Record<string, string[]> = {
   // A finished command is how tasks, backups and health checks get done.
   command: ["task", "backup", "metadataCache", "queue"],
   // Titles carry tags and live in root folders; their counts are part of both.
-  title: ["tag", "rootFolder"],
+  title: ["tag", "rootFolder", "discover"],
   tag: ["title"],
   // A provider's state is part of the health of the application and of each media type's order.
   metadataProvider: ["health", "metadataSettings"],
@@ -167,11 +167,20 @@ const ALSO: Record<string, string[]> = {
   // A grab adds to the queue; a failed download adds to the blocklist.
   grab: ["queue"],
   downloadFailed: ["queue", "blocklist"],
-  downloadImported: ["queue", "title"],
+  downloadImported: ["queue", "title", "mediaRequest", "discover"],
   queue: ["blocklist"],
   // Indexers and proxies carry tags; what a tag is used by counts them.
   indexer: ["tag"],
   indexerProxy: ["tag"],
+  // Requests, the blocklist and what the media servers hold are the marks on Discover.
+  mediaRequest: ["discover", "issue"],
+  mediaRequestBlock: ["discover"],
+  mediaServer: ["discover", "mediaServerItem"],
+  mediaServerItem: ["discover", "mediaRequest"],
+  // A changed user may be the one signed in.
+  user: ["authMe"],
+  issue: ["discover"],
+  userWatchlist: ["discover"],
 };
 
 /** The first parts of the keys to refresh when the server announces a change to `resource`. */

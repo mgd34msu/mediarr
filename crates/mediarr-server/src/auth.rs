@@ -1,0 +1,338 @@
+//! Who is asking, and whether they may: every request to the API, and to the Newznab and
+//! Torznab addresses, passes through [`authenticate`].
+//!
+//! A request is recognised by an API key (`X-Api-Key`, or the `apikey` query parameter that
+//! Newznab clients send), the session cookie, HTTP Basic credentials, or the user header of a
+//! trusted proxy, as the sign-in settings say. What each address needs is in [`rule_for`]: a
+//! few are open to anyone, some to anyone signed in, the rest to the permissions they name.
+
+use std::net::{IpAddr, SocketAddr};
+
+use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use mediarr_core::Core;
+use mediarr_users::auth::{ClientInfo, Credentials};
+use mediarr_users::permissions as p;
+use mediarr_users::settings::AuthMethod;
+use mediarr_users::{Identity, Users};
+
+use crate::api::ApiError;
+
+/// The cookie a browser's session is kept in.
+pub const SESSION_COOKIE: &str = "mediarr_session";
+
+/// What an address needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    /// Anyone, signed in or not.
+    Open,
+    /// Anyone signed in.
+    SignedIn,
+    /// Someone holding one of these permissions.
+    Any(&'static [i64]),
+}
+
+const SETTINGS: Rule = Rule::Any(&[p::MANAGE_SETTINGS]);
+const LIBRARY_READ: Rule = Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]);
+const CHOICES: Rule = Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS, p::REQUEST_ADVANCED]);
+const USERS: Rule = Rule::Any(&[p::MANAGE_USERS]);
+
+/// What an address below `/api/v1` needs, by method and path.
+pub fn rule_for(method: &Method, path: &str) -> Rule {
+    let reads = matches!(*method, Method::GET | Method::HEAD);
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let first = segments.first().copied().unwrap_or_default();
+    let second = segments.get(1).copied().unwrap_or_default();
+    match first {
+        "ping" | "openapi.json" => Rule::Open,
+        "auth" => match second {
+            "status" | "login" | "setup" | "plex" => Rule::Open,
+            _ => Rule::SignedIn,
+        },
+        "me" | "discover" | "request" | "issue" | "events" => Rule::SignedIn,
+        "user" => match second {
+            "permissions" | "roles" => Rule::SignedIn,
+            _ => USERS,
+        },
+        // Those who manage users import them from the servers: they see the list of servers
+        // (never their tokens) and their accounts.
+        "mediaserver" if reads && (second.is_empty() || segments.get(2) == Some(&"accounts")) => {
+            Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_USERS])
+        }
+        "mediaserver" => SETTINGS,
+        "system" if second == "status" => Rule::SignedIn,
+        "mediatype" => Rule::SignedIn,
+        "metadata" => {
+            let third = segments.get(2).copied().unwrap_or_default();
+            let lookup = matches!(third, "search" | "lookup" | "title" | "album" | "credits" | "artwork");
+            if reads && (second == "image" || second == "mediatype" || lookup) {
+                Rule::SignedIn
+            } else {
+                SETTINGS
+            }
+        }
+        "library" | "title" | "version" if reads => LIBRARY_READ,
+        "tag" | "rootfolder" if reads => CHOICES,
+        _ => SETTINGS,
+    }
+}
+
+/// The signed-in user, put into the request by [`authenticate`].
+#[derive(Debug, Clone)]
+pub struct Caller(pub Identity);
+
+/// Who asks, if anyone: what [`authenticate`] found, for the handlers that serve anyone.
+#[derive(Debug, Clone)]
+pub struct MaybeCaller(pub Option<Identity>);
+
+/// Where a request comes from, for the sessions that sign-in makes.
+#[derive(Debug, Clone, Default)]
+pub struct Client {
+    pub info: ClientInfo,
+    /// Whether the browser reached the server over HTTPS (said by a trusted proxy).
+    pub secure: bool,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Caller {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        match parts.extensions.get::<MaybeCaller>() {
+            Some(MaybeCaller(Some(identity))) => Ok(Caller(identity.clone())),
+            _ => Err(unauthorized("sign in first")),
+        }
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for MaybeCaller {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(parts.extensions.get::<MaybeCaller>().cloned().unwrap_or(MaybeCaller(None)))
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Client {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(parts.extensions.get::<Client>().cloned().unwrap_or_default())
+    }
+}
+
+pub fn unauthorized(message: impl Into<String>) -> ApiError {
+    ApiError { status: StatusCode::UNAUTHORIZED, code: "unauthorized", message: message.into() }
+}
+
+pub fn forbidden(message: impl Into<String>) -> ApiError {
+    ApiError { status: StatusCode::FORBIDDEN, code: "forbidden", message: message.into() }
+}
+
+fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+/// The value of one cookie.
+pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|pair| {
+            let (key, value) = pair.trim().split_once('=')?;
+            (key == name).then(|| value.trim().to_string())
+        })
+}
+
+fn query_value(query: Option<&str>, name: &str) -> Option<String> {
+    query?.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        if !key.eq_ignore_ascii_case(name) {
+            return None;
+        }
+        let value = url::form_urlencoded::parse(format!("v={value}").as_bytes())
+            .next()
+            .map(|(_, v)| v.into_owned())?;
+        (!value.is_empty()).then_some(value)
+    })
+}
+
+fn basic(headers: &HeaderMap) -> Option<(String, String)> {
+    use base64::Engine as _;
+    let value = header_text(headers, header::AUTHORIZATION.as_str())?;
+    let encoded = value.strip_prefix("Basic ").or_else(|| value.strip_prefix("basic "))?;
+    let decoded = base64::engine::general_purpose::STANDARD.decode(encoded.trim()).ok()?;
+    let text = String::from_utf8(decoded).ok()?;
+    let (name, password) = text.split_once(':')?;
+    Some((name.to_string(), password.to_string()))
+}
+
+fn peer(request: &Request) -> Option<IpAddr> {
+    request.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(address)| address.ip())
+}
+
+/// Recognises who sends a request and lets it through if the address allows them.
+pub async fn authenticate(State(core): State<Core>, mut request: Request, next: Next) -> Response {
+    let Some(users) = core.service::<Users>() else {
+        return ApiError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "unavailable",
+            message: "the users service is not running".into(),
+        }
+        .into_response();
+    };
+    let rule = rule_for(request.method(), request.uri().path());
+    let headers = request.headers();
+    let settings = users.auth_settings();
+    let peer = peer(&request);
+    let forwarded_for = header_text(headers, "x-forwarded-for");
+    let credentials = Credentials {
+        api_key: header_text(headers, "x-api-key").or_else(|| query_value(request.uri().query(), "apikey")),
+        session: cookie(headers, SESSION_COOKIE),
+        basic: basic(headers),
+        external_user: header_text(headers, settings.external_user_header.trim()),
+        peer,
+        forwarded_for: forwarded_for.clone(),
+    };
+    let trusted = users.trusted_proxy(peer);
+    let client = Client {
+        info: ClientInfo {
+            address: users.client_address(peer, forwarded_for.as_deref()),
+            user_agent: header_text(headers, header::USER_AGENT.as_str()),
+        },
+        secure: trusted
+            && header_text(headers, "x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https")),
+    };
+    let identity = match users.authenticate(&credentials).await {
+        Ok(identity) => identity,
+        Err(error) if rule == Rule::Open => {
+            tracing::debug!(%error, "credentials on an open address were not accepted");
+            None
+        }
+        Err(error) => return challenge(ApiError::from(error), settings.method),
+    };
+    match (rule, &identity) {
+        (Rule::Open, _) => {}
+        (_, None) => {
+            let setup = users.user_count().await.unwrap_or(0) == 0;
+            let error = if setup {
+                ApiError {
+                    status: StatusCode::UNAUTHORIZED,
+                    code: "setup_required",
+                    message: "Mediarr has no owner yet: set one up first".into(),
+                }
+            } else {
+                unauthorized("sign in first")
+            };
+            return challenge(error, settings.method);
+        }
+        (Rule::SignedIn, Some(_)) => {}
+        (Rule::Any(wanted), Some(identity)) => {
+            if !identity.has_any(wanted) {
+                return forbidden("you do not have the permission this needs").into_response();
+            }
+        }
+    }
+    request.extensions_mut().insert(MaybeCaller(identity));
+    request.extensions_mut().insert(client);
+    next.run(request).await
+}
+
+/// The Newznab and Torznab addresses: a program with an API key of a user who manages the
+/// settings.
+pub async fn authenticate_feed(State(core): State<Core>, request: Request, next: Next) -> Response {
+    let Some(users) = core.service::<Users>() else {
+        return unauthorized("the users service is not running").into_response();
+    };
+    let credentials = Credentials {
+        api_key: header_text(request.headers(), "x-api-key")
+            .or_else(|| query_value(request.uri().query(), "apikey")),
+        session: cookie(request.headers(), SESSION_COOKIE),
+        peer: peer(&request),
+        forwarded_for: header_text(request.headers(), "x-forwarded-for"),
+        ..Credentials::default()
+    };
+    match users.authenticate(&credentials).await {
+        Ok(Some(identity)) if identity.has(p::MANAGE_SETTINGS) => next.run(request).await,
+        Ok(Some(_)) => forbidden("the API key's user does not manage the settings").into_response(),
+        Ok(None) => unauthorized("give the API key as apikey").into_response(),
+        Err(error) => ApiError::from(error).into_response(),
+    }
+}
+
+/// An answer that, with the Basic method, asks the browser for a name and password.
+fn challenge(error: ApiError, method: AuthMethod) -> Response {
+    let ask = error.status == StatusCode::UNAUTHORIZED && method == AuthMethod::Basic;
+    let mut response = error.into_response();
+    if ask {
+        response.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Basic realm=\"Mediarr\", charset=\"UTF-8\""),
+        );
+    }
+    response
+}
+
+/// The `Set-Cookie` value for a session, or for ending one when `token` is none.
+pub fn session_cookie(
+    core: &Core,
+    token: Option<&str>,
+    max_age: Option<std::time::Duration>,
+    secure: bool,
+) -> HeaderValue {
+    let base = core.config().url_base.clone();
+    let path = if base.is_empty() { "/".to_string() } else { base };
+    let mut value = match token {
+        Some(token) => format!("{SESSION_COOKIE}={token}; Path={path}; HttpOnly; SameSite=Lax"),
+        None => format!("{SESSION_COOKIE}=; Path={path}; HttpOnly; SameSite=Lax; Max-Age=0"),
+    };
+    if let (Some(token), Some(age)) = (token, max_age) {
+        let _ = token;
+        value.push_str(&format!("; Max-Age={}", age.as_secs()));
+    }
+    if secure {
+        value.push_str("; Secure");
+    }
+    HeaderValue::from_str(&value).unwrap_or_else(|_| HeaderValue::from_static("mediarr_session=; Max-Age=0"))
+}
+
+/// Whether a user may see an event of the realtime channel.
+pub fn visible(event: &mediarr_core::Event, identity: &Identity) -> bool {
+    let body = &event.body;
+    let id_at = |path: &[&str]| -> Option<i64> {
+        let mut value = body;
+        for key in path {
+            value = value.get(key)?;
+        }
+        value.as_i64()
+    };
+    match event.resource.as_str() {
+        "mediaRequest" => {
+            body.is_null()
+                || identity.has_any(&[p::MANAGE_REQUESTS, p::REQUEST_VIEW])
+                || id_at(&["requestedBy", "id"]) == Some(identity.id())
+        }
+        "issue" => {
+            body.is_null()
+                || identity.has_any(&[p::MANAGE_ISSUES, p::VIEW_ISSUES])
+                || id_at(&["createdBy", "id"]) == Some(identity.id())
+        }
+        "notification" => body
+            .get("recipients")
+            .and_then(|r| r.as_array())
+            .is_some_and(|r| r.iter().any(|id| id.as_i64() == Some(identity.id()))),
+        "user" => identity.has(p::MANAGE_USERS) || event.id == Some(identity.id()),
+        "userWatchlist" | "discoverSlider" | "mediaRequestBlock" | "mediaRequestRule" => true,
+        "mediaServer" | "mediaServerItem" => identity.has_any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]),
+        _ => identity.has_any(&[p::MANAGE_SETTINGS, p::MANAGE_REQUESTS]),
+    }
+}

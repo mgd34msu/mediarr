@@ -1,7 +1,9 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, type LinkProps, Outlet, useLocation } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { hasAny, useMe } from "@/lib/auth";
 import { healthQuery, mediaTypesQuery, statusQuery } from "@/lib/queries";
+import { localSrc } from "@/lib/requests";
 import type { ConnectionState } from "@/lib/realtime";
 import type { HealthIssue, MediaTypeDescriptor } from "@/lib/shapes";
 import { keepKeyboard } from "@/lib/keepKeyboard";
@@ -88,6 +90,45 @@ function AttentionDot({ issues, className }: { issues: Health; className?: strin
   return <span className={cn("absolute -top-1 -right-1.5 size-2.5 rounded-full", issues === null ? "border border-ink-muted bg-surface" : level === "error" ? "bg-danger" : "bg-warn", className)} />;
 }
 
+/** A place the navigation leads to, for those who may go there. */
+interface NavLink {
+  to: NonNullable<LinkProps["to"]>;
+  label: string;
+  icon: string;
+  exact?: boolean;
+}
+
+/** What the signed-in user may reach: requesting for everyone, the rest by permission. */
+function useNav(): { requesting: NavLink[]; managing: NavLink[]; library: boolean; admin: boolean } {
+  const me = useMe();
+  const permissions = me.user.permissions;
+  const admin = hasAny(permissions, "MANAGE_SETTINGS");
+  const requesting: NavLink[] = [];
+  if (admin) requesting.push({ to: "/", label: "Home", icon: "home", exact: true });
+  requesting.push({ to: admin ? "/discover" : "/", label: "Discover", icon: "compass", exact: true });
+  requesting.push({ to: "/requests", label: "Requests", icon: "inbox" });
+  if (hasAny(permissions, "VIEW_ISSUES", "CREATE_ISSUES", "MANAGE_ISSUES")) requesting.push({ to: "/issues", label: "Issues", icon: "flag" });
+  const managing: NavLink[] = [];
+  if (hasAny(permissions, "MANAGE_USERS")) managing.push({ to: "/users", label: "Users", icon: "users" });
+  if (admin) {
+    managing.push({ to: "/activity", label: "Activity", icon: "download" });
+    managing.push({ to: "/indexers", label: "Indexers", icon: "indexer" });
+  }
+  return { requesting, managing, library: hasAny(permissions, "MANAGE_SETTINGS", "MANAGE_REQUESTS"), admin };
+}
+
+/** The signed-in user, leading to their account. */
+function Me({ compact = false, onClick }: { compact?: boolean; onClick?: () => void }) {
+  const me = useMe();
+  const avatar = localSrc(me.user.avatar);
+  return (
+    <Link to="/profile" className={compact ? sideItem : sheetItem} {...(onClick ? { onClick } : {})}>
+      {avatar ? <img src={avatar} alt="" className="size-6 shrink-0 rounded-full object-cover" /> : <Icon name="user" />}
+      <span className="max-w-full truncate">{me.user.displayName}</span>
+    </Link>
+  );
+}
+
 /** The media types the navigation leads to: the list, or why there is none to show yet. */
 type Areas = { types: MediaTypeDescriptor[]; state: "known" | "loading" | "failed" };
 
@@ -125,7 +166,8 @@ function ShellLoading({ what }: { what: string[] }) {
 }
 
 function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: Health; version: string | undefined; loading: string[] }) {
-  const { types } = areas;
+  const nav = useNav();
+  const types = nav.library ? areas.types : [];
   return (
     <nav aria-label="Main" className="sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-line bg-surface md:flex md:w-24 lg:w-60">
       <div className="flex h-16 items-center gap-2 px-4 md:justify-center lg:justify-start">
@@ -133,43 +175,51 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
         <span className="text-lg font-semibold md:hidden lg:inline">Mediarr</span>
       </div>
       <div className="flex flex-1 flex-col gap-1 overflow-y-auto p-2">
-        <Link to="/" activeOptions={{ exact: true }} className={sideItem}>
-          <Icon name="home" />
-          Home
-        </Link>
+        {nav.requesting.map((link) => (
+          <Link key={link.label} to={link.to} activeOptions={{ exact: link.exact ?? false }} className={sideItem}>
+            <Icon name={link.icon} />
+            {link.label}
+          </Link>
+        ))}
+        {types.length > 0 || (nav.library && areas.state !== "known") ? <div className="my-2 border-t border-line" /> : null}
         {types.map((type) => (
           <AreaLink key={type.id} type={type} className={sideItem}>
             <Icon name={type.icon} />
             <span className="max-w-full truncate">{type.plural}</span>
           </AreaLink>
         ))}
-        {areas.state === "known" ? null : <AreasUnknown state={areas.state} className={cn(sideItem, "hover:bg-transparent hover:text-ink-muted")} />}
-        <div className="my-2 border-t border-line" />
-        <Link to="/activity" className={sideItem}>
-          <Icon name="download" />
-          Activity
-        </Link>
-        <Link to="/indexers" className={sideItem}>
-          <Icon name="indexer" />
-          Indexers
-        </Link>
-        <Link to="/system" className={sideItem}>
-          <span className="relative">
-            <Icon name="system" />
-            {/* Beside the label where there is room for it, on the icon where there is not. */}
-            <AttentionDot issues={issues} className="lg:hidden" />
-          </span>
-          <span className="flex items-center gap-2">
-            System
-            <span className="md:sr-only lg:not-sr-only">
-              <HealthDot issues={issues} />
-            </span>
-          </span>
-        </Link>
-        <Link to="/settings" className={sideItem}>
-          <Icon name="settings" />
-          Settings
-        </Link>
+        {nav.library && areas.state !== "known" ? <AreasUnknown state={areas.state} className={cn(sideItem, "hover:bg-transparent hover:text-ink-muted")} /> : null}
+        {nav.managing.length > 0 || nav.admin ? <div className="my-2 border-t border-line" /> : null}
+        {nav.managing.map((link) => (
+          <Link key={link.label} to={link.to} className={sideItem}>
+            <Icon name={link.icon} />
+            {link.label}
+          </Link>
+        ))}
+        {nav.admin ? (
+          <>
+            <Link to="/system" className={sideItem}>
+              <span className="relative">
+                <Icon name="system" />
+                {/* Beside the label where there is room for it, on the icon where there is not. */}
+                <AttentionDot issues={issues} className="lg:hidden" />
+              </span>
+              <span className="flex items-center gap-2">
+                System
+                <span className="md:sr-only lg:not-sr-only">
+                  <HealthDot issues={issues} />
+                </span>
+              </span>
+            </Link>
+            <Link to="/settings" className={sideItem}>
+              <Icon name="settings" />
+              Settings
+            </Link>
+          </>
+        ) : null}
+      </div>
+      <div className="border-t border-line p-2">
+        <Me compact />
       </div>
       <div className="flex items-center justify-between gap-2 border-t border-line p-2 md:flex-col lg:flex-row">
         <span className="min-w-0 px-2 text-xs text-ink-muted md:hidden lg:inline">{version ? `Version ${version}` : ""}</span>
@@ -182,55 +232,72 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
 
 function BottomBar({ areas, issues }: { areas: Areas; issues: Health }) {
   const [open, setOpen] = useState(false);
-  const shown = areas.types.slice(0, AREAS_IN_BAR);
-  const rest = areas.types.slice(AREAS_IN_BAR);
+  const nav = useNav();
+  const types = nav.library ? areas.types : [];
+  // Room for four between the edges, More included.
+  const inBar = nav.requesting.slice(0, 3);
+  const rest = nav.requesting.slice(3);
+  const shownTypes = types.slice(0, Math.max(0, AREAS_IN_BAR - inBar.length));
+  const restTypes = types.slice(shownTypes.length);
   const close = () => setOpen(false);
   return (
     <>
       <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-40 flex border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden">
-        <Link to="/" activeOptions={{ exact: true }} className={barItem}>
-          <Icon name="home" />
-          Home
-        </Link>
-        {shown.map((type) => (
+        {inBar.map((link) => (
+          <Link key={link.label} to={link.to} activeOptions={{ exact: link.exact ?? false }} className={barItem}>
+            <Icon name={link.icon} />
+            {link.label}
+          </Link>
+        ))}
+        {shownTypes.map((type) => (
           <AreaLink key={type.id} type={type} className={barItem}>
             <Icon name={type.icon} />
             <span className="max-w-full truncate">{type.plural}</span>
           </AreaLink>
         ))}
-        {areas.state === "known" ? null : <AreasUnknown state={areas.state} className={barItem} />}
+        {nav.library && areas.state !== "known" && inBar.length < AREAS_IN_BAR ? <AreasUnknown state={areas.state} className={barItem} /> : null}
         <button type="button" className={barItem} aria-haspopup="dialog" onClick={() => setOpen(true)}>
           <span className="relative">
             <Icon name="menu" />
-            <AttentionDot issues={issues} />
+            {nav.admin ? <AttentionDot issues={issues} /> : null}
           </span>
           More
         </button>
       </nav>
       <Dialog open={open} title="More" onClose={close}>
         <nav aria-label="More" className="flex flex-col gap-1">
-          {rest.map((type) => (
+          {rest.map((link) => (
+            <Link key={link.label} to={link.to} className={sheetItem} onClick={close}>
+              <Icon name={link.icon} />
+              {link.label}
+            </Link>
+          ))}
+          {restTypes.map((type) => (
             <AreaLink key={type.id} type={type} className={sheetItem} onClick={close}>
               <Icon name={type.icon} />
               {type.plural}
             </AreaLink>
           ))}
-          <Link to="/activity" className={sheetItem} onClick={close}>
-            <Icon name="download" />
-            Activity
-          </Link>
-          <Link to="/indexers" className={sheetItem} onClick={close}>
-            <Icon name="indexer" />
-            Indexers
-          </Link>
-          <Link to="/system" className={sheetItem} onClick={close}>
-            <Icon name="system" />
-            System <HealthDot issues={issues} />
-          </Link>
-          <Link to="/settings" className={sheetItem} onClick={close}>
-            <Icon name="settings" />
-            Settings
-          </Link>
+          {nav.managing.map((link) => (
+            <Link key={link.label} to={link.to} className={sheetItem} onClick={close}>
+              <Icon name={link.icon} />
+              {link.label}
+            </Link>
+          ))}
+          {nav.admin ? (
+            <>
+              <Link to="/system" className={sheetItem} onClick={close}>
+                <Icon name="system" />
+                System <HealthDot issues={issues} />
+              </Link>
+              <Link to="/settings" className={sheetItem} onClick={close}>
+                <Icon name="settings" />
+                Settings
+              </Link>
+            </>
+          ) : null}
+          <div className="my-1 border-t border-line" />
+          <Me onClick={close} />
         </nav>
       </Dialog>
     </>
@@ -283,13 +350,15 @@ function ShellProblems({ reads }: { reads: ShellRead[] }) {
 /** The frame around every page: navigation, and what is true wherever one is. */
 export function Shell() {
   const connection = useRealtimeSync();
+  const me = useMe();
+  const admin = hasAny(me.user.permissions, "MANAGE_SETTINGS");
   const status = useQuery(statusQuery());
   const mediaTypes = useQuery(mediaTypesQuery());
-  const health = useQuery(healthQuery());
+  const health = useQuery({ ...healthQuery(), enabled: admin });
   const areas: Areas = { types: mediaTypes.data ?? [], state: mediaTypes.data !== undefined ? "known" : mediaTypes.isError ? "failed" : "loading" };
   // No answer is not the answer "nothing to report".
   const issues: Health = health.data ?? (health.isError ? null : []);
-  const reads: ShellRead[] = [
+  const allReads: ShellRead[] = [
     {
       query: mediaTypes,
       what: "the media types",
@@ -309,6 +378,8 @@ export function Shell() {
       kept: "The health of the system could not be read again: what is shown of it is from before.",
     },
   ];
+  // Only an administrator is told about the health of the system.
+  const reads = allReads.filter((read) => admin || read.query !== health);
   // The navigation says for itself that the media types are loading.
   const loading = reads.filter((read) => read.query !== mediaTypes && read.query.data === undefined && !read.query.isError).map((read) => read.what);
 

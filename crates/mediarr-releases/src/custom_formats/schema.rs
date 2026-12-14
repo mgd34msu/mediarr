@@ -103,7 +103,9 @@ fn regex_field() -> ConditionFieldSchema {
 
 fn fields(condition: ConditionKind, kind: ReleaseKind) -> Vec<ConditionFieldSchema> {
     match condition {
-        ConditionKind::ReleaseTitle | ConditionKind::Edition | ConditionKind::ReleaseGroup => vec![regex_field()],
+        ConditionKind::ReleaseTitle | ConditionKind::Edition | ConditionKind::ReleaseGroup => {
+            vec![regex_field()]
+        }
         ConditionKind::Language => vec![
             select("Language", language_options()),
             ConditionFieldSchema {
@@ -128,7 +130,10 @@ fn fields(condition: ConditionKind, kind: ReleaseKind) -> Vec<ConditionFieldSche
             vec![select("Resolution", options)]
         }
         ConditionKind::QualityModifier => {
-            vec![select("Quality Modifier", Modifier::ALL.iter().map(|m| option(m.upstream_id(), m.label())).collect())]
+            vec![select(
+                "Quality Modifier",
+                Modifier::ALL.iter().map(|m| option(m.upstream_id(), m.label())).collect(),
+            )]
         }
         ConditionKind::Size => vec![
             ConditionFieldSchema {

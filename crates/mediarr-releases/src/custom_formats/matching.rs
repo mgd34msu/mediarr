@@ -144,13 +144,16 @@ fn matches_text(value: &str, compared: Option<&str>) -> bool {
 fn condition_holds(condition: &Condition, input: &FormatInput, kind: ReleaseKind) -> bool {
     match condition {
         Condition::ReleaseTitle(f) => {
-            matches_text(&f.value, Some(&input.release_title)) || matches_text(&f.value, input.filename.as_deref())
+            matches_text(&f.value, Some(&input.release_title))
+                || matches_text(&f.value, input.filename.as_deref())
         }
         Condition::Edition(f) => matches_text(&f.value, input.edition.as_deref()),
         Condition::ReleaseGroup(f) => matches_text(&f.value, input.release_group.as_deref()),
         Condition::Language(f) => {
             let compared = match input.original_language {
-                Some(original) if f.value == Language::ORIGINAL.id && original != Language::UNKNOWN => original,
+                Some(original) if f.value == Language::ORIGINAL.id && original != Language::UNKNOWN => {
+                    original
+                }
                 _ => Language { id: f.value },
             };
             if f.except_language {
@@ -164,7 +167,9 @@ fn condition_holds(condition: &Condition, input: &FormatInput, kind: ReleaseKind
             input.quality.map_or(QualitySource::Unknown, |q| q.source).upstream_id(kind) == f.value
         }
         Condition::Resolution(f) => input.quality.map_or(0, |q| q.resolution) == f.value,
-        Condition::QualityModifier(f) => input.quality.map_or(Modifier::None, |q| q.modifier).upstream_id() == f.value,
+        Condition::QualityModifier(f) => {
+            input.quality.map_or(Modifier::None, |q| q.modifier).upstream_id() == f.value
+        }
         Condition::Size(f) => {
             let size = input.size as f64;
             size > f.min * GIGABYTE && size <= f.max * GIGABYTE
@@ -209,7 +214,11 @@ pub fn matches(format: &CustomFormat, input: &FormatInput, kind: ReleaseKind) ->
 }
 
 /// The formats that match, ordered by name as upstream orders them.
-pub fn matching<'f>(formats: &'f [CustomFormat], input: &FormatInput, kind: ReleaseKind) -> Vec<&'f CustomFormat> {
+pub fn matching<'f>(
+    formats: &'f [CustomFormat],
+    input: &FormatInput,
+    kind: ReleaseKind,
+) -> Vec<&'f CustomFormat> {
     let mut found: Vec<&CustomFormat> = formats.iter().filter(|f| matches(f, input, kind)).collect();
     found.sort_by(|a, b| a.name.cmp(&b.name));
     found

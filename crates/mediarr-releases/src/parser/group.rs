@@ -109,7 +109,11 @@ re!(
     I,
     r"^(.*?[-._ ])|(-(RP|1|NZBGeek|Obfuscated|Scrambled|sample|Pre|postbot|xpost|Rakuv[a-z0-9]*|WhiteRev|BUYMORE|AsRequested|AlternativeToRequested|GEROV|Z0iDS3N|Chamele0n|4P|4Planet|AlteZachen|RePACKPOST))+$"
 );
-re!(LIDARR_WEBSITE_PREFIX, I, r"^(?:\[\s*)?(?:www\.)?[-a-z0-9-]{1,256}\.(?:[a-z]{2,6}\.[a-z]{2,6}|xn--[a-z0-9-]{4,}|[a-z]{2,})\b(?:\s*\]|[ -]{2,})[ -]*");
+re!(
+    LIDARR_WEBSITE_PREFIX,
+    I,
+    r"^(?:\[\s*)?(?:www\.)?[-a-z0-9-]{1,256}\.(?:[a-z]{2,6}\.[a-z]{2,6}|xn--[a-z0-9-]{4,}|[a-z]{2,})\b(?:\s*\]|[ -]{2,})[ -]*"
+);
 re!(LIDARR_RELEASE_TOKEN_PREFIX, I, r"^(\[(TR24|OF)\])*\s*");
 
 /// The last match's group, unless it is a number (or, for Radarr and Sonarr, looks like an

@@ -193,7 +193,9 @@ impl NamingConfig {
                         && patterns::matches(&patterns::RELEASE_YEAR, v)
                         && !original)
                         || original;
-                    ok.then_some(()).ok_or("must contain either movie title and release year or Original Title/Filename".into())
+                    ok.then_some(()).ok_or(
+                        "must contain either movie title and release year or Original Title/Filename".into(),
+                    )
                 });
                 check(&mut problems, "movie folder format", &self.movie_folder_format, |v| {
                     let deprecated: Vec<&str> =
@@ -212,7 +214,8 @@ impl NamingConfig {
             ReleaseKind::Episode => {
                 let season_and_episode = |v: &str| {
                     patterns::fancy_matches(&patterns::SEASON_EPISODE_PATTERN, v)
-                        || (patterns::matches(&patterns::SEASON, v) && patterns::matches(&patterns::EPISODE, v))
+                        || (patterns::matches(&patterns::SEASON, v)
+                            && patterns::matches(&patterns::EPISODE, v))
                 };
                 let original = |v: &str| patterns::matches(&patterns::ORIGINAL_TOKEN, v);
                 check(&mut problems, "standard episode format", &self.standard_episode_format, |v| {
@@ -230,7 +233,10 @@ impl NamingConfig {
                         || patterns::fancy_matches(&patterns::ABSOLUTE_EPISODE_PATTERN, v)
                         || original(v))
                     .then_some(())
-                    .ok_or("must contain the absolute episode number, or season and episode, or Original Title".into())
+                    .ok_or(
+                        "must contain the absolute episode number, or season and episode, or Original Title"
+                            .into(),
+                    )
                 });
                 check(&mut problems, "series folder format", &self.series_folder_format, |v| {
                     patterns::matches(&patterns::SERIES_TITLE, v)
@@ -266,7 +272,8 @@ impl NamingConfig {
                 .filter(|c| self.custom_colon_replacement.contains(c))
                 .collect();
             if !bad.is_empty() {
-                problems.push(format!("custom colon replacement: contains illegal characters: {}", bad.join("")));
+                problems
+                    .push(format!("custom colon replacement: contains illegal characters: {}", bad.join("")));
             } else if let Some(bad) = illegal_characters(&self.custom_colon_replacement) {
                 problems.push(format!("custom colon replacement: contains illegal characters: {bad}"));
             }

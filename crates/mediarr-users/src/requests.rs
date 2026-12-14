@@ -1,0 +1,1149 @@
+//! Requests: asking for a title (or seasons or albums of one), approving and declining,
+//! changing, retrying and removing, with quotas, the blocklist and the rules that give a
+//! request its profile, root folder and tags.
+
+use std::collections::{BTreeMap, HashSet};
+
+use mediarr_core::Action;
+use mediarr_core::paging::Paging;
+use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::{
+    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect,
+};
+use mediarr_metadata::Kind;
+
+use crate::entity::{blocklist, request, request_item, rule, user};
+use crate::error::{Error, Result};
+use crate::media::{Summary, default_source};
+use crate::model::{
+    MediaRequestApproval, MediaRequestBlock, MediaRequestBlockInput, MediaRequestChange, MediaRequestCounts,
+    MediaRequestDecline, MediaRequestInput, MediaRequestItemView, MediaRequestPage, MediaRequestQuery,
+    MediaRequestRule, MediaRequestRuleInput, MediaRequestStatus, MediaRequestView, NotificationType,
+};
+use crate::permissions::{self as p};
+use crate::service::{Identity, Users};
+
+/// What a request is for, worked out from what was asked and what the title has.
+#[derive(Debug, Clone)]
+struct Target {
+    whole: bool,
+    parts: Vec<crate::media::Part>,
+}
+
+/// The settings a request ends up with.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Placement {
+    pub profile_id: Option<i64>,
+    pub root_folder_id: Option<i64>,
+    pub tags: Vec<i64>,
+    pub auto_approve: bool,
+}
+
+fn json_list<T: serde::de::DeserializeOwned>(value: &serde_json::Value) -> Vec<T> {
+    serde_json::from_value(value.clone()).unwrap_or_default()
+}
+
+fn rule_view(row: rule::Model) -> MediaRequestRule {
+    MediaRequestRule {
+        id: row.id,
+        name: row.name,
+        media_type: row.media_type,
+        version_name: row.version_name,
+        users: json_list(&row.users),
+        genres: json_list(&row.genres),
+        languages: json_list(&row.languages),
+        keywords: json_list(&row.keywords),
+        profile_id: row.profile_id,
+        root_folder_id: row.root_folder_id,
+        tags: json_list(&row.tags),
+        auto_approve: row.auto_approve,
+    }
+}
+
+/// How well a rule fits a request: none when one of its conditions does not hold, otherwise
+/// how many conditions it has, so that the most specific rule wins.
+fn rule_fit(rule: &MediaRequestRule, user_id: i64, version: &str, summary: &Summary) -> Option<usize> {
+    let lower = |list: &[String]| list.iter().map(|g| g.to_lowercase()).collect::<HashSet<_>>();
+    let mut fit = 0;
+    if let Some(name) = &rule.version_name {
+        if !name.eq_ignore_ascii_case(version) {
+            return None;
+        }
+        fit += 1;
+    }
+    if !rule.users.is_empty() {
+        if !rule.users.contains(&user_id) {
+            return None;
+        }
+        fit += 1;
+    }
+    if !rule.genres.is_empty() {
+        let genres = lower(&summary.genres);
+        if !rule.genres.iter().any(|g| genres.contains(&g.to_lowercase())) {
+            return None;
+        }
+        fit += 1;
+    }
+    if !rule.languages.is_empty() {
+        let language = summary.language.clone().unwrap_or_default().to_lowercase();
+        if !rule.languages.iter().any(|l| l.to_lowercase() == language) {
+            return None;
+        }
+        fit += 1;
+    }
+    if !rule.keywords.is_empty() {
+        let keywords = lower(&summary.keywords);
+        if !rule.keywords.iter().any(|k| keywords.contains(&k.to_lowercase())) {
+            return None;
+        }
+        fit += 1;
+    }
+    Some(fit)
+}
+
+fn check_rule(input: &MediaRequestRuleInput) -> Result<()> {
+    if input.name.trim().is_empty() || input.name.chars().count() > 200 {
+        return Err(Error::invalid("a rule needs a name of at most 200 characters"));
+    }
+    if input.users.len() + input.genres.len() + input.languages.len() + input.keywords.len() > 500 {
+        return Err(Error::invalid("a rule has at most 500 conditions"));
+    }
+    if input.profile_id.is_none()
+        && input.root_folder_id.is_none()
+        && input.tags.is_empty()
+        && !input.auto_approve
+    {
+        return Err(Error::invalid("a rule gives a profile, a root folder, tags or approval"));
+    }
+    Ok(())
+}
+
+impl Users {
+    // ---- reading ----
+
+    pub(crate) async fn request_row(&self, id: i64) -> Result<request::Model> {
+        request::Entity::find_by_id(id)
+            .one(self.conn())
+            .await?
+            .ok_or_else(|| Error::not_found(format!("request {id}")))
+    }
+
+    pub(crate) async fn request_views(&self, rows: Vec<request::Model>) -> Result<Vec<MediaRequestView>> {
+        let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+        let items = request_item::Entity::find()
+            .filter(request_item::Column::RequestId.is_in(ids))
+            .order_by_asc(request_item::Column::Number)
+            .order_by_asc(request_item::Column::Id)
+            .all(self.conn())
+            .await?;
+        let people = self
+            .briefs(rows.iter().flat_map(|r| [Some(r.requested_by), r.modified_by]).flatten().collect())
+            .await?;
+        let mut by_request: BTreeMap<i64, Vec<MediaRequestItemView>> = BTreeMap::new();
+        for item in items {
+            by_request.entry(item.request_id).or_default().push(MediaRequestItemView {
+                id: item.id,
+                kind: item.kind,
+                number: item.number,
+                foreign_id: item.foreign_id,
+                name: item.name,
+                status: MediaRequestStatus::parse(&item.status),
+            });
+        }
+        Ok(rows
+            .into_iter()
+            .map(|row| MediaRequestView {
+                id: row.id,
+                items: by_request.remove(&row.id).unwrap_or_default(),
+                requested_by: people[&row.requested_by].clone(),
+                modified_by: row.modified_by.map(|id| people[&id].clone()),
+                media_type: row.media_type,
+                source: row.source,
+                foreign_id: row.foreign_id,
+                ids: serde_json::from_value(row.ids).unwrap_or_default(),
+                title: row.title,
+                year: row.year,
+                poster: row.poster,
+                backdrop: row.backdrop,
+                status: MediaRequestStatus::parse(&row.status),
+                version_name: row.version_name,
+                is_4k: row.is_4k,
+                whole: row.whole,
+                decline_reason: row.decline_reason,
+                profile_id: row.profile_id,
+                root_folder_id: row.root_folder_id,
+                tags: json_list(&row.tags),
+                title_id: row.title_id,
+                version_id: row.version_id,
+                auto_requested: row.auto_requested,
+                note: row.note,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+            })
+            .collect())
+    }
+
+    pub(crate) async fn request_view(&self, id: i64) -> Result<MediaRequestView> {
+        let row = self.request_row(id).await?;
+        Ok(self.request_views(vec![row]).await?.remove(0))
+    }
+
+    /// Whether `who` may see the requests of everyone.
+    fn sees_all(who: &Identity) -> bool {
+        who.has_any(&[p::MANAGE_REQUESTS, p::REQUEST_VIEW])
+    }
+
+    pub async fn get_request(&self, id: i64, who: &Identity) -> Result<MediaRequestView> {
+        let row = self.request_row(id).await?;
+        if row.requested_by != who.id() && !Self::sees_all(who) {
+            return Err(Error::not_found(format!("request {id}")));
+        }
+        Ok(self.request_views(vec![row]).await?.remove(0))
+    }
+
+    pub async fn list_requests(&self, query: &MediaRequestQuery, who: &Identity) -> Result<MediaRequestPage> {
+        let paging = Paging::new(query.page, if query.page_size == 0 { 20 } else { query.page_size })?;
+        let mut select = request::Entity::find();
+        let only = if Self::sees_all(who) { query.requested_by } else { Some(who.id()) };
+        if let Some(user_id) = only {
+            select = select.filter(request::Column::RequestedBy.eq(user_id));
+        }
+        if let Some(media_type) = query.media_type.as_deref().filter(|m| !m.is_empty()) {
+            select = select.filter(request::Column::MediaType.eq(media_type));
+        }
+        select = match query.filter.as_str() {
+            "pending" => select.filter(request::Column::Status.eq("pending")),
+            "approved" => {
+                select.filter(request::Column::Status.is_in(["approved", "partiallyAvailable", "available"]))
+            }
+            "processing" => select.filter(request::Column::Status.is_in(["approved", "partiallyAvailable"])),
+            "available" => select.filter(request::Column::Status.eq("available")),
+            "unavailable" => select.filter(request::Column::Status.is_in([
+                "pending",
+                "approved",
+                "partiallyAvailable",
+                "failed",
+            ])),
+            "declined" => select.filter(request::Column::Status.eq("declined")),
+            "failed" => select.filter(request::Column::Status.eq("failed")),
+            _ => select,
+        };
+        let total = select.clone().count(self.conn()).await?;
+        let rows = match query.sort.as_str() {
+            "modified" => select.order_by_desc(request::Column::UpdatedAt),
+            _ => select.order_by_desc(request::Column::CreatedAt),
+        }
+        .order_by_desc(request::Column::Id)
+        .offset(paging.offset())
+        .limit(paging.page_size())
+        .all(self.conn())
+        .await?;
+        let records = self.request_views(rows).await?;
+        Ok(MediaRequestPage { page: paging.page(), page_size: paging.page_size(), total, records })
+    }
+
+    pub async fn request_counts(&self, who: &Identity) -> Result<MediaRequestCounts> {
+        let mut select = request::Entity::find();
+        if !Self::sees_all(who) {
+            select = select.filter(request::Column::RequestedBy.eq(who.id()));
+        }
+        let rows: Vec<(String, String)> = select
+            .select_only()
+            .column(request::Column::Status)
+            .column(request::Column::MediaType)
+            .into_tuple()
+            .all(self.conn())
+            .await?;
+        let mut counts = MediaRequestCounts::default();
+        for (status, media) in rows {
+            counts.total += 1;
+            *counts.by_media_type.entry(media).or_default() += 1;
+            match MediaRequestStatus::parse(&status) {
+                MediaRequestStatus::Pending => counts.pending += 1,
+                MediaRequestStatus::Approved | MediaRequestStatus::PartiallyAvailable => {
+                    counts.approved += 1;
+                    counts.processing += 1;
+                }
+                MediaRequestStatus::Available => {
+                    counts.approved += 1;
+                    counts.available += 1;
+                }
+                MediaRequestStatus::Declined => counts.declined += 1,
+                MediaRequestStatus::Failed => counts.failed += 1,
+            }
+        }
+        Ok(counts)
+    }
+
+    /// The requests of one title, as `who` may see them.
+    pub(crate) async fn requests_of(
+        &self,
+        media_type: &str,
+        ids: &BTreeMap<String, String>,
+        who: &Identity,
+    ) -> Result<Vec<request::Model>> {
+        let mut condition = Condition::any();
+        for (scheme, id) in ids {
+            condition = condition.add(
+                Condition::all()
+                    .add(request::Column::Source.eq(scheme.clone()))
+                    .add(request::Column::ForeignId.eq(id.clone())),
+            );
+        }
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut select =
+            request::Entity::find().filter(request::Column::MediaType.eq(media_type)).filter(condition);
+        if !Self::sees_all(who) {
+            select = select.filter(request::Column::RequestedBy.eq(who.id()));
+        }
+        Ok(select.order_by_desc(request::Column::CreatedAt).all(self.conn()).await?)
+    }
+
+    // ---- making ----
+
+    /// Fails unless `who` may request `kind`, and in 4K when asked.
+    fn may_request(who: &Identity, kind: Kind, four_k: bool) -> Result<()> {
+        let (base, four) = match kind {
+            Kind::Movie => (p::REQUEST_MOVIE, p::REQUEST_4K_MOVIE),
+            Kind::Series => (p::REQUEST_TV, p::REQUEST_4K_TV),
+            Kind::Music => (p::REQUEST_MUSIC, 0),
+        };
+        who.require_any(&[p::REQUEST, base], "request this")?;
+        if four_k {
+            if kind == Kind::Music {
+                return Err(Error::invalid("music has no 4K version"));
+            }
+            who.require_any(&[p::REQUEST_4K, four], "request 4K")?;
+        }
+        Ok(())
+    }
+
+    /// Whether a request of `user` is approved at once by their permissions.
+    fn auto_approved(permissions: i64, kind: Kind, four_k: bool) -> bool {
+        let wanted: &[i64] = match (kind, four_k) {
+            (Kind::Movie, false) => &[p::AUTO_APPROVE, p::AUTO_APPROVE_MOVIE],
+            (Kind::Series, false) => &[p::AUTO_APPROVE, p::AUTO_APPROVE_TV],
+            (Kind::Music, _) => &[p::AUTO_APPROVE, p::AUTO_APPROVE_MUSIC],
+            (Kind::Movie, true) => &[p::AUTO_APPROVE_4K, p::AUTO_APPROVE_4K_MOVIE],
+            (Kind::Series, true) => &[p::AUTO_APPROVE_4K, p::AUTO_APPROVE_4K_TV],
+        };
+        p::has_any(permissions, wanted)
+    }
+
+    pub(crate) async fn blocked(&self, media_type: &str, ids: &BTreeMap<String, String>) -> Result<bool> {
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        let mut condition = Condition::any();
+        for (scheme, id) in ids {
+            condition = condition.add(
+                Condition::all()
+                    .add(blocklist::Column::Source.eq(scheme.clone()))
+                    .add(blocklist::Column::ForeignId.eq(id.clone())),
+            );
+        }
+        Ok(blocklist::Entity::find()
+            .filter(blocklist::Column::MediaType.eq(media_type))
+            .filter(condition)
+            .one(self.conn())
+            .await?
+            .is_some())
+    }
+
+    /// What the request asks for, from the seasons or albums named.
+    fn target(&self, summary: &Summary, seasons: &[i32], albums: &[String]) -> Result<Target> {
+        let settings = self.request_settings();
+        match summary.kind {
+            Kind::Movie => Ok(Target { whole: true, parts: Vec::new() }),
+            Kind::Series => {
+                let allowed: Vec<_> = summary
+                    .parts
+                    .iter()
+                    .filter(|part| settings.allow_specials || part.number != Some(0))
+                    .cloned()
+                    .collect();
+                if seasons.is_empty() || !settings.partial_requests {
+                    return Ok(Target { whole: true, parts: allowed });
+                }
+                let mut parts = Vec::new();
+                for number in seasons {
+                    match allowed.iter().find(|part| part.number == Some(*number)) {
+                        Some(part) => parts.push(part.clone()),
+                        None => {
+                            return Err(Error::invalid(format!(
+                                "{} has no season {number} that can be requested",
+                                summary.title
+                            )));
+                        }
+                    }
+                }
+                let whole = parts.len() == allowed.len();
+                Ok(Target { whole, parts })
+            }
+            Kind::Music => {
+                if albums.is_empty() {
+                    return Ok(Target { whole: true, parts: summary.parts.clone() });
+                }
+                let mut parts = Vec::new();
+                for album in albums {
+                    match summary.parts.iter().find(|part| {
+                        part.foreign_id.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(album))
+                    }) {
+                        Some(part) => parts.push(part.clone()),
+                        None => {
+                            return Err(Error::invalid(format!("{} has no album {album}", summary.title)));
+                        }
+                    }
+                }
+                let whole = parts.len() == summary.parts.len();
+                Ok(Target { whole, parts })
+            }
+        }
+    }
+
+    /// Drops what other requests of the same version already ask for; fails when nothing is
+    /// left.
+    async fn not_requested_yet(
+        &self,
+        media_type: &str,
+        summary: &Summary,
+        version: &str,
+        mut target: Target,
+        except: Option<i64>,
+    ) -> Result<Target> {
+        let rows = request::Entity::find()
+            .filter(request::Column::MediaType.eq(media_type))
+            .filter(request::Column::Status.is_not_in(["declined", "failed"]))
+            .all(self.conn())
+            .await?;
+        let same: Vec<_> = rows
+            .into_iter()
+            .filter(|row| Some(row.id) != except)
+            .filter(|row| row.version_name.eq_ignore_ascii_case(version))
+            .filter(|row| summary.ids.get(&row.source) == Some(&row.foreign_id))
+            .collect();
+        if same.is_empty() {
+            return Ok(target);
+        }
+        if summary.kind == Kind::Movie {
+            return Err(Error::conflict(format!("{} was already requested", summary.title)));
+        }
+        let ids: Vec<i64> = same.iter().map(|r| r.id).collect();
+        let taken = request_item::Entity::find()
+            .filter(request_item::Column::RequestId.is_in(ids))
+            .all(self.conn())
+            .await?;
+        target.parts.retain(|part| {
+            !taken.iter().any(|item| {
+                item.kind == part.kind
+                    && item.number == part.number
+                    && item.foreign_id.as_deref().map(str::to_lowercase)
+                        == part.foreign_id.as_deref().map(str::to_lowercase)
+            })
+        });
+        if target.parts.is_empty() {
+            return Err(Error::conflict(format!(
+                "everything asked of {} was already requested",
+                summary.title
+            )));
+        }
+        target.whole = false;
+        Ok(target)
+    }
+
+    /// What a request gets: what was asked for, then the best fitting rule, then the user's
+    /// defaults, then the media type's.
+    pub(crate) async fn placement(
+        &self,
+        media_type: &str,
+        four_k: bool,
+        requester: &user::Model,
+        summary: &Summary,
+        version: &str,
+    ) -> Result<Placement> {
+        let settings = self.request_settings().of(media_type);
+        let preferences = Self::preferences_of(requester);
+        let mine = preferences.defaults.get(media_type).cloned().unwrap_or_default();
+        let rules = rule::Entity::find()
+            .filter(rule::Column::MediaType.eq(media_type))
+            .order_by_asc(rule::Column::Id)
+            .all(self.conn())
+            .await?;
+        let best = rules
+            .into_iter()
+            .map(rule_view)
+            .filter_map(|rule| rule_fit(&rule, requester.id, version, summary).map(|fit| (fit, rule)))
+            .fold(None::<(usize, MediaRequestRule)>, |best, (fit, rule)| match best {
+                Some((top, _)) if top >= fit => best,
+                _ => Some((fit, rule)),
+            })
+            .map(|(_, rule)| rule);
+        let (user_profile, user_root) = if four_k {
+            (mine.four_k_profile_id, mine.four_k_root_folder_id)
+        } else {
+            (mine.profile_id, mine.root_folder_id)
+        };
+        let (base_profile, base_root, base_tags) = if four_k {
+            (settings.four_k_profile_id, settings.four_k_root_folder_id, settings.four_k_tags.clone())
+        } else {
+            (settings.profile_id, settings.root_folder_id, settings.tags.clone())
+        };
+        let mut tags = base_tags;
+        tags.extend(mine.tags.iter().copied());
+        if let Some(rule) = &best {
+            tags.extend(rule.tags.iter().copied());
+        }
+        tags.sort_unstable();
+        tags.dedup();
+        Ok(Placement {
+            profile_id: best.as_ref().and_then(|r| r.profile_id).or(user_profile).or(base_profile),
+            root_folder_id: best.as_ref().and_then(|r| r.root_folder_id).or(user_root).or(base_root),
+            tags,
+            auto_approve: best.is_some_and(|r| r.auto_approve),
+        })
+    }
+
+    /// The version a request goes to.
+    pub(crate) fn version_for(&self, media_type: &str, four_k: bool) -> Result<String> {
+        let defaults = self.request_settings().of(media_type);
+        if four_k {
+            if !defaults.four_k_enabled {
+                return Err(Error::invalid(format!("4K requests of {media_type} are turned off")));
+            }
+            Ok(defaults.four_k_version_name.trim().to_string())
+        } else {
+            Ok(defaults.version_name.trim().to_string())
+        }
+    }
+
+    /// Fails when the user has used up their quota for the media type.
+    async fn check_quota(&self, requester: &user::Model, media_type: &str, adding: u32) -> Result<()> {
+        let quotas = self.quotas(requester).await?;
+        if let Some(quota) = quotas.iter().find(|q| q.media_type == media_type && q.limit > 0)
+            && quota.used.saturating_add(adding) > quota.limit
+        {
+            return Err(Error::QuotaExceeded(format!(
+                "{} may request {} of {media_type} in {} days and has {} left",
+                Self::display_name(requester),
+                quota.limit,
+                quota.days,
+                quota.limit.saturating_sub(quota.used)
+            )));
+        }
+        Ok(())
+    }
+
+    /// Makes a request. It is approved at once when the requester's permissions or a rule say
+    /// so; otherwise those who manage requests are told.
+    pub async fn create_request(&self, input: MediaRequestInput, who: &Identity) -> Result<MediaRequestView> {
+        self.core().events().allow_change()?;
+        let kind = self.kind_of(&input.media_type)?;
+        let defaults = self.request_settings().of(&input.media_type);
+        if !defaults.enabled {
+            return Err(Error::forbidden(format!("{} cannot be requested", input.media_type)));
+        }
+        Self::may_request(who, kind, input.is_4k)?;
+        let requester = match input.user_id.filter(|id| *id != who.id()) {
+            Some(id) => {
+                who.require_any(&[p::MANAGE_REQUESTS, p::MANAGE_USERS], "request for someone else")?;
+                self.user_row(id).await?
+            }
+            None => who.user.clone(),
+        };
+        let advanced = input.profile_id.is_some() || input.root_folder_id.is_some() || input.tags.is_some();
+        if advanced {
+            who.require_any(
+                &[p::REQUEST_ADVANCED, p::MANAGE_REQUESTS],
+                "choose the profile, root folder or tags",
+            )?;
+        }
+        let source = input
+            .source
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_source(kind).to_string());
+        let (summary, _) = self.summary(&input.media_type, &source, input.foreign_id.trim()).await?;
+        self.make_request(
+            &input.media_type,
+            summary,
+            RequestAsk {
+                source: source.clone(),
+                foreign_id: input.foreign_id.trim().to_string(),
+                four_k: input.is_4k,
+                seasons: input.seasons,
+                albums: input.albums,
+                profile_id: input.profile_id,
+                root_folder_id: input.root_folder_id,
+                tags: input.tags,
+                auto_requested: false,
+            },
+            &requester,
+            who,
+        )
+        .await
+    }
+
+    pub(crate) async fn make_request(
+        &self,
+        media_type: &str,
+        summary: Summary,
+        ask: RequestAsk,
+        requester: &user::Model,
+        who: &Identity,
+    ) -> Result<MediaRequestView> {
+        let (source, foreign_id) = (ask.source.as_str(), ask.foreign_id.as_str());
+        let mut ids = summary.ids.clone();
+        ids.entry(source.to_string()).or_insert_with(|| foreign_id.to_string());
+        if self.blocked(media_type, &ids).await? {
+            return Err(Error::forbidden(format!("{} is on the blocklist", summary.title)));
+        }
+        let version = self.version_for(media_type, ask.four_k)?;
+        let target = self.target(&summary, &ask.seasons, &ask.albums)?;
+        if summary.kind != Kind::Movie && target.parts.is_empty() {
+            return Err(Error::invalid(format!("{} has nothing that can be requested yet", summary.title)));
+        }
+        let target = self.not_requested_yet(media_type, &summary, &version, target, None).await?;
+        if summary.kind == Kind::Movie
+            && self.availability_now(media_type, &ids, ask.four_k).await? == MediaRequestStatus::Available
+        {
+            return Err(Error::conflict(format!("{} is already available", summary.title)));
+        }
+        let adding = u32::try_from(target.parts.len().max(1)).unwrap_or(u32::MAX);
+        let unrestricted = who.has(p::MANAGE_REQUESTS) && who.id() != requester.id;
+        if !unrestricted {
+            self.check_quota(requester, media_type, adding).await?;
+        }
+        let placement = self.placement(media_type, ask.four_k, requester, &summary, &version).await?;
+        let requester_permissions = if requester.is_owner { p::ALL } else { requester.permissions };
+        let approve =
+            Self::auto_approved(requester_permissions, summary.kind, ask.four_k) || placement.auto_approve;
+        let now = mediarr_db::now();
+        let tags = ask.tags.clone().unwrap_or(placement.tags.clone());
+        let row = request::ActiveModel {
+            media_type: Set(media_type.to_string()),
+            source: Set(source.to_string()),
+            foreign_id: Set(foreign_id.to_string()),
+            ids: Set(serde_json::to_value(&ids).unwrap_or_default()),
+            title: Set(summary.title.chars().take(500).collect()),
+            year: Set(summary.year),
+            poster: Set(summary.poster.clone()),
+            backdrop: Set(summary.backdrop.clone()),
+            status: Set(MediaRequestStatus::Pending.as_str().into()),
+            version_name: Set(version.clone()),
+            is_4k: Set(ask.four_k),
+            whole: Set(target.whole),
+            requested_by: Set(requester.id),
+            modified_by: Set(None),
+            decline_reason: Set(None),
+            profile_id: Set(ask.profile_id.or(placement.profile_id)),
+            root_folder_id: Set(ask.root_folder_id.or(placement.root_folder_id)),
+            tags: Set(serde_json::to_value(&tags).unwrap_or_default()),
+            title_id: Set(None),
+            version_id: Set(None),
+            auto_requested: Set(ask.auto_requested),
+            note: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        let parts = &target.parts;
+        let id = self
+            .core()
+            .db()
+            .write(|txn| {
+                let row = row.clone();
+                async move {
+                    let saved = row.insert(&*txn).await?;
+                    for part in parts {
+                        request_item::ActiveModel {
+                            request_id: Set(saved.id),
+                            kind: Set(part.kind.into()),
+                            number: Set(part.number),
+                            foreign_id: Set(part.foreign_id.clone()),
+                            name: Set(part.name.chars().take(500).collect()),
+                            expected: Set(part.expected),
+                            status: Set(MediaRequestStatus::Pending.as_str().into()),
+                            ..Default::default()
+                        }
+                        .insert(&*txn)
+                        .await?;
+                    }
+                    Ok::<_, Error>(saved.id)
+                }
+            })
+            .await?;
+        let view = self.request_view(id).await?;
+        self.core().events().publish("mediaRequest", Action::Created, Some(id), &view);
+        if view.auto_requested {
+            self.notify_request(NotificationType::RequestAutoRequested, &view).await;
+        }
+        if approve {
+            self.notify_request(NotificationType::RequestAutoApproved, &view).await;
+            return self.approve_inner(id, None, MediaRequestApproval::default(), &summary).await;
+        }
+        self.notify_request(NotificationType::RequestPending, &view).await;
+        Ok(view)
+    }
+
+    // ---- deciding ----
+
+    pub async fn approve_request(
+        &self,
+        id: i64,
+        approval: MediaRequestApproval,
+        who: &Identity,
+    ) -> Result<MediaRequestView> {
+        self.core().events().allow_change()?;
+        who.require(p::MANAGE_REQUESTS, "approve requests")?;
+        let row = self.request_row(id).await?;
+        if !matches!(
+            MediaRequestStatus::parse(&row.status),
+            MediaRequestStatus::Pending | MediaRequestStatus::Declined
+        ) {
+            return Err(Error::conflict("only a pending or declined request can be approved"));
+        }
+        let (summary, _) = self.summary(&row.media_type, &row.source, &row.foreign_id).await?;
+        let view = self.approve_inner(id, Some(who.id()), approval, &summary).await?;
+        Ok(view)
+    }
+
+    /// Approves a request and puts it into the library. A request that cannot be placed is
+    /// marked failed with why.
+    pub(crate) async fn approve_inner(
+        &self,
+        id: i64,
+        by: Option<i64>,
+        approval: MediaRequestApproval,
+        summary: &Summary,
+    ) -> Result<MediaRequestView> {
+        let row = self.request_row(id).await?;
+        let mut active: request::ActiveModel = row.clone().into();
+        if let Some(profile) = approval.profile_id {
+            active.profile_id = Set(Some(profile));
+        }
+        if let Some(root) = approval.root_folder_id {
+            active.root_folder_id = Set(Some(root));
+        }
+        if let Some(tags) = &approval.tags {
+            active.tags = Set(serde_json::to_value(tags).unwrap_or_default());
+        }
+        active.modified_by = Set(by);
+        active.decline_reason = Set(None);
+        active.updated_at = Set(mediarr_db::now());
+        let row = active.update(self.conn()).await?;
+        match self.place(&row, summary).await {
+            Ok((title_id, version_id, note)) => {
+                let mut active: request::ActiveModel = row.into();
+                active.status = Set(MediaRequestStatus::Approved.as_str().into());
+                active.title_id = Set(Some(title_id));
+                active.version_id = Set(Some(version_id));
+                active.note = Set(note);
+                active.update(self.conn()).await?;
+                self.set_item_status(id, MediaRequestStatus::Approved).await?;
+                // What the servers already have counts at once.
+                self.refresh_request(id).await?;
+                let view = self.request_view(id).await?;
+                self.core().events().publish("mediaRequest", Action::Updated, Some(id), &view);
+                if by.is_some() {
+                    self.notify_request(NotificationType::RequestApproved, &view).await;
+                }
+                Ok(view)
+            }
+            Err(error) => {
+                tracing::warn!(request = id, %error, "the request could not be put into the library");
+                let mut active: request::ActiveModel = row.into();
+                active.status = Set(MediaRequestStatus::Failed.as_str().into());
+                active.note = Set(Some(error.to_string()));
+                active.update(self.conn()).await?;
+                self.set_item_status(id, MediaRequestStatus::Failed).await?;
+                let view = self.request_view(id).await?;
+                self.core().events().publish("mediaRequest", Action::Updated, Some(id), &view);
+                self.notify_request(NotificationType::RequestFailed, &view).await;
+                Ok(view)
+            }
+        }
+    }
+
+    pub(crate) async fn set_item_status(&self, request_id: i64, status: MediaRequestStatus) -> Result<()> {
+        request_item::Entity::update_many()
+            .col_expr(
+                request_item::Column::Status,
+                mediarr_db::sea_orm::sea_query::Expr::value(status.as_str()),
+            )
+            .filter(request_item::Column::RequestId.eq(request_id))
+            .exec(self.conn())
+            .await?;
+        Ok(())
+    }
+
+    pub async fn decline_request(
+        &self,
+        id: i64,
+        decline: MediaRequestDecline,
+        who: &Identity,
+    ) -> Result<MediaRequestView> {
+        self.core().events().allow_change()?;
+        who.require(p::MANAGE_REQUESTS, "decline requests")?;
+        let row = self.request_row(id).await?;
+        if MediaRequestStatus::parse(&row.status) != MediaRequestStatus::Pending {
+            return Err(Error::conflict("only a pending request can be declined"));
+        }
+        let reason =
+            decline.reason.map(|r| r.trim().chars().take(2000).collect::<String>()).filter(|r| !r.is_empty());
+        let mut active: request::ActiveModel = row.into();
+        active.status = Set(MediaRequestStatus::Declined.as_str().into());
+        active.decline_reason = Set(reason);
+        active.modified_by = Set(Some(who.id()));
+        active.updated_at = Set(mediarr_db::now());
+        active.update(self.conn()).await?;
+        self.set_item_status(id, MediaRequestStatus::Declined).await?;
+        let view = self.request_view(id).await?;
+        self.core().events().publish("mediaRequest", Action::Updated, Some(id), &view);
+        self.notify_request(NotificationType::RequestDeclined, &view).await;
+        Ok(view)
+    }
+
+    /// Tries a failed request again.
+    pub async fn retry_request(&self, id: i64, who: &Identity) -> Result<MediaRequestView> {
+        self.core().events().allow_change()?;
+        who.require(p::MANAGE_REQUESTS, "retry requests")?;
+        let row = self.request_row(id).await?;
+        if MediaRequestStatus::parse(&row.status) != MediaRequestStatus::Failed {
+            return Err(Error::conflict("only a failed request is retried"));
+        }
+        let (summary, _) = self.summary(&row.media_type, &row.source, &row.foreign_id).await?;
+        self.approve_inner(id, Some(who.id()), MediaRequestApproval::default(), &summary).await
+    }
+
+    /// Changes a pending request: its requester can change their own, those who manage
+    /// requests any.
+    pub async fn update_request(
+        &self,
+        id: i64,
+        change: MediaRequestChange,
+        who: &Identity,
+    ) -> Result<MediaRequestView> {
+        self.core().events().allow_change()?;
+        let row = self.request_row(id).await?;
+        let manager = who.has(p::MANAGE_REQUESTS);
+        if !manager && row.requested_by != who.id() {
+            return Err(Error::forbidden("you may only change your own requests"));
+        }
+        if MediaRequestStatus::parse(&row.status) != MediaRequestStatus::Pending {
+            return Err(Error::conflict("only a pending request can be changed"));
+        }
+        let advanced =
+            change.profile_id.is_some() || change.root_folder_id.is_some() || change.tags.is_some();
+        if advanced {
+            who.require_any(
+                &[p::REQUEST_ADVANCED, p::MANAGE_REQUESTS],
+                "choose the profile, root folder or tags",
+            )?;
+        }
+        let kind = self.kind_of(&row.media_type)?;
+        let four_k = change.is_4k.unwrap_or(row.is_4k);
+        if four_k != row.is_4k {
+            Self::may_request(who, kind, four_k)?;
+        }
+        let requester = match change.user_id {
+            Some(user_id) if user_id != row.requested_by => {
+                who.require_any(&[p::MANAGE_REQUESTS, p::MANAGE_USERS], "give a request to someone else")?;
+                self.user_row(user_id).await?
+            }
+            _ => self.user_row(row.requested_by).await?,
+        };
+        let (summary, _) = self.summary(&row.media_type, &row.source, &row.foreign_id).await?;
+        let version = self.version_for(&row.media_type, four_k)?;
+        let items_changed = change.seasons.is_some() || change.albums.is_some() || four_k != row.is_4k;
+        let mut target = None;
+        if items_changed {
+            let existing = request_item::Entity::find()
+                .filter(request_item::Column::RequestId.eq(id))
+                .all(self.conn())
+                .await?;
+            let seasons = change.seasons.clone().unwrap_or_else(|| {
+                if row.whole { Vec::new() } else { existing.iter().filter_map(|i| i.number).collect() }
+            });
+            let albums = change.albums.clone().unwrap_or_else(|| {
+                if row.whole {
+                    Vec::new()
+                } else {
+                    existing.iter().filter_map(|i| i.foreign_id.clone()).collect()
+                }
+            });
+            let wanted = self.target(&summary, &seasons, &albums)?;
+            target =
+                Some(self.not_requested_yet(&row.media_type, &summary, &version, wanted, Some(id)).await?);
+        }
+        let mut active: request::ActiveModel = row.clone().into();
+        active.is_4k = Set(four_k);
+        active.version_name = Set(version);
+        active.requested_by = Set(requester.id);
+        if let Some(profile) = change.profile_id {
+            active.profile_id = Set(profile);
+        }
+        if let Some(root) = change.root_folder_id {
+            active.root_folder_id = Set(root);
+        }
+        if let Some(tags) = &change.tags {
+            active.tags = Set(serde_json::to_value(tags).unwrap_or_default());
+        }
+        active.modified_by = Set(Some(who.id()));
+        active.updated_at = Set(mediarr_db::now());
+        if let Some(target) = &target {
+            active.whole = Set(target.whole);
+        }
+        let parts = target.map(|t| t.parts);
+        let parts = &parts;
+        self.core()
+            .db()
+            .write(|txn| {
+                let active = active.clone();
+                async move {
+                    active.update(&*txn).await?;
+                    if let Some(parts) = parts {
+                        request_item::Entity::delete_many()
+                            .filter(request_item::Column::RequestId.eq(id))
+                            .exec(&*txn)
+                            .await?;
+                        for part in parts {
+                            request_item::ActiveModel {
+                                request_id: Set(id),
+                                kind: Set(part.kind.into()),
+                                number: Set(part.number),
+                                foreign_id: Set(part.foreign_id.clone()),
+                                name: Set(part.name.chars().take(500).collect()),
+                                expected: Set(part.expected),
+                                status: Set(MediaRequestStatus::Pending.as_str().into()),
+                                ..Default::default()
+                            }
+                            .insert(&*txn)
+                            .await?;
+                        }
+                    }
+                    Ok::<_, Error>(())
+                }
+            })
+            .await?;
+        let view = self.request_view(id).await?;
+        self.core().events().publish("mediaRequest", Action::Updated, Some(id), &view);
+        Ok(view)
+    }
+
+    /// Removes a request: its requester while it is pending, those who manage requests any
+    /// time. What was put into the library stays there.
+    pub async fn delete_request(&self, id: i64, who: &Identity) -> Result<()> {
+        self.core().events().allow_change()?;
+        let row = self.request_row(id).await?;
+        let own_pending = row.requested_by == who.id()
+            && MediaRequestStatus::parse(&row.status) == MediaRequestStatus::Pending;
+        if !own_pending && !who.has(p::MANAGE_REQUESTS) {
+            return Err(Error::forbidden("you may only remove your own pending requests"));
+        }
+        self.core()
+            .db()
+            .write(|txn| async move {
+                request_item::Entity::delete_many()
+                    .filter(request_item::Column::RequestId.eq(id))
+                    .exec(&*txn)
+                    .await?;
+                request::Entity::delete_by_id(id).exec(&*txn).await?;
+                Ok::<_, Error>(())
+            })
+            .await?;
+        self.core().events().deleted("mediaRequest", id);
+        Ok(())
+    }
+
+    /// Removes requests that ended (available, declined or failed) longer ago than the
+    /// settings keep them.
+    pub async fn prune_requests(&self) -> Result<u64> {
+        let days = self.request_settings().cleanup_days;
+        if days == 0 {
+            return Ok(0);
+        }
+        let before = chrono::Utc::now() - chrono::Duration::days(i64::from(days));
+        let ids: Vec<i64> = request::Entity::find()
+            .filter(request::Column::Status.is_in(["available", "declined", "failed"]))
+            .filter(request::Column::UpdatedAt.lt(before))
+            .select_only()
+            .column(request::Column::Id)
+            .into_tuple()
+            .all(self.conn())
+            .await?;
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let count = ids.len() as u64;
+        let ids = &ids;
+        self.core()
+            .db()
+            .write(|txn| async move {
+                request_item::Entity::delete_many()
+                    .filter(request_item::Column::RequestId.is_in(ids.clone()))
+                    .exec(&*txn)
+                    .await?;
+                request::Entity::delete_many()
+                    .filter(request::Column::Id.is_in(ids.clone()))
+                    .exec(&*txn)
+                    .await?;
+                Ok::<_, Error>(())
+            })
+            .await?;
+        self.core().events().publish("mediaRequest", Action::Sync, None, &serde_json::Value::Null);
+        Ok(count)
+    }
+
+    // ---- rules ----
+
+    pub async fn rules(&self) -> Result<Vec<MediaRequestRule>> {
+        Ok(rule::Entity::find()
+            .order_by_asc(rule::Column::Id)
+            .all(self.conn())
+            .await?
+            .into_iter()
+            .map(rule_view)
+            .collect())
+    }
+
+    pub async fn save_rule(&self, id: Option<i64>, input: MediaRequestRuleInput) -> Result<MediaRequestRule> {
+        self.core().events().allow_change()?;
+        check_rule(&input)?;
+        self.kind_of(&input.media_type)?;
+        let now = mediarr_db::now();
+        let mut active = match id {
+            Some(id) => {
+                let row = rule::Entity::find_by_id(id)
+                    .one(self.conn())
+                    .await?
+                    .ok_or_else(|| Error::not_found(format!("rule {id}")))?;
+                row.into()
+            }
+            None => rule::ActiveModel { created_at: Set(now), ..Default::default() },
+        };
+        let list = |v: &[String]| {
+            serde_json::to_value(v.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        active.name = Set(input.name.trim().to_string());
+        active.media_type = Set(input.media_type.clone());
+        active.version_name = Set(input.version_name.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()));
+        active.users = Set(serde_json::to_value(&input.users).unwrap_or_default());
+        active.genres = Set(list(&input.genres));
+        active.languages = Set(list(&input.languages));
+        active.keywords = Set(list(&input.keywords));
+        active.profile_id = Set(input.profile_id);
+        active.root_folder_id = Set(input.root_folder_id);
+        active.tags = Set(serde_json::to_value(&input.tags).unwrap_or_default());
+        active.auto_approve = Set(input.auto_approve);
+        active.updated_at = Set(now);
+        let saved = match id {
+            Some(_) => active.update(self.conn()).await?,
+            None => active.insert(self.conn()).await?,
+        };
+        let view = rule_view(saved);
+        self.core().events().publish(
+            "mediaRequestRule",
+            if id.is_some() { Action::Updated } else { Action::Created },
+            Some(view.id),
+            &view,
+        );
+        Ok(view)
+    }
+
+    pub async fn delete_rule(&self, id: i64) -> Result<()> {
+        self.core().events().allow_change()?;
+        let deleted = rule::Entity::delete_by_id(id).exec(self.conn()).await?;
+        if deleted.rows_affected == 0 {
+            return Err(Error::not_found(format!("rule {id}")));
+        }
+        self.core().events().deleted("mediaRequestRule", id);
+        Ok(())
+    }
+
+    // ---- blocklist ----
+
+    pub async fn blocklist(&self) -> Result<Vec<MediaRequestBlock>> {
+        let rows =
+            blocklist::Entity::find().order_by_desc(blocklist::Column::CreatedAt).all(self.conn()).await?;
+        let people = self.briefs(rows.iter().filter_map(|r| r.user_id).collect()).await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| MediaRequestBlock {
+                id: row.id,
+                user: row.user_id.map(|id| people[&id].clone()),
+                media_type: row.media_type,
+                source: row.source,
+                foreign_id: row.foreign_id,
+                title: row.title,
+                reason: row.reason,
+                created_at: row.created_at,
+            })
+            .collect())
+    }
+
+    pub async fn block(&self, input: MediaRequestBlockInput, who: &Identity) -> Result<MediaRequestBlock> {
+        self.core().events().allow_change()?;
+        let kind = self.kind_of(&input.media_type)?;
+        let source =
+            input.source.filter(|s| !s.is_empty()).unwrap_or_else(|| default_source(kind).to_string());
+        if input.title.trim().is_empty() || input.foreign_id.trim().is_empty() {
+            return Err(Error::invalid("name the title and its id"));
+        }
+        let ids = BTreeMap::from([(source.clone(), input.foreign_id.trim().to_string())]);
+        if self.blocked(&input.media_type, &ids).await? {
+            return Err(Error::conflict(format!("{} is already on the blocklist", input.title.trim())));
+        }
+        let row = blocklist::ActiveModel {
+            media_type: Set(input.media_type),
+            source: Set(source),
+            foreign_id: Set(input.foreign_id.trim().to_string()),
+            title: Set(input.title.trim().chars().take(500).collect()),
+            user_id: Set(Some(who.id())),
+            reason: Set(input
+                .reason
+                .map(|r| r.trim().chars().take(2000).collect::<String>())
+                .filter(|r| !r.is_empty())),
+            created_at: Set(mediarr_db::now()),
+            ..Default::default()
+        }
+        .insert(self.conn())
+        .await?;
+        let view = self
+            .blocklist()
+            .await?
+            .into_iter()
+            .find(|b| b.id == row.id)
+            .ok_or_else(|| Error::not_found("the blocklist entry"))?;
+        self.core().events().publish("mediaRequestBlock", Action::Created, Some(view.id), &view);
+        Ok(view)
+    }
+
+    pub async fn unblock(&self, id: i64) -> Result<()> {
+        self.core().events().allow_change()?;
+        let deleted = blocklist::Entity::delete_by_id(id).exec(self.conn()).await?;
+        if deleted.rows_affected == 0 {
+            return Err(Error::not_found(format!("blocklist entry {id}")));
+        }
+        self.core().events().deleted("mediaRequestBlock", id);
+        Ok(())
+    }
+}
+
+/// What is asked of a request besides the title.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RequestAsk {
+    /// The provider the foreign id is of.
+    pub source: String,
+    pub foreign_id: String,
+    pub four_k: bool,
+    pub seasons: Vec<i32>,
+    pub albums: Vec<String>,
+    pub profile_id: Option<i64>,
+    pub root_folder_id: Option<i64>,
+    pub tags: Option<Vec<i64>>,
+    pub auto_requested: bool,
+}

@@ -187,14 +187,26 @@ fn episode_samples() -> [(&'static str, NamingSubject); 5] {
         ..NamingSubject::default()
     };
     [
-        ("standardEpisodeFormat", subject(SeriesType::Standard, 1, "The.Series.Title's!.S01E01.1080p.WEBDL.x264-EVOLVE", false)),
+        (
+            "standardEpisodeFormat",
+            subject(SeriesType::Standard, 1, "The.Series.Title's!.S01E01.1080p.WEBDL.x264-EVOLVE", false),
+        ),
         (
             "standardEpisodeFormat",
             subject(SeriesType::Standard, 3, "The.Series.Title's!.S01E01-E03.1080p.WEBDL.x264-EVOLVE", false),
         ),
-        ("dailyEpisodeFormat", subject(SeriesType::Daily, 1, "The.Series.Title's!.2013.10.30.1080p.WEBDL.x264-EVOLVE", false)),
-        ("animeEpisodeFormat", subject(SeriesType::Anime, 1, "[RlsGroup] The Series Title's! - 001 [1080P]", true)),
-        ("animeEpisodeFormat", subject(SeriesType::Anime, 3, "[RlsGroup] The Series Title's! - 001 - 103 [1080p]", true)),
+        (
+            "dailyEpisodeFormat",
+            subject(SeriesType::Daily, 1, "The.Series.Title's!.2013.10.30.1080p.WEBDL.x264-EVOLVE", false),
+        ),
+        (
+            "animeEpisodeFormat",
+            subject(SeriesType::Anime, 1, "[RlsGroup] The Series Title's! - 001 [1080P]", true),
+        ),
+        (
+            "animeEpisodeFormat",
+            subject(SeriesType::Anime, 3, "[RlsGroup] The Series Title's! - 001 - 103 [1080p]", true),
+        ),
     ]
 }
 

@@ -245,6 +245,40 @@ fn freshness(sources: Vec<SourceReport>) -> Freshness {
     }
 }
 
+/// Runs one discovery question against the first usable provider that offers discovery.
+macro_rules! discovering {
+    ($gateway:expr, $what:expr, |$discovery:ident, $session:ident| $ask:expr) => {{
+        let gateway = $gateway;
+        let mut reports = Vec::new();
+        let mut answer = None;
+        for runtime in &gateway.runtimes {
+            let Some($discovery) = runtime.provider.discovery() else { continue };
+            if let Some(report) = gateway.unusable(runtime) {
+                reports.push(report);
+                continue;
+            }
+            let session = gateway.session(runtime, Mode::Normal);
+            let $session = &session;
+            match $ask.await {
+                Ok(found) => {
+                    reports.push(used(&session));
+                    answer = Some(Ok((found, freshness(std::mem::take(&mut reports)))));
+                    break;
+                }
+                Err(Error::NotFound(found)) => {
+                    answer = Some(Err(Error::NotFound(found)));
+                    break;
+                }
+                Err(error) => reports.push(failed(runtime, &error)),
+            }
+        }
+        match answer {
+            Some(answer) => answer,
+            None => Err(gateway.discovery_failed($what, reports)),
+        }
+    }};
+}
+
 /// Whether a provider can stand in a list of a media type's order.
 type Ability = fn(&dyn Provider, Kind) -> bool;
 
@@ -649,6 +683,70 @@ impl Gateway {
             return Ok((Vec::new(), freshness(reports)));
         }
         Err(self.unanswered(media, "anything", reports))
+    }
+
+    // ----- discovery ---------------------------------------------------------------------------
+
+    /// Asks the first usable provider that offers discovery, with `$ask` given the provider's
+    /// discovery and a session. Discovery is not ordered per media type: one provider (TMDB)
+    /// lists both films and series.
+    fn discovery_failed(&self, what: &str, reports: Vec<SourceReport>) -> Error {
+        if reports.is_empty() {
+            return Error::invalid("no metadata provider offers discovery");
+        }
+        let reason: Vec<String> = reports.iter().filter_map(|report| report.detail.clone()).collect();
+        Error::Unavailable { reason: format!("{what}: {}", reason.join("; ")), sources: reports }
+    }
+
+    /// One page of a discovery list.
+    pub async fn discover(
+        &self,
+        query: &crate::discover::DiscoverQuery,
+    ) -> Result<(crate::discover::DiscoverPage, Freshness)> {
+        discovering!(self, "the list", |discovery, session| discovery.list(session, query))
+    }
+
+    /// The choices of one discovery catalog.
+    pub async fn discover_catalog(
+        &self,
+        catalog: crate::discover::DiscoverCatalog,
+        kind: crate::discover::DiscoverMedia,
+        region: Option<&str>,
+    ) -> Result<(Vec<crate::discover::DiscoverOption>, Freshness)> {
+        discovering!(self, "the catalog", |discovery, session| discovery
+            .catalog(session, catalog, kind, region))
+    }
+
+    /// A studio, or with `network` a network.
+    pub async fn discover_company(
+        &self,
+        network: bool,
+        id: i64,
+    ) -> Result<(crate::discover::DiscoverCompany, Freshness)> {
+        discovering!(self, "the company", |discovery, session| discovery.company(session, network, id))
+    }
+
+    pub async fn discover_keyword(&self, id: i64) -> Result<(crate::discover::DiscoverKeyword, Freshness)> {
+        discovering!(self, "the keyword", |discovery, session| discovery.keyword(session, id))
+    }
+
+    /// Keywords, or studios, whose names match words, with the number of pages there are.
+    pub async fn discover_named(
+        &self,
+        keywords: bool,
+        term: &str,
+        page: u32,
+    ) -> Result<((Vec<crate::discover::DiscoverOption>, u32), Freshness)> {
+        discovering!(self, "the search", |discovery, session| discovery
+            .search_named(session, keywords, term, page))
+    }
+
+    pub async fn person(&self, id: &str) -> Result<(crate::discover::PersonDetail, Freshness)> {
+        discovering!(self, "the person", |discovery, session| discovery.person(session, id))
+    }
+
+    pub async fn collection(&self, id: &str) -> Result<(crate::discover::CollectionDetail, Freshness)> {
+        discovering!(self, "the collection", |discovery, session| discovery.collection(session, id))
     }
 
     /// The titles that carry an identifier of some provider: the results of the first

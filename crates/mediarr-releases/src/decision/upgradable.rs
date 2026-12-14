@@ -86,25 +86,41 @@ impl<'a> Upgradable<'a> {
     }
 
     pub fn quality_cutoff_not_met(&self, current: &QualityModel, new: Option<&QualityModel>) -> bool {
-        if self.profile.compare_qualities(current.quality.id, self.effective_cutoff(), false) == Ordering::Less {
+        if self.profile.compare_qualities(current.quality.id, self.effective_cutoff(), false)
+            == Ordering::Less
+        {
             return true;
         }
         new.is_some_and(|n| self.is_revision_upgrade(current, n))
     }
 
     pub fn custom_format_cutoff_not_met(&self, current_score: i32) -> bool {
-        let cutoff =
-            if self.profile.upgrade_allowed { self.profile.cutoff_format_score } else { self.profile.min_format_score };
+        let cutoff = if self.profile.upgrade_allowed {
+            self.profile.cutoff_format_score
+        } else {
+            self.profile.min_format_score
+        };
         current_score < cutoff
     }
 
-    pub fn cutoff_not_met(&self, current: &QualityModel, current_score: i32, new: Option<&QualityModel>) -> bool {
+    pub fn cutoff_not_met(
+        &self,
+        current: &QualityModel,
+        current_score: i32,
+        new: Option<&QualityModel>,
+    ) -> bool {
         self.quality_cutoff_not_met(current, new) || self.custom_format_cutoff_not_met(current_score)
     }
 
     /// Lidarr's form: any of several qualities below the cutoff.
-    pub fn any_cutoff_not_met(&self, current: &[QualityModel], current_score: i32, new: Option<&QualityModel>) -> bool {
-        current.iter().any(|q| self.quality_cutoff_not_met(q, new)) || self.custom_format_cutoff_not_met(current_score)
+    pub fn any_cutoff_not_met(
+        &self,
+        current: &[QualityModel],
+        current_score: i32,
+        new: Option<&QualityModel>,
+    ) -> bool {
+        current.iter().any(|q| self.quality_cutoff_not_met(q, new))
+            || self.custom_format_cutoff_not_met(current_score)
     }
 
     /// The same quality, in a newer revision.
@@ -112,7 +128,13 @@ impl<'a> Upgradable<'a> {
         current.quality.id == new.quality.id && new.revision.compare(&current.revision) == Ordering::Greater
     }
 
-    pub fn is_upgrade_allowed(&self, current: &QualityModel, current_score: i32, new: &QualityModel, new_score: i32) -> bool {
+    pub fn is_upgrade_allowed(
+        &self,
+        current: &QualityModel,
+        current_score: i32,
+        new: &QualityModel,
+        new_score: i32,
+    ) -> bool {
         let quality_upgrade = self.profile.compare(new, current, false) == Ordering::Greater;
         let format_upgrade = new_score > current_score;
         if self.is_revision_upgrade(current, new) {

@@ -1,0 +1,445 @@
+//! Managing users: the list, changes, permissions, settings, quotas, and importing the
+//! accounts of the media servers.
+
+use chrono::Utc;
+use mediarr_core::Action;
+use mediarr_core::paging::Paging;
+use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::sea_query::{Expr, Func};
+use mediarr_db::sea_orm::{
+    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, ExprTrait, PaginatorTrait, QueryFilter, QueryOrder,
+};
+use mediarr_mediaservers::model::MediaServerKind;
+
+use crate::auth::{NewUser, check_email, check_username};
+use crate::crypto;
+use crate::entity::{api_key, request, request_item, session, user, watchlist};
+use crate::error::{Error, Result};
+use crate::model::{
+    UserBulkChange, UserChange, UserCreate, UserDetail, UserImport, UserImportCandidate, UserListQuery,
+    UserPage, UserPasswordChange, UserPreferences, UserProfileChange, UserQuotaStatus, UserType,
+};
+use crate::permissions;
+use crate::service::{Identity, Users};
+
+fn check_preferences(preferences: &UserPreferences) -> Result<()> {
+    if preferences.locale.len() > 20
+        || preferences.discover_region.len() > 2
+        || preferences.original_language.len() > 100
+    {
+        return Err(Error::invalid("give the language and region as codes"));
+    }
+    for (media, quota) in &preferences.quotas {
+        quota.check(media).map_err(Error::Invalid)?;
+    }
+    let notify = &preferences.notifications;
+    for value in
+        [&notify.discord_id, &notify.telegram_chat_id, &notify.pushover_user_key].into_iter().flatten()
+    {
+        if value.len() > 200 {
+            return Err(Error::invalid("a notification address is at most 200 characters"));
+        }
+    }
+    if let Some(email) = notify.email.as_deref().filter(|e| !e.is_empty()) {
+        check_email(email)?;
+    }
+    Ok(())
+}
+
+impl Users {
+    pub async fn list_users(&self, query: &UserListQuery) -> Result<UserPage> {
+        let paging = Paging::new(query.page, if query.page_size == 0 { 25 } else { query.page_size })?;
+        let mut select = user::Entity::find();
+        let search = query.search.trim().to_lowercase();
+        if !search.is_empty() {
+            let pattern = format!("%{}%", search.replace(['%', '_'], ""));
+            select = select.filter(
+                Condition::any()
+                    .add(user::Column::UsernameKey.like(pattern.clone()))
+                    .add(user::Column::EmailKey.like(pattern.clone()))
+                    .add(Expr::expr(Func::lower(Expr::col(user::Column::DisplayName))).like(pattern.clone()))
+                    .add(Expr::expr(Func::lower(Expr::col(user::Column::PlexUsername))).like(pattern.clone()))
+                    .add(Expr::expr(Func::lower(Expr::col(user::Column::MediaServerUsername))).like(pattern)),
+            );
+        }
+        let total = select.clone().count(self.conn()).await?;
+        let rows = match query.sort.as_str() {
+            "updated" => select.order_by_desc(user::Column::UpdatedAt),
+            "name" => select.order_by_asc(user::Column::UsernameKey),
+            "lastLogin" => select.order_by_desc(user::Column::LastLoginAt),
+            _ => select.order_by_asc(user::Column::Id),
+        }
+        .all(self.conn())
+        .await?;
+        let mut views = Vec::with_capacity(rows.len());
+        for row in &rows {
+            views.push(self.view_of(row).await?);
+        }
+        if query.sort == "requests" {
+            views.sort_by(|a, b| b.request_count.cmp(&a.request_count).then(a.id.cmp(&b.id)));
+        }
+        let records: Vec<_> =
+            views.into_iter().skip(paging.offset() as usize).take(paging.page_size() as usize).collect();
+        Ok(UserPage { page: paging.page(), page_size: paging.page_size(), total, records })
+    }
+
+    pub async fn user_detail(&self, id: i64) -> Result<UserDetail> {
+        let row = self.user_row(id).await?;
+        Ok(UserDetail {
+            user: self.view_of(&row).await?,
+            preferences: Self::preferences_of(&row),
+            quotas: self.quotas(&row).await?,
+        })
+    }
+
+    fn announce_user(&self, row: &user::Model, action: Action) {
+        self.core().events().publish("user", action, Some(row.id), &Self::view_with(row, 0));
+    }
+
+    /// Permissions `by` may give: an administrator any, someone who manages users only those
+    /// they hold themselves, never `ADMIN`.
+    fn grantable(by: &Identity, wanted: i64) -> Result<i64> {
+        if wanted & !permissions::ALL != 0 {
+            return Err(Error::invalid("unknown permissions"));
+        }
+        if by.has(permissions::ADMIN) {
+            return Ok(wanted);
+        }
+        if wanted & permissions::ADMIN != 0 || wanted & !by.permissions() != 0 {
+            return Err(Error::forbidden("you can only give permissions you hold yourself"));
+        }
+        Ok(wanted)
+    }
+
+    /// Whether `by` may change `target`: nobody but the owner changes the owner, and only
+    /// administrators change administrators.
+    fn may_manage(by: &Identity, target: &user::Model) -> Result<()> {
+        if target.is_owner && !by.user.is_owner {
+            return Err(Error::forbidden("only the owner can change the owner"));
+        }
+        if !target.is_owner && target.permissions & permissions::ADMIN != 0 && !by.has(permissions::ADMIN) {
+            return Err(Error::forbidden("only administrators can change administrators"));
+        }
+        Ok(())
+    }
+
+    pub async fn create_user(&self, input: UserCreate, by: &Identity) -> Result<UserDetail> {
+        self.core().events().allow_change()?;
+        check_username(input.username.trim())?;
+        let taken = user::Entity::find()
+            .filter(user::Column::UsernameKey.eq(mediarr_core::text::id_key(&input.username)))
+            .one(self.conn())
+            .await?;
+        if taken.is_some() {
+            return Err(Error::conflict(format!("the user name {} is taken", input.username.trim())));
+        }
+        let permissions =
+            Self::grantable(by, input.permissions.unwrap_or(self.auth_settings().default_permissions))?;
+        let password_hash = match input.password.as_deref().filter(|p| !p.is_empty()) {
+            Some(password) => {
+                crypto::check_password(password)?;
+                Some(crypto::hash_password(password)?)
+            }
+            None => None,
+        };
+        let row = self
+            .insert_user(NewUser {
+                username: input.username.trim().to_string(),
+                email: input.email,
+                display_name: input.display_name.filter(|n| !n.trim().is_empty()),
+                user_type: UserType::Local,
+                password_hash,
+                permissions,
+                ..NewUser::default()
+            })
+            .await?;
+        self.user_detail(row.id).await
+    }
+
+    pub async fn update_user(&self, id: i64, change: UserChange, by: &Identity) -> Result<UserDetail> {
+        self.core().events().allow_change()?;
+        let row = self.user_row(id).await?;
+        Self::may_manage(by, &row)?;
+        let mut active: user::ActiveModel = row.clone().into();
+        if let Some(name) = change.username.as_deref().map(str::trim) {
+            check_username(name)?;
+            let key = mediarr_core::text::id_key(name);
+            if key != row.username_key {
+                let taken = user::Entity::find()
+                    .filter(user::Column::UsernameKey.eq(key.clone()))
+                    .one(self.conn())
+                    .await?;
+                if taken.is_some() {
+                    return Err(Error::conflict(format!("the user name {name} is taken")));
+                }
+            }
+            active.username = Set(name.to_string());
+            active.username_key = Set(key);
+        }
+        if let Some(email) = change.email.as_deref().map(str::trim) {
+            if email.is_empty() {
+                active.email = Set(None);
+                active.email_key = Set(None);
+            } else {
+                check_email(email)?;
+                active.email = Set(Some(email.to_string()));
+                active.email_key = Set(Some(mediarr_core::text::id_key(email)));
+            }
+        }
+        if let Some(name) = change.display_name {
+            let name = name.trim();
+            if name.chars().count() > 200 {
+                return Err(Error::invalid("a display name is at most 200 characters"));
+            }
+            active.display_name = Set((!name.is_empty()).then(|| name.to_string()));
+        }
+        if let Some(wanted) = change.permissions {
+            if id == by.id() && wanted != row.permissions && !row.is_owner {
+                return Err(Error::forbidden("you cannot change your own permissions"));
+            }
+            if !row.is_owner {
+                active.permissions = Set(Self::grantable(by, wanted)?);
+            }
+        }
+        let mut forget = false;
+        if let Some(disabled) = change.disabled {
+            if disabled && (row.is_owner || id == by.id()) {
+                return Err(Error::forbidden("the owner and you yourself cannot be disabled"));
+            }
+            active.disabled = Set(disabled);
+            forget |= disabled;
+        }
+        if let Some(password) = change.password.as_deref().filter(|p| !p.is_empty()) {
+            crypto::check_password(password)?;
+            active.password_hash = Set(Some(crypto::hash_password(password)?));
+            forget = true;
+        }
+        if let Some(preferences) = &change.preferences {
+            check_preferences(preferences)?;
+            active.settings = Set(serde_json::to_value(preferences).unwrap_or_default());
+        }
+        active.updated_at = Set(mediarr_db::now());
+        let saved = active.update(self.conn()).await?;
+        if forget {
+            self.forget(id, by.session.as_deref().filter(|_| id == by.id())).await?;
+        }
+        self.announce_user(&saved, Action::Updated);
+        self.user_detail(id).await
+    }
+
+    pub async fn bulk_permissions(&self, change: UserBulkChange, by: &Identity) -> Result<Vec<i64>> {
+        self.core().events().allow_change()?;
+        let permissions = Self::grantable(by, change.permissions)?;
+        let mut changed = Vec::new();
+        for id in change.ids {
+            let row = self.user_row(id).await?;
+            if row.is_owner || id == by.id() {
+                continue;
+            }
+            Self::may_manage(by, &row)?;
+            let mut active: user::ActiveModel = row.into();
+            active.permissions = Set(permissions);
+            active.updated_at = Set(mediarr_db::now());
+            let saved = active.update(self.conn()).await?;
+            self.announce_user(&saved, Action::Updated);
+            changed.push(id);
+        }
+        Ok(changed)
+    }
+
+    /// Removes a user with their sessions, keys and watchlist. Their requests and issues
+    /// stay, named as a removed user.
+    pub async fn delete_user(&self, id: i64, by: &Identity) -> Result<()> {
+        self.core().events().allow_change()?;
+        let row = self.user_row(id).await?;
+        if row.is_owner || id == by.id() {
+            return Err(Error::forbidden("the owner and you yourself cannot be removed"));
+        }
+        Self::may_manage(by, &row)?;
+        self.inner
+            .core
+            .db()
+            .write(|txn| async move {
+                session::Entity::delete_many().filter(session::Column::UserId.eq(id)).exec(&*txn).await?;
+                api_key::Entity::delete_many().filter(api_key::Column::UserId.eq(id)).exec(&*txn).await?;
+                watchlist::Entity::delete_many().filter(watchlist::Column::UserId.eq(id)).exec(&*txn).await?;
+                user::Entity::delete_by_id(id).exec(&*txn).await?;
+                Ok::<_, Error>(())
+            })
+            .await?;
+        self.forget(id, None).await?;
+        self.core().events().deleted("user", id);
+        Ok(())
+    }
+
+    /// A user changing their own name, email and settings.
+    pub async fn update_profile(&self, me: &Identity, change: UserProfileChange) -> Result<UserDetail> {
+        self.core().events().allow_change()?;
+        check_preferences(&change.preferences)?;
+        let row = self.user_row(me.id()).await?;
+        let mut preferences = change.preferences;
+        // Quotas are set by those who manage users, not by the user.
+        if !me.has(permissions::MANAGE_USERS) {
+            preferences.quotas = Self::preferences_of(&row).quotas;
+        }
+        let mut active: user::ActiveModel = row.into();
+        if let Some(name) = change.display_name {
+            let name = name.trim();
+            if name.chars().count() > 200 {
+                return Err(Error::invalid("a display name is at most 200 characters"));
+            }
+            active.display_name = Set((!name.is_empty()).then(|| name.to_string()));
+        }
+        if let Some(email) = change.email.as_deref().map(str::trim) {
+            if email.is_empty() {
+                active.email = Set(None);
+                active.email_key = Set(None);
+            } else {
+                check_email(email)?;
+                active.email = Set(Some(email.to_string()));
+                active.email_key = Set(Some(mediarr_core::text::id_key(email)));
+            }
+        }
+        active.settings = Set(serde_json::to_value(&preferences).unwrap_or_default());
+        active.updated_at = Set(mediarr_db::now());
+        let saved = active.update(self.conn()).await?;
+        self.announce_user(&saved, Action::Updated);
+        self.user_detail(saved.id).await
+    }
+
+    /// A user changing their own password; the present one is needed when there is one.
+    pub async fn change_password(&self, me: &Identity, change: UserPasswordChange) -> Result<()> {
+        self.core().events().allow_change()?;
+        let row = self.user_row(me.id()).await?;
+        if let Some(hash) = &row.password_hash {
+            let current = change.current.as_deref().unwrap_or_default();
+            if !crypto::verify_password(current, hash) {
+                return Err(Error::forbidden("the present password is wrong"));
+            }
+        }
+        crypto::check_password(&change.password)?;
+        let mut active: user::ActiveModel = row.into();
+        active.password_hash = Set(Some(crypto::hash_password(&change.password)?));
+        active.updated_at = Set(mediarr_db::now());
+        active.update(self.conn()).await?;
+        self.forget(me.id(), me.session.as_deref()).await
+    }
+
+    /// How much a request counts against a quota: a film or an artist 1, a series or an
+    /// artist its seasons or albums.
+    pub(crate) async fn quota_used(&self, user_id: i64, media_type: &str, days: u32) -> Result<u32> {
+        let since = Utc::now() - chrono::Duration::days(i64::from(days));
+        let rows = request::Entity::find()
+            .filter(request::Column::RequestedBy.eq(user_id))
+            .filter(request::Column::MediaType.eq(media_type))
+            .filter(request::Column::CreatedAt.gte(since))
+            .filter(request::Column::Status.ne("declined"))
+            .all(self.conn())
+            .await?;
+        let mut used = 0u32;
+        for row in rows {
+            let items = request_item::Entity::find()
+                .filter(request_item::Column::RequestId.eq(row.id))
+                .count(self.conn())
+                .await?;
+            used = used.saturating_add(u32::try_from(std::cmp::Ord::max(items, 1)).unwrap_or(u32::MAX));
+        }
+        Ok(used)
+    }
+
+    /// Every quota of a user, with how much of it is used.
+    pub async fn quotas(&self, row: &user::Model) -> Result<Vec<UserQuotaStatus>> {
+        let settings = self.request_settings();
+        let preferences = Self::preferences_of(row);
+        let unrestricted = row.is_owner || permissions::has(row.permissions, permissions::ADMIN);
+        let mut out = Vec::new();
+        for (media, defaults) in &settings.media {
+            let (limit, own) = match preferences.quotas.get(media) {
+                Some(own) => (*own, true),
+                None => (defaults.quota, false),
+            };
+            let used = if limit.limit > 0 { self.quota_used(row.id, media, limit.days).await? } else { 0 };
+            let active = limit.limit > 0 && !unrestricted;
+            out.push(UserQuotaStatus {
+                media_type: media.clone(),
+                limit: if active { limit.limit } else { 0 },
+                days: limit.days,
+                used,
+                remaining: active.then(|| limit.limit.saturating_sub(used)),
+                restricted: active && used >= limit.limit,
+                own,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The accounts of a media server, with the users they already are.
+    pub async fn import_candidates(&self, server_id: i64) -> Result<Vec<UserImportCandidate>> {
+        let servers = self.servers()?;
+        let server = servers.get(server_id).await?;
+        let accounts = servers.accounts(server_id).await?;
+        let users = user::Entity::find().all(self.conn()).await?;
+        Ok(accounts
+            .into_iter()
+            .map(|account| {
+                let existing = users.iter().find(|row| match server.kind {
+                    MediaServerKind::Plex => row.plex_id.as_deref() == Some(account.external_id.as_str()),
+                    kind => {
+                        row.media_server_kind.as_deref() == Some(kind.as_str())
+                            && row.media_server_user_id.as_deref() == Some(account.external_id.as_str())
+                    }
+                });
+                UserImportCandidate {
+                    user_id: existing.map(|row| row.id),
+                    external_id: account.external_id,
+                    name: account.name,
+                    email: account.email,
+                    avatar: account.avatar,
+                    is_admin: account.is_admin,
+                }
+            })
+            .collect())
+    }
+
+    /// Makes users of the chosen accounts of a media server, with the default permissions.
+    pub async fn import_users(&self, input: UserImport) -> Result<Vec<i64>> {
+        self.core().events().allow_change()?;
+        let servers = self.servers()?;
+        let server = servers.get(input.server_id).await?;
+        let accounts = servers.accounts(input.server_id).await?;
+        let candidates = self.import_candidates(input.server_id).await?;
+        let permissions = self.auth_settings().default_permissions;
+        let mut made = Vec::new();
+        for account in accounts {
+            if !input.external_ids.is_empty() && !input.external_ids.contains(&account.external_id) {
+                continue;
+            }
+            if candidates.iter().any(|c| c.external_id == account.external_id && c.user_id.is_some()) {
+                continue;
+            }
+            let row = match server.kind {
+                MediaServerKind::Plex => {
+                    self.insert_user(NewUser {
+                        username: account.name.clone(),
+                        email: account.email.clone(),
+                        avatar: account.avatar.clone(),
+                        user_type: UserType::Plex,
+                        plex: Some((account.external_id.clone(), account.name.clone(), String::new())),
+                        permissions,
+                        ..NewUser::default()
+                    })
+                    .await?
+                }
+                kind => self.insert_media_server_user(kind, &account, permissions, false).await?,
+            };
+            // A Plex user imported here has no token of their own until they sign in.
+            if server.kind == MediaServerKind::Plex {
+                let mut active: user::ActiveModel = row.clone().into();
+                active.plex_token = Set(None);
+                active.update(self.conn()).await?;
+            }
+            made.push(row.id);
+        }
+        Ok(made)
+    }
+}

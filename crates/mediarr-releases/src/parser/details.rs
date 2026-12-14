@@ -34,7 +34,11 @@ re!(
     I,
     r"(?:DDP?|DD\+|E?AC-?3|AAC(?:LC)?|DTS(?:[-_. ]?(?:HD|MA|X|ES|HRA?))*|True[-_. ]?HD|Atmos|FLAC|L?PCM|Opus)[-_. ]?(?:Atmos[-_. ]?)?(?<channels>[1-9])[. ](?<lfe>[0-2])(?!\d)"
 );
-re!(LOOSE_AUDIO_CHANNELS, CS, r"(?:^|[-_ \[(.])(?<channels>[1-9])\.(?<lfe>[0-2])(?:ch)?(?=$|[-_ \])]|\.[^0-9])");
+re!(
+    LOOSE_AUDIO_CHANNELS,
+    CS,
+    r"(?:^|[-_ \[(.])(?<channels>[1-9])\.(?<lfe>[0-2])(?:ch)?(?=$|[-_ \])]|\.[^0-9])"
+);
 re!(ATMOS, I, r"(?:^|[-_. \[(+])Atmos(?=$|[-_. \])])");
 re!(
     STREAMING_SERVICE,
@@ -124,7 +128,8 @@ pub fn parse_details(title: &str) -> ReleaseDetails {
         details.audio_features.push("Atmos".to_string());
     }
 
-    details.streaming_service = STREAMING_SERVICE.captures(title).map(|found| found.value("service").to_string());
+    details.streaming_service =
+        STREAMING_SERVICE.captures(title).map(|found| found.value("service").to_string());
 
     if THREE_D.is_match(title) {
         details.flags.push("3D".to_string());

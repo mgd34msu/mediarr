@@ -41,6 +41,9 @@ static INFO: Info = Info {
     asks_for_contact: false,
 };
 
+#[path = "tmdb_discover.rs"]
+mod discover;
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Tmdb;
 
@@ -431,6 +434,10 @@ impl Provider for Tmdb {
     }
 
     fn cross_references(&self) -> Option<&dyn CrossReferences> {
+        Some(self)
+    }
+
+    fn discovery(&self) -> Option<&dyn crate::provider::Discovery> {
         Some(self)
     }
 }

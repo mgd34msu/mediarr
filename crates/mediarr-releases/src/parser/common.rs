@@ -36,7 +36,11 @@ re!(
     I,
     r"^(?:(?:\[|\()\s*)?(?:www\.)?[-a-z0-9-]{1,256}\.(?<!Naruto-Kun\.)(?:[a-z]{2,6}\.[a-z]{2,6}|xn--[a-z0-9-]{4,}|[a-z]{2,})\b(?:\s*(?:\]|\))|[ -]{2,})[ -]*"
 );
-re!(WEBSITE_POSTFIX, I, r"(?:\[\s*)?(?:www\.)?[-a-z0-9-]{1,256}\.(?:xn--[a-z0-9-]{4,}|[a-z]{2,6})\b(?:\s*\])$");
+re!(
+    WEBSITE_POSTFIX,
+    I,
+    r"(?:\[\s*)?(?:www\.)?[-a-z0-9-]{1,256}\.(?:xn--[a-z0-9-]{4,}|[a-z]{2,6})\b(?:\s*\])$"
+);
 re!(CLEAN_TORRENT_SUFFIX, I, r"\[(?:ettv|rartv|rarbg|cttv|publichd)\]$");
 
 static NON_SPACING_MARK: LazyLock<NetRegex> = LazyLock::new(|| NetRegex::new(r"\p{Mn}", CS));
@@ -103,9 +107,10 @@ pub(crate) fn media_extensions(kind: ReleaseKind) -> &'static [(&'static str, Qu
 
 /// The extensions both Radarr and Sonarr take for standard definition television.
 const SD_EXTENSIONS: [&str; 38] = [
-    ".m4v", ".3gp", ".nsv", ".ty", ".strm", ".rm", ".rmvb", ".m3u", ".ifo", ".mov", ".qt", ".divx", ".xvid", ".bivx",
-    ".nrg", ".pva", ".wmv", ".asf", ".asx", ".ogm", ".ogv", ".m2v", ".avi", ".bin", ".dat", ".dvr-ms", ".mpg", ".mpeg",
-    ".mp4", ".avc", ".vp3", ".svq3", ".nuv", ".viv", ".dv", ".fli", ".flv", ".wpl",
+    ".m4v", ".3gp", ".nsv", ".ty", ".strm", ".rm", ".rmvb", ".m3u", ".ifo", ".mov", ".qt", ".divx", ".xvid",
+    ".bivx", ".nrg", ".pva", ".wmv", ".asf", ".asx", ".ogm", ".ogv", ".m2v", ".avi", ".bin", ".dat",
+    ".dvr-ms", ".mpg", ".mpeg", ".mp4", ".avc", ".vp3", ".svq3", ".nuv", ".viv", ".dv", ".fli", ".flv",
+    ".wpl",
 ];
 
 /// The extensions of disc images (`MediaFileExtensions.DiskExtensions`).

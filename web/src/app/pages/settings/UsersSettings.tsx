@@ -1,0 +1,563 @@
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { QueryView } from "@/app/QueryView";
+import { TagPicker } from "@/app/TagPicker";
+import { apiDelete, apiPost, apiPut } from "@/lib/api";
+import { formatRelative } from "@/lib/format";
+import { mediaTypesQuery, rootFoldersQuery, settingsQuery } from "@/lib/queries";
+import { requestBlocklistQuery, requestRulesQuery, SLIDER_LABEL, slidersQuery } from "@/lib/requests";
+import type {
+  AuthSettings,
+  DiscoverSlider,
+  DiscoverSliderKind,
+  MediaRequestDefaults,
+  MediaRequestRule,
+  MediaRequestRuleInput,
+  MediaRequestSettings,
+} from "@/lib/shapes";
+import { useAction } from "@/lib/useAction";
+import { usePageTitle } from "@/lib/usePageTitle";
+import { Button, IconButton } from "@/ui/Button";
+import { ConfirmDialog, Dialog } from "@/ui/Dialog";
+import { Badge, EmptyState } from "@/ui/feedback";
+import { SelectField, Switch, TextField } from "@/ui/form";
+import { PermissionEditor } from "../users/Permissions";
+
+const card = "rounded-xl border border-line bg-surface p-4";
+
+function numberOrNull(text: string): number | null {
+  const trimmed = text.trim();
+  if (trimmed === "") return null;
+  const number = Number(trimmed);
+  return Number.isSafeInteger(number) ? number : null;
+}
+
+function list(text: string): string[] {
+  return text
+    .split(",")
+    .map((one) => one.trim())
+    .filter(Boolean);
+}
+
+function Section({ title, about, children }: { title: string; about?: string; children: React.ReactNode }) {
+  return (
+    <section className="flex flex-col gap-3">
+      <div>
+        <h2 className="text-lg font-semibold">{title}</h2>
+        {about ? <p className="mt-1 max-w-3xl text-sm text-ink-muted">{about}</p> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function AuthForm({ stored }: { stored: AuthSettings }) {
+  const [draft, setDraft] = useState<AuthSettings>(stored);
+  const [proxies, setProxies] = useState(stored.trustedProxies.join(", "));
+  const set = (change: Partial<AuthSettings>) => setDraft({ ...draft, ...change });
+  const save = useAction(() => apiPut<AuthSettings>("/settings/auth", { ...draft, trustedProxies: list(proxies) }), {
+    refresh: ["settings/auth", "authStatus"],
+    done: () => "The sign-in settings were saved",
+    failed: "The sign-in settings were not saved.",
+  });
+  return (
+    <form
+      className={`${card} flex flex-col gap-4`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        save.mutate(undefined);
+      }}
+      noValidate
+    >
+      <div className="grid gap-4 sm:grid-cols-2">
+        <SelectField label="How people sign in" value={draft.method} onChange={(event) => set({ method: event.target.value as AuthSettings["method"] })}>
+          <option value="forms">The sign-in page</option>
+          <option value="basic">The sign-in page, and the browser's own (Basic)</option>
+          <option value="external">A proxy in front signs them in (header)</option>
+          <option value="none">Nobody signs in: everyone is the owner</option>
+        </SelectField>
+        <SelectField label="Signing in is needed" value={draft.required} onChange={(event) => set({ required: event.target.value as AuthSettings["required"] })}>
+          <option value="enabled">From everywhere</option>
+          <option value="disabledForLocalAddresses">Except from this network (as the owner)</option>
+        </SelectField>
+      </div>
+      <TextField
+        label="Trusted proxies"
+        help="Addresses or networks, separated by commas, whose X-Forwarded-For, X-Forwarded-Proto and sign-in header are believed. Empty: none."
+        value={proxies}
+        onChange={(event) => setProxies(event.target.value)}
+      />
+      {draft.method === "external" ? (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <TextField label="Header with the user name" value={draft.externalUserHeader} onChange={(event) => set({ externalUserHeader: event.target.value })} />
+          <Switch label="Make users the proxy names" help="Off, only existing users get in." checked={draft.externalCreateUsers} onChange={(externalCreateUsers) => set({ externalCreateUsers })} />
+        </div>
+      ) : null}
+      <fieldset className="grid gap-2 sm:grid-cols-2">
+        <legend className="mb-2 text-sm font-medium">Ways to sign in on the sign-in page</legend>
+        <Switch label="Mediarr accounts" help="The owner can always sign in with a password." checked={draft.localLogin} onChange={(localLogin) => set({ localLogin })} />
+        <Switch label="Plex" checked={draft.plexLogin} onChange={(plexLogin) => set({ plexLogin })} />
+        <Switch label="Jellyfin" help="With the first Jellyfin media server." checked={draft.jellyfinLogin} onChange={(jellyfinLogin) => set({ jellyfinLogin })} />
+        <Switch label="Emby" help="With the first Emby media server." checked={draft.embyLogin} onChange={(embyLogin) => set({ embyLogin })} />
+      </fieldset>
+      <Switch
+        label="Let in new media server users"
+        help="Someone with access to a media server signs in and becomes a user. Off, only imported users can."
+        checked={draft.newMediaServerUsers}
+        onChange={(newMediaServerUsers) => set({ newMediaServerUsers })}
+      />
+      <TextField
+        label="Days a session lasts"
+        inputMode="numeric"
+        value={String(draft.sessionDays)}
+        onChange={(event) => set({ sessionDays: numberOrNull(event.target.value) ?? 0 })}
+      />
+      <div>
+        <h3 className="mb-2 text-sm font-medium">What new users may do</h3>
+        <PermissionEditor value={draft.defaultPermissions} onChange={(defaultPermissions) => set({ defaultPermissions })} />
+      </div>
+      <div className="flex justify-end gap-2">
+        <Button onClick={() => setDraft(stored)}>Discard</Button>
+        <Button variant="primary" type="submit" busy={save.isPending}>
+          Save
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+const DEFAULTS: MediaRequestDefaults = {
+  enabled: true,
+  versionName: "",
+  rootFolderId: null,
+  profileId: null,
+  tags: [],
+  fourKEnabled: false,
+  fourKVersionName: "4K",
+  fourKRootFolderId: null,
+  fourKProfileId: null,
+  fourKTags: [],
+  searchOnApprove: true,
+  quota: { limit: 0, days: 7 },
+};
+
+function RequestForm({ stored }: { stored: MediaRequestSettings }) {
+  const [draft, setDraft] = useState<MediaRequestSettings>(stored);
+  const mediaTypes = useQuery(mediaTypesQuery());
+  const folders = useQuery(rootFoldersQuery());
+  const set = (change: Partial<MediaRequestSettings>) => setDraft({ ...draft, ...change });
+  const save = useAction(() => apiPut<MediaRequestSettings>("/settings/requests", draft), {
+    refresh: ["settings/requests", "discover"],
+    done: () => "The request settings were saved",
+    failed: "The request settings were not saved.",
+  });
+  return (
+    <form
+      className="flex flex-col gap-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        save.mutate(undefined);
+      }}
+      noValidate
+    >
+      <div className={`${card} grid gap-4 sm:grid-cols-2`}>
+        <Switch label="Seasons can be requested one by one" checked={draft.partialRequests} onChange={(partialRequests) => set({ partialRequests })} />
+        <Switch label="Specials can be requested" checked={draft.allowSpecials} onChange={(allowSpecials) => set({ allowSpecials })} />
+        <Switch label="Hide what is available on Discover" checked={draft.hideAvailable} onChange={(hideAvailable) => set({ hideAvailable })} />
+        <Switch label="Hide what is blocklisted on Discover" checked={draft.hideBlocklisted} onChange={(hideBlocklisted) => set({ hideBlocklisted })} />
+        <TextField label="Region of Discover" help="ISO 3166-1, as US." value={draft.discoverRegion} onChange={(event) => set({ discoverRegion: event.target.value.trim().toUpperCase() })} />
+        <TextField label="Language of Discover" help="ISO 639-1, as en." value={draft.discoverLanguage} onChange={(event) => set({ discoverLanguage: event.target.value.trim() })} />
+        <TextField label="Only titles first made in" help="ISO 639-1 codes separated by |. Empty: all." value={draft.originalLanguage} onChange={(event) => set({ originalLanguage: event.target.value.trim() })} />
+        <TextField
+          label="Days finished requests are kept"
+          help="Available or declined requests older than this are removed. 0 keeps them."
+          inputMode="numeric"
+          value={String(draft.cleanupDays)}
+          onChange={(event) => set({ cleanupDays: numberOrNull(event.target.value) ?? 0 })}
+        />
+      </div>
+      {(mediaTypes.data ?? []).map((type) => {
+        const media = draft.media[type.id] ?? { ...DEFAULTS, versionName: type.defaultVersionName };
+        const change = (next: Partial<MediaRequestDefaults>) => set({ media: { ...draft.media, [type.id]: { ...media, ...next } } });
+        const usable = (folders.data ?? []).filter((folder) => folder.mediaType === type.id);
+        const folderSelect = (label: string, value: number | null, onChange: (value: number | null) => void) => (
+          <SelectField label={label} value={value === null ? "" : String(value)} onChange={(event) => onChange(numberOrNull(event.target.value))}>
+            <option value="">The first root folder</option>
+            {usable.map((folder) => (
+              <option key={folder.id} value={folder.id}>
+                {folder.name || folder.path}
+              </option>
+            ))}
+          </SelectField>
+        );
+        return (
+          <fieldset key={type.id} className={`${card} flex flex-col gap-4`}>
+            <legend className="px-1 text-base font-semibold">{type.plural}</legend>
+            <Switch label={`${type.plural} can be requested`} checked={media.enabled} onChange={(enabled) => change({ enabled })} />
+            <div className="grid gap-4 sm:grid-cols-2">
+              <TextField label="Version" help="The version requests go to." value={media.versionName} onChange={(event) => change({ versionName: event.target.value })} />
+              {folderSelect("Root folder", media.rootFolderId, (rootFolderId) => change({ rootFolderId }))}
+              <TextField label="Quality profile id" inputMode="numeric" value={media.profileId === null ? "" : String(media.profileId)} onChange={(event) => change({ profileId: numberOrNull(event.target.value) })} />
+              <Switch label="Search when approved" checked={media.searchOnApprove} onChange={(searchOnApprove) => change({ searchOnApprove })} />
+              <TextField
+                label="Requests each user may make"
+                help="0 is no limit."
+                inputMode="numeric"
+                value={String(media.quota.limit)}
+                onChange={(event) => change({ quota: { ...media.quota, limit: numberOrNull(event.target.value) ?? 0 } })}
+              />
+              <TextField
+                label="In this many days"
+                inputMode="numeric"
+                value={String(media.quota.days)}
+                onChange={(event) => change({ quota: { ...media.quota, days: numberOrNull(event.target.value) ?? 1 } })}
+              />
+            </div>
+            <TagPicker value={media.tags} onChange={(tags) => change({ tags })} />
+            {type.id !== "artist" ? (
+              <>
+                <Switch label="A 4K version can be requested" checked={media.fourKEnabled} onChange={(fourKEnabled) => change({ fourKEnabled })} />
+                {media.fourKEnabled ? (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <TextField label="4K version" value={media.fourKVersionName} onChange={(event) => change({ fourKVersionName: event.target.value })} />
+                    {folderSelect("4K root folder", media.fourKRootFolderId, (fourKRootFolderId) => change({ fourKRootFolderId }))}
+                    <TextField
+                      label="4K quality profile id"
+                      inputMode="numeric"
+                      value={media.fourKProfileId === null ? "" : String(media.fourKProfileId)}
+                      onChange={(event) => change({ fourKProfileId: numberOrNull(event.target.value) })}
+                    />
+                    <TagPicker label="4K tags" value={media.fourKTags} onChange={(fourKTags) => change({ fourKTags })} />
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+          </fieldset>
+        );
+      })}
+      <div className="flex justify-end gap-2">
+        <Button onClick={() => setDraft(stored)}>Discard</Button>
+        <Button variant="primary" type="submit" busy={save.isPending}>
+          Save
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** A rule as the form holds it: every field given. */
+type RuleForm = { [K in keyof MediaRequestRuleInput]-?: Exclude<MediaRequestRuleInput[K], undefined> };
+
+const EMPTY_RULE: RuleForm = {
+  name: "",
+  mediaType: "movie",
+  versionName: null,
+  users: [],
+  genres: [],
+  languages: [],
+  keywords: [],
+  profileId: null,
+  rootFolderId: null,
+  tags: [],
+  autoApprove: false,
+};
+
+function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose: () => void }) {
+  const mediaTypes = useQuery(mediaTypesQuery());
+  const folders = useQuery(rootFoldersQuery());
+  const [draft, setDraft] = useState<RuleForm>(rule ? { ...rule } : EMPTY_RULE);
+  const [genres, setGenres] = useState(draft.genres.join(", "));
+  const [languages, setLanguages] = useState(draft.languages.join(", "));
+  const [keywords, setKeywords] = useState(draft.keywords.join(", "));
+  const [users, setUsers] = useState(draft.users.join(", "));
+  const set = (change: Partial<RuleForm>) => setDraft({ ...draft, ...change });
+  const body = (): RuleForm => ({
+    ...draft,
+    genres: list(genres),
+    languages: list(languages),
+    keywords: list(keywords),
+    users: list(users)
+      .map(Number)
+      .filter((id) => Number.isSafeInteger(id)),
+  });
+  const save = useAction(() => (rule ? apiPut(`/request/rule/${rule.id}`, body()) : apiPost("/request/rule", body())), {
+    refresh: ["mediaRequestRule"],
+    done: () => "The rule was saved",
+    failed: "The rule was not saved.",
+    onDone: onClose,
+  });
+  return (
+    <Dialog
+      open
+      title={rule ? `Change ${rule.name}` : "Add a request rule"}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={save.isPending} disabled={draft.name.trim() === ""} onClick={() => save.mutate(undefined)}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <TextField label="Name" value={draft.name} onChange={(event) => set({ name: event.target.value })} />
+        <SelectField label="For" value={draft.mediaType} onChange={(event) => set({ mediaType: event.target.value, rootFolderId: null })}>
+          {(mediaTypes.data ?? []).map((type) => (
+            <option key={type.id} value={type.id}>
+              {type.plural}
+            </option>
+          ))}
+        </SelectField>
+        <p className="text-sm text-ink-muted">The rule applies to requests that match everything given below; empty matches all. The most specific rule wins.</p>
+        <TextField label="Genres" help="Separated by commas, as Animation, Documentary." value={genres} onChange={(event) => setGenres(event.target.value)} />
+        <TextField label="Original languages" help="ISO 639-1 codes, separated by commas, as ja." value={languages} onChange={(event) => setLanguages(event.target.value)} />
+        <TextField label="Keywords" help="Separated by commas, as anime." value={keywords} onChange={(event) => setKeywords(event.target.value)} />
+        <TextField label="User ids" help="Separated by commas. Empty: every user." value={users} onChange={(event) => setUsers(event.target.value)} />
+        <h3 className="text-sm font-semibold">Then</h3>
+        <TextField label="Version" help="Empty: the request's version." value={draft.versionName ?? ""} onChange={(event) => set({ versionName: event.target.value || null })} />
+        <SelectField label="Root folder" value={draft.rootFolderId === null ? "" : String(draft.rootFolderId)} onChange={(event) => set({ rootFolderId: numberOrNull(event.target.value) })}>
+          <option value="">Unchanged</option>
+          {(folders.data ?? [])
+            .filter((folder) => folder.mediaType === draft.mediaType)
+            .map((folder) => (
+              <option key={folder.id} value={folder.id}>
+                {folder.name || folder.path}
+              </option>
+            ))}
+        </SelectField>
+        <TextField label="Quality profile id" inputMode="numeric" value={draft.profileId === null ? "" : String(draft.profileId)} onChange={(event) => set({ profileId: numberOrNull(event.target.value) })} />
+        <TagPicker value={draft.tags} onChange={(tags) => set({ tags })} />
+        <Switch label="Approve by itself" checked={draft.autoApprove} onChange={(autoApprove) => set({ autoApprove })} />
+      </div>
+    </Dialog>
+  );
+}
+
+function Rules() {
+  const rules = useQuery(requestRulesQuery());
+  const [editing, setEditing] = useState<MediaRequestRule | "new" | null>(null);
+  const [deleting, setDeleting] = useState<MediaRequestRule | null>(null);
+  const remove = useAction((id: number) => apiDelete(`/request/rule/${id}`), { refresh: ["mediaRequestRule"], done: () => "The rule was removed", failed: "The rule was not removed.", onDone: () => setDeleting(null) });
+  return (
+    <Section title="Request rules" about="Send requests that match, for example of anime or of one user, to another root folder, profile or version, or approve them by themselves.">
+      <div>
+        <Button icon="plus" onClick={() => setEditing("new")}>
+          Add a rule
+        </Button>
+      </div>
+      <QueryView query={rules} loading="Loading rules" failure="The rules could not be loaded." compact>
+        {(all) =>
+          all.length === 0 ? (
+            <p className="text-sm text-ink-muted">No rules.</p>
+          ) : (
+            <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
+              {all.map((rule) => (
+                <li key={rule.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium">{rule.name}</p>
+                    <p className="text-xs text-ink-muted">
+                      {[rule.mediaType, ...rule.genres, ...rule.languages, ...rule.keywords, rule.users.length > 0 ? `${rule.users.length} users` : null].filter(Boolean).join(" · ")}
+                    </p>
+                  </div>
+                  {rule.autoApprove ? <Badge tone="ok">Approves</Badge> : null}
+                  <IconButton icon="edit" label={`Change ${rule.name}`} onClick={() => setEditing(rule)} />
+                  <IconButton icon="trash" label={`Remove ${rule.name}`} onClick={() => setDeleting(rule)} />
+                </li>
+              ))}
+            </ul>
+          )
+        }
+      </QueryView>
+      {editing ? <RuleDialog rule={editing === "new" ? null : editing} onClose={() => setEditing(null)} /> : null}
+      <ConfirmDialog
+        open={deleting !== null}
+        title={`Remove ${deleting?.name ?? "the rule"}?`}
+        confirmLabel="Remove"
+        destructive
+        busy={remove.isPending}
+        onConfirm={() => deleting && remove.mutate(deleting.id)}
+        onClose={() => setDeleting(null)}
+      >
+        Requests already made are not changed.
+      </ConfirmDialog>
+    </Section>
+  );
+}
+
+function Blocklist() {
+  const blocked = useQuery(requestBlocklistQuery());
+  const unblock = useAction((id: number) => apiDelete(`/request/blocklist/${id}`), { refresh: ["mediaRequestBlock"], done: () => "It can be requested again", failed: "It was not taken off the blocklist." });
+  return (
+    <Section title="Request blocklist" about="Titles nobody can request. Titles are put here from their page on Discover.">
+      <QueryView query={blocked} loading="Loading the blocklist" failure="The blocklist could not be loaded." compact>
+        {(all) =>
+          all.length === 0 ? (
+            <p className="text-sm text-ink-muted">Nothing is blocklisted.</p>
+          ) : (
+            <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
+              {all.map((entry) => (
+                <li key={entry.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium">{entry.title}</p>
+                    <p className="text-xs text-ink-muted">
+                      {[entry.mediaType, entry.user ? `by ${entry.user.displayName}` : null, formatRelative(entry.createdAt), entry.reason].filter(Boolean).join(" · ")}
+                    </p>
+                  </div>
+                  <Button variant="quiet" onClick={() => unblock.mutate(entry.id)}>
+                    Allow again
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )
+        }
+      </QueryView>
+    </Section>
+  );
+}
+
+const CUSTOM_KINDS: DiscoverSliderKind[] = ["movieKeyword", "seriesKeyword", "movieGenre", "seriesGenre", "studio", "network", "search", "movieStreaming", "seriesStreaming"];
+
+const DATA_HELP: Partial<Record<DiscoverSliderKind, string>> = {
+  movieKeyword: "The TMDB keyword id.",
+  seriesKeyword: "The TMDB keyword id.",
+  movieGenre: "The TMDB genre id.",
+  seriesGenre: "The TMDB genre id.",
+  studio: "The TMDB company id.",
+  network: "The TMDB network id.",
+  search: "The words to search for.",
+  movieStreaming: "Region and TMDB provider id, as US:8.",
+  seriesStreaming: "Region and TMDB provider id, as US:8.",
+};
+
+function SliderDialog({ slider, onClose }: { slider: DiscoverSlider | null; onClose: () => void }) {
+  const [kind, setKind] = useState<DiscoverSliderKind>(slider?.kind ?? "movieGenre");
+  const [title, setTitle] = useState(slider?.title ?? "");
+  const [data, setData] = useState(slider?.data ?? "");
+  const save = useAction(
+    () => (slider ? apiPut(`/discover/slider/${slider.id}`, { kind, title, data, enabled: slider.enabled }) : apiPost("/discover/slider", { kind, title, data, enabled: true })),
+    { refresh: ["discoverSlider"], done: () => "The row was saved", failed: "The row was not saved.", onDone: onClose },
+  );
+  return (
+    <Dialog
+      open
+      title={slider ? "Change the row" : "Add a row"}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={save.isPending} disabled={title.trim() === "" || data.trim() === ""} onClick={() => save.mutate(undefined)}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <SelectField label="What it shows" value={kind} onChange={(event) => setKind(event.target.value as DiscoverSliderKind)}>
+          {CUSTOM_KINDS.map((one) => (
+            <option key={one} value={one}>
+              {SLIDER_LABEL[one]}
+            </option>
+          ))}
+        </SelectField>
+        <TextField label="Title" value={title} onChange={(event) => setTitle(event.target.value)} />
+        <TextField label="Which" help={DATA_HELP[kind]} value={data} onChange={(event) => setData(event.target.value)} />
+      </div>
+    </Dialog>
+  );
+}
+
+function Sliders() {
+  const sliders = useQuery(slidersQuery());
+  const [editing, setEditing] = useState<DiscoverSlider | "new" | null>(null);
+  const order = useAction((all: DiscoverSlider[]) => apiPut("/discover/slider/order", { sliders: all.map((one) => ({ id: one.id, enabled: one.enabled })) }), {
+    refresh: ["discoverSlider"],
+    failed: "The rows were not changed.",
+  });
+  const remove = useAction((id: number) => apiDelete(`/discover/slider/${id}`), { refresh: ["discoverSlider"], done: () => "The row was removed", failed: "The row was not removed." });
+  const reset = useAction(() => apiPost("/discover/slider/reset"), { refresh: ["discoverSlider"], done: () => "The rows are as they were at first", failed: "The rows were not reset." });
+  return (
+    <Section title="Discover rows" about="The rows of Discover, in their order. Turned off rows are not shown.">
+      <div className="flex gap-2">
+        <Button icon="plus" onClick={() => setEditing("new")}>
+          Add a row
+        </Button>
+        <Button icon="refresh" busy={reset.isPending} onClick={() => reset.mutate(undefined)}>
+          Reset
+        </Button>
+      </div>
+      <QueryView query={sliders} loading="Loading rows" failure="The rows could not be loaded." compact>
+        {(all) =>
+          all.length === 0 ? (
+            <EmptyState icon="compass" title="No rows" />
+          ) : (
+            <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
+              {all.map((slider, index) => {
+                const move = (by: number) => {
+                  const next = [...all];
+                  const [taken] = next.splice(index, 1);
+                  if (taken) next.splice(index + by, 0, taken);
+                  order.mutate(next);
+                };
+                return (
+                  <li key={slider.id} className="flex flex-wrap items-center gap-2 px-4 py-2">
+                    <label className="flex min-h-11 min-w-0 flex-1 items-center gap-3 text-sm">
+                      <input
+                        type="checkbox"
+                        className="size-5 accent-(--color-accent)"
+                        checked={slider.enabled}
+                        onChange={(event) => order.mutate(all.map((one) => (one.id === slider.id ? { ...one, enabled: event.target.checked } : one)))}
+                      />
+                      <span className="min-w-0">
+                        <span className="block font-medium">{slider.title || SLIDER_LABEL[slider.kind]}</span>
+                        {!slider.builtin ? (
+                          <span className="block text-xs text-ink-muted">
+                            {SLIDER_LABEL[slider.kind]} · {slider.data}
+                          </span>
+                        ) : null}
+                      </span>
+                    </label>
+                    <IconButton icon="back" className="rotate-90" label="Move up" disabled={index === 0} onClick={() => move(-1)} />
+                    <IconButton icon="forward" className="rotate-90" label="Move down" disabled={index === all.length - 1} onClick={() => move(1)} />
+                    {!slider.builtin ? (
+                      <>
+                        <IconButton icon="edit" label="Change" onClick={() => setEditing(slider)} />
+                        <IconButton icon="trash" label="Remove" onClick={() => remove.mutate(slider.id)} />
+                      </>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          )
+        }
+      </QueryView>
+      {editing ? <SliderDialog slider={editing === "new" ? null : editing} onClose={() => setEditing(null)} /> : null}
+    </Section>
+  );
+}
+
+/** Settings › Users: signing in, what new users may do, requests, rules, blocklist and Discover. */
+export function UsersSettingsPage() {
+  usePageTitle("Users", "Settings");
+  const auth = useQuery(settingsQuery<AuthSettings>("auth"));
+  const requests = useQuery(settingsQuery<MediaRequestSettings>("requests"));
+  return (
+    <div className="flex flex-col gap-10">
+      <Section title="Signing in">
+        <QueryView query={auth} loading="Loading the sign-in settings" failure="The sign-in settings could not be loaded.">
+          {(stored) => <AuthForm key={JSON.stringify(stored)} stored={stored} />}
+        </QueryView>
+      </Section>
+      <Section title="Requests">
+        <QueryView query={requests} loading="Loading the request settings" failure="The request settings could not be loaded.">
+          {(stored) => <RequestForm key={JSON.stringify(stored)} stored={stored} />}
+        </QueryView>
+      </Section>
+      <Rules />
+      <Blocklist />
+      <Sliders />
+    </div>
+  );
+}

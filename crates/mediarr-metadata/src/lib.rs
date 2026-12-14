@@ -24,6 +24,7 @@
 //! gateway itself is then found in the core, under its type.
 
 pub mod cache;
+pub mod discover;
 pub mod entity;
 pub mod error;
 pub mod fetch;

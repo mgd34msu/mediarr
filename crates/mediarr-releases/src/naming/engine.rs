@@ -12,7 +12,8 @@ pub mod patterns {
     use std::sync::LazyLock;
 
     fn re(pattern: &str) -> regex::Regex {
-        regex::Regex::new(pattern).unwrap_or_else(|e| panic!("naming pattern {pattern:?} does not compile: {e}"))
+        regex::Regex::new(pattern)
+            .unwrap_or_else(|e| panic!("naming pattern {pattern:?} does not compile: {e}"))
     }
 
     fn fancy(pattern: &str) -> fancy_regex::Regex {
@@ -58,10 +59,13 @@ pub mod patterns {
     pub static ORIGINAL_TOKEN: LazyLock<regex::Regex> =
         LazyLock::new(|| re(r"(?i)\{Original[- ._](?:Title|Filename)\}"));
     pub static DEPRECATED_MOVIE_FOLDER_TOKENS: LazyLock<regex::Regex> = LazyLock::new(|| {
-        re(r"(?i)\{[- ._\[\(]?(?:Original[- ._](?:Title|Filename)|Release[- ._]Group|Edition[- ._]Tags|Quality[- ._](?:Full|Title|Proper|Real)|MediaInfo[- ._](?:Video|VideoCodec|VideoBitDepth|Audio|AudioCodec|AudioChannels|AudioLanguages|AudioLanguagesAll|SubtitleLanguages|SubtitleLanguagesAll|3D|Simple|Full|VideoDynamicRange|VideoDynamicRangeType))[- ._\]\)]?\}")
+        re(
+            r"(?i)\{[- ._\[\(]?(?:Original[- ._](?:Title|Filename)|Release[- ._]Group|Edition[- ._]Tags|Quality[- ._](?:Full|Title|Proper|Real)|MediaInfo[- ._](?:Video|VideoCodec|VideoBitDepth|Audio|AudioCodec|AudioChannels|AudioLanguages|AudioLanguagesAll|SubtitleLanguages|SubtitleLanguagesAll|3D|Simple|Full|VideoDynamicRange|VideoDynamicRangeType))[- ._\]\)]?\}",
+        )
     });
 
-    pub static EPISODE: LazyLock<regex::Regex> = LazyLock::new(|| re(r"(?i)(?P<episode>\{episode(?::0+)?\})"));
+    pub static EPISODE: LazyLock<regex::Regex> =
+        LazyLock::new(|| re(r"(?i)(?P<episode>\{episode(?::0+)?\})"));
     pub static SEASON: LazyLock<regex::Regex> = LazyLock::new(|| re(r"(?i)(?P<season>\{season(?::0+)?\})"));
     pub static ABSOLUTE: LazyLock<regex::Regex> =
         LazyLock::new(|| re(r"(?i)(?P<absolute>\{absolute(?::0+)?\})"));
@@ -73,12 +77,13 @@ pub mod patterns {
         )
     });
     pub static ABSOLUTE_EPISODE_PATTERN: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
-        fancy(r"(?i)(?P<separator1>(?<=\})[- ._]+?)?(?P<absolute>\{absolute(?::0+)?\})(?P<separator2>[- ._]+?(?=\{))?")
+        fancy(
+            r"(?i)(?P<separator1>(?<=\})[- ._]+?)?(?P<absolute>\{absolute(?::0+)?\})(?P<separator2>[- ._]+?(?=\{))?",
+        )
     });
     pub static AIR_DATE: LazyLock<regex::Regex> = LazyLock::new(|| re(r"(?i)\{Air(\s|\W|_)Date\}"));
-    pub static SERIES_TITLE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        re(r"(?i)\{Series[- ._](Clean)?Title(The)?(Without)?(Year)?(?::[0-9-]+)?\}")
-    });
+    pub static SERIES_TITLE: LazyLock<regex::Regex> =
+        LazyLock::new(|| re(r"(?i)\{Series[- ._](Clean)?Title(The)?(Without)?(Year)?(?::[0-9-]+)?\}"));
     pub static SEASON_FOLDER: LazyLock<regex::Regex> = LazyLock::new(|| re(r"(?i)(\{season(:\d+)?\})"));
 
     pub static TRACK: LazyLock<regex::Regex> = LazyLock::new(|| re(r"(?i)(?P<track>\{track(?::0+)?\})"));

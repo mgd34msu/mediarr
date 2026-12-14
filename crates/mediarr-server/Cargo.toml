@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
+base64.workspace = true
 chrono.workspace = true
 clap.workspace = true
 futures-util.workspace = true
@@ -26,6 +27,8 @@ mediarr-metadata.workspace = true
 mediarr-downloads.workspace = true
 mediarr-indexers.workspace = true
 mediarr-releases.workspace = true
+mediarr-mediaservers.workspace = true
+mediarr-users.workspace = true
 mediarr-movies.workspace = true
 mediarr-music.workspace = true
 mediarr-tv.workspace = true
@@ -38,6 +41,7 @@ tokio.workspace = true
 tower.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+url.workspace = true
 utoipa.workspace = true
 utoipa-axum.workspace = true
 

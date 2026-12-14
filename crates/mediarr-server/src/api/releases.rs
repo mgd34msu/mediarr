@@ -86,7 +86,10 @@ pub async fn catalog(State(core): State<Core>, Query(p): Query<MediaTypeParam>) 
         kind,
         qualities: quality::catalog(kind).to_vec(),
         languages: Language::all(),
-        sources: QualitySource::for_kind(kind).into_iter().map(|s| option(s.upstream_id(kind), s.label())).collect(),
+        sources: QualitySource::for_kind(kind)
+            .into_iter()
+            .map(|s| option(s.upstream_id(kind), s.label()))
+            .collect(),
         resolutions: if kind.is_video() {
             quality::resolutions().into_iter().map(|(v, n)| option(v, n)).collect()
         } else {
@@ -107,7 +110,10 @@ pub async fn catalog(State(core): State<Core>, Query(p): Query<MediaTypeParam>) 
 /// The definitions of the media type's qualities.
 #[utoipa::path(get, path = "/qualitydefinition", operation_id = "listQualityDefinitions", tag = "Releases", params(MediaTypeParam),
     responses((status = 200, description = "The definitions", body = [QualityDefinition]), answers::Invalid, answers::Internal))]
-pub async fn definitions(State(core): State<Core>, Query(p): Query<MediaTypeParam>) -> ApiResult<Vec<QualityDefinition>> {
+pub async fn definitions(
+    State(core): State<Core>,
+    Query(p): Query<MediaTypeParam>,
+) -> ApiResult<Vec<QualityDefinition>> {
     Ok(Json(service(&core)?.definitions(&p.media_type).await?))
 }
 
@@ -127,7 +133,10 @@ pub async fn update_definitions(
 /// Puts every definition of the media type back to upstream's titles and sizes.
 #[utoipa::path(post, path = "/qualitydefinition/reset", operation_id = "resetQualityDefinitions", tag = "Releases", params(MediaTypeParam),
     responses((status = 200, description = "Every definition", body = [QualityDefinition]), answers::Invalid, answers::OtherSite, answers::Internal))]
-pub async fn reset_definitions(State(core): State<Core>, Query(p): Query<MediaTypeParam>) -> ApiResult<Vec<QualityDefinition>> {
+pub async fn reset_definitions(
+    State(core): State<Core>,
+    Query(p): Query<MediaTypeParam>,
+) -> ApiResult<Vec<QualityDefinition>> {
     Ok(Json(service(&core)?.reset_definitions(&p.media_type).await?))
 }
 
@@ -136,14 +145,20 @@ pub async fn reset_definitions(State(core): State<Core>, Query(p): Query<MediaTy
 /// The quality profiles of a media type.
 #[utoipa::path(get, path = "/qualityprofile", operation_id = "listQualityProfiles", tag = "Releases", params(MediaTypeParam),
     responses((status = 200, description = "The profiles", body = [QualityProfile]), answers::Invalid, answers::Internal))]
-pub async fn quality_profiles(State(core): State<Core>, Query(p): Query<MediaTypeParam>) -> ApiResult<Vec<QualityProfile>> {
+pub async fn quality_profiles(
+    State(core): State<Core>,
+    Query(p): Query<MediaTypeParam>,
+) -> ApiResult<Vec<QualityProfile>> {
     Ok(Json(service(&core)?.quality_profiles(&p.media_type).await?))
 }
 
 /// A new profile of the media type as it starts out: every quality, none allowed.
 #[utoipa::path(get, path = "/qualityprofile/schema", operation_id = "qualityProfileSchema", tag = "Releases", params(MediaTypeParam),
     responses((status = 200, description = "The template", body = QualityProfile), answers::Invalid, answers::Internal))]
-pub async fn quality_profile_schema(State(core): State<Core>, Query(p): Query<MediaTypeParam>) -> ApiResult<QualityProfile> {
+pub async fn quality_profile_schema(
+    State(core): State<Core>,
+    Query(p): Query<MediaTypeParam>,
+) -> ApiResult<QualityProfile> {
     Ok(Json(service(&core)?.quality_profile_schema(&p.media_type).await?))
 }
 
@@ -185,7 +200,10 @@ pub async fn update_quality_profile(
 #[utoipa::path(delete, path = "/qualityprofile/{id}", operation_id = "deleteQualityProfile", tag = "Releases",
     params(("id", description = "Id of the profile")),
     responses((status = 204, description = "Deleted"), answers::OtherSite, answers::NotFound, answers::Conflict, answers::Internal))]
-pub async fn delete_quality_profile(State(core): State<Core>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
+pub async fn delete_quality_profile(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
     service(&core)?.delete_quality_profile(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -195,14 +213,20 @@ pub async fn delete_quality_profile(State(core): State<Core>, Path(id): Path<i64
 /// The custom formats of a media type.
 #[utoipa::path(get, path = "/customformat", operation_id = "listCustomFormats", tag = "Releases", params(MediaTypeParam),
     responses((status = 200, description = "The formats", body = [CustomFormat]), answers::Invalid, answers::Internal))]
-pub async fn custom_formats(State(core): State<Core>, Query(p): Query<MediaTypeParam>) -> ApiResult<Vec<CustomFormat>> {
+pub async fn custom_formats(
+    State(core): State<Core>,
+    Query(p): Query<MediaTypeParam>,
+) -> ApiResult<Vec<CustomFormat>> {
     Ok(Json(service(&core)?.custom_formats(&p.media_type).await?))
 }
 
 /// The conditions a custom format of the media type can have, with their fields.
 #[utoipa::path(get, path = "/customformat/schema", operation_id = "customFormatSchema", tag = "Releases", params(MediaTypeParam),
     responses((status = 200, description = "The conditions", body = [ConditionSchema]), answers::Invalid, answers::Internal))]
-pub async fn custom_format_schema(State(core): State<Core>, Query(p): Query<MediaTypeParam>) -> ApiResult<Vec<ConditionSchema>> {
+pub async fn custom_format_schema(
+    State(core): State<Core>,
+    Query(p): Query<MediaTypeParam>,
+) -> ApiResult<Vec<ConditionSchema>> {
     let kind = service(&core)?.kind_of(&p.media_type)?;
     Ok(Json(custom_formats::condition_schema(kind)))
 }
@@ -256,7 +280,10 @@ pub struct CustomFormatIds {
     request_body = CustomFormatIds,
     responses((status = 204, description = "Deleted"), answers::OtherSite, answers::NotFound,
         answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
-pub async fn delete_custom_formats(State(core): State<Core>, Body(ids): Body<CustomFormatIds>) -> Result<StatusCode, ApiError> {
+pub async fn delete_custom_formats(
+    State(core): State<Core>,
+    Body(ids): Body<CustomFormatIds>,
+) -> Result<StatusCode, ApiError> {
     service(&core)?.delete_custom_formats(&ids.ids).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -273,7 +300,10 @@ pub async fn custom_format(State(core): State<Core>, Path(id): Path<i64>) -> Api
 #[utoipa::path(get, path = "/customformat/{id}/export", operation_id = "exportCustomFormat", tag = "Releases",
     params(("id", description = "Id of the format")),
     responses((status = 200, description = "The format as exported", body = Object), answers::NotFound, answers::Internal))]
-pub async fn export_custom_format(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<serde_json::Value> {
+pub async fn export_custom_format(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+) -> ApiResult<serde_json::Value> {
     let format = service(&core)?.custom_format(id).await?;
     Ok(Json(custom_formats::export_json(&format)))
 }
@@ -295,7 +325,10 @@ pub async fn update_custom_format(
 #[utoipa::path(delete, path = "/customformat/{id}", operation_id = "deleteCustomFormat", tag = "Releases",
     params(("id", description = "Id of the format")),
     responses((status = 204, description = "Deleted"), answers::OtherSite, answers::NotFound, answers::Internal))]
-pub async fn delete_custom_format(State(core): State<Core>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
+pub async fn delete_custom_format(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
     service(&core)?.delete_custom_formats(&[id]).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -305,7 +338,10 @@ pub async fn delete_custom_format(State(core): State<Core>, Path(id): Path<i64>)
 /// The release profiles of a media type.
 #[utoipa::path(get, path = "/releaseprofile", operation_id = "listReleaseProfiles", tag = "Releases", params(MediaTypeParam),
     responses((status = 200, description = "The profiles", body = [ReleaseProfile]), answers::Invalid, answers::Internal))]
-pub async fn release_profiles(State(core): State<Core>, Query(p): Query<MediaTypeParam>) -> ApiResult<Vec<ReleaseProfile>> {
+pub async fn release_profiles(
+    State(core): State<Core>,
+    Query(p): Query<MediaTypeParam>,
+) -> ApiResult<Vec<ReleaseProfile>> {
     Ok(Json(service(&core)?.release_profiles(&p.media_type).await?))
 }
 
@@ -347,7 +383,10 @@ pub async fn update_release_profile(
 #[utoipa::path(delete, path = "/releaseprofile/{id}", operation_id = "deleteReleaseProfile", tag = "Releases",
     params(("id", description = "Id of the profile")),
     responses((status = 204, description = "Deleted"), answers::OtherSite, answers::NotFound, answers::Internal))]
-pub async fn delete_release_profile(State(core): State<Core>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
+pub async fn delete_release_profile(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
     service(&core)?.delete_release_profile(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -357,7 +396,10 @@ pub async fn delete_release_profile(State(core): State<Core>, Path(id): Path<i64
 /// The delay profiles of a media type in their order, the default last.
 #[utoipa::path(get, path = "/delayprofile", operation_id = "listDelayProfiles", tag = "Releases", params(MediaTypeParam),
     responses((status = 200, description = "The profiles", body = [DelayProfile]), answers::Invalid, answers::Internal))]
-pub async fn delay_profiles(State(core): State<Core>, Query(p): Query<MediaTypeParam>) -> ApiResult<Vec<DelayProfile>> {
+pub async fn delay_profiles(
+    State(core): State<Core>,
+    Query(p): Query<MediaTypeParam>,
+) -> ApiResult<Vec<DelayProfile>> {
     Ok(Json(service(&core)?.delay_profiles(&p.media_type).await?))
 }
 
@@ -399,7 +441,10 @@ pub async fn update_delay_profile(
 #[utoipa::path(delete, path = "/delayprofile/{id}", operation_id = "deleteDelayProfile", tag = "Releases",
     params(("id", description = "Id of the profile")),
     responses((status = 204, description = "Deleted"), answers::OtherSite, answers::NotFound, answers::Conflict, answers::Internal))]
-pub async fn delete_delay_profile(State(core): State<Core>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
+pub async fn delete_delay_profile(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
     service(&core)?.delete_delay_profile(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -431,7 +476,10 @@ pub async fn reorder_delay_profile(
 /// The naming formats of a media type.
 #[utoipa::path(get, path = "/naming", operation_id = "getNaming", tag = "Releases", params(MediaTypeParam),
     responses((status = 200, description = "The formats", body = NamingConfig), answers::Invalid, answers::Internal))]
-pub async fn get_naming(State(core): State<Core>, Query(p): Query<MediaTypeParam>) -> ApiResult<NamingConfig> {
+pub async fn get_naming(
+    State(core): State<Core>,
+    Query(p): Query<MediaTypeParam>,
+) -> ApiResult<NamingConfig> {
     Ok(Json(service(&core)?.naming(&p.media_type).await?))
 }
 
@@ -465,7 +513,10 @@ pub async fn preview_naming(
 /// Every token the media type's formats can use, with an example of each.
 #[utoipa::path(get, path = "/naming/tokens", operation_id = "namingTokens", tag = "Releases", params(MediaTypeParam),
     responses((status = 200, description = "The tokens", body = [NamingToken]), answers::Invalid, answers::Internal))]
-pub async fn naming_tokens(State(core): State<Core>, Query(p): Query<MediaTypeParam>) -> ApiResult<Vec<NamingToken>> {
+pub async fn naming_tokens(
+    State(core): State<Core>,
+    Query(p): Query<MediaTypeParam>,
+) -> ApiResult<Vec<NamingToken>> {
     let kind = service(&core)?.kind_of(&p.media_type)?;
     Ok(Json(naming::tokens(kind)))
 }
@@ -516,7 +567,8 @@ pub async fn parse_release(State(core): State<Core>, Query(p): Query<ParseParams
     let parsed = mediarr_releases::parser::parse(kind, title);
     let formats = releases.custom_formats(&p.media_type).await?;
     let input = custom_formats::FormatInput::from_release(&parsed, 0, 0, &parsed.languages, None, None);
-    let matched: Vec<CustomFormat> = custom_formats::matching(&formats, &input, kind).into_iter().cloned().collect();
+    let matched: Vec<CustomFormat> =
+        custom_formats::matching(&formats, &input, kind).into_iter().cloned().collect();
     let profile = match p.profile_id {
         Some(id) => {
             let profile = releases.quality_profile(id).await?;

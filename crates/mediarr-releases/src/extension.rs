@@ -44,7 +44,11 @@ impl Extension for ReleasesExtension {
             .filter_map(|module| {
                 let used = module.declarations().get::<ReleasesUse>()?;
                 let descriptor = module.descriptor();
-                Some(ReleaseMediaType { media_type: descriptor.id, kind: used.kind, label: descriptor.plural })
+                Some(ReleaseMediaType {
+                    media_type: descriptor.id,
+                    kind: used.kind,
+                    label: descriptor.plural,
+                })
             })
             .collect();
         let uses: HashMap<String, IndexerUse> = core

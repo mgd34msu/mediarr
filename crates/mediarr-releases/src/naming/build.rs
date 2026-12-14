@@ -54,7 +54,11 @@ pub fn build_file_name_within(
 }
 
 /// The folder of the film, the series or the artist.
-pub fn build_folder_name(kind: ReleaseKind, config: &NamingConfig, title: &NamingTitle) -> Result<String, NamingError> {
+pub fn build_folder_name(
+    kind: ReleaseKind,
+    config: &NamingConfig,
+    title: &NamingTitle,
+) -> Result<String, NamingError> {
     match kind {
         ReleaseKind::Movie => {
             let pattern = format_of(&config.movie_folder_format, "movie folder format")?;
@@ -83,7 +87,11 @@ pub fn build_folder_name(kind: ReleaseKind, config: &NamingConfig, title: &Namin
 }
 
 /// The folder of a season inside the series' folder: the specials folder for season 0.
-pub fn build_season_folder(config: &NamingConfig, title: &NamingTitle, season_number: i32) -> Result<String, NamingError> {
+pub fn build_season_folder(
+    config: &NamingConfig,
+    title: &NamingTitle,
+    season_number: i32,
+) -> Result<String, NamingError> {
     let pattern = if season_number == 0 {
         format_of(&config.specials_folder_format, "specials folder format")?
     } else {
@@ -107,7 +115,11 @@ pub fn build_album_folder(config: &NamingConfig, subject: &NamingSubject) -> Res
 
 /// Whether the episode format the episodes would use holds the episode title (Sonarr's
 /// `RequiresEpisodeTitle`): an import may wait for the title before renaming.
-pub fn requires_episode_title(config: &NamingConfig, series_type: SeriesType, episodes: &[NamingEpisode]) -> bool {
+pub fn requires_episode_title(
+    config: &NamingConfig,
+    series_type: SeriesType,
+    episodes: &[NamingEpisode],
+) -> bool {
     if !config.rename {
         return false;
     }
@@ -146,7 +158,12 @@ fn finish_folder_component(component: &str) -> String {
     text::replace_reserved_device_names(&component)
 }
 
-fn folder_components(kind: ReleaseKind, pattern: &str, handlers: &Handlers<'_>, config: &NamingConfig) -> String {
+fn folder_components(
+    kind: ReleaseKind,
+    pattern: &str,
+    handlers: &Handlers<'_>,
+    config: &NamingConfig,
+) -> String {
     split_pattern(pattern)
         .into_iter()
         .map(|part| finish_folder_component(&engine::replace_tokens(kind, part, handlers, config, false)))
@@ -184,7 +201,8 @@ fn quality_parts(kind: ReleaseKind, file: &NamingFile, anime: bool) -> Option<(S
     } else {
         String::new()
     };
-    let real = if kind != ReleaseKind::Music && revision.real > 0 { "REAL".to_string() } else { String::new() };
+    let real =
+        if kind != ReleaseKind::Music && revision.real > 0 { "REAL".to_string() } else { String::new() };
     Some((title, proper, real))
 }
 
@@ -199,14 +217,19 @@ fn add_quality_tokens(handlers: &mut Handlers<'_>, kind: ReleaseKind, file: &Nam
 
 fn add_media_info_tokens<'a>(handlers: &mut Handlers<'a>, kind: ReleaseKind, file: &'a NamingFile) {
     let Some(info) = &file.media_info else { return };
-    let channels = if info.audio_channels > 0.0 { format!("{:.1}", info.audio_channels) } else { String::new() };
+    let channels =
+        if info.audio_channels > 0.0 { format!("{:.1}", info.audio_channels) } else { String::new() };
     handlers.text("{MediaInfo AudioCodec}", info.audio_codec.clone());
     handlers.text("{MediaInfo AudioChannels}", channels);
     if kind == ReleaseKind::Music {
         handlers.text("{MediaInfo AudioBitRate}", format!("{} kbps", info.audio_bitrate));
         handlers.text(
             "{MediaInfo AudioBitsPerSample}",
-            if info.audio_bits_per_sample > 0 { format!("{}bit", info.audio_bits_per_sample) } else { String::new() },
+            if info.audio_bits_per_sample > 0 {
+                format!("{}bit", info.audio_bits_per_sample)
+            } else {
+                String::new()
+            },
         );
         let khz = f64::from(info.audio_sample_rate) / 1000.0;
         let rate = format!("{khz:.1}");
@@ -223,12 +246,18 @@ fn add_media_info_tokens<'a>(handlers: &mut Handlers<'a>, kind: ReleaseKind, fil
     handlers.text("{MediaInfo Audio}", audio.clone());
     let audio_languages = &info.audio_languages;
     let subtitles = &info.subtitle_languages;
-    handlers.value("{MediaInfo AudioLanguages}", move |m| text::languages_token(audio_languages, m.format(), true, true));
-    handlers
-        .value("{MediaInfo AudioLanguagesAll}", move |m| text::languages_token(audio_languages, m.format(), false, true));
-    handlers.value("{MediaInfo SubtitleLanguages}", move |m| text::languages_token(subtitles, m.format(), false, true));
-    handlers
-        .value("{MediaInfo SubtitleLanguagesAll}", move |m| text::languages_token(subtitles, m.format(), false, true));
+    handlers.value("{MediaInfo AudioLanguages}", move |m| {
+        text::languages_token(audio_languages, m.format(), true, true)
+    });
+    handlers.value("{MediaInfo AudioLanguagesAll}", move |m| {
+        text::languages_token(audio_languages, m.format(), false, true)
+    });
+    handlers.value("{MediaInfo SubtitleLanguages}", move |m| {
+        text::languages_token(subtitles, m.format(), false, true)
+    });
+    handlers.value("{MediaInfo SubtitleLanguagesAll}", move |m| {
+        text::languages_token(subtitles, m.format(), false, true)
+    });
     if kind == ReleaseKind::Movie {
         handlers.text("{MediaInfo 3D}", if info.video_multi_view_count > 1 { "3D" } else { "" });
     }
@@ -298,7 +327,9 @@ fn original_title(file: &NamingFile, allowed: bool) -> String {
 
 fn unrenamed(name: String, extension: &str) -> Result<String, NamingError> {
     if name.trim().is_empty() {
-        return Err(NamingError::MissingInput("the file has neither a release name nor a file name to keep".into()));
+        return Err(NamingError::MissingInput(
+            "the file has neither a release name nor a file name to keep".into(),
+        ));
     }
     Ok(name + extension)
 }
@@ -333,7 +364,8 @@ fn title_within(titles: &[String], separator: &str, max_length: i64, formatter: 
 /// The titles of the episodes or tracks of a file: one title as it is, several without their
 /// `(1)` or `Part 1` and each once.
 fn part_titles(kind: ReleaseKind, titles: &[&str]) -> Vec<String> {
-    let trimmed: Vec<String> = titles.iter().map(|t| t.trim_end_matches([' ', '.', '?']).to_string()).collect();
+    let trimmed: Vec<String> =
+        titles.iter().map(|t| t.trim_end_matches([' ', '.', '?']).to_string()).collect();
     if trimmed.len() == 1 {
         return trimmed;
     }
@@ -355,7 +387,12 @@ fn part_titles(kind: ReleaseKind, titles: &[&str]) -> Vec<String> {
 
 /// Length of a part of a name with the episode or track title left out (upstream's
 /// `GetLengthWithoutEpisodeTitle`).
-fn length_without_title(kind: ReleaseKind, component: &str, config: &NamingConfig, title_tokens: [&str; 2]) -> i64 {
+fn length_without_title(
+    kind: ReleaseKind,
+    component: &str,
+    config: &NamingConfig,
+    title_tokens: [&str; 2],
+) -> i64 {
     let mut handlers = Handlers::new();
     handlers.text(title_tokens[0], "");
     handlers.text(title_tokens[1], "");
@@ -393,8 +430,9 @@ fn add_movie_tokens<'a>(handlers: &mut Handlers<'a>, movie: &'a NamingTitle) {
         text::truncate(&text::clean_title(kind, language_title(movie, m.format())), m.format())
     });
     handlers.value("{Movie TitleThe}", move |m| text::truncate(&text::title_the(&movie.title), m.format()));
-    handlers
-        .value("{Movie CleanTitleThe}", move |m| text::truncate(&text::clean_title_the(kind, &movie.title), m.format()));
+    handlers.value("{Movie CleanTitleThe}", move |m| {
+        text::truncate(&text::clean_title_the(kind, &movie.title), m.format())
+    });
     handlers.value("{Movie TitleFirstCharacter}", move |m| {
         text::title_first_character(&text::title_the(language_title(movie, m.format())))
     });
@@ -404,8 +442,9 @@ fn add_movie_tokens<'a>(handlers: &mut Handlers<'a>, movie: &'a NamingTitle) {
     });
     handlers.text("{Movie Certification}", opt(&movie.certification).to_string());
     handlers.value("{Movie Collection}", move |m| text::truncate(opt(&movie.collection), m.format()));
-    handlers
-        .value("{Movie CollectionThe}", move |m| text::truncate(&text::title_the(opt(&movie.collection)), m.format()));
+    handlers.value("{Movie CollectionThe}", move |m| {
+        text::truncate(&text::title_the(opt(&movie.collection)), m.format())
+    });
     handlers.value("{Movie CleanCollectionThe}", move |m| {
         text::truncate(&text::clean_title_the(kind, opt(&movie.collection)), m.format())
     });
@@ -417,7 +456,11 @@ fn add_movie_id_tokens(handlers: &mut Handlers<'_>, movie: &NamingTitle) {
     handlers.text("{TmdbId}", movie.tmdb_id.to_string());
 }
 
-fn movie_file_name(config: &NamingConfig, subject: &NamingSubject, extension: &str) -> Result<String, NamingError> {
+fn movie_file_name(
+    config: &NamingConfig,
+    subject: &NamingSubject,
+    extension: &str,
+) -> Result<String, NamingError> {
     let file = &subject.file;
     if !config.rename {
         return unrenamed(original_title(file, true), extension);
@@ -459,7 +502,9 @@ fn add_series_tokens<'a>(handlers: &mut Handlers<'a>, series: &'a NamingTitle) {
     t(handlers, "{Series Title}", |t, _| t.to_string());
     t(handlers, "{Series CleanTitle}", |t, _| text::clean_title(ReleaseKind::Episode, t));
     t(handlers, "{Series TitleYear}", text::title_year);
-    t(handlers, "{Series CleanTitleYear}", |t, y| text::clean_title(ReleaseKind::Episode, &text::title_year(t, y)));
+    t(handlers, "{Series CleanTitleYear}", |t, y| {
+        text::clean_title(ReleaseKind::Episode, &text::title_year(t, y))
+    });
     t(handlers, "{Series TitleWithoutYear}", |t, _| text::title_without_year(t));
     t(handlers, "{Series CleanTitleWithoutYear}", |t, _| {
         text::clean_title(ReleaseKind::Episode, &text::title_without_year(t))
@@ -479,7 +524,8 @@ fn add_series_tokens<'a>(handlers: &mut Handlers<'a>, series: &'a NamingTitle) {
 fn add_series_id_tokens(handlers: &mut Handlers<'_>, series: &NamingTitle) {
     handlers.text("{ImdbId}", opt(&series.imdb_id).to_string());
     handlers.text("{TvdbId}", series.tvdb_id.to_string());
-    handlers.text("{TvMazeId}", if series.tvmaze_id > 0 { series.tvmaze_id.to_string() } else { String::new() });
+    handlers
+        .text("{TvMazeId}", if series.tvmaze_id > 0 { series.tvmaze_id.to_string() } else { String::new() });
     handlers.text("{TmdbId}", if series.tmdb_id > 0 { series.tmdb_id.to_string() } else { String::new() });
 }
 
@@ -497,7 +543,8 @@ fn episode_formats(pattern: &str) -> Vec<EpisodeFormat> {
     for caps in patterns::SEASON_EPISODE_PATTERN.captures_iter(pattern) {
         let Ok(caps) = caps else { break };
         let group = |n: &str| caps.name(n).map_or(String::new(), |m| m.as_str().to_string());
-        let separator = caps.name("separator2").or_else(|| caps.name("separator1")).map_or("", |m| m.as_str());
+        let separator =
+            caps.name("separator2").or_else(|| caps.name("separator1")).map_or("", |m| m.as_str());
         let format = EpisodeFormat {
             separator: separator.to_string(),
             episode_separator: group("episodeSeparator"),
@@ -547,11 +594,9 @@ fn format_number_tokens(base: &str, format: &str, episodes: &[&NamingEpisode]) -
     let mut pattern = String::new();
     for (i, episode) in episodes.iter().enumerate() {
         let piece = if i == 0 { base } else { format };
-        pattern.push_str(
-            &patterns::EPISODE.replace_all(piece, |c: &regex::Captures<'_>| {
-                text::replace_number_token(&c["episode"], episode.episode_number)
-            }),
-        );
+        pattern.push_str(&patterns::EPISODE.replace_all(piece, |c: &regex::Captures<'_>| {
+            text::replace_number_token(&c["episode"], episode.episode_number)
+        }));
     }
     replace_season_tokens(&pattern, episodes.first().map_or(0, |e| e.season_number))
 }
@@ -611,7 +656,9 @@ fn add_season_episode_numbering<'a>(
                 &format!("-{}{}", format.episode_separator, format.episode_pattern),
                 &ends(episodes),
             ),
-            MultiEpisodeStyle::Extend => format_number_tokens(base, &format!("-{}", format.episode_pattern), episodes),
+            MultiEpisodeStyle::Extend => {
+                format_number_tokens(base, &format!("-{}", format.episode_pattern), episodes)
+            }
         };
         let token = format!("{{Season Episode{}}}", index + 1);
         pattern = pattern.replace(base, &token);
@@ -623,7 +670,8 @@ fn add_season_episode_numbering<'a>(
     handlers.value("{Season}", move |m| text::format_number(season, m.format()));
     let many = episodes.len() > 1;
     handlers.value("{Episode}", move |m| {
-        let number = |e: Option<&NamingEpisode>| text::format_number(e.map_or(0, |e| e.episode_number), m.format());
+        let number =
+            |e: Option<&NamingEpisode>| text::format_number(e.map_or(0, |e| e.episode_number), m.format());
         if many { format!("{}-{}", number(first), number(last)) } else { number(first) }
     });
     pattern
@@ -684,7 +732,9 @@ fn episode_file_name(
     }
     let series_type = series.series_type;
     match series_type {
-        SeriesType::Standard => format_of(&config.standard_episode_format, "standard episode format").map(|_| ())?,
+        SeriesType::Standard => {
+            format_of(&config.standard_episode_format, "standard episode format").map(|_| ())?
+        }
         SeriesType::Daily => format_of(&config.daily_episode_format, "daily episode format").map(|_| ())?,
         SeriesType::Anime => format_of(&config.anime_episode_format, "anime episode format").map(|_| ())?,
     }
@@ -698,7 +748,8 @@ fn episode_file_name(
         pattern = config.daily_episode_format.as_deref();
     }
     if series_type == SeriesType::Anime
-        && (episodes.iter().all(|e| e.absolute_episode_number.is_some()) || !requires_absolute_episode_number(config))
+        && (episodes.iter().all(|e| e.absolute_episode_number.is_some())
+            || !requires_absolute_episode_number(config))
     {
         pattern = config.anime_episode_format.as_deref();
     }
@@ -759,7 +810,9 @@ fn add_artist_tokens<'a>(handlers: &mut Handlers<'a>, artist: &'a NamingTitle) {
     handlers.value("{Artist Name}", move |m| text::truncate(name, m.format()));
     handlers.value("{Artist CleanName}", move |m| text::truncate(&text::clean_title(kind, name), m.format()));
     handlers.value("{Artist NameThe}", move |m| text::truncate(&text::title_the(name), m.format()));
-    handlers.value("{Artist CleanNameThe}", move |m| text::truncate(&text::clean_title_the(kind, name), m.format()));
+    handlers.value("{Artist CleanNameThe}", move |m| {
+        text::truncate(&text::clean_title_the(kind, name), m.format())
+    });
     handlers.text("{Artist Genre}", artist.genres.first().cloned().unwrap_or_default());
     handlers.text("{Artist NameFirstCharacter}", text::title_first_character(&text::title_the(name)));
     handlers.text("{Artist MbId}", opt(&artist.mb_id).to_string());
@@ -772,16 +825,20 @@ fn add_album_tokens<'a>(handlers: &mut Handlers<'a>, album: &'a NamingAlbum) {
     let kind = ReleaseKind::Music;
     let title = album.title.as_str();
     handlers.value("{Album Title}", move |m| text::truncate(title, m.format()));
-    handlers.value("{Album CleanTitle}", move |m| text::truncate(&text::clean_title(kind, title), m.format()));
+    handlers
+        .value("{Album CleanTitle}", move |m| text::truncate(&text::clean_title(kind, title), m.format()));
     handlers.value("{Album TitleThe}", move |m| text::truncate(&text::title_the(title), m.format()));
-    handlers.value("{Album CleanTitleThe}", move |m| text::truncate(&text::clean_title_the(kind, title), m.format()));
+    handlers.value("{Album CleanTitleThe}", move |m| {
+        text::truncate(&text::clean_title_the(kind, title), m.format())
+    });
     handlers.text("{Album Type}", album.album_type.clone());
     handlers.text("{Album Genre}", album.genres.first().cloned().unwrap_or_default());
     handlers.text("{Album MbId}", opt(&album.mb_id).to_string());
     if let Some(disambiguation) = &album.disambiguation {
         handlers.text("{Album Disambiguation}", disambiguation.clone());
     }
-    handlers.text("{Release Year}", album.release_year.map_or_else(|| "Unknown".to_string(), |y| y.to_string()));
+    handlers
+        .text("{Release Year}", album.release_year.map_or_else(|| "Unknown".to_string(), |y| y.to_string()));
 }
 
 fn add_medium_tokens(handlers: &mut Handlers<'_>, medium: Option<&NamingMedium>) {
@@ -794,10 +851,13 @@ fn add_track_artist_tokens<'a>(handlers: &mut Handlers<'a>, track: &'a NamingTra
     let name = track.artist_name.as_deref().unwrap_or(&artist.title);
     let mb_id = track.artist_mb_id.as_ref().or(artist.mb_id.as_ref());
     handlers.value("{Track ArtistName}", move |m| text::truncate(name, m.format()));
-    handlers.value("{Track ArtistCleanName}", move |m| text::truncate(&text::clean_title(kind, name), m.format()));
+    handlers.value("{Track ArtistCleanName}", move |m| {
+        text::truncate(&text::clean_title(kind, name), m.format())
+    });
     handlers.value("{Track ArtistNameThe}", move |m| text::truncate(&text::title_the(name), m.format()));
-    handlers
-        .value("{Track ArtistCleanNameThe}", move |m| text::truncate(&text::clean_title_the(kind, name), m.format()));
+    handlers.value("{Track ArtistCleanNameThe}", move |m| {
+        text::truncate(&text::clean_title_the(kind, name), m.format())
+    });
     handlers.text("{Track ArtistMbId}", mb_id.cloned().unwrap_or_default());
 }
 
@@ -838,7 +898,9 @@ fn track_file_name(
             })
             .into_owned();
         let part = patterns::MEDIUM
-            .replace_all(&part, |c: &regex::Captures<'_>| text::replace_number_token(&c["medium"], first.medium_number))
+            .replace_all(&part, |c: &regex::Captures<'_>| {
+                text::replace_number_token(&c["medium"], first.medium_number)
+            })
             .into_owned();
         let mut handlers = Handlers::new();
         add_artist_tokens(&mut handlers, &subject.title);

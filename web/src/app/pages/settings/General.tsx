@@ -246,7 +246,7 @@ export function LoadedSection({ name }: { name: string }) {
 }
 
 /** Sections shown on a page of their own instead. */
-const ELSEWHERE = new Set(["downloadHandling", "releases"]);
+const ELSEWHERE = new Set(["downloadHandling", "releases", "auth", "requests", "mediaServerClient"]);
 
 /** Every section of settings the server has, the ones media types bring included. */
 export function GeneralSettingsPage() {

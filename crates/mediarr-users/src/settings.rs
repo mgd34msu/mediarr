@@ -1,0 +1,332 @@
+//! The settings of sign-in and of requests, kept as settings sections.
+
+use std::collections::BTreeMap;
+
+use mediarr_core::settings::Section;
+
+use crate::permissions;
+
+/// How the web interface and the API are protected.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthMethod {
+    /// Nobody signs in: every visitor acts as the owner. Only for an installation that is
+    /// reachable by nobody else.
+    None,
+    /// The browser asks for a user name and password (HTTP Basic).
+    Basic,
+    /// The sign-in page, with a session cookie.
+    #[default]
+    Forms,
+    /// A proxy in front signs people in and names the user in a header.
+    External,
+}
+
+/// Whether addresses on the local network skip signing in.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthRequired {
+    #[default]
+    Enabled,
+    /// Requests from private and loopback addresses act as the owner.
+    DisabledForLocalAddresses,
+}
+
+/// Sign-in: the method, who may sign in how, and what a new user starts with.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+#[schema(as = AuthSettings)]
+pub struct AuthSettings {
+    pub method: AuthMethod,
+    pub required: AuthRequired,
+    /// Addresses (or networks, `10.0.0.0/8`) of the proxies whose forwarded headers are
+    /// believed: the client address, the scheme, and with the external method the user.
+    pub trusted_proxies: Vec<String>,
+    /// The header a trusted proxy names the signed-in user in, with the external method.
+    pub external_user_header: String,
+    /// Whether a user the proxy names that is not known yet is made, with the default
+    /// permissions.
+    pub external_create_users: bool,
+    /// Sign in with a user name (or email) and password kept here.
+    pub local_login: bool,
+    /// Sign in with a Plex account that can reach the Plex server set up here.
+    pub plex_login: bool,
+    /// Sign in with an account of the Jellyfin server set up here.
+    pub jellyfin_login: bool,
+    /// Sign in with an account of the Emby server set up here.
+    pub emby_login: bool,
+    /// Whether someone signing in with a media server account not imported yet becomes a
+    /// user. Off, only imported users can sign in that way.
+    pub new_media_server_users: bool,
+    /// How long a session lasts without being used, in days.
+    pub session_days: u32,
+    /// The permissions a new user starts with.
+    pub default_permissions: i64,
+}
+
+impl Default for AuthSettings {
+    fn default() -> Self {
+        Self {
+            method: AuthMethod::Forms,
+            required: AuthRequired::Enabled,
+            trusted_proxies: Vec::new(),
+            external_user_header: "Remote-User".into(),
+            external_create_users: false,
+            local_login: true,
+            plex_login: true,
+            jellyfin_login: true,
+            emby_login: true,
+            new_media_server_users: true,
+            session_days: 30,
+            default_permissions: permissions::REQUEST | permissions::CREATE_ISSUES | permissions::VIEW_ISSUES,
+        }
+    }
+}
+
+/// A network an address may be in: an address and how many leading bits count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Network {
+    pub address: std::net::IpAddr,
+    pub bits: u8,
+}
+
+impl Network {
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let (address, bits) = match text.split_once('/') {
+            Some((address, bits)) => {
+                (address.parse::<std::net::IpAddr>().ok()?, Some(bits.parse::<u8>().ok()?))
+            }
+            None => (text.parse::<std::net::IpAddr>().ok()?, None),
+        };
+        let max = if address.is_ipv4() { 32 } else { 128 };
+        let bits = bits.unwrap_or(max);
+        (bits <= max).then_some(Self { address, bits })
+    }
+
+    pub fn contains(&self, address: std::net::IpAddr) -> bool {
+        let address = match address {
+            std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map(std::net::IpAddr::V4).unwrap_or(address),
+            v4 => v4,
+        };
+        match (self.address, address) {
+            (std::net::IpAddr::V4(net), std::net::IpAddr::V4(ip)) => {
+                let mask = if self.bits == 0 { 0 } else { u32::MAX << (32 - u32::from(self.bits)) };
+                u32::from(net) & mask == u32::from(ip) & mask
+            }
+            (std::net::IpAddr::V6(net), std::net::IpAddr::V6(ip)) => {
+                let mask = if self.bits == 0 { 0 } else { u128::MAX << (128 - u32::from(self.bits)) };
+                u128::from(net) & mask == u128::from(ip) & mask
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Whether an address is on this machine or a private network.
+pub fn is_local(address: std::net::IpAddr) -> bool {
+    match address {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_local(std::net::IpAddr::V4(v4)),
+            None => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+        },
+    }
+}
+
+impl Section for AuthSettings {
+    const KEY: &'static str = "auth";
+
+    fn validate(&self) -> std::result::Result<(), String> {
+        for proxy in &self.trusted_proxies {
+            if Network::parse(proxy).is_none() {
+                return Err(format!("{proxy} is not an address or a network like 192.168.1.0/24"));
+            }
+        }
+        if self.trusted_proxies.len() > 50 {
+            return Err("at most 50 trusted proxies".into());
+        }
+        let header = self.external_user_header.trim();
+        if header.is_empty()
+            || header.len() > 100
+            || !header.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("the user header is a header name, like Remote-User".into());
+        }
+        if self.method == AuthMethod::External && self.trusted_proxies.is_empty() {
+            return Err(
+                "external sign-in believes the user header only from trusted proxies: name the proxy".into(),
+            );
+        }
+        if self.method == AuthMethod::Forms
+            && !(self.local_login || self.plex_login || self.jellyfin_login || self.emby_login)
+        {
+            return Err("the sign-in page needs at least one way to sign in".into());
+        }
+        if !(1..=3650).contains(&self.session_days) {
+            return Err("a session lasts 1 to 3650 days".into());
+        }
+        if self.default_permissions & !permissions::ALL != 0
+            || self.default_permissions & permissions::ADMIN != 0
+        {
+            return Err("new users cannot start as administrators or with unknown permissions".into());
+        }
+        Ok(())
+    }
+}
+
+/// How many requests a user may make in a number of days. A limit of 0 is no limit.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UserQuotaLimit {
+    /// Requests (films, seasons or albums) allowed in the period; 0 for no limit.
+    pub limit: u32,
+    /// The period, in days.
+    pub days: u32,
+}
+
+impl UserQuotaLimit {
+    pub fn check(&self, what: &str) -> std::result::Result<(), String> {
+        if self.limit > 10_000 {
+            return Err(format!("the {what} quota is at most 10000"));
+        }
+        if self.limit > 0 && !(1..=365).contains(&self.days) {
+            return Err(format!("the {what} quota counts over 1 to 365 days"));
+        }
+        Ok(())
+    }
+}
+
+/// What a request of one media type gets unless the user, a rule or an approver says
+/// otherwise.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MediaRequestDefaults {
+    /// Whether this media type can be requested.
+    pub enabled: bool,
+    /// The version the standard request goes to.
+    pub version_name: String,
+    #[schema(required = true)]
+    pub root_folder_id: Option<i64>,
+    /// The quality profile, by id, of the version made for the request.
+    #[schema(required = true)]
+    pub profile_id: Option<i64>,
+    pub tags: Vec<i64>,
+    /// Whether a 4K version can be requested.
+    pub four_k_enabled: bool,
+    /// The version a 4K request goes to.
+    pub four_k_version_name: String,
+    #[schema(required = true)]
+    pub four_k_root_folder_id: Option<i64>,
+    #[schema(required = true)]
+    pub four_k_profile_id: Option<i64>,
+    pub four_k_tags: Vec<i64>,
+    /// Whether the new title is searched for once it is approved.
+    pub search_on_approve: bool,
+    /// How many of these one user may request, unless the user has their own limit.
+    pub quota: UserQuotaLimit,
+}
+
+/// Requests: what each media type gets, and how the flow behaves.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MediaRequestSettings {
+    /// By media type id (`movie`, `series`, `artist`).
+    pub media: BTreeMap<String, MediaRequestDefaults>,
+    /// Whether a series request takes only the seasons asked for (otherwise every season).
+    pub partial_requests: bool,
+    /// Whether specials (season 0) can be requested.
+    pub allow_specials: bool,
+    /// Whether what is already available is hidden from Discover.
+    pub hide_available: bool,
+    /// Whether titles on the blocklist are hidden from Discover.
+    pub hide_blocklisted: bool,
+    /// The region Discover asks for (ISO 3166), empty for the provider's own.
+    pub discover_region: String,
+    /// The language Discover lists in (ISO 639), empty for the metadata language.
+    pub discover_language: String,
+    /// The language films and series were made in to list by default; empty for all.
+    pub original_language: String,
+    /// Days after which a request that is available, declined or failed is removed; 0 keeps
+    /// them.
+    pub cleanup_days: u32,
+}
+
+impl Default for MediaRequestSettings {
+    fn default() -> Self {
+        let defaults = |four_k: bool| MediaRequestDefaults {
+            enabled: true,
+            version_name: "Standard".into(),
+            four_k_enabled: four_k,
+            four_k_version_name: "4K".into(),
+            search_on_approve: true,
+            ..Default::default()
+        };
+        Self {
+            media: BTreeMap::from([
+                ("movie".to_string(), defaults(true)),
+                ("series".to_string(), defaults(true)),
+                ("artist".to_string(), defaults(false)),
+            ]),
+            partial_requests: true,
+            allow_specials: false,
+            hide_available: false,
+            hide_blocklisted: true,
+            discover_region: String::new(),
+            discover_language: String::new(),
+            original_language: String::new(),
+            cleanup_days: 0,
+        }
+    }
+}
+
+impl MediaRequestSettings {
+    /// What requests of a media type get; a type not set up gets plain defaults.
+    pub fn of(&self, media_type: &str) -> MediaRequestDefaults {
+        self.media.get(media_type).cloned().unwrap_or_else(|| MediaRequestDefaults {
+            enabled: true,
+            version_name: "Standard".into(),
+            four_k_version_name: "4K".into(),
+            search_on_approve: true,
+            ..Default::default()
+        })
+    }
+}
+
+impl Section for MediaRequestSettings {
+    const KEY: &'static str = "requests";
+
+    fn validate(&self) -> std::result::Result<(), String> {
+        for (media, defaults) in &self.media {
+            for (name, label) in
+                [(&defaults.version_name, "version"), (&defaults.four_k_version_name, "4K version")]
+            {
+                if name.trim().is_empty() || name.chars().count() > 100 {
+                    return Err(format!("the {label} name for {media} is 1 to 100 characters"));
+                }
+            }
+            if defaults.four_k_enabled
+                && defaults.version_name.trim().eq_ignore_ascii_case(defaults.four_k_version_name.trim())
+            {
+                return Err(format!("the 4K version of {media} needs a name of its own"));
+            }
+            defaults.quota.check(media)?;
+        }
+        if self.discover_region.len() > 2
+            || self.discover_language.len() > 10
+            || self.original_language.len() > 100
+        {
+            return Err("give a region as two letters and languages as codes".into());
+        }
+        if self.cleanup_days > 3650 {
+            return Err("requests are kept at most 3650 days".into());
+        }
+        Ok(())
+    }
+}

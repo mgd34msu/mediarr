@@ -135,7 +135,8 @@ impl QualityProfile {
     /// Compares two qualities by their place in the profile (upstream's `QualityModelComparer`
     /// on the quality alone).
     pub fn compare_qualities(&self, left: i32, right: i32, respect_group_order: bool) -> Ordering {
-        self.index_of(left, respect_group_order).compare(&self.index_of(right, respect_group_order), respect_group_order)
+        self.index_of(left, respect_group_order)
+            .compare(&self.index_of(right, respect_group_order), respect_group_order)
     }
 
     /// Compares two quality models: the quality's place first, then the revision.
@@ -211,7 +212,10 @@ impl QualityProfile {
                     return Err("every group needs a name".into());
                 }
                 if item.items.is_empty() {
-                    return Err(format!("the group {} holds no qualities", item.name.as_deref().unwrap_or("")));
+                    return Err(format!(
+                        "the group {} holds no qualities",
+                        item.name.as_deref().unwrap_or("")
+                    ));
                 }
                 for inner in &item.items {
                     if inner.is_group() {
@@ -241,7 +245,9 @@ impl QualityProfile {
         let cutoff = self.items.iter().find(|i| i.quality == Some(self.cutoff) || i.id == Some(self.cutoff));
         match cutoff {
             None => return Err("the cutoff must be one of the profile's qualities or groups".into()),
-            Some(item) if !item.allowed => return Err("the cutoff must be an allowed quality or group".into()),
+            Some(item) if !item.allowed => {
+                return Err("the cutoff must be an allowed quality or group".into());
+            }
             _ => {}
         }
         if self.min_upgrade_format_score < 1 {
@@ -251,7 +257,9 @@ impl QualityProfile {
             return Err("the upgrade-until score cannot be below the minimum score".into());
         }
         match (kind, self.language) {
-            (ReleaseKind::Movie, None) => return Err("a film profile needs a language: a language, Any or Original".into()),
+            (ReleaseKind::Movie, None) => {
+                return Err("a film profile needs a language: a language, Any or Original".into());
+            }
             (ReleaseKind::Movie, Some(_)) | (_, None) => {}
             (_, Some(_)) => return Err("only film profiles have a language; leave it out".into()),
         }
@@ -260,7 +268,13 @@ impl QualityProfile {
 
     /// Upstream's `GetDefaultProfile`: every quality of the kind grouped as the default
     /// definitions group them, the given ones allowed, `cutoff` the cutoff.
-    pub fn default_for(kind: ReleaseKind, media_type: &str, name: &str, cutoff: Quality, allowed: &[Quality]) -> Self {
+    pub fn default_for(
+        kind: ReleaseKind,
+        media_type: &str,
+        name: &str,
+        cutoff: Quality,
+        allowed: &[Quality],
+    ) -> Self {
         let definitions = quality::default_definitions(kind);
         let mut groups: Vec<(i32, Vec<quality::DefaultDefinition>)> = Vec::new();
         for def in definitions {
@@ -309,7 +323,9 @@ impl QualityProfile {
 
     /// The profiles upstream creates on first start, for the kind.
     pub fn defaults(kind: ReleaseKind, media_type: &str) -> Vec<Self> {
-        let make = |name: &str, cutoff: Quality, allowed: &[Quality]| Self::default_for(kind, media_type, name, cutoff, allowed);
+        let make = |name: &str, cutoff: Quality, allowed: &[Quality]| {
+            Self::default_for(kind, media_type, name, cutoff, allowed)
+        };
         match kind {
             ReleaseKind::Movie => {
                 use quality::movie::*;
@@ -318,24 +334,69 @@ impl QualityProfile {
                         "Any",
                         BLURAY480P,
                         &[
-                            WORKPRINT, CAM, TELESYNC, TELECINE, DVDSCR, REGIONAL, SDTV, DVD, DVDR, HDTV720P, HDTV1080P,
-                            HDTV2160P, WEBDL480P, WEBRIP480P, WEBDL720P, WEBRIP720P, WEBDL1080P, WEBRIP1080P, WEBDL2160P,
-                            WEBRIP2160P, BLURAY480P, BLURAY576P, BLURAY720P, BLURAY1080P, BLURAY2160P, REMUX1080P,
-                            REMUX2160P, BRDISK,
+                            WORKPRINT,
+                            CAM,
+                            TELESYNC,
+                            TELECINE,
+                            DVDSCR,
+                            REGIONAL,
+                            SDTV,
+                            DVD,
+                            DVDR,
+                            HDTV720P,
+                            HDTV1080P,
+                            HDTV2160P,
+                            WEBDL480P,
+                            WEBRIP480P,
+                            WEBDL720P,
+                            WEBRIP720P,
+                            WEBDL1080P,
+                            WEBRIP1080P,
+                            WEBDL2160P,
+                            WEBRIP2160P,
+                            BLURAY480P,
+                            BLURAY576P,
+                            BLURAY720P,
+                            BLURAY1080P,
+                            BLURAY2160P,
+                            REMUX1080P,
+                            REMUX2160P,
+                            BRDISK,
                         ],
                     ),
                     make(
                         "SD",
                         BLURAY480P,
-                        &[WORKPRINT, CAM, TELESYNC, TELECINE, DVDSCR, REGIONAL, SDTV, DVD, WEBDL480P, WEBRIP480P, BLURAY480P, BLURAY576P],
+                        &[
+                            WORKPRINT, CAM, TELESYNC, TELECINE, DVDSCR, REGIONAL, SDTV, DVD, WEBDL480P,
+                            WEBRIP480P, BLURAY480P, BLURAY576P,
+                        ],
                     ),
                     make("HD-720p", BLURAY720P, &[HDTV720P, WEBDL720P, WEBRIP720P, BLURAY720P]),
-                    make("HD-1080p", BLURAY1080P, &[HDTV1080P, WEBDL1080P, WEBRIP1080P, BLURAY1080P, REMUX1080P]),
-                    make("Ultra-HD", REMUX2160P, &[HDTV2160P, WEBDL2160P, WEBRIP2160P, BLURAY2160P, REMUX2160P]),
+                    make(
+                        "HD-1080p",
+                        BLURAY1080P,
+                        &[HDTV1080P, WEBDL1080P, WEBRIP1080P, BLURAY1080P, REMUX1080P],
+                    ),
+                    make(
+                        "Ultra-HD",
+                        REMUX2160P,
+                        &[HDTV2160P, WEBDL2160P, WEBRIP2160P, BLURAY2160P, REMUX2160P],
+                    ),
                     make(
                         "HD - 720p/1080p",
                         BLURAY720P,
-                        &[HDTV720P, HDTV1080P, WEBDL720P, WEBRIP720P, WEBDL1080P, WEBRIP1080P, BLURAY720P, BLURAY1080P, REMUX1080P],
+                        &[
+                            HDTV720P,
+                            HDTV1080P,
+                            WEBDL720P,
+                            WEBRIP720P,
+                            WEBDL1080P,
+                            WEBRIP1080P,
+                            BLURAY720P,
+                            BLURAY1080P,
+                            REMUX1080P,
+                        ],
                     ),
                 ]
             }
@@ -346,8 +407,20 @@ impl QualityProfile {
                         "Any",
                         SDTV,
                         &[
-                            SDTV, WEBRIP480P, WEBDL480P, DVD, BLURAY480P, BLURAY576P, HDTV720P, HDTV1080P, WEBRIP720P,
-                            WEBDL720P, WEBRIP1080P, WEBDL1080P, BLURAY720P, BLURAY1080P,
+                            SDTV,
+                            WEBRIP480P,
+                            WEBDL480P,
+                            DVD,
+                            BLURAY480P,
+                            BLURAY576P,
+                            HDTV720P,
+                            HDTV1080P,
+                            WEBRIP720P,
+                            WEBDL720P,
+                            WEBRIP1080P,
+                            WEBDL1080P,
+                            BLURAY720P,
+                            BLURAY1080P,
                         ],
                     ),
                     make("SD", SDTV, &[SDTV, WEBRIP480P, WEBDL480P, DVD, BLURAY480P, BLURAY576P]),
@@ -357,7 +430,16 @@ impl QualityProfile {
                     make(
                         "HD - 720p/1080p",
                         HDTV720P,
-                        &[HDTV720P, HDTV1080P, WEBRIP720P, WEBDL720P, WEBRIP1080P, WEBDL1080P, BLURAY720P, BLURAY1080P],
+                        &[
+                            HDTV720P,
+                            HDTV1080P,
+                            WEBRIP720P,
+                            WEBDL720P,
+                            WEBRIP1080P,
+                            WEBDL1080P,
+                            BLURAY720P,
+                            BLURAY1080P,
+                        ],
                     ),
                 ]
             }
@@ -368,10 +450,10 @@ impl QualityProfile {
                         "Any",
                         UNKNOWN,
                         &[
-                            UNKNOWN, MP3_008, MP3_016, MP3_024, MP3_032, MP3_040, MP3_048, MP3_056, MP3_064, MP3_080,
-                            MP3_096, MP3_112, MP3_128, MP3_160, MP3_192, MP3_224, MP3_256, MP3_320, MP3_VBR, MP3_VBR_V2,
-                            AAC_192, AAC_256, AAC_320, AAC_VBR, VORBIS_Q5, VORBIS_Q6, VORBIS_Q7, VORBIS_Q8, VORBIS_Q9,
-                            VORBIS_Q10, WMA, FLAC, ALAC, FLAC_24, ALAC_24,
+                            UNKNOWN, MP3_008, MP3_016, MP3_024, MP3_032, MP3_040, MP3_048, MP3_056, MP3_064,
+                            MP3_080, MP3_096, MP3_112, MP3_128, MP3_160, MP3_192, MP3_224, MP3_256, MP3_320,
+                            MP3_VBR, MP3_VBR_V2, AAC_192, AAC_256, AAC_320, AAC_VBR, VORBIS_Q5, VORBIS_Q6,
+                            VORBIS_Q7, VORBIS_Q8, VORBIS_Q9, VORBIS_Q10, WMA, FLAC, ALAC, FLAC_24, ALAC_24,
                         ],
                     ),
                     make("Lossless", FLAC, &[FLAC, ALAC, FLAC_24, ALAC_24]),
@@ -521,7 +603,9 @@ impl QualityDefinition {
             return Err("a quality definition needs a title".into());
         }
         let limit = quality::size_limit(kind);
-        for (what, v) in [("minimum", self.min_size), ("maximum", self.max_size), ("preferred", self.preferred_size)] {
+        for (what, v) in
+            [("minimum", self.min_size), ("maximum", self.max_size), ("preferred", self.preferred_size)]
+        {
             if let Some(v) = v
                 && !(0.0..=limit).contains(&v)
             {

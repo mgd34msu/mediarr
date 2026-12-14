@@ -158,7 +158,9 @@ impl Language {
     pub fn by_name(name: &str) -> Option<Language> {
         TABLE
             .iter()
-            .find(|(_, n)| n.eq_ignore_ascii_case(name) || n.replace(['(', ')', ' '], "").eq_ignore_ascii_case(name))
+            .find(|(_, n)| {
+                n.eq_ignore_ascii_case(name) || n.replace(['(', ')', ' '], "").eq_ignore_ascii_case(name)
+            })
             .map(|(id, _)| Language { id: *id })
     }
 

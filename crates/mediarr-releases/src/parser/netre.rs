@@ -60,7 +60,8 @@ pub(crate) struct Caps<'r, 't> {
 
 impl NetRegex {
     pub(crate) fn new(pattern: &str, opts: Opts) -> Self {
-        let mut reader = Reader { chars: pattern.chars().collect(), pos: 0, x_mode: opts.whitespace, unnamed: 0 };
+        let mut reader =
+            Reader { chars: pattern.chars().collect(), pos: 0, x_mode: opts.whitespace, unnamed: 0 };
         let tree = reader.alternatives(false);
         let mut writer = Writer::default();
         if opts.ignore_case {
@@ -112,7 +113,11 @@ impl NetRegex {
     }
 
     /// `Regex.Replace` with a `MatchEvaluator`.
-    pub(crate) fn replace_with(&self, text: &str, mut evaluator: impl FnMut(&Caps<'_, '_>) -> String) -> String {
+    pub(crate) fn replace_with(
+        &self,
+        text: &str,
+        mut evaluator: impl FnMut(&Caps<'_, '_>) -> String,
+    ) -> String {
         let matches = self.captures_all(text);
         if matches.is_empty() {
             return text.to_string();
@@ -261,8 +266,16 @@ enum Node {
     Text(String),
     /// `\k<name>`.
     Backref(String),
-    Group { kind: GroupKind, alternatives: Vec<Vec<Node>> },
-    Repeat { node: Box<Node>, min: u32, max: Option<u32>, lazy: bool },
+    Group {
+        kind: GroupKind,
+        alternatives: Vec<Vec<Node>>,
+    },
+    Repeat {
+        node: Box<Node>,
+        min: u32,
+        max: Option<u32>,
+        lazy: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -546,7 +559,9 @@ impl Reader {
             'p' | 'P' => {
                 let mut text = format!("\\{c}");
                 if self.peek() == Some('{') {
-                    text.push_str(&self.name_until('}').chars().chain(std::iter::once('}')).collect::<String>());
+                    text.push_str(
+                        &self.name_until('}').chars().chain(std::iter::once('}')).collect::<String>(),
+                    );
                 }
                 Node::Text(text)
             }
@@ -661,7 +676,9 @@ impl Writer {
                 match kind {
                     // Nothing reads captures made inside a lookbehind; they are left out so
                     // the lookbehind can run on the delegated engines.
-                    GroupKind::Unnamed(_) | GroupKind::Named(_) if self.lookbehind > 0 => self.out.push_str("(?:"),
+                    GroupKind::Unnamed(_) | GroupKind::Named(_) if self.lookbehind > 0 => {
+                        self.out.push_str("(?:")
+                    }
                     GroupKind::Plain(open) => self.out.push_str(open),
                     GroupKind::Unnamed(number) => {
                         self.groups += 1;

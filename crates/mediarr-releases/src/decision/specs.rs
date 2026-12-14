@@ -10,8 +10,8 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::upgradable::{Upgradable, UpgradeRejection};
 use super::{
-    Candidate, DecisionContext, DecisionSource, ExistingFile, GrabRecord, Rejection, RejectionKind, SearchScope,
-    SeriesType, SpecPriority, TargetItem, terms,
+    Candidate, DecisionContext, DecisionSource, ExistingFile, GrabRecord, Rejection, RejectionKind,
+    SearchScope, SeriesType, SpecPriority, TargetItem, terms,
 };
 use crate::custom_formats::{FormatInput, indexer_flag_bits, matching};
 use crate::kind::ReleaseKind;
@@ -99,8 +99,8 @@ fn resolve(
     let kind = ctx.kind;
     let parsed = ctx.lookups.parser.parse(kind, title);
     let mut model = parsed.as_ref().map_or_else(|| QualityModel::unknown(kind), |p| p.quality);
-    if let Some(found) =
-        stored_quality.and_then(|name| quality::catalog(kind).iter().find(|q| q.name.eq_ignore_ascii_case(name)))
+    if let Some(found) = stored_quality
+        .and_then(|name| quality::catalog(kind).iter().find(|q| q.name.eq_ignore_ascii_case(name)))
     {
         model.quality = *found;
     }
@@ -113,7 +113,14 @@ fn resolve(
     let flags: Vec<IndexerFlag> = flag_names.iter().filter_map(|n| IndexerFlag::by_name(n)).collect();
     let bits = indexer_flag_bits(kind, &flags, None, None);
     let mut input = match &parsed {
-        Some(p) => FormatInput::from_release(p, size, bits, &languages, ctx.target.original_language, ctx.target.year),
+        Some(p) => FormatInput::from_release(
+            p,
+            size,
+            bits,
+            &languages,
+            ctx.target.original_language,
+            ctx.target.year,
+        ),
         None => FormatInput {
             release_title: title.to_string(),
             filename: None,
@@ -146,8 +153,14 @@ impl Known {
                 items
                     .into_iter()
                     .map(|q| {
-                        let (quality, formats, format_names) =
-                            resolve(ctx, &q.title, q.quality.as_deref(), q.size, &q.languages, &q.indexer_flags);
+                        let (quality, formats, format_names) = resolve(
+                            ctx,
+                            &q.title,
+                            q.quality.as_deref(),
+                            q.size,
+                            &q.languages,
+                            &q.indexer_flags,
+                        );
                         KnownRelease {
                             version_id: q.version_id,
                             item_ids: q.item_ids,
@@ -298,9 +311,27 @@ use SpecPriority::{Database, Default as Normal};
 
 /// Every rule that needs no lookup of its own, of every kind.
 pub const SPECS: &[Spec] = &[
-    Spec { name: "AcceptableSizeSpecification", priority: Normal, kind: Permanent, kinds: ALL, check: acceptable_size },
-    Spec { name: "AlreadyImportedSpecification", priority: Database, kind: Permanent, kinds: ALL, check: already_imported },
-    Spec { name: "BlockedIndexerSpecification", priority: Database, kind: Temporary, kinds: ALL, check: blocked_indexer },
+    Spec {
+        name: "AcceptableSizeSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: ALL,
+        check: acceptable_size,
+    },
+    Spec {
+        name: "AlreadyImportedSpecification",
+        priority: Database,
+        kind: Permanent,
+        kinds: ALL,
+        check: already_imported,
+    },
+    Spec {
+        name: "BlockedIndexerSpecification",
+        priority: Database,
+        kind: Temporary,
+        kinds: ALL,
+        check: blocked_indexer,
+    },
     Spec {
         name: "CustomFormatAllowedbyProfileSpecification",
         priority: Normal,
@@ -310,9 +341,27 @@ pub const SPECS: &[Spec] = &[
     },
     Spec { name: "DelaySpecification", priority: Database, kind: Temporary, kinds: ALL, check: delay },
     Spec { name: "HistorySpecification", priority: Database, kind: Permanent, kinds: ALL, check: history },
-    Spec { name: "IndexerTagSpecification", priority: Normal, kind: Permanent, kinds: ALL, check: indexer_tag },
-    Spec { name: "MaximumSizeSpecification", priority: Normal, kind: Permanent, kinds: ALL, check: maximum_size },
-    Spec { name: "MinimumAgeSpecification", priority: Normal, kind: Temporary, kinds: ALL, check: minimum_age },
+    Spec {
+        name: "IndexerTagSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: ALL,
+        check: indexer_tag,
+    },
+    Spec {
+        name: "MaximumSizeSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: ALL,
+        check: maximum_size,
+    },
+    Spec {
+        name: "MinimumAgeSpecification",
+        priority: Normal,
+        kind: Temporary,
+        kinds: ALL,
+        check: minimum_age,
+    },
     Spec { name: "MonitoredSpecification", priority: Normal, kind: Permanent, kinds: ALL, check: monitored },
     Spec { name: "NotSampleSpecification", priority: Normal, kind: Permanent, kinds: ALL, check: not_sample },
     Spec { name: "ProperSpecification", priority: Normal, kind: Permanent, kinds: ALL, check: proper },
@@ -335,12 +384,42 @@ pub const SPECS: &[Spec] = &[
     },
     Spec { name: "RepackSpecification", priority: Database, kind: Permanent, kinds: ALL, check: repack },
     Spec { name: "RetentionSpecification", priority: Normal, kind: Permanent, kinds: ALL, check: retention },
-    Spec { name: "TorrentSeedingSpecification", priority: Normal, kind: Permanent, kinds: ALL, check: torrent_seeding },
-    Spec { name: "UpgradeAllowedSpecification", priority: Normal, kind: Permanent, kinds: ALL, check: upgrade_allowed },
-    Spec { name: "UpgradeDiskSpecification", priority: Normal, kind: Permanent, kinds: ALL, check: upgrade_disk },
+    Spec {
+        name: "TorrentSeedingSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: ALL,
+        check: torrent_seeding,
+    },
+    Spec {
+        name: "UpgradeAllowedSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: ALL,
+        check: upgrade_allowed,
+    },
+    Spec {
+        name: "UpgradeDiskSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: ALL,
+        check: upgrade_disk,
+    },
     // Films.
-    Spec { name: "AvailabilitySpecification", priority: Normal, kind: Permanent, kinds: MOVIE, check: availability },
-    Spec { name: "HardcodeSubsSpecification", priority: Normal, kind: Permanent, kinds: MOVIE, check: hardcode_subs },
+    Spec {
+        name: "AvailabilitySpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: MOVIE,
+        check: availability,
+    },
+    Spec {
+        name: "HardcodeSubsSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: MOVIE,
+        check: hardcode_subs,
+    },
     Spec { name: "LanguageSpecification", priority: Normal, kind: Permanent, kinds: MOVIE, check: language },
     Spec { name: "MovieSpecification", priority: Normal, kind: Permanent, kinds: MOVIE, check: same_title },
     Spec { name: "PendingSpecification", priority: Database, kind: Temporary, kinds: MOVIE, check: pending },
@@ -366,8 +445,20 @@ pub const SPECS: &[Spec] = &[
         kinds: EPISODE,
         check: episode_requested,
     },
-    Spec { name: "FullSeasonSpecification", priority: Normal, kind: Permanent, kinds: EPISODE, check: full_season },
-    Spec { name: "MultiSeasonSpecification", priority: Normal, kind: Permanent, kinds: EPISODE, check: multi_season },
+    Spec {
+        name: "FullSeasonSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: EPISODE,
+        check: full_season,
+    },
+    Spec {
+        name: "MultiSeasonSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: EPISODE,
+        check: multi_season,
+    },
     Spec {
         name: "SameEpisodesGrabSpecification",
         priority: Normal,
@@ -375,8 +466,20 @@ pub const SPECS: &[Spec] = &[
         kinds: EPISODE,
         check: same_items_grab,
     },
-    Spec { name: "SceneMappingSpecification", priority: Normal, kind: Temporary, kinds: EPISODE, check: scene_mapping },
-    Spec { name: "SeasonMatchSpecification", priority: Normal, kind: Permanent, kinds: EPISODE, check: season_match },
+    Spec {
+        name: "SceneMappingSpecification",
+        priority: Normal,
+        kind: Temporary,
+        kinds: EPISODE,
+        check: scene_mapping,
+    },
+    Spec {
+        name: "SeasonMatchSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: EPISODE,
+        check: season_match,
+    },
     Spec {
         name: "SeasonPackOnlySpecification",
         priority: Normal,
@@ -384,7 +487,13 @@ pub const SPECS: &[Spec] = &[
         kinds: EPISODE,
         check: season_pack_only,
     },
-    Spec { name: "SeriesSpecification", priority: Normal, kind: Permanent, kinds: EPISODE, check: same_title },
+    Spec {
+        name: "SeriesSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: EPISODE,
+        check: same_title,
+    },
     Spec {
         name: "SingleEpisodeSearchMatchSpecification",
         priority: Normal,
@@ -392,14 +501,50 @@ pub const SPECS: &[Spec] = &[
         kinds: EPISODE,
         check: single_episode_search_match,
     },
-    Spec { name: "SplitEpisodeSpecification", priority: Normal, kind: Permanent, kinds: EPISODE, check: split_episode },
+    Spec {
+        name: "SplitEpisodeSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: EPISODE,
+        check: split_episode,
+    },
     // Music.
-    Spec { name: "AlbumRequestedSpecification", priority: Normal, kind: Permanent, kinds: MUSIC, check: album_requested },
+    Spec {
+        name: "AlbumRequestedSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: MUSIC,
+        check: album_requested,
+    },
     Spec { name: "ArtistSpecification", priority: Normal, kind: Permanent, kinds: MUSIC, check: same_title },
-    Spec { name: "CutoffSpecification", priority: Normal, kind: Permanent, kinds: MUSIC, check: album_cutoff },
-    Spec { name: "DiscographySpecification", priority: Normal, kind: Permanent, kinds: MUSIC, check: discography },
-    Spec { name: "EarlyReleaseSpecification", priority: Normal, kind: Permanent, kinds: MUSIC, check: early_release },
-    Spec { name: "SameTracksGrabSpecification", priority: Normal, kind: Permanent, kinds: MUSIC, check: same_items_grab },
+    Spec {
+        name: "CutoffSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: MUSIC,
+        check: album_cutoff,
+    },
+    Spec {
+        name: "DiscographySpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: MUSIC,
+        check: discography,
+    },
+    Spec {
+        name: "EarlyReleaseSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: MUSIC,
+        check: early_release,
+    },
+    Spec {
+        name: "SameTracksGrabSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: MUSIC,
+        check: same_items_grab,
+    },
     Spec {
         name: "SingleAlbumSearchMatchSpecification",
         priority: Normal,
@@ -407,7 +552,13 @@ pub const SPECS: &[Spec] = &[
         kinds: MUSIC,
         check: single_album_search_match,
     },
-    Spec { name: "YearMatchSpecification", priority: Normal, kind: Permanent, kinds: MUSIC, check: year_match },
+    Spec {
+        name: "YearMatchSpecification",
+        priority: Normal,
+        kind: Permanent,
+        kinds: MUSIC,
+        check: year_match,
+    },
 ];
 
 fn applies(spec_kinds: &[ReleaseKind], kind: ReleaseKind) -> bool {
@@ -437,7 +588,8 @@ pub async fn run(ctx: &DecisionContext, c: &Candidate, known: &Known) -> Vec<Rej
         match ctx.kind {
             ReleaseKind::Episode => {
                 return vec![Rejection {
-                    reason: "Unable to identify correct episode(s) using release name and scene mappings".into(),
+                    reason: "Unable to identify correct episode(s) using release name and scene mappings"
+                        .into(),
                     kind: RejectionKind::Permanent,
                     spec: "DownloadDecisionMaker",
                     code: "UnknownEpisode",
@@ -460,16 +612,20 @@ pub async fn run(ctx: &DecisionContext, c: &Candidate, known: &Known) -> Vec<Rej
         .filter(|s| s.priority.group() == 0 && applies(s.kinds, ctx.kind))
         .filter_map(|s| rejection(s.name, s.kind, (s.check)(&subject)))
         .collect();
-    if let Some(r) = rejection("BlocklistSpecification", RejectionKind::Permanent, blocklist(&subject).await) {
+    if let Some(r) = rejection("BlocklistSpecification", RejectionKind::Permanent, blocklist(&subject).await)
+    {
         rejections.push(r);
     }
     if !rejections.is_empty() {
         return rejections;
     }
-    if let Some(r) = rejection("FreeSpaceSpecification", RejectionKind::Permanent, free_space(&subject).await) {
+    if let Some(r) = rejection("FreeSpaceSpecification", RejectionKind::Permanent, free_space(&subject).await)
+    {
         rejections.push(r);
     }
-    if let Some(r) = rejection("DeletedFileSpecification", RejectionKind::Temporary, deleted_file(&subject).await) {
+    if let Some(r) =
+        rejection("DeletedFileSpecification", RejectionKind::Temporary, deleted_file(&subject).await)
+    {
         rejections.push(r);
     }
     rejections
@@ -569,8 +725,10 @@ fn acceptable_size(s: &Subject<'_>) -> Check {
                     series_runtime = 45;
                 }
             }
-            let runtime: i64 =
-                covered.iter().map(|e| i64::from(if e.runtime > 0 { e.runtime } else { series_runtime })).sum();
+            let runtime: i64 = covered
+                .iter()
+                .map(|e| i64::from(if e.runtime > 0 { e.runtime } else { series_runtime }))
+                .sum();
             if runtime == 0 {
                 return reject(
                     "UnknownRuntime",
@@ -610,9 +768,10 @@ fn acceptable_size(s: &Subject<'_>) -> Check {
             }
             match max {
                 None | Some(0.0) => accept(),
-                Some(_) if max_duration == 0 => {
-                    reject("UnknownRuntime", "Album duration is 0, unable to validate size until it is available")
-                }
+                Some(_) if max_duration == 0 => reject(
+                    "UnknownRuntime",
+                    "Album duration is 0, unable to validate size until it is available",
+                ),
                 Some(m) => {
                     let maximum = (m * 128.0) as i64 * max_duration;
                     if size > maximum {
@@ -650,7 +809,10 @@ fn check_size_per_minute(size: i64, min: Option<f64>, max: Option<f64>, runtime:
     match max {
         Some(max) if max != 0.0 => {
             if runtime == 0 {
-                return reject("UnknownRuntime", "Movie runtime is 0, unable to validate size until it is available");
+                return reject(
+                    "UnknownRuntime",
+                    "Movie runtime is 0, unable to validate size until it is available",
+                );
             }
             let maximum = ((max * MEGABYTE as f64) as i64).saturating_mul(runtime);
             if size > maximum {
@@ -711,11 +873,17 @@ fn already_imported(s: &Subject<'_>) -> Check {
             let same = grab.download_id.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(hash))
                 || grab.info_hash.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(hash));
             if same {
-                return reject("AlreadyImportedSameHash", "Has same torrent hash as a grabbed and imported release");
+                return reject(
+                    "AlreadyImportedSameHash",
+                    "Has same torrent hash as a grabbed and imported release",
+                );
             }
         }
         if s.c.title().to_lowercase() == grab.source_title.to_lowercase() {
-            return reject("AlreadyImportedSameName", "Has same release name as a grabbed and imported release");
+            return reject(
+                "AlreadyImportedSameName",
+                "Has same release name as a grabbed and imported release",
+            );
         }
     }
     accept()
@@ -770,7 +938,9 @@ fn delay(s: &Subject<'_>) -> Check {
         match s.kind() {
             ReleaseKind::Movie => {
                 if let Some(file) = s.files().first()
-                    && upg.is_upgradable(&file.quality, s.file_score(file), s.quality(), s.c.format_score).is_none()
+                    && upg
+                        .is_upgradable(&file.quality, s.file_score(file), s.quality(), s.c.format_score)
+                        .is_none()
                     && upg.is_revision_upgrade(&file.quality, s.quality())
                 {
                     return accept();
@@ -797,7 +967,9 @@ fn delay(s: &Subject<'_>) -> Check {
     {
         return accept();
     }
-    if profile.bypass_if_above_custom_format_score && s.c.format_score >= profile.minimum_custom_format_score && preferred
+    if profile.bypass_if_above_custom_format_score
+        && s.c.format_score >= profile.minimum_custom_format_score
+        && preferred
     {
         return accept();
     }
@@ -832,7 +1004,8 @@ fn history(s: &Subject<'_>) -> Check {
         _ => s.c.item_ids.iter().copied().map(Some).collect(),
     };
     for scope in scopes {
-        let most_recent = grabs.iter().find(|g| s.same_target(g) && scope.is_none_or(|i| g.item_ids.contains(&i)));
+        let most_recent =
+            grabs.iter().find(|g| s.same_target(g) && scope.is_none_or(|i| g.item_ids.contains(&i)));
         let Some(recent_grab) = most_recent else { continue };
         let Some(grab) = &recent_grab.grab else { continue };
         // The most recent event is the grab only while nothing happened after it.
@@ -847,7 +1020,10 @@ fn history(s: &Subject<'_>) -> Check {
         let cutoff_unmet = upg.cutoff_not_met(q, recent_grab.score, Some(s.quality()));
         if !cutoff_unmet {
             if recent {
-                return reject("HistoryRecentCutoffMet", format!("Recent grab event in history already meets cutoff: {q}"));
+                return reject(
+                    "HistoryRecentCutoffMet",
+                    format!("Recent grab event in history already meets cutoff: {q}"),
+                );
             }
             return reject(
                 "HistoryCdhDisabledCutoffMet",
@@ -858,9 +1034,10 @@ fn history(s: &Subject<'_>) -> Check {
         let profile = &s.ctx.profile;
         let verdict = match upg.is_upgradable(q, recent_grab.score, s.quality(), s.c.format_score) {
             None => continue,
-            Some(UpgradeRejection::BetterQuality) => {
-                ("HistoryHigherPreference", format!("{who} grab event in history is of equal or higher preference: {q}"))
-            }
+            Some(UpgradeRejection::BetterQuality) => (
+                "HistoryHigherPreference",
+                format!("{who} grab event in history is of equal or higher preference: {q}"),
+            ),
             Some(UpgradeRejection::BetterRevision) => (
                 "HistoryHigherRevision",
                 format!("{who} grab event in history is of equal or higher revision: {}", revision_text(q)),
@@ -871,11 +1048,17 @@ fn history(s: &Subject<'_>) -> Check {
             ),
             Some(UpgradeRejection::CustomFormatCutoff) => (
                 "HistoryCustomFormatCutoffMet",
-                format!("{who} grab event in history meets Custom Format cutoff: {}", profile.cutoff_format_score),
+                format!(
+                    "{who} grab event in history meets Custom Format cutoff: {}",
+                    profile.cutoff_format_score
+                ),
             ),
             Some(UpgradeRejection::CustomFormatScore) => (
                 "HistoryCustomFormatScore",
-                format!("{who} grab event in history has an equal or higher Custom Format score: {}", recent_grab.score),
+                format!(
+                    "{who} grab event in history has an equal or higher Custom Format score: {}",
+                    recent_grab.score
+                ),
             ),
             Some(UpgradeRejection::MinCustomFormatScore) => (
                 "HistoryCustomFormatScoreIncrement",
@@ -886,7 +1069,10 @@ fn history(s: &Subject<'_>) -> Check {
             ),
             Some(UpgradeRejection::UpgradesNotAllowed) => (
                 "HistoryUpgradesNotAllowed",
-                format!("{who} grab event in history and Quality Profile '{}' does not allow upgrades", profile.name),
+                format!(
+                    "{who} grab event in history and Quality Profile '{}' does not allow upgrades",
+                    profile.name
+                ),
             ),
         };
         return reject(verdict.0, verdict.1);
@@ -1056,20 +1242,25 @@ fn queue(s: &Subject<'_>) -> Check {
         }
         let q = &item.quality;
         if !upg.cutoff_not_met(q, item.score, Some(s.quality())) {
-            return reject("QueueCutoffMet", format!("Quality for release in queue already meets cutoff: {q}"));
+            return reject(
+                "QueueCutoffMet",
+                format!("Quality for release in queue already meets cutoff: {q}"),
+            );
         }
         let verdict = match upg.is_upgradable(q, item.score, s.quality(), s.c.format_score) {
             None => None,
-            Some(UpgradeRejection::BetterQuality) => {
-                Some(("QueueHigherPreference", format!("Release in queue is of equal or higher preference: {q}")))
-            }
+            Some(UpgradeRejection::BetterQuality) => Some((
+                "QueueHigherPreference",
+                format!("Release in queue is of equal or higher preference: {q}"),
+            )),
             Some(UpgradeRejection::BetterRevision) => Some((
                 "QueueHigherRevision",
                 format!("Release in queue is of equal or higher revision: {}", revision_text(q)),
             )),
-            Some(UpgradeRejection::QualityCutoff) => {
-                Some(("QueueCutoffMet", format!("Release in queue meets quality cutoff: {}", upg.cutoff_name())))
-            }
+            Some(UpgradeRejection::QualityCutoff) => Some((
+                "QueueCutoffMet",
+                format!("Release in queue meets quality cutoff: {}", upg.cutoff_name()),
+            )),
             Some(UpgradeRejection::CustomFormatCutoff) => Some((
                 "QueueCustomFormatCutoffMet",
                 format!("Release in queue meets Custom Format cutoff: {}", profile.cutoff_format_score),
@@ -1147,7 +1338,10 @@ fn release_restrictions(s: &Subject<'_>) -> Check {
     for p in profiles.iter().filter(|p| !p.ignored.is_empty()) {
         let found = terms::contains_any(&p.ignored, title);
         if !found.is_empty() {
-            return reject("MustNotContainPresent", format!("Contains these ignored terms: {}", found.join(", ")));
+            return reject(
+                "MustNotContainPresent",
+                format!("Contains these ignored terms: {}", found.join(", ")),
+            );
         }
     }
     accept()
@@ -1176,7 +1370,10 @@ fn repack(s: &Subject<'_>) -> Check {
         }
         let file_group = file.release_group.as_deref();
         if blank(file_group) {
-            return reject("RepackUnknownReleaseGroup", "Unable to determine release group for the existing file");
+            return reject(
+                "RepackUnknownReleaseGroup",
+                "Unable to determine release group for the existing file",
+            );
         }
         if blank(group) {
             return reject("RepackUnknownReleaseGroup", "Unable to determine release group for this release");
@@ -1185,7 +1382,9 @@ fn repack(s: &Subject<'_>) -> Check {
         if g.to_lowercase() != fg.to_lowercase() {
             return reject(
                 "RepackReleaseGroupDoesNotMatch",
-                format!("Release is a repack for a different release group. Release Group: {g}. File release group: {fg}"),
+                format!(
+                    "Release is a repack for a different release group. Release Group: {g}. File release group: {fg}"
+                ),
             );
         }
     }
@@ -1210,7 +1409,10 @@ fn torrent_seeding(s: &Subject<'_>) -> Check {
     if let (Some(minimum), Some(seeders)) = (s.c.indexer.minimum_seeders, s.c.release.seeders)
         && seeders < minimum
     {
-        return reject("MinimumSeeders", format!("Not enough seeders: {seeders}. Minimum seeders: {minimum}"));
+        return reject(
+            "MinimumSeeders",
+            format!("Not enough seeders: {seeders}. Minimum seeders: {minimum}"),
+        );
     }
     accept()
 }
@@ -1245,16 +1447,18 @@ fn upgrade_disk(s: &Subject<'_>) -> Check {
         }
         let verdict = match upg.is_upgradable(q, score, s.quality(), s.c.format_score) {
             None => continue,
-            Some(UpgradeRejection::BetterQuality) => {
-                ("DiskHigherPreference", format!("Existing file on disk is of equal or higher preference: {q}"))
-            }
+            Some(UpgradeRejection::BetterQuality) => (
+                "DiskHigherPreference",
+                format!("Existing file on disk is of equal or higher preference: {q}"),
+            ),
             Some(UpgradeRejection::BetterRevision) => (
                 "DiskHigherRevision",
                 format!("Existing file on disk is of equal or higher revision: {}", revision_text(q)),
             ),
-            Some(UpgradeRejection::QualityCutoff) => {
-                ("DiskCutoffMet", format!("Existing file on disk meets quality cutoff: {}", upg.cutoff_name()))
-            }
+            Some(UpgradeRejection::QualityCutoff) => (
+                "DiskCutoffMet",
+                format!("Existing file on disk meets quality cutoff: {}", upg.cutoff_name()),
+            ),
             Some(UpgradeRejection::CustomFormatCutoff) => (
                 "DiskCustomFormatCutoffMet",
                 format!("Existing file on disk meets Custom Format cutoff: {}", profile.cutoff_format_score),
@@ -1272,7 +1476,10 @@ fn upgrade_disk(s: &Subject<'_>) -> Check {
             ),
             Some(UpgradeRejection::UpgradesNotAllowed) => (
                 "DiskUpgradesNotAllowed",
-                format!("Existing file on disk and Quality Profile '{}' does not allow upgrades", profile.name),
+                format!(
+                    "Existing file on disk and Quality Profile '{}' does not allow upgrades",
+                    profile.name
+                ),
             ),
         };
         return reject(verdict.0, verdict.1);
@@ -1323,7 +1530,10 @@ fn language(s: &Subject<'_>) -> Check {
     if wanted == Language::ORIGINAL {
         let original = s.ctx.target.original_language.unwrap_or(Language::UNKNOWN);
         if !s.c.languages.contains(&original) {
-            return reject("WantedLanguage", format!("Original Language ({original}) is wanted, but found {found}"));
+            return reject(
+                "WantedLanguage",
+                format!("Original Language ({original}) is wanted, but found {found}"),
+            );
         }
         return accept();
     }
@@ -1413,7 +1623,10 @@ fn anime_version_upgrade(s: &Subject<'_>) -> Check {
         }
         let (g, fg) = (group.unwrap_or_default(), file.release_group.as_deref().unwrap_or_default());
         if g != fg {
-            return reject("ReleaseGroupDoesNotMatch", format!("{g} does not match existing release group {fg}"));
+            return reject(
+                "ReleaseGroupDoesNotMatch",
+                format!("{g} does not match existing release group {fg}"),
+            );
         }
     }
     accept()
@@ -1430,9 +1643,10 @@ fn episode_requested(s: &Subject<'_>) -> Check {
             "WrongEpisode",
             format!("Episode wasn't requested: {}x{}-{}", first.season_number, first.number, last.number),
         ),
-        (Some(first), _) => {
-            reject("WrongEpisode", format!("Episode wasn't requested: {}x{}", first.season_number, first.number))
-        }
+        (Some(first), _) => reject(
+            "WrongEpisode",
+            format!("Episode wasn't requested: {}x{}", first.season_number, first.number),
+        ),
         _ => reject("WrongEpisode", "Episode wasn't requested"),
     }
 }
@@ -1441,7 +1655,10 @@ fn full_season(s: &Subject<'_>) -> Check {
     if s.c.parsed.episode.as_ref().is_some_and(|e| e.full_season) {
         let limit = s.ctx.now + Duration::hours(24);
         if s.covered().iter().any(|e| e.air_date.is_none_or(|a| a > limit)) {
-            return reject("FullSeasonNotAired", "Full season release rejected. All episodes haven't aired yet.");
+            return reject(
+                "FullSeasonNotAired",
+                "Full season release rejected. All episodes haven't aired yet.",
+            );
         }
     }
     accept()
@@ -1463,7 +1680,10 @@ fn same_items_grab(s: &Subject<'_>) -> Check {
                     "Episode file on disk contains more episodes than this release contains",
                 )
             } else {
-                reject("ExistingFileHasMoreTracks", "Track file on disk contains more tracks than this release contains")
+                reject(
+                    "ExistingFileHasMoreTracks",
+                    "Track file on disk contains more tracks than this release contains",
+                )
             };
         }
     }
@@ -1578,7 +1798,8 @@ fn album_requested(s: &Subject<'_>) -> Check {
 fn album_cutoff(s: &Subject<'_>) -> Check {
     let upg = s.upg();
     for album in s.covered() {
-        let files: Vec<&ExistingFile> = s.ctx.files.iter().filter(|f| f.item_ids.contains(&album.id)).collect();
+        let files: Vec<&ExistingFile> =
+            s.ctx.files.iter().filter(|f| f.item_ids.contains(&album.id)).collect();
         if album.has_missing_files || files.is_empty() {
             continue;
         }
@@ -1600,7 +1821,10 @@ fn discography(s: &Subject<'_>) -> Check {
     if s.c.parsed.album.as_ref().is_some_and(|a| a.discography) {
         let limit = s.ctx.now + Duration::hours(24);
         if s.covered().iter().any(|a| a.air_date.is_none_or(|d| d > limit)) {
-            return reject("DiscographyNotReleased", "Discography release rejected. All albums haven't released yet.");
+            return reject(
+                "DiscographyNotReleased",
+                "Discography release rejected. All albums haven't released yet.",
+            );
         }
     }
     accept()
@@ -1674,7 +1898,12 @@ const FUZZY_MAX: i32 = 3;
 const HARD_REJECT: i32 = 5;
 
 fn year_match_date(date: Option<DateTime<Utc>>, parsed_year: i32) -> YearMatch {
-    let matched = |diff: i32, score: f64| YearMatch { is_match: true, year_difference: diff, score_adjustment: score, reason: None };
+    let matched = |diff: i32, score: f64| YearMatch {
+        is_match: true,
+        year_difference: diff,
+        score_adjustment: score,
+        reason: None,
+    };
     let Some(date) = date else { return matched(0, 0.0) };
     let album_year = date.year();
     let diff = (album_year - parsed_year).abs();
@@ -1691,7 +1920,9 @@ fn year_match_date(date: Option<DateTime<Utc>>, parsed_year: i32) -> YearMatch {
         is_match: false,
         year_difference: diff,
         score_adjustment: 0.0,
-        reason: Some(format!("Release year {parsed_year} does not match album year {album_year} ({diff} years apart)")),
+        reason: Some(format!(
+            "Release year {parsed_year} does not match album year {album_year} ({diff} years apart)"
+        )),
     }
 }
 
@@ -1737,10 +1968,17 @@ fn year_match(s: &Subject<'_>) -> Check {
     for album in s.covered() {
         let result = year_match_album(album, year);
         if !result.is_match {
-            return reject("YearMismatch", result.reason.unwrap_or_else(|| "Release year does not match".into()));
+            return reject(
+                "YearMismatch",
+                result.reason.unwrap_or_else(|| "Release year does not match".into()),
+            );
         }
         if result.year_difference > FUZZY_MAX {
-            tracing::debug!(year, difference = result.year_difference, "release year is far from the album's");
+            tracing::debug!(
+                year,
+                difference = result.year_difference,
+                "release year is far from the album's"
+            );
         }
     }
     accept()

@@ -22,8 +22,8 @@ use utoipa::ToSchema;
 use crate::decision::lookups::ReleaseParsing;
 use crate::decision::{
     Candidate, CandidateIndexer, Decision, DecisionContext, DecisionSettings, DecisionSource, DecisionTarget,
-    MinimumAvailability, MovieAvailability, Rejection, RejectionKind, SearchCriteria, SearchScope, SeriesType,
-    TargetItem, downloads, evaluate, prioritize,
+    MinimumAvailability, MovieAvailability, Rejection, RejectionKind, SearchCriteria, SearchScope,
+    SeriesType, TargetItem, downloads, evaluate, prioritize,
 };
 use crate::kind::ReleaseKind;
 use crate::language::Language;
@@ -117,7 +117,9 @@ impl ReleaseSearch {
     }
 
     fn indexers(&self) -> Result<Arc<Indexers>> {
-        self.core.service::<Indexers>().ok_or_else(|| Error::Internal("the indexer service is not running".into()))
+        self.core
+            .service::<Indexers>()
+            .ok_or_else(|| Error::Internal("the indexer service is not running".into()))
     }
 
     fn downloads(&self) -> Result<Arc<Downloads>> {
@@ -133,7 +135,8 @@ impl ReleaseSearch {
         let target = grab_target(&ctx);
         let now = Utc::now();
         let mut out = Vec::with_capacity(decisions.len());
-        let mut cache = self.cache.lock().map_err(|_| Error::Internal("the release cache is poisoned".into()))?;
+        let mut cache =
+            self.cache.lock().map_err(|_| Error::Internal("the release cache is poisoned".into()))?;
         cache.retain(|_, c| now - c.found_at < Duration::minutes(CACHE_MINUTES));
         for decision in decisions {
             let key = cache_key(&decision.candidate);
@@ -157,10 +160,12 @@ impl ReleaseSearch {
     /// decided about it: the person chose it.
     pub async fn grab(&self, key: &str) -> std::result::Result<GrabResult, mediarr_downloads::Error> {
         let cached = {
-            let cache = self.cache.lock().map_err(|_| Error::Internal("the release cache is poisoned".into()))?;
+            let cache =
+                self.cache.lock().map_err(|_| Error::Internal("the release cache is poisoned".into()))?;
             cache.get(key).cloned()
         };
-        let Some(cached) = cached.filter(|c| Utc::now() - c.found_at < Duration::minutes(CACHE_MINUTES)) else {
+        let Some(cached) = cached.filter(|c| Utc::now() - c.found_at < Duration::minutes(CACHE_MINUTES))
+        else {
             return Err(mediarr_downloads::Error::NotFound(
                 "that release (search again: found releases can be grabbed for half an hour)".into(),
             ));
@@ -174,7 +179,11 @@ impl ReleaseSearch {
     }
 
     /// Searches, then grabs the best approved release of each part of what was asked for.
-    pub async fn automatic(&self, request: &SearchRequest, source: DecisionSource) -> Result<AutomaticSearchResult> {
+    pub async fn automatic(
+        &self,
+        request: &SearchRequest,
+        source: DecisionSource,
+    ) -> Result<AutomaticSearchResult> {
         let (ctx, decisions, found) = self.search(request, source, false).await?;
         let downloads = self.downloads()?;
         let target = grab_target(&ctx);
@@ -232,7 +241,10 @@ impl ReleaseSearch {
         let criteria = SearchCriteria {
             title_id: detail.title.id,
             scope: scope.clone(),
-            user_invoked: matches!(source, DecisionSource::UserInvokedSearch | DecisionSource::InteractiveSearch),
+            user_invoked: matches!(
+                source,
+                DecisionSource::UserInvokedSearch | DecisionSource::InteractiveSearch
+            ),
             interactive,
             monitored_only: !interactive,
             item_ids: request.item_ids.clone(),
@@ -248,7 +260,8 @@ impl ReleaseSearch {
         let indexers = self.indexers()?;
         let results = indexers.search_for(&usage, query, mode, "releases").await?;
         let found = results.releases.len();
-        let known: HashMap<i64, IndexerResource> = indexers.for_use(&usage).await?.into_iter().map(|i| (i.id, i)).collect();
+        let known: HashMap<i64, IndexerResource> =
+            indexers.for_use(&usage).await?.into_iter().map(|i| (i.id, i)).collect();
         let mut candidates = Vec::with_capacity(found);
         let mut unmapped = Vec::new();
         for resource in results.releases {
@@ -294,7 +307,8 @@ impl ReleaseSearch {
             .into_iter()
             .filter(|p| p.tags.is_empty() || p.tags.iter().any(|t| tags.contains(t)))
             .collect();
-        let handling = self.downloads().map(|d| d.handling().enable_completed_download_handling).unwrap_or(true);
+        let handling =
+            self.downloads().map(|d| d.handling().enable_completed_download_handling).unwrap_or(true);
         Ok(DecisionContext {
             kind,
             media_type: media_type.to_string(),
@@ -432,7 +446,11 @@ struct ExternalIds {
 
 fn external_ids(kind: ReleaseKind, detail: &TitleDetail) -> ExternalIds {
     let data = &detail.title.data;
-    let mut ids = ExternalIds { imdb: text(data, "imdbId"), tmdb: number(data, "tmdbId"), tvdb: number(data, "tvdbId") };
+    let mut ids = ExternalIds {
+        imdb: text(data, "imdbId"),
+        tmdb: number(data, "tmdbId"),
+        tvdb: number(data, "tvdbId"),
+    };
     let foreign = detail.title.foreign_id.trim();
     let (source, value) = foreign.split_once(':').map_or(("", foreign), |(s, v)| (s, v));
     let source = source.to_ascii_lowercase();
@@ -485,12 +503,16 @@ fn target_of(kind: ReleaseKind, detail: &TitleDetail, version: &Version, tags: V
                     ..Default::default()
                 },
                 _ => {
-                    let releases: Vec<&Item> =
-                        detail.items.iter().filter(|r| r.kind == "release" && r.parent_id == Some(item.id)).collect();
+                    let releases: Vec<&Item> = detail
+                        .items
+                        .iter()
+                        .filter(|r| r.kind == "release" && r.parent_id == Some(item.id))
+                        .collect();
                     let mut release_dates: Vec<DateTime<Utc>> =
                         releases.iter().filter_map(|r| date(&r.data, "releaseDate")).collect();
                     release_dates.extend(date(&item.data, "releaseDate"));
-                    let durations: Vec<i64> = releases.iter().filter_map(|r| album_duration(detail, r)).collect();
+                    let durations: Vec<i64> =
+                        releases.iter().filter_map(|r| album_duration(detail, r)).collect();
                     let secondary_types = item
                         .data
                         .get("secondaryTypes")
@@ -610,7 +632,13 @@ fn scope_of(kind: ReleaseKind, detail: &TitleDetail, asked: &[i64]) -> SearchSco
     }
 }
 
-fn query_of(kind: ReleaseKind, detail: &TitleDetail, scope: &SearchScope, asked: &[i64], interactive: bool) -> SearchQuery {
+fn query_of(
+    kind: ReleaseKind,
+    detail: &TitleDetail,
+    scope: &SearchScope,
+    asked: &[i64],
+    interactive: bool,
+) -> SearchQuery {
     let title = &detail.title;
     let ids = external_ids(kind, detail);
     let mut query = SearchQuery { interactive, ..Default::default() };
@@ -745,7 +773,8 @@ fn map_items(
                     n != 0 && resource.release.imdb_id == n
                 });
             let by_title = movie.titles.iter().any(|t| same_title(kind, t, &title.name))
-                || text(&title.data, "originalTitle").is_some_and(|o| movie.titles.iter().any(|t| same_title(kind, t, &o)));
+                || text(&title.data, "originalTitle")
+                    .is_some_and(|o| movie.titles.iter().any(|t| same_title(kind, t, &o)));
             let year_ok = match (movie.year, title.year) {
                 (Some(y), Some(t)) if y > 0 => (y - t).abs() <= 1,
                 _ => true,
@@ -753,7 +782,10 @@ fn map_items(
             if by_id || (by_title && year_ok) {
                 Ok(Vec::new())
             } else {
-                Err(format!("Unknown Movie. Unable to identify correct movie using release name: {}", parsed.release_title))
+                Err(format!(
+                    "Unknown Movie. Unable to identify correct movie using release name: {}",
+                    parsed.release_title
+                ))
             }
         }
         ReleaseKind::Episode => {
@@ -764,7 +796,11 @@ fn map_items(
             }
             let episodes: Vec<&Item> = detail.items.iter().filter(|i| i.kind == "episode").collect();
             let found: Vec<i64> = if episode.full_season {
-                episodes.iter().filter(|e| season_of(detail, e) == episode.season_number).map(|e| e.id).collect()
+                episodes
+                    .iter()
+                    .filter(|e| season_of(detail, e) == episode.season_number)
+                    .map(|e| e.id)
+                    .collect()
             } else if let Some(air) = episode.air_date.as_deref() {
                 episodes
                     .iter()
@@ -839,7 +875,11 @@ fn map_items(
                     .map(|a| a.id)
                     .collect()
             } else {
-                albums.iter().filter(|a| same_title(kind, &a.name, &album.album_title)).map(|a| a.id).collect()
+                albums
+                    .iter()
+                    .filter(|a| same_title(kind, &a.name, &album.album_title))
+                    .map(|a| a.id)
+                    .collect()
             };
             if found.is_empty() {
                 return Err(format!("Unknown Album: {}", album.album_title));

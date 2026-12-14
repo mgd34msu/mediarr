@@ -11,7 +11,9 @@ use mediarr_db::Db;
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_downloads::Downloads;
 use mediarr_downloads::entity::grab;
-use mediarr_downloads::model::{Protocol as DownloadProtocol, Release as GrabRelease, ReleaseSource, SeedConfig};
+use mediarr_downloads::model::{
+    Protocol as DownloadProtocol, Release as GrabRelease, ReleaseSource, SeedConfig,
+};
 use mediarr_downloads::tracking::TrackedState;
 use mediarr_indexers::model::Protocol;
 
@@ -50,11 +52,8 @@ pub fn release_source(source: DecisionSource) -> ReleaseSource {
 /// The release as the download service grabs and blocklists it.
 pub fn grab_release(candidate: &Candidate, source: DecisionSource) -> GrabRelease {
     let release = &candidate.release;
-    let download_url = release
-        .download_url
-        .clone()
-        .or_else(|| release.magnet_url.clone())
-        .unwrap_or_default();
+    let download_url =
+        release.download_url.clone().or_else(|| release.magnet_url.clone()).unwrap_or_default();
     GrabRelease {
         title: candidate.title().to_string(),
         protocol: download_protocol(candidate.protocol),
@@ -144,7 +143,10 @@ impl HistoryLookup for DownloadsHistory {
                 let state = TrackedState::parse(&row.state);
                 let imported = state == Some(TrackedState::Imported);
                 let finished = row.finished_at.is_some()
-                    || matches!(state, Some(TrackedState::Imported | TrackedState::Failed | TrackedState::Ignored));
+                    || matches!(
+                        state,
+                        Some(TrackedState::Imported | TrackedState::Failed | TrackedState::Ignored)
+                    );
                 GrabRecord {
                     download_id: row.download_id,
                     source_title: row.source_title,

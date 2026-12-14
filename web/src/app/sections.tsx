@@ -34,6 +34,8 @@ const SETTINGS: SectionTab[] = [
   { to: "/settings/remote-path-mappings", label: "Remote path mappings", icon: "folder" },
   { to: "/settings/tags", label: "Tags", icon: "tag" },
   { to: "/settings/metadata", label: "Metadata", icon: "library" },
+  { to: "/settings/media-servers", label: "Media servers", icon: "server" },
+  { to: "/settings/users", label: "Users", icon: "users" },
 ];
 
 const ACTIVITY: SectionTab[] = [

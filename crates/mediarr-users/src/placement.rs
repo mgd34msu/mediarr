@@ -1,0 +1,412 @@
+//! An approved request in the library: the title and version it targets, monitoring what was
+//! asked for, a search; and the request's status following what the media servers have.
+
+use std::collections::BTreeMap;
+
+use mediarr_core::Action;
+use mediarr_core::commands::{Priority, Trigger};
+use mediarr_core::media::library::NewVersion;
+use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
+use mediarr_mediaservers::model::{MediaServerLibraryKind, MediaServerPresence};
+use mediarr_mediaservers::service::TitleIds;
+use mediarr_metadata::Kind;
+
+use crate::entity::{request, request_item};
+use crate::error::{Error, Result};
+use crate::media::{Summary, new_title, preferred_schemes};
+use crate::model::{MediaRequestStatus, NotificationType};
+use crate::service::Users;
+
+/// The command that searches for the wanted items of a title, when the installation has one.
+pub const SEARCH_COMMAND: &str = "TitleSearch";
+
+pub(crate) fn library_kind(kind: Kind) -> MediaServerLibraryKind {
+    match kind {
+        Kind::Movie => MediaServerLibraryKind::Movie,
+        Kind::Series => MediaServerLibraryKind::Show,
+        Kind::Music => MediaServerLibraryKind::Artist,
+    }
+}
+
+pub(crate) fn title_ids(ids: &BTreeMap<String, String>) -> TitleIds {
+    TitleIds {
+        tmdb: ids.get("tmdb").cloned(),
+        tvdb: ids.get("tvdb").cloned(),
+        imdb: ids.get("imdb").cloned(),
+        musicbrainz: ids.get("musicbrainz").cloned(),
+    }
+}
+
+/// How much of a part the servers have: fully, partly or not at all.
+fn part_status(
+    kind: Kind,
+    item: &request_item::Model,
+    presence: &[&MediaServerPresence],
+) -> MediaRequestStatus {
+    match kind {
+        Kind::Series => {
+            let have = presence
+                .iter()
+                .flat_map(|p| p.seasons.iter())
+                .filter(|s| Some(s.season) == item.number)
+                .map(|s| s.episodes)
+                .max()
+                .unwrap_or(0);
+            if have > 0 && have >= item.expected.max(1) {
+                MediaRequestStatus::Available
+            } else if have > 0 {
+                MediaRequestStatus::PartiallyAvailable
+            } else {
+                MediaRequestStatus::Approved
+            }
+        }
+        Kind::Music => {
+            let wanted = item.foreign_id.as_deref().unwrap_or_default().to_lowercase();
+            if presence.iter().any(|p| p.albums.iter().any(|a| a.to_lowercase() == wanted)) {
+                MediaRequestStatus::Available
+            } else {
+                MediaRequestStatus::Approved
+            }
+        }
+        Kind::Movie => MediaRequestStatus::Approved,
+    }
+}
+
+/// The status of the whole from the status of its parts.
+fn overall(parts: &[MediaRequestStatus]) -> MediaRequestStatus {
+    if !parts.is_empty() && parts.iter().all(|s| *s == MediaRequestStatus::Available) {
+        MediaRequestStatus::Available
+    } else if parts
+        .iter()
+        .any(|s| matches!(s, MediaRequestStatus::Available | MediaRequestStatus::PartiallyAvailable))
+    {
+        MediaRequestStatus::PartiallyAvailable
+    } else {
+        MediaRequestStatus::Approved
+    }
+}
+
+impl Users {
+    /// Where the media servers have a title, in the standard or the 4K form.
+    pub(crate) async fn presence_of(
+        &self,
+        kind: Kind,
+        ids: &BTreeMap<String, String>,
+    ) -> Result<Vec<MediaServerPresence>> {
+        let Ok(servers) = self.servers() else { return Ok(Vec::new()) };
+        Ok(servers.presence(&title_ids(ids), library_kind(kind)).await?)
+    }
+
+    /// Whether a film is on a media server already.
+    pub(crate) async fn availability_now(
+        &self,
+        media_type: &str,
+        ids: &BTreeMap<String, String>,
+        four_k: bool,
+    ) -> Result<MediaRequestStatus> {
+        let kind = self.kind_of(media_type)?;
+        let presence = self.presence_of(kind, ids).await?;
+        let found = presence.iter().any(|p| p.is_4k == four_k || (!four_k && kind != Kind::Movie));
+        Ok(if found { MediaRequestStatus::Available } else { MediaRequestStatus::Approved })
+    }
+
+    /// Puts an approved request into the library: the title, made when it is not there, the
+    /// request's version, made when the title lacks it, and what was asked for monitored in
+    /// it. Then the title is searched for, when the installation can.
+    pub(crate) async fn place(
+        &self,
+        row: &request::Model,
+        summary: &Summary,
+    ) -> Result<(i64, i64, Option<String>)> {
+        let core = self.core();
+        let library = core.library();
+        let root_folder_id = match row.root_folder_id {
+            Some(id) => {
+                let folder = core.root_folders().get(id).await?;
+                if folder.media_type != row.media_type {
+                    return Err(Error::invalid(format!(
+                        "root folder {} is not for {}",
+                        folder.path, row.media_type
+                    )));
+                }
+                id
+            }
+            None => core
+                .root_folders()
+                .list(Some(&row.media_type))
+                .await?
+                .into_iter()
+                .next()
+                .map(|folder| folder.id)
+                .ok_or_else(|| {
+                    Error::invalid(format!(
+                        "there is no root folder for {}; add one in the settings",
+                        row.media_type
+                    ))
+                })?,
+        };
+        let tags: Vec<i64> = serde_json::from_value(row.tags.clone()).unwrap_or_default();
+        let version = NewVersion {
+            name: row.version_name.clone(),
+            root_folder_id,
+            folder: None,
+            profile_id: None,
+            monitored: true,
+            data: serde_json::json!({}),
+            tags: tags.clone(),
+        };
+        let items = request_item::Entity::find()
+            .filter(request_item::Column::RequestId.eq(row.id))
+            .all(self.conn())
+            .await?;
+        let existing = self.library_title(&row.media_type, summary).await?;
+        let (title_id, version_id, fresh_version) = match existing {
+            None => {
+                let new = new_title(&row.media_type, summary, version, Vec::new())?;
+                let detail = library.add_title(new).await?;
+                let version = detail
+                    .title
+                    .versions
+                    .first()
+                    .ok_or_else(|| Error::Internal("the new title has no version".into()))?;
+                (detail.title.id, version.id, true)
+            }
+            Some(title_id) => {
+                let detail = library.get_title(title_id).await?;
+                match detail.title.versions.iter().find(|v| v.name.eq_ignore_ascii_case(&row.version_name)) {
+                    Some(version) => (title_id, version.id, false),
+                    None => {
+                        let made = library.add_version(title_id, version).await?;
+                        (title_id, made.id, true)
+                    }
+                }
+            }
+        };
+        // Seasons or albums asked for that the library title does not have yet are added.
+        if summary.kind != Kind::Movie {
+            let detail = library.get_title(title_id).await?;
+            let missing: Vec<_> = items
+                .iter()
+                .filter(|item| {
+                    !detail.items.iter().any(|have| have.parent_id.is_none() && same_part(item, have))
+                })
+                .collect();
+            if !missing.is_empty() {
+                let made = new_title(
+                    &row.media_type,
+                    summary,
+                    NewVersion {
+                        name: row.version_name.clone(),
+                        root_folder_id,
+                        folder: None,
+                        profile_id: None,
+                        monitored: true,
+                        data: serde_json::json!({}),
+                        tags: Vec::new(),
+                    },
+                    Vec::new(),
+                )?;
+                let wanted: Vec<_> = made
+                    .items
+                    .into_iter()
+                    .filter(|new| {
+                        missing.iter().any(|item| match item.kind.as_str() {
+                            "season" => new.number == item.number,
+                            _ => {
+                                new.foreign_id.as_deref().map(str::to_lowercase)
+                                    == item
+                                        .foreign_id
+                                        .as_deref()
+                                        .map(|f| format!("musicbrainz:{}", f.to_lowercase()))
+                            }
+                        })
+                    })
+                    .collect();
+                if !wanted.is_empty() {
+                    library.add_items(title_id, None, wanted).await?;
+                }
+            }
+            let detail = library.get_title(title_id).await?;
+            let top: Vec<_> = detail.items.iter().filter(|item| item.parent_id.is_none()).collect();
+            let asked: Vec<i64> = if row.whole {
+                top.iter().map(|item| item.id).collect()
+            } else {
+                top.iter()
+                    .filter(|have| items.iter().any(|item| same_part(item, have)))
+                    .map(|item| item.id)
+                    .collect()
+            };
+            if fresh_version && !row.whole {
+                let others: Vec<i64> =
+                    top.iter().map(|item| item.id).filter(|id| !asked.contains(id)).collect();
+                if !others.is_empty() {
+                    library.set_items_monitored(version_id, &others, false, true).await?;
+                }
+            }
+            if !asked.is_empty() {
+                library.set_items_monitored(version_id, &asked, true, true).await?;
+            }
+        }
+        let mut note = None;
+        if self.request_settings().of(&row.media_type).search_on_approve {
+            if core.commands().names().contains(&SEARCH_COMMAND) {
+                let body = serde_json::json!({ "titleId": title_id, "versionIds": [version_id] });
+                core.commands().push(SEARCH_COMMAND, body, Priority::Normal, Trigger::System).await?;
+            } else {
+                note = Some("Added to the library. No search was started: this installation has no title search; the title is picked up by the next search of wanted items.".to_string());
+            }
+        }
+        Ok((title_id, version_id, note))
+    }
+
+    /// The library title a summary already is, found by any of its ids.
+    pub(crate) async fn library_title(&self, media_type: &str, summary: &Summary) -> Result<Option<i64>> {
+        library_title_by_ids(self, media_type, summary.kind, &summary.ids).await
+    }
+
+    /// Sets the status of an approved request from what the media servers have.
+    pub(crate) async fn refresh_request(&self, id: i64) -> Result<()> {
+        let row = self.request_row(id).await?;
+        let status = MediaRequestStatus::parse(&row.status);
+        if !matches!(status, MediaRequestStatus::Approved | MediaRequestStatus::PartiallyAvailable) {
+            return Ok(());
+        }
+        let kind = self.kind_of(&row.media_type)?;
+        let ids: BTreeMap<String, String> = serde_json::from_value(row.ids.clone()).unwrap_or_default();
+        let presence = self.presence_of(kind, &ids).await?;
+        let matching: Vec<&MediaServerPresence> = presence
+            .iter()
+            .filter(|p| if row.is_4k { p.is_4k } else { kind != Kind::Movie || !p.is_4k })
+            .collect();
+        let items = request_item::Entity::find()
+            .filter(request_item::Column::RequestId.eq(id))
+            .all(self.conn())
+            .await?;
+        let next = if kind == Kind::Movie {
+            if matching.is_empty() { MediaRequestStatus::Approved } else { MediaRequestStatus::Available }
+        } else {
+            let mut statuses = Vec::new();
+            for item in &items {
+                let part = part_status(kind, item, &matching);
+                statuses.push(part);
+                if MediaRequestStatus::parse(&item.status) != part {
+                    let mut active: request_item::ActiveModel = item.clone().into();
+                    active.status = Set(part.as_str().into());
+                    active.update(self.conn()).await?;
+                }
+            }
+            overall(&statuses)
+        };
+        self.move_to(row, next).await
+    }
+
+    /// Moves a request to a status, telling the requester when it became available.
+    async fn move_to(&self, row: request::Model, next: MediaRequestStatus) -> Result<()> {
+        let id = row.id;
+        if MediaRequestStatus::parse(&row.status) == next {
+            return Ok(());
+        }
+        let mut active: request::ActiveModel = row.into();
+        active.status = Set(next.as_str().into());
+        active.updated_at = Set(mediarr_db::now());
+        active.update(self.conn()).await?;
+        if next == MediaRequestStatus::Available {
+            self.set_item_status(id, MediaRequestStatus::Available).await?;
+        }
+        let view = self.request_view(id).await?;
+        self.core().events().publish("mediaRequest", Action::Updated, Some(id), &view);
+        if next == MediaRequestStatus::Available {
+            self.notify_request(NotificationType::RequestAvailable, &view).await;
+        }
+        Ok(())
+    }
+
+    /// Follows every approved request that is not fully available yet.
+    pub async fn refresh_availability(&self) -> Result<u64> {
+        let rows = request::Entity::find()
+            .filter(request::Column::Status.is_in(["approved", "partiallyAvailable"]))
+            .all(self.conn())
+            .await?;
+        let mut changed = 0;
+        for row in rows {
+            let before = row.status.clone();
+            let id = row.id;
+            if let Err(error) = self.refresh_request(id).await {
+                tracing::warn!(request = id, %error, "the availability of the request could not be read");
+                continue;
+            }
+            if self.request_row(id).await.map(|r| r.status != before).unwrap_or(false) {
+                changed += 1;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Files of a library title were imported. Without a media server to tell what is
+    /// available, the import itself counts: a film is available, a series or an artist
+    /// partly.
+    pub(crate) async fn imported(&self, title_id: i64) -> Result<()> {
+        let servers_set_up = match self.servers() {
+            Ok(servers) => servers.rows().await?.iter().any(|row| row.enabled),
+            Err(_) => false,
+        };
+        let rows = request::Entity::find()
+            .filter(request::Column::TitleId.eq(title_id))
+            .filter(request::Column::Status.is_in(["approved", "partiallyAvailable"]))
+            .all(self.conn())
+            .await?;
+        for row in rows {
+            if servers_set_up {
+                self.refresh_request(row.id).await?;
+                continue;
+            }
+            let next = match self.kind_of(&row.media_type)? {
+                Kind::Movie => MediaRequestStatus::Available,
+                _ => MediaRequestStatus::PartiallyAvailable,
+            };
+            self.move_to(row, next).await?;
+        }
+        Ok(())
+    }
+}
+
+fn same_part(item: &request_item::Model, have: &mediarr_core::media::library::Item) -> bool {
+    match item.kind.as_str() {
+        "season" => have.kind == "season" && have.number == item.number,
+        _ => {
+            have.kind == "album"
+                && match (&item.foreign_id, &have.foreign_id) {
+                    (Some(want), Some(got)) => {
+                        let got = got.to_lowercase();
+                        let want = want.to_lowercase();
+                        got == want || got == format!("musicbrainz:{want}")
+                    }
+                    _ => false,
+                }
+        }
+    }
+}
+
+/// The library title with any of `ids`, by the foreign ids the library keeps titles by.
+pub(crate) async fn library_title_by_ids(
+    users: &Users,
+    media_type: &str,
+    kind: Kind,
+    ids: &BTreeMap<String, String>,
+) -> Result<Option<i64>> {
+    use mediarr_core::entity::title;
+    let keys: Vec<String> = preferred_schemes(kind)
+        .iter()
+        .filter_map(|scheme| ids.get(*scheme).map(|id| mediarr_core::text::id_key(&format!("{scheme}:{id}"))))
+        .collect();
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    Ok(title::Entity::find()
+        .filter(title::Column::MediaType.eq(media_type))
+        .filter(title::Column::ForeignKey.is_in(keys))
+        .one(users.conn())
+        .await?
+        .map(|row| row.id))
+}

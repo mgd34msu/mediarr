@@ -1,8 +1,8 @@
 //! Film release titles: Radarr's `Parser.ParseMovieTitle` and the helpers around it.
 
 use super::common::{
-    CLEAN_TORRENT_SUFFIX, WEBSITE_POSTFIX, WEBSITE_PREFIX, has_letter_or_digit, is_password_yenc, non_blank, parse_int,
-    parse_long, re, re_list, remove_accent, remove_file_extension, reverse_title, trim_chars,
+    CLEAN_TORRENT_SUFFIX, WEBSITE_POSTFIX, WEBSITE_PREFIX, has_letter_or_digit, is_password_yenc, non_blank,
+    parse_int, parse_long, re, re_list, remove_accent, remove_file_extension, reverse_title, trim_chars,
 };
 use super::group::radarr_release_group;
 use super::language::radarr_languages;
@@ -26,35 +26,62 @@ re_list!(
     REPORT_MOVIE_TITLE,
     [
         // Anime [Subgroup] with the year in parentheses: [Sub] Title 1993 (1993) [VHS].
-        (I, r"^(?:\[(?<subgroup>.+?)\][-_. ]?)(?<title>(?![(\[]).+?)\s*\((?<year>(1(8|9)|20)\d{2})\).*?(?<hash>\[\w{8}\])?(?:$|\.)"),
+        (
+            I,
+            r"^(?:\[(?<subgroup>.+?)\][-_. ]?)(?<title>(?![(\[]).+?)\s*\((?<year>(1(8|9)|20)\d{2})\).*?(?<hash>\[\w{8}\])?(?:$|\.)"
+        ),
         // Anime [Subgroup] and year.
-        (I, r"^(?:\[(?<subgroup>.+?)\][-_. ]?)(?<title>(?![(\[]).+?)?(?:(?:[-_\W](?<![)\[!]))*(?<year>(1(8|9)|20)\d{2}(?!p|i|x|\d+|\]|\W\d+)))+.*?(?<hash>\[\w{8}\])?(?:$|\.)"),
+        (
+            I,
+            r"^(?:\[(?<subgroup>.+?)\][-_. ]?)(?<title>(?![(\[]).+?)?(?:(?:[-_\W](?<![)\[!]))*(?<year>(1(8|9)|20)\d{2}(?!p|i|x|\d+|\]|\W\d+)))+.*?(?<hash>\[\w{8}\])?(?:$|\.)"
+        ),
         // Anime [Subgroup], no year, versioned title, hash.
-        (I, r"^(?:\[(?<subgroup>.+?)\][-_. ]?)(?<title>(?![(\[]).+?)((v)(?:\d{1,2})(?:([-_. ])))(\[.*)?(?:[\[(][^])])?.*?(?<hash>\[\w{8}\])(?:$|\.)"),
+        (
+            I,
+            r"^(?:\[(?<subgroup>.+?)\][-_. ]?)(?<title>(?![(\[]).+?)((v)(?:\d{1,2})(?:([-_. ])))(\[.*)?(?:[\[(][^])])?.*?(?<hash>\[\w{8}\])(?:$|\.)"
+        ),
         // Anime [Subgroup], no year, information in two sets of brackets, hash.
         (I, r"^(?:\[(?<subgroup>.+?)\][-_. ]?)(?<title>(?![(\[]).+?)(\[.*).*?(?<hash>\[\w{8}\])(?:$|\.)"),
         // Anime [Subgroup], no year, information in parentheses or brackets, hash.
-        (I, r"^(?:\[(?<subgroup>.+?)\][-_. ]?)(?<title>(?![(\[]).+)(?:[\[(][^])]).*?(?<hash>\[\w{8}\])(?:$|\.)"),
+        (
+            I,
+            r"^(?:\[(?<subgroup>.+?)\][-_. ]?)(?<title>(?![(\[]).+)(?:[\[(][^])]).*?(?<hash>\[\w{8}\])(?:$|\.)"
+        ),
         // German and TrueFrench tracker formats (missing year and more).
-        (I, concat!(
-            r"^(?<title>(?![(\[]).+?)((\W|_))(",
-            edition!(),
-            r".{1,3})?(?:(?<!(19|20)\d{2}.*?)(?<!(?:Good|The)[_ .-])(German|TrueFrench))(.+?)(?=((19|20)\d{2}|$))(?<year>(19|20)\d{2}(?!p|i|\d+|\]|\W\d+))?(\W+|_|$)(?!\\)"
-        )),
+        (
+            I,
+            concat!(
+                r"^(?<title>(?![(\[]).+?)((\W|_))(",
+                edition!(),
+                r".{1,3})?(?:(?<!(19|20)\d{2}.*?)(?<!(?:Good|The)[_ .-])(German|TrueFrench))(.+?)(?=((19|20)\d{2}|$))(?<year>(19|20)\d{2}(?!p|i|\d+|\]|\W\d+))?(\W+|_|$)(?!\\)"
+            )
+        ),
         // Special, Despecialized and other editions: Mission.Impossible.3.Special.Edition.2011.
-        (I, concat!(
-            r"^(?<title>(?![(\[]).+?)?(?:(?:[-_\W](?<![)\[!]))*",
-            edition!(),
-            r".{1,3}(?<year>(1(8|9)|20)\d{2}(?!p|i|\d+|\]|\W\d+)))+(\W+|_|$)(?!\\)"
-        )),
+        (
+            I,
+            concat!(
+                r"^(?<title>(?![(\[]).+?)?(?:(?:[-_\W](?<![)\[!]))*",
+                edition!(),
+                r".{1,3}(?<year>(1(8|9)|20)\d{2}(?!p|i|\d+|\]|\W\d+)))+(\W+|_|$)(?!\\)"
+            )
+        ),
         // The usual format: Mission.Impossible.3.2011.
-        (I, r"^(?<title>(?![(\[]).+?)?(?:(?:[-_\W](?<![)\[!]))*(?<year>(1(8|9)|20)\d{2}(?!p|i|(1(8|9)|20)\d{2}|\]|\W(1(8|9)|20)\d{2})))+(\W+|_|$)(?!\\)"),
+        (
+            I,
+            r"^(?<title>(?![(\[]).+?)?(?:(?:[-_\W](?<![)\[!]))*(?<year>(1(8|9)|20)\d{2}(?!p|i|(1(8|9)|20)\d{2}|\]|\W(1(8|9)|20)\d{2})))+(\W+|_|$)(?!\\)"
+        ),
         // PassThePopcorn torrent names: Star.Wars[PassThePopcorn].
         (I, r"^(?<title>.+?)?(?:(?:[-_\W](?<![()\[!]))*(?<year>(\[\w *\])))+(\W+|_|$)(?!\\)"),
         // The year in square brackets.
-        (I, r"^(?<title>(?![(\[]).+?)?(?:(?:[-_\W](?<![)!]))*(?<year>(1(8|9)|20)\d{2}(?!p|i|\d+|\W\d+)))+(\W+|_|$)(?!\\)"),
+        (
+            I,
+            r"^(?<title>(?![(\[]).+?)?(?:(?:[-_\W](?<![)!]))*(?<year>(1(8|9)|20)\d{2}(?!p|i|\d+|\W\d+)))+(\W+|_|$)(?!\\)"
+        ),
         // The last resort, for films with ( or [ in their title.
-        (I, r"^(?<title>.+?)?(?:(?:[-_\W](?<![)\[!]))*(?<year>(1(8|9)|20)\d{2}(?!p|i|\d+|\]|\W\d+)))+(\W+|_|$)(?!\\)"),
+        (
+            I,
+            r"^(?<title>.+?)?(?:(?:[-_\W](?<![)\[!]))*(?<year>(1(8|9)|20)\d{2}(?!p|i|\d+|\]|\W\d+)))+(\W+|_|$)(?!\\)"
+        ),
     ]
 );
 
@@ -258,7 +285,10 @@ fn parse_match(found: &Caps<'_, '_>) -> Option<ParsedMovie> {
     let mut titles = vec![movie_name.clone()];
     let unbracketed = BRACKETED_ALTERNATIVE_TITLE.replace(&movie_name, "$1 AKA $2");
     titles.extend(
-        ALTERNATIVE_TITLE.split(&unbracketed).into_iter().filter(|alt| !alt.trim().is_empty() && *alt != movie_name),
+        ALTERNATIVE_TITLE
+            .split(&unbracketed)
+            .into_iter()
+            .filter(|alt| !alt.trim().is_empty() && *alt != movie_name),
     );
 
     Some(ParsedMovie { titles, year, edition, ..ParsedMovie::default() })

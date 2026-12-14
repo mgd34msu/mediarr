@@ -22,6 +22,10 @@
 //! comes by the user's credentials, which it adds to a request in [`Provider::sign`] and
 //! nowhere else, so that nothing identifying the user is ever part of a cache key.
 
+use crate::discover::{
+    CollectionDetail, DiscoverCatalog, DiscoverCompany, DiscoverKeyword, DiscoverMedia, DiscoverOption,
+    DiscoverPage, DiscoverQuery, PersonDetail,
+};
 use crate::error::Result;
 use crate::fetch::{Ask, Session};
 use crate::limiter::Limit;
@@ -106,6 +110,7 @@ pub enum Capability {
     CrossReferences,
     SceneMappings,
     AnimeMappings,
+    Discovery,
 }
 
 /// What is searched for: titles, or the items below them.
@@ -192,6 +197,10 @@ pub trait Provider: Send + Sync + 'static {
     fn anime_mappings(&self) -> Option<&dyn AnimeMappings> {
         None
     }
+
+    fn discovery(&self) -> Option<&dyn Discovery> {
+        None
+    }
 }
 
 impl std::fmt::Debug for dyn Provider {
@@ -222,6 +231,7 @@ pub fn capabilities(provider: &dyn Provider) -> Vec<Capability> {
         (provider.cross_references().is_some(), Capability::CrossReferences),
         (provider.scene_mappings().is_some(), Capability::SceneMappings),
         (provider.anime_mappings().is_some(), Capability::AnimeMappings),
+        (provider.discovery().is_some(), Capability::Discovery),
     ]
     .into_iter()
     .filter_map(|(has, capability)| has.then_some(capability))
@@ -306,4 +316,37 @@ pub trait AnimeMappings: Send + Sync {
 
     /// Every anime that carries the identifier: a series is often several of them.
     async fn anime(&self, session: &Session, scheme: &str, id: &str) -> Result<Vec<AnimeEntry>>;
+}
+
+/// Lists of titles to browse, and the people and collections they lead to.
+#[async_trait::async_trait]
+pub trait Discovery: Send + Sync {
+    async fn list(&self, session: &Session, query: &DiscoverQuery) -> Result<DiscoverPage>;
+
+    /// The choices of one catalog for a kind of title (`region` for those that depend on it).
+    async fn catalog(
+        &self,
+        session: &Session,
+        catalog: DiscoverCatalog,
+        kind: DiscoverMedia,
+        region: Option<&str>,
+    ) -> Result<Vec<DiscoverOption>>;
+
+    /// A studio (`network` false) or a network (`network` true).
+    async fn company(&self, session: &Session, network: bool, id: i64) -> Result<DiscoverCompany>;
+
+    async fn keyword(&self, session: &Session, id: i64) -> Result<DiscoverKeyword>;
+
+    /// Keywords or studios whose names match words.
+    async fn search_named(
+        &self,
+        session: &Session,
+        keywords: bool,
+        term: &str,
+        page: u32,
+    ) -> Result<(Vec<DiscoverOption>, u32)>;
+
+    async fn person(&self, session: &Session, id: &str) -> Result<PersonDetail>;
+
+    async fn collection(&self, session: &Session, id: &str) -> Result<CollectionDetail>;
 }

@@ -268,7 +268,9 @@ impl Releases {
                         .filter(quality_definition::Column::Quality.eq(change.quality))
                         .one(&*txn)
                         .await?
-                        .ok_or_else(|| Error::not_found(format!("the definition of quality {}", change.quality)))?;
+                        .ok_or_else(|| {
+                            Error::not_found(format!("the definition of quality {}", change.quality))
+                        })?;
                     let title = text::required("the title of a quality", &change.title, NAME_MAX)?;
                     let checked = QualityDefinition {
                         id: row.id,
@@ -343,8 +345,10 @@ impl Releases {
             .await?
             .ok_or_else(|| Error::not_found(format!("quality profile {id}")))?;
         let formats = self.custom_formats(&row.media_type).await?;
-        let scores =
-            profile_format::Entity::find().filter(profile_format::Column::ProfileId.eq(id)).all(self.db.conn()).await?;
+        let scores = profile_format::Entity::find()
+            .filter(profile_format::Column::ProfileId.eq(id))
+            .all(self.db.conn())
+            .await?;
         Ok(profile_of(row, &formats, &scores))
     }
 
@@ -358,7 +362,11 @@ impl Releases {
         Ok(profile)
     }
 
-    pub async fn create_quality_profile(&self, media_type: &str, input: QualityProfileInput) -> Result<QualityProfile> {
+    pub async fn create_quality_profile(
+        &self,
+        media_type: &str,
+        input: QualityProfileInput,
+    ) -> Result<QualityProfile> {
         self.events.allow_change()?;
         let kind = self.kind_of(media_type)?;
         let profile = checked_profile(kind, media_type, 0, &input)?;
@@ -375,7 +383,11 @@ impl Releases {
         Ok(created)
     }
 
-    pub async fn update_quality_profile(&self, id: i64, input: QualityProfileInput) -> Result<QualityProfile> {
+    pub async fn update_quality_profile(
+        &self,
+        id: i64,
+        input: QualityProfileInput,
+    ) -> Result<QualityProfile> {
         self.events.allow_change()?;
         let existing = self.quality_profile(id).await?;
         let kind = self.kind_of(&existing.media_type)?;
@@ -423,7 +435,9 @@ impl Releases {
                     .count(&*txn)
                     .await?;
                 if left <= 1 {
-                    return Err(Error::conflict("the last quality profile of a media type cannot be deleted"));
+                    return Err(Error::conflict(
+                        "the last quality profile of a media type cannot be deleted",
+                    ));
                 }
                 quality_profile::Entity::delete_by_id(id).exec(&*txn).await?;
                 Ok::<_, Error>(())
@@ -453,7 +467,11 @@ impl Releases {
         format_of(row)
     }
 
-    pub async fn create_custom_format(&self, media_type: &str, input: CustomFormatInput) -> Result<CustomFormat> {
+    pub async fn create_custom_format(
+        &self,
+        media_type: &str,
+        input: CustomFormatInput,
+    ) -> Result<CustomFormat> {
         let created = self.create_custom_formats(media_type, vec![input]).await?;
         created.into_iter().next().ok_or_else(|| Error::Internal("no custom format was created".into()))
     }
@@ -574,7 +592,11 @@ impl Releases {
         release_of(row, &tags)
     }
 
-    pub async fn create_release_profile(&self, media_type: &str, input: ReleaseProfileInput) -> Result<ReleaseProfile> {
+    pub async fn create_release_profile(
+        &self,
+        media_type: &str,
+        input: ReleaseProfileInput,
+    ) -> Result<ReleaseProfile> {
         self.events.allow_change()?;
         self.kind_of(media_type)?;
         let input = checked_release(input)?;
@@ -597,7 +619,11 @@ impl Releases {
         Ok(created)
     }
 
-    pub async fn update_release_profile(&self, id: i64, input: ReleaseProfileInput) -> Result<ReleaseProfile> {
+    pub async fn update_release_profile(
+        &self,
+        id: i64,
+        input: ReleaseProfileInput,
+    ) -> Result<ReleaseProfile> {
         self.events.allow_change()?;
         let input = checked_release(input)?;
         let input = &input;
@@ -659,7 +685,11 @@ impl Releases {
     }
 
     /// Adds a delay profile before the default one.
-    pub async fn create_delay_profile(&self, media_type: &str, input: DelayProfileInput) -> Result<DelayProfile> {
+    pub async fn create_delay_profile(
+        &self,
+        media_type: &str,
+        input: DelayProfileInput,
+    ) -> Result<DelayProfile> {
         self.events.allow_change()?;
         self.kind_of(media_type)?;
         let input = &input;
@@ -696,7 +726,9 @@ impl Releases {
                     .ok_or_else(|| Error::not_found(format!("delay profile {id}")))?;
                 let profile = delay_from(&row.media_type, id, row.position, input);
                 if profile.is_default() && !input.tags.is_empty() {
-                    return Err(Error::invalid("the default delay profile applies to every title and has no tags"));
+                    return Err(Error::invalid(
+                        "the default delay profile applies to every title and has no tags",
+                    ));
                 }
                 profile.validate().map_err(Error::invalid)?;
                 let mut active = delay_row(&profile);
@@ -783,7 +815,10 @@ impl Releases {
     /// The stored naming document of the media type, if one was saved.
     pub async fn stored_naming(&self, media_type: &str) -> Result<Option<serde_json::Value>> {
         self.kind_of(media_type)?;
-        Ok(naming_config::Entity::find_by_id(media_type.to_string()).one(self.db.conn()).await?.map(|r| r.config))
+        Ok(naming_config::Entity::find_by_id(media_type.to_string())
+            .one(self.db.conn())
+            .await?
+            .map(|r| r.config))
     }
 
     /// Saves the naming document of the media type.
@@ -837,11 +872,12 @@ fn check_samples(kind: ReleaseKind, config: &crate::naming::NamingConfig) -> Res
             continue;
         };
         let season_ok = check.season_number.is_none_or(|s| s == episode.season_number);
-        let episodes_ok = check.episode_numbers.is_empty() || check.episode_numbers == episode.episode_numbers;
+        let episodes_ok =
+            check.episode_numbers.is_empty() || check.episode_numbers == episode.episode_numbers;
         let date_ok = check.air_date.is_none() || check.air_date == episode.air_date;
-        let absolute_ok = check
-            .absolute_episode_number
-            .is_none_or(|a| episode.absolute_episode_numbers.contains(&a) || !episode.episode_numbers.is_empty());
+        let absolute_ok = check.absolute_episode_number.is_none_or(|a| {
+            episode.absolute_episode_numbers.contains(&a) || !episode.episode_numbers.is_empty()
+        });
         if !(season_ok && episodes_ok && date_ok && absolute_ok) {
             return Err(Error::invalid(format!(
                 "the {} makes names that are read back as other episodes, for example {}",
@@ -916,7 +952,12 @@ pub(crate) async fn default_profile_id(txn: &DatabaseTransaction, media_type: &s
         .map(|r| r.id))
 }
 
-fn checked_profile(kind: ReleaseKind, media_type: &str, id: i64, input: &QualityProfileInput) -> Result<QualityProfile> {
+fn checked_profile(
+    kind: ReleaseKind,
+    media_type: &str,
+    id: i64,
+    input: &QualityProfileInput,
+) -> Result<QualityProfile> {
     let name = text::required("the name of a quality profile", &input.name, NAME_MAX)?;
     let mut items = input.items.clone();
     for item in &mut items {
@@ -962,7 +1003,10 @@ async fn check_formats(txn: &DatabaseTransaction, media_type: &str, scores: &[Fo
         .map(|r| r.id)
         .collect();
     if let Some(missing) = scores.iter().find(|s| !known.contains(&s.format)) {
-        return Err(Error::invalid(format!("custom format {} is not one of this media type's", missing.format)));
+        return Err(Error::invalid(format!(
+            "custom format {} is not one of this media type's",
+            missing.format
+        )));
     }
     Ok(())
 }
@@ -990,7 +1034,10 @@ async fn insert_profile_row(txn: &DatabaseTransaction, profile: &QualityProfile)
 
 /// Stores the non-zero scores of a profile; a format without a row scores 0.
 async fn store_scores(txn: &DatabaseTransaction, profile_id: i64, scores: &[FormatScore]) -> Result<()> {
-    profile_format::Entity::delete_many().filter(profile_format::Column::ProfileId.eq(profile_id)).exec(txn).await?;
+    profile_format::Entity::delete_many()
+        .filter(profile_format::Column::ProfileId.eq(profile_id))
+        .exec(txn)
+        .await?;
     let rows: Vec<profile_format::ActiveModel> = scores
         .iter()
         .filter(|s| s.score != 0)
@@ -1006,7 +1053,11 @@ async fn store_scores(txn: &DatabaseTransaction, profile_id: i64, scores: &[Form
     Ok(())
 }
 
-fn profile_of(row: quality_profile::Model, formats: &[CustomFormat], scores: &[profile_format::Model]) -> QualityProfile {
+fn profile_of(
+    row: quality_profile::Model,
+    formats: &[CustomFormat],
+    scores: &[profile_format::Model],
+) -> QualityProfile {
     let by_format: HashMap<i64, i32> =
         scores.iter().filter(|s| s.profile_id == row.id).map(|s| (s.format_id, s.score)).collect();
     QualityProfile {
@@ -1021,7 +1072,11 @@ fn profile_of(row: quality_profile::Model, formats: &[CustomFormat], scores: &[p
         min_upgrade_format_score: row.min_upgrade_format_score,
         format_items: formats
             .iter()
-            .map(|f| FormatScore { format: f.id, name: f.name.clone(), score: by_format.get(&f.id).copied().unwrap_or(0) })
+            .map(|f| FormatScore {
+                format: f.id,
+                name: f.name.clone(),
+                score: by_format.get(&f.id).copied().unwrap_or(0),
+            })
             .collect(),
         language: row.language.and_then(Language::find),
     }
@@ -1075,7 +1130,8 @@ fn terms(what: &str, list: &[String]) -> Result<Vec<String>> {
 }
 
 fn checked_release(input: ReleaseProfileInput) -> Result<ReleaseProfileInput> {
-    let name = text::optional("the name of a release profile", Some(&input.name), NAME_MAX)?.unwrap_or_default();
+    let name =
+        text::optional("the name of a release profile", Some(&input.name), NAME_MAX)?.unwrap_or_default();
     let required = terms("the required terms", &input.required)?;
     let ignored = terms("the ignored terms", &input.ignored)?;
     let preferred_terms: Vec<String> = input.preferred.iter().map(|p| p.term.clone()).collect();
@@ -1084,7 +1140,9 @@ fn checked_release(input: ReleaseProfileInput) -> Result<ReleaseProfileInput> {
         return Err(Error::invalid("a preferred term is listed twice"));
     }
     if required.is_empty() && ignored.is_empty() && input.preferred.is_empty() {
-        return Err(Error::invalid("a release profile needs at least one required, ignored or preferred term"));
+        return Err(Error::invalid(
+            "a release profile needs at least one required, ignored or preferred term",
+        ));
     }
     let preferred = input
         .preferred
@@ -1109,7 +1167,10 @@ fn to_json<T: Serialize>(value: &T) -> Result<serde_json::Value> {
     serde_json::to_value(value).map_err(|e| Error::Internal(e.to_string()))
 }
 
-fn fill_release(mut row: release_profile::ActiveModel, input: &ReleaseProfileInput) -> Result<release_profile::ActiveModel> {
+fn fill_release(
+    mut row: release_profile::ActiveModel,
+    input: &ReleaseProfileInput,
+) -> Result<release_profile::ActiveModel> {
     row.name = Set(input.name.clone());
     row.enabled = Set(input.enabled);
     row.required = Set(to_json(&input.required)?);
@@ -1191,7 +1252,11 @@ fn delay_of(row: delay_profile::Model, tags: &HashMap<i64, Vec<i64>>) -> DelayPr
 
 /// Numbers the media type's delay profiles 1, 2, 3 ... in their order, moving one of them to
 /// just after another (to the front when that is none) on the way.
-async fn renumber_delays(txn: &DatabaseTransaction, media_type: &str, moving: Option<(i64, Option<i64>)>) -> Result<()> {
+async fn renumber_delays(
+    txn: &DatabaseTransaction,
+    media_type: &str,
+    moving: Option<(i64, Option<i64>)>,
+) -> Result<()> {
     let mut rows = delay_profile::Entity::find()
         .filter(delay_profile::Column::MediaType.eq(media_type))
         .filter(delay_profile::Column::Position.lt(DelayProfile::DEFAULT_ORDER))
@@ -1200,15 +1265,16 @@ async fn renumber_delays(txn: &DatabaseTransaction, media_type: &str, moving: Op
         .all(txn)
         .await?;
     if let Some((id, after)) = moving {
-        let from = rows.iter().position(|r| r.id == id).ok_or_else(|| Error::not_found(format!("delay profile {id}")))?;
+        let from = rows
+            .iter()
+            .position(|r| r.id == id)
+            .ok_or_else(|| Error::not_found(format!("delay profile {id}")))?;
         let row = rows.remove(from);
         let to = match after {
             None => 0,
-            Some(after) => {
-                rows.iter().position(|r| r.id == after).map(|i| i + 1).ok_or_else(|| {
-                    Error::invalid(format!("delay profile {after} is not one this profile can follow"))
-                })?
-            }
+            Some(after) => rows.iter().position(|r| r.id == after).map(|i| i + 1).ok_or_else(|| {
+                Error::invalid(format!("delay profile {after} is not one this profile can follow"))
+            })?,
         };
         rows.insert(to, row);
     }

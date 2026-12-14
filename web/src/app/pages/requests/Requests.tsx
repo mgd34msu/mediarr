@@ -1,0 +1,117 @@
+import { useQuery } from "@tanstack/react-query";
+import { useNavigate, useSearch } from "@tanstack/react-router";
+import { QueryView } from "@/app/QueryView";
+import { useCan, useMe } from "@/lib/auth";
+import { PAGE, REQUEST_FILTERS, requestCountsQuery, requestsQuery } from "@/lib/requests";
+import { usePageTitle } from "@/lib/usePageTitle";
+import { EmptyState } from "@/ui/feedback";
+import { SelectField } from "@/ui/form";
+import { PageHeader } from "@/ui/PageHeader";
+import { Pagination } from "@/ui/Pagination";
+import { cn } from "@/ui/cn";
+import { RequestCard } from "./RequestCard";
+
+export interface RequestsSearch {
+  page: number;
+  filter: string;
+  sort: string;
+  mine: boolean;
+}
+
+/** Requests: one's own, or everyone's for those who may see them, with the counts on top. */
+export function RequestsPage() {
+  usePageTitle("Requests");
+  const me = useMe();
+  const can = useCan();
+  const seeAll = can("MANAGE_REQUESTS", "REQUEST_VIEW");
+  const search = useSearch({ from: "/requests" });
+  const navigate = useNavigate({ from: "/requests" });
+  const mine = !seeAll || search.mine;
+  const view = { page: search.page, filter: search.filter, sort: search.sort, mine };
+  const requests = useQuery(requestsQuery(view, me.user.id));
+  const counts = useQuery({ ...requestCountsQuery(), enabled: seeAll });
+  const go = (change: Partial<RequestsSearch>) => void navigate({ search: (previous) => ({ ...previous, page: 1, ...change }) });
+
+  return (
+    <>
+      <PageHeader title="Requests" description={seeAll ? undefined : "What you asked for and where it stands."} />
+      {counts.data ? (
+        <dl className="mb-6 grid grid-cols-3 gap-3 sm:grid-cols-6">
+          {(
+            [
+              ["Pending", counts.data.pending, "pending"],
+              ["Processing", counts.data.processing, "processing"],
+              ["Available", counts.data.available, "available"],
+              ["Declined", counts.data.declined, "declined"],
+              ["Failed", counts.data.failed, "failed"],
+              ["All", counts.data.total, "all"],
+            ] as const
+          ).map(([label, count, filter]) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => go({ filter })}
+              className={cn("rounded-xl border bg-surface p-3 text-left hover:border-accent", search.filter === filter ? "border-accent" : "border-line")}
+            >
+              <dt className="text-xs text-ink-muted">{label}</dt>
+              <dd className="text-2xl font-semibold">{count}</dd>
+            </button>
+          ))}
+        </dl>
+      ) : null}
+      <div className="mb-4 flex flex-wrap items-end gap-3">
+        {seeAll ? (
+          <div role="group" aria-label="Whose requests" className="flex rounded-lg border border-line p-0.5">
+            {(
+              [
+                [false, "Everyone's"],
+                [true, "Mine"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={label}
+                type="button"
+                aria-pressed={search.mine === value}
+                onClick={() => go({ mine: value })}
+                className={cn("min-h-10 rounded-md px-3 text-sm", search.mine === value ? "bg-surface-raised text-ink" : "text-ink-muted")}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <div className="w-44">
+          <SelectField label="Show" value={search.filter} onChange={(event) => go({ filter: event.target.value })}>
+            {REQUEST_FILTERS.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </SelectField>
+        </div>
+        <div className="w-44">
+          <SelectField label="Order" value={search.sort} onChange={(event) => go({ sort: event.target.value })}>
+            <option value="added">Newest request first</option>
+            <option value="modified">Last changed first</option>
+          </SelectField>
+        </div>
+      </div>
+      <QueryView query={requests} loading="Loading requests" failure="The requests could not be loaded.">
+        {(page) =>
+          page.records.length === 0 ? (
+            <EmptyState icon="inbox" title="No requests">
+              {search.filter === "all" ? "What is requested shows here." : "None that match."}
+            </EmptyState>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {page.records.map((request) => (
+                <RequestCard key={request.id} request={request} />
+              ))}
+              <Pagination page={page.page} pageSize={PAGE} total={page.total} onPage={(next) => void navigate({ search: (previous) => ({ ...previous, page: next }) })} />
+            </div>
+          )
+        }
+      </QueryView>
+    </>
+  );
+}

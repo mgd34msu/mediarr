@@ -1,0 +1,121 @@
+//! Schema of the media server tables, for both database engines. A migration is never edited
+//! once released, only followed by a new one.
+
+use mediarr_db::sea_orm::DbErr;
+use mediarr_db::sea_orm_migration::prelude::*;
+use mediarr_db::sea_orm_migration::schema::*;
+
+pub fn all() -> Vec<Box<dyn MigrationTrait>> {
+    vec![Box::new(Servers)]
+}
+
+#[derive(Debug)]
+pub struct Servers;
+
+impl MigrationName for Servers {
+    fn name(&self) -> &str {
+        "mediaservers_0001_servers"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Servers {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(
+            Table::create()
+                .table("media_server")
+                .col(big_pk_auto("id"))
+                .col(string_len("name", 200))
+                .col(string_len("kind", 20))
+                .col(string_len("host", 255))
+                .col(integer("port"))
+                .col(boolean("use_ssl"))
+                .col(string_len("url_base", 200))
+                .col(text("token"))
+                .col(string_len_null("external_url", 500))
+                .col(boolean("enabled"))
+                .col(boolean("sync_watch_status"))
+                .col(boolean("scan_on_import"))
+                .col(string_len_null("server_id", 200))
+                .col(string_len_null("server_name", 200))
+                .col(string_len_null("version", 100))
+                .col(string_len_null("admin_user_id", 100))
+                .col(timestamp_with_time_zone_null("last_sync_at"))
+                .col(text_null("last_error"))
+                .col(timestamp_with_time_zone("created_at"))
+                .col(timestamp_with_time_zone("updated_at"))
+                .to_owned(),
+        )
+        .await?;
+        m.create_table(
+            Table::create()
+                .table("media_server_library")
+                .col(big_pk_auto("id"))
+                .col(big_integer("server_id"))
+                .col(string_len("key", 200))
+                .col(string_len("name", 300))
+                .col(string_len("kind", 20))
+                .col(boolean("enabled"))
+                .col(json_binary("locations"))
+                .col(big_integer("item_count"))
+                .col(timestamp_with_time_zone_null("last_scan_at"))
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .name("ux_media_server_library_key")
+                .table("media_server_library")
+                .col("server_id")
+                .col("key")
+                .unique()
+                .to_owned(),
+        )
+        .await?;
+        m.create_table(
+            Table::create()
+                .table("media_server_item")
+                .col(big_pk_auto("id"))
+                .col(big_integer("server_id"))
+                .col(string_len("library_key", 200))
+                .col(string_len("external_id", 200))
+                .col(string_len_null("parent_external_id", 200))
+                .col(string_len("kind", 20))
+                .col(string_len("title", 500))
+                .col(integer_null("year"))
+                .col(string_len_null("tmdb_id", 40))
+                .col(string_len_null("tvdb_id", 40))
+                .col(string_len_null("imdb_id", 40))
+                .col(string_len_null("musicbrainz_id", 64))
+                .col(integer_null("season_number"))
+                .col(integer("child_count"))
+                .col(integer("viewed_child_count"))
+                .col(boolean("is_4k"))
+                .col(integer("play_count"))
+                .col(timestamp_with_time_zone_null("last_played_at"))
+                .col(timestamp_with_time_zone_null("added_at"))
+                .col(timestamp_with_time_zone("synced_at"))
+                .to_owned(),
+        )
+        .await?;
+        for (name, column) in [
+            ("ix_media_server_item_tmdb", "tmdb_id"),
+            ("ix_media_server_item_tvdb", "tvdb_id"),
+            ("ix_media_server_item_imdb", "imdb_id"),
+            ("ix_media_server_item_mbid", "musicbrainz_id"),
+            ("ix_media_server_item_parent", "parent_external_id"),
+        ] {
+            m.create_index(Index::create().name(name).table("media_server_item").col(column).to_owned())
+                .await?;
+        }
+        m.create_index(
+            Index::create()
+                .name("ix_media_server_item_library")
+                .table("media_server_item")
+                .col("server_id")
+                .col("library_key")
+                .to_owned(),
+        )
+        .await
+    }
+}

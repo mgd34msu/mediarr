@@ -4,7 +4,10 @@
 use super::common::{contains_ignore_case, path_extension, quality_for_extension, re};
 use super::netre::{CS, I, IX};
 use crate::kind::ReleaseKind;
-use crate::quality::{self, DetectionSource, Modifier, Quality, QualityModel, QualitySource, episode as e, movie as m, music as a};
+use crate::quality::{
+    self, DetectionSource, Modifier, Quality, QualityModel, QualitySource, episode as e, movie as m,
+    music as a,
+};
 
 /// The quality a name gives a release of the kind.
 pub fn parse_quality(kind: ReleaseKind, name: &str) -> QualityModel {
@@ -91,7 +94,11 @@ re!(
 );
 re!(PROPER, I, r"\b(?<proper>proper)\b");
 re!(REPACK, I, r"\b(?<repack>repack\d?|rerip\d?)\b");
-re!(RADARR_VERSION, I, r"\d[-._ ]?v(?<version>\d)[-._ ]|\[v(?<version>\d)\]|repack(?<version>\d)|rerip(?<version>\d)");
+re!(
+    RADARR_VERSION,
+    I,
+    r"\d[-._ ]?v(?<version>\d)[-._ ]|\[v(?<version>\d)\]|repack(?<version>\d)|rerip(?<version>\d)"
+);
 re!(
     SONARR_VERSION,
     I,
@@ -196,7 +203,12 @@ fn is_sd(resolution: Resolution) -> bool {
 }
 
 /// `ParseQualityModifiers`: version, proper, repack and real.
-fn parse_modifiers(version_regex: &super::netre::NetRegex, name: &str, normalized: &str, kind: ReleaseKind) -> QualityModel {
+fn parse_modifiers(
+    version_regex: &super::netre::NetRegex,
+    name: &str,
+    normalized: &str,
+    kind: ReleaseKind,
+) -> QualityModel {
     let mut result = QualityModel::unknown(kind);
     let version = version_regex.captures(normalized).and_then(|c| c.value("version").parse::<i32>().ok());
     if let Some(version) = version {
@@ -281,7 +293,8 @@ fn parse_video_name(rules: VideoRules, name: &str) -> QualityModel {
     }
 
     // The qualities of the kind, by their upstream names.
-    let (remux1080, remux2160) = if radarr { (m::REMUX1080P, m::REMUX2160P) } else { (e::BLURAY1080P_REMUX, e::BLURAY2160P_REMUX) };
+    let (remux1080, remux2160) =
+        if radarr { (m::REMUX1080P, m::REMUX2160P) } else { (e::BLURAY1080P_REMUX, e::BLURAY2160P_REMUX) };
     let q = |movie: Quality, episode: Quality| if radarr { movie } else { episode };
 
     if let Some(source) = &source_match {
@@ -550,7 +563,8 @@ fn parse_video_name(rules: VideoRules, name: &str) -> QualityModel {
     }
 
     // Radarr compares this one without case, Sonarr with it.
-    let has_848 = if radarr { contains_ignore_case(normalized, "848x480") } else { normalized.contains("848x480") };
+    let has_848 =
+        if radarr { contains_ignore_case(normalized, "848x480") } else { normalized.contains("848x480") };
     if has_848 {
         result.resolution_detection = DetectionSource::Name;
         if normalized.contains("dvd") {
@@ -618,13 +632,19 @@ fn parse_video_name(rules: VideoRules, name: &str) -> QualityModel {
 }
 
 /// `QualityFinder.FindBySourceAndResolution` of Radarr (with the modifier) and Sonarr.
-fn find_by_source_and_resolution(kind: ReleaseKind, source: QualitySource, resolution: i32, modifier: Modifier) -> Quality {
+fn find_by_source_and_resolution(
+    kind: ReleaseKind,
+    source: QualitySource,
+    resolution: i32,
+    modifier: Modifier,
+) -> Quality {
     let all = quality::catalog(kind);
     let order = |s: QualitySource| s.upstream_id(kind);
     match kind {
         ReleaseKind::Movie => {
-            if let Some(found) =
-                all.iter().find(|q| q.source == source && q.resolution == resolution && q.modifier == modifier)
+            if let Some(found) = all
+                .iter()
+                .find(|q| q.source == source && q.resolution == resolution && q.modifier == modifier)
             {
                 return *found;
             }
@@ -665,7 +685,11 @@ fn find_by_source_and_resolution(kind: ReleaseKind, source: QualitySource, resol
 
 // Lidarr.
 
-re!(MUSIC_VERSION, I, r"(?:\d(?<!\bMP3\b))[-._ ]?v(?<version>\d)[-._ ]|\[v(?<version>\d)\]|repack(?<version>\d)|rerip(?<version>\d)");
+re!(
+    MUSIC_VERSION,
+    I,
+    r"(?:\d(?<!\bMP3\b))[-._ ]?v(?<version>\d)[-._ ]|\[v(?<version>\d)\]|repack(?<version>\d)|rerip(?<version>\d)"
+);
 re!(
     BIT_RATE,
     IX,
@@ -680,7 +704,11 @@ re!(
         (?<VBRV0>V0[ ]?kbps|V0|[\[\(].*V0.*[\]\)])|
         (?<VBRV2>V2[ ]?kbps|V2|[\[\(].*V2.*[\]\)]))\b"
 );
-re!(SAMPLE_SIZE, CS, r"\b(?:(?<S24>24[-._ ]?bit|flac24(?:[-._ ]?bit)?|tr24|24-(?:44|48|96|192)|[\[\(].*24bit.*[\]\)]))\b");
+re!(
+    SAMPLE_SIZE,
+    CS,
+    r"\b(?:(?<S24>24[-._ ]?bit|flac24(?:[-._ ]?bit)?|tr24|24-(?:44|48|96|192)|[\[\(].*24bit.*[\]\)]))\b"
+);
 re!(
     AUDIO_CODEC,
     I,
@@ -845,7 +873,12 @@ fn find_audio_quality(codec: Codec, bitrate: i32, sample_size: i32) -> Quality {
 
 /// Lidarr's `ParseQuality`: the quality of a music release or file from its name, or from the
 /// codec description, bitrate (kbps) and sample size (bits) read from a file's tags.
-pub fn parse_audio_quality(name: &str, description: Option<&str>, bitrate: i32, sample_size: i32) -> QualityModel {
+pub fn parse_audio_quality(
+    name: &str,
+    description: Option<&str>,
+    bitrate: i32,
+    sample_size: i32,
+) -> QualityModel {
     let kind = ReleaseKind::Music;
     let description = description.filter(|d| !d.trim().is_empty());
     if name.trim().is_empty() && description.is_none() {

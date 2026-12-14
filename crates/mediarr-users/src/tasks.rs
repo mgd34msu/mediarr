@@ -1,0 +1,105 @@
+//! Commands, scheduled tasks, housekeeping and the follower of events.
+
+use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity};
+use mediarr_core::events::{EventBus, Received};
+use mediarr_core::housekeeping::HousekeepingJob;
+
+use crate::service::Users;
+
+pub const WATCHLIST_SYNC: &str = "PlexWatchlistSync";
+pub const AVAILABILITY_SYNC: &str = "MediaRequestAvailability";
+
+#[derive(Debug)]
+pub struct WatchlistCommand(pub Users);
+
+#[async_trait::async_trait]
+impl CommandHandler for WatchlistCommand {
+    fn name(&self) -> &'static str {
+        WATCHLIST_SYNC
+    }
+
+    fn label(&self) -> String {
+        "Plex watchlist sync".into()
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
+        let result = self.0.sync_watchlists().await.map_err(|e| e.to_string())?;
+        let summary =
+            format!("{} watchlists, {} titles, {} requested", result.users, result.entries, result.requested);
+        if result.failures.is_empty() {
+            Ok(Some(summary))
+        } else {
+            Err(format!("{summary}; failed: {}", result.failures.join("; ")))
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct AvailabilityCommand(pub Users);
+
+#[async_trait::async_trait]
+impl CommandHandler for AvailabilityCommand {
+    fn name(&self) -> &'static str {
+        AVAILABILITY_SYNC
+    }
+
+    fn label(&self) -> String {
+        "Request availability".into()
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
+        let changed = self.0.refresh_availability().await.map_err(|e| e.to_string())?;
+        Ok(Some(format!("{changed} {} changed", if changed == 1 { "request" } else { "requests" })))
+    }
+}
+
+/// Removes ended sessions and the requests the settings no longer keep.
+#[derive(Debug)]
+pub struct Cleanup(pub Users);
+
+#[async_trait::async_trait]
+impl HousekeepingJob for Cleanup {
+    fn name(&self) -> &'static str {
+        "Sessions and old requests"
+    }
+
+    async fn run(&self) -> Result<String, String> {
+        let sessions = self.0.prune_sessions().await.map_err(|e| e.to_string())?;
+        let requests = self.0.prune_requests().await.map_err(|e| e.to_string())?;
+        Ok(format!("{sessions} ended sessions and {requests} old requests removed"))
+    }
+}
+
+/// Follows imports and media server syncs, for the status of requests.
+pub fn follow(users: Users, events: &EventBus) {
+    let mut subscription = events.subscribe();
+    tokio::spawn(async move {
+        loop {
+            match subscription.recv().await {
+                Received::Event(event) if event.resource == "downloadImported" => {
+                    let Some(title_id) = event.body.get("titleId").and_then(serde_json::Value::as_i64) else {
+                        continue;
+                    };
+                    if let Err(error) = users.imported(title_id).await {
+                        tracing::warn!(title = title_id, %error, "requests of an imported title could not be updated");
+                    }
+                }
+                Received::Event(event) if event.resource == "mediaServerItem" => {
+                    if let Err(error) = users.refresh_availability().await {
+                        tracing::warn!(%error, "the availability of requests could not be updated");
+                    }
+                }
+                Received::Event(_) | Received::Skipped(_) => {}
+                Received::Closed => return,
+            }
+        }
+    });
+}
