@@ -12,6 +12,7 @@ import { StatsPage } from "./pages/indexers/Stats";
 import { LibraryPage } from "./pages/Library";
 import { MetadataAlbumPage, MetadataTitlePage } from "./pages/MetadataDetail";
 import { MetadataSearchPage } from "./pages/MetadataSearch";
+import { ActivityHistoryPage } from "./pages/activity/History";
 import { ActivityBlocklistPage } from "./pages/activity/Blocklist";
 import { ActivityQueuePage } from "./pages/activity/Queue";
 import { NotFound } from "./pages/NotFound";
@@ -141,6 +142,17 @@ const activityBlocklist = createRoute({
   search: { middlewares: [stripSearchParams({ page: 1 })] },
 });
 
+const activityHistory = createRoute({
+  getParentRoute: () => activity,
+  path: "history",
+  component: ActivityHistoryPage,
+  validateSearch: (search: { page?: number; eventType?: string } & SearchSchemaInput) => ({
+    page: pageFrom(search.page),
+    eventType: textFrom(search.eventType),
+  }),
+  search: { middlewares: [stripSearchParams({ page: 1, eventType: "" })] },
+});
+
 // Every media type gets these two, whatever it is: the area's name is looked up among the
 // media types the server reports.
 const area = createRoute({
@@ -182,7 +194,7 @@ const routeTree = root.addChildren([
     tags,
     metadata,
   ]),
-  activity.addChildren([activityIndex, activityQueue, activityBlocklist]),
+  activity.addChildren([activityIndex, activityQueue, activityHistory, activityBlocklist]),
   area,
   title,
   find,

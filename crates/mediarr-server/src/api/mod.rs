@@ -11,6 +11,7 @@
 
 pub mod backups;
 pub mod commands;
+pub mod core_extras;
 pub mod downloads;
 pub mod events;
 pub mod indexers;
@@ -87,6 +88,9 @@ application's own pages and from programs; a page of another site gets `403`, co
         (name = "Library files", description = "Media files of titles, renaming, rescans, manual import, what is wanted, the calendar"),
         (name = "Movies", description = "Movies: refreshing from TMDB, the movie editor, importing existing folders, collections"),
         (name = "Metadata files", description = "The writers of the files that media players read beside the media files: Kodi, Emby, Roksbox and WDTV"),
+        (name = "History", description = "What happened to the titles of the library: grabs, imports, failures, deletions"),
+        (name = "Custom filters", description = "Filters people save for the lists of the interface"),
+        (name = "Auto tagging", description = "Rules that tag titles by themselves"),
         (name = "Releases", description = "Qualities, quality, release and delay profiles, custom formats, naming, parsing and decisions on releases"),
     ),
     components(schemas(
@@ -95,6 +99,7 @@ application's own pages and from programs; a page of another site gets `403`, co
         mediarr_core::backups::BackupSettings,
         mediarr_core::housekeeping::HistorySettings,
         mediarr_core::logs::LogSettings,
+        mediarr_core::media_settings::MediaManagementSettings,
         mediarr_downloads::settings::DownloadHandling,
         mediarr_indexers::service::IndexerSettings,
         mediarr_releases::decision::DecisionSettings,
@@ -251,6 +256,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(indexers::proxy_action))
         .routes(routes!(indexers::get_proxy, indexers::update_proxy, indexers::delete_proxy))
         .merge(metafiles::routes())
+        .merge(core_extras::routes())
 }
 
 pub fn router() -> Router<Core> {

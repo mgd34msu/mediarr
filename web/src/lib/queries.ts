@@ -18,6 +18,7 @@ import type {
   LogFile,
   LogLevel,
   LogRecord,
+  MediaHistoryRecord,
   MediaTypeDescriptor,
   Page,
   PendingRestore,
@@ -148,13 +149,26 @@ export const blocklistQuery = (view: QueueView) =>
     placeholderData: keepPreviousData,
   });
 
+export interface HistoryView {
+  page: number;
+  eventType: string;
+}
+
+export const historyQuery = (view: HistoryView) =>
+  queryOptions({
+    queryKey: ["history", "media", view],
+    queryFn: ({ signal }) =>
+      apiGet<Page<MediaHistoryRecord>>(withQuery("/media-history", { page: view.page, pageSize: PAGE_SIZE, eventType: view.eventType }), signal),
+    placeholderData: keepPreviousData,
+  });
+
 // Resources whose change also changes what another resource's reads return.
 const ALSO: Record<string, string[]> = {
   // A finished command is how tasks, backups and health checks get done.
   command: ["task", "backup", "metadataCache", "queue"],
   // Titles carry tags and live in root folders; their counts are part of both.
   title: ["tag", "rootFolder"],
-  tag: ["title"],
+  tag: ["title", "autoTag"],
   // A provider's state is part of the health of the application and of each media type's order.
   metadataProvider: ["health", "metadataSettings"],
   metadataSettings: ["metadataProvider"],

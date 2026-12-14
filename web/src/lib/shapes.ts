@@ -4,6 +4,18 @@
 import type * as Api from "./api-types";
 
 export type {
+  ApplyAutoTags,
+  AutoTag,
+  AutoTagCondition,
+  AutoTagConditionSchema,
+  AutoTagInput,
+  AutoTagSpecification,
+  AutoTagsApplied,
+  CustomFilter,
+  CustomFilterInput,
+  FilterCondition,
+  MediaHistoryRecord,
+  MediaManagementSettings,
   BlocklistItem,
   BlocklistRemoved,
   ClientField,

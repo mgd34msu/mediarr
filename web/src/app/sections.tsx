@@ -38,6 +38,7 @@ const SETTINGS: SectionTab[] = [
 
 const ACTIVITY: SectionTab[] = [
   { to: "/activity/queue", label: "Queue", icon: "download" },
+  { to: "/activity/history", label: "History", icon: "history" },
   { to: "/activity/blocklist", label: "Blocklist", icon: "shield" },
 ];
 
