@@ -1,0 +1,88 @@
+//! AcoustID: which MusicBrainz recordings an audio fingerprint is, with the user's own
+//! application key.
+//!
+//! Read from `api.acoustid.org/v2`. AcoustID publishes a limit of three requests a second.
+//! The key goes in the `client` parameter. Music uses it through [`crate::Gateway::acoustid`]
+//! when files cannot be told apart by their tags.
+
+use std::time::Duration;
+
+use serde_json::Value;
+
+use super::{each, float, text};
+use crate::cache::Class;
+use crate::error::{Error, Result};
+use crate::fetch::{Ask, Session};
+use crate::limiter::Limit;
+use crate::needs::Kind;
+use crate::provider::{Credential, Host, Info, Provider};
+
+pub(crate) const API: &str = "https://api.acoustid.org/v2";
+pub(crate) const ID: &str = "acoustid";
+
+static INFO: Info = Info {
+    id: ID,
+    name: "AcoustID",
+    website: "https://acoustid.org",
+    kinds: &[Kind::Music],
+    hosts: &[Host::api("api.acoustid.org", "/v2")],
+    credentials: &[Credential { name: "apiKey", label: "Application API key", required: true }],
+    limit: Limit::new(3, Duration::from_secs(1), "published by AcoustID: three requests a second"),
+    asks_for_contact: false,
+};
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AcoustId;
+
+/// One recording a fingerprint matched, with how sure AcoustID is.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AcoustIdMatch {
+    /// MusicBrainz id of the recording.
+    pub recording: String,
+    /// From 0 to 1.
+    pub score: f64,
+}
+
+/// The recordings in an answer of `lookup`.
+pub(crate) fn matches(found: &Value) -> Result<Vec<AcoustIdMatch>> {
+    if text(found, "status").as_deref() != Some("ok") {
+        let message = found["error"]["message"].as_str().unwrap_or("AcoustID refused the lookup");
+        return Err(Error::invalid(message.to_string()));
+    }
+    let mut out = Vec::new();
+    for result in each(found, "results") {
+        let score = float(result, "score").unwrap_or(0.0);
+        for recording in each(result, "recordings") {
+            if let Some(id) = text(recording, "id") {
+                out.push(AcoustIdMatch { recording: id.to_ascii_lowercase(), score });
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[async_trait::async_trait]
+impl Provider for AcoustId {
+    fn info(&self) -> &Info {
+        &INFO
+    }
+
+    async fn sign(&self, session: &Session, ask: Ask) -> Result<Ask> {
+        Ok(ask.secret_query("client", &session.key("apiKey")?))
+    }
+
+    async fn test(&self, session: &Session) -> Result<String> {
+        // A lookup by a track id AcoustID has had for many years.
+        let ask = Ask::get(API, &["track", "list_by_mbid"])?
+            .query("mbid", "4e0d8649-1f89-44f3-91af-4c0dbee81f28")
+            .query("format", "json");
+        let found = session.json(Class::Search, ask).await?;
+        match text(&found, "status").as_deref() {
+            Some("ok") => Ok("AcoustID accepted the key".to_string()),
+            _ => Err(Error::invalid(
+                found["error"]["message"].as_str().unwrap_or("AcoustID refused the key").to_string(),
+            )),
+        }
+    }
+}

@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::announce::{file_info, item_infos, release_info, title_info};
+use crate::group::{GroupContext, GroupImport, Identified};
 use crate::kind::MediaImport;
 use crate::local::{GrabInfo, LocalFile, Rejection, is_media};
 use crate::specs::{self, SpecContext};
@@ -111,6 +112,7 @@ pub struct Pipeline {
     core: Core,
     releases: Arc<Releases>,
     handlers: RwLock<HashMap<String, Arc<dyn MediaImport>>>,
+    groups: RwLock<HashMap<String, Arc<dyn GroupImport>>>,
 }
 
 impl std::fmt::Debug for Pipeline {
@@ -185,7 +187,7 @@ fn grab_from_row(row: mediarr_downloads::entity::grab::Model) -> GrabInfo {
 
 impl Pipeline {
     pub fn new(core: Core, releases: Arc<Releases>) -> Self {
-        Self { core, releases, handlers: RwLock::new(HashMap::new()) }
+        Self { core, releases, handlers: RwLock::new(HashMap::new()), groups: RwLock::new(HashMap::new()) }
     }
 
     pub fn core(&self) -> &Core {
@@ -202,6 +204,71 @@ impl Pipeline {
         if let Some(downloads) = self.core.service::<Downloads>() {
             downloads.set_importer(media_type, Arc::new(DownloadImporter(self.clone())));
         }
+    }
+
+    /// Has the files of a media type told apart in groups (see [`crate::group`]).
+    pub fn register_group(&self, media_type: &str, group: Arc<dyn GroupImport>) {
+        self.groups.write().unwrap_or_else(|e| e.into_inner()).insert(media_type.to_string(), group);
+    }
+
+    pub fn group_handler(&self, media_type: &str) -> Option<Arc<dyn GroupImport>> {
+        self.groups.read().unwrap_or_else(|e| e.into_inner()).get(media_type).cloned()
+    }
+
+    /// Identifies the files of a request whose media type tells files apart in groups,
+    /// one group at a time; the answers by path.
+    async fn identify_request(&self, request: &ImportRequest) -> HashMap<String, Identified> {
+        let mut out = HashMap::new();
+        let mut entries = Vec::new();
+        for item in &request.items {
+            let Ok(detail) = self.core.library().get_title(item.title_id).await else { continue };
+            if self.group_handler(&detail.title.media_type).is_none() {
+                continue;
+            }
+            entries.push((item.title_id, item.version_id, PathBuf::from(&item.path), item));
+        }
+        for ((title_id, version_id, _), items) in crate::group::groups(entries) {
+            let Ok(detail) = self.core.library().get_title(title_id).await else { continue };
+            let Some(group) = self.group_handler(&detail.title.media_type) else { continue };
+            let Ok(handler) = self.handler(&detail.title.media_type) else { continue };
+            let Ok(version) = pick_version(&detail, version_id) else { continue };
+            let mut locals = Vec::new();
+            let mut given = Vec::new();
+            for item in &items {
+                let grab = match (&request.grab, &item.download_id) {
+                    (Some(grab), _) => Some(grab.clone()),
+                    (None, Some(id)) => self.grab_by_download(id).await,
+                    (None, None) => None,
+                };
+                let mut ids = item.item_ids.clone().unwrap_or_default();
+                if ids.is_empty()
+                    && let Some(grab) = grab.as_ref().filter(|g| g.title_id == Some(title_id))
+                {
+                    ids = grab.item_ids.clone();
+                }
+                match self.local_file(handler.kind(), Path::new(&item.path), item.folder_name.clone(), grab, false).await {
+                    Ok(local) => {
+                        locals.push(local);
+                        given.push(ids);
+                    }
+                    Err(error) => {
+                        out.insert(item.path.clone(), Identified::unknown(error.to_string()));
+                    }
+                }
+            }
+            if locals.is_empty() {
+                continue;
+            }
+            let context = GroupContext { new_download: !request.manual, manual: request.manual };
+            let mut given: Vec<i64> = given.into_iter().flatten().collect();
+            given.sort_unstable();
+            given.dedup();
+            let found = group.identify(&detail, &version, &locals, &given, context).await;
+            for (local, identified) in locals.iter().zip(found) {
+                out.insert(local.path.display().to_string(), identified);
+            }
+        }
+        out
     }
 
     pub fn handler(&self, media_type: &str) -> Result<Arc<dyn MediaImport>> {
@@ -402,9 +469,10 @@ impl Pipeline {
 
     /// Imports files; each is decided on, put in place and recorded on its own.
     pub async fn import(&self, request: ImportRequest) -> Vec<ImportResult> {
+        let identified = self.identify_request(&request).await;
         let mut results = Vec::with_capacity(request.items.len());
         for item in &request.items {
-            let result = match self.import_one(&request, item).await {
+            let result = match self.import_one(&request, item, identified.get(&item.path)).await {
                 Ok(result) => result,
                 Err(error) => {
                     tracing::warn!(file = %item.path, %error, "a file could not be imported");
@@ -413,8 +481,25 @@ impl Pipeline {
             };
             results.push(result);
         }
+        self.settle_groups(&request.items, &results).await;
         self.scan_media_servers(&request.items, &results).await;
         results
+    }
+
+    /// Tells the group imports which items each group of imported files holds.
+    async fn settle_groups(&self, items: &[ImportItem], results: &[ImportResult]) {
+        let mut by_version: HashMap<(i64, Option<i64>), Vec<i64>> = HashMap::new();
+        for (item, result) in items.iter().zip(results) {
+            let Some(id) = result.file_id.filter(|_| result.imported) else { continue };
+            let Ok(file) = self.core.files().get(id).await else { continue };
+            by_version.entry((item.title_id, Some(file.version_id))).or_default().extend(file.item_ids);
+        }
+        for ((title_id, version_id), ids) in by_version {
+            let Ok(detail) = self.core.library().get_title(title_id).await else { continue };
+            let Some(group) = self.group_handler(&detail.title.media_type) else { continue };
+            let Ok(version) = pick_version(&detail, version_id) else { continue };
+            group.accepted(&detail, &version, &ids).await;
+        }
     }
 
     /// Asks the media servers set to scan after imports to look at the folders that gained
@@ -442,7 +527,12 @@ impl Pipeline {
         });
     }
 
-    async fn import_one(&self, request: &ImportRequest, item: &ImportItem) -> Result<ImportResult> {
+    async fn import_one(
+        &self,
+        request: &ImportRequest,
+        item: &ImportItem,
+        identified: Option<&Identified>,
+    ) -> Result<ImportResult> {
         let detail = self.core.library().get_title(item.title_id).await?;
         let handler = self.handler(&detail.title.media_type)?;
         let kind = handler.kind();
@@ -466,9 +556,26 @@ impl Pipeline {
         if let Some(edition) = item.edition.as_ref().filter(|e| !e.trim().is_empty()) {
             local.edition = Some(edition.trim().to_string());
         }
-        let items = match &item.item_ids {
-            Some(ids) => ids.clone(),
-            None => match handler.items_of(&detail, &local) {
+        if let Some(found) = identified {
+            if item.quality.is_none()
+                && let Some(quality) = found.quality.filter(|_| local.quality.quality.id == 0)
+            {
+                local.quality = quality;
+            }
+            if local.media_info.is_none() {
+                local.media_info = found.media_info.clone();
+            }
+        }
+        let items = match (identified.map(|f| &f.items), &item.item_ids) {
+            (Some(Ok(ids)), _) => ids.clone(),
+            (Some(Err(reason)), _) => {
+                return Ok(ImportResult {
+                    rejections: vec![Rejection::permanent("unknownItems", reason.clone())],
+                    ..ImportResult::failed(&item.path, "the file could not be matched")
+                });
+            }
+            (None, Some(ids)) => ids.clone(),
+            (None, None) => match handler.items_of(&detail, &local) {
                 Ok(ids) => ids,
                 Err(reason) => {
                     return Ok(ImportResult {
@@ -480,7 +587,10 @@ impl Pipeline {
         };
         let formats = self.score(&mut local, &detail, &version).await;
         let existing = self.core.files().of_version(version.id).await?;
-        let rejections = self.decide(&local, &detail, &version, &items, &existing, request.manual).await;
+        let mut rejections = self.decide(&local, &detail, &version, &items, &existing, request.manual).await;
+        if let Some(found) = identified {
+            rejections.extend(found.rejections.iter().cloned());
+        }
         if !rejections.is_empty() {
             return Ok(ImportResult {
                 path: item.path.clone(),
@@ -588,6 +698,9 @@ impl Pipeline {
             .await?;
         if settings.import_extra_files {
             crate::extras::import_extras(self, &local, &record, request).await;
+        }
+        if let Some(group) = self.group_handler(&detail.title.media_type) {
+            group.imported(&record, true).await;
         }
         let mut data: std::collections::BTreeMap<String, String> = [
             ("droppedPath".to_string(), source.display().to_string()),

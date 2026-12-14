@@ -99,6 +99,23 @@ impl MediaInfo {
     }
 }
 
+/// Where a program that only reads is: the configured path (a file, or a folder holding
+/// it), else on the `PATH`. `base` is its name without an extension.
+pub fn locate_program(base: &str, configured: &str) -> Option<PathBuf> {
+    let exe = if cfg!(windows) { format!("{base}.exe") } else { base.to_string() };
+    let exe = exe.as_str();
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        let path = PathBuf::from(configured);
+        if path.is_dir() {
+            let inside = path.join(exe);
+            return inside.is_file().then_some(inside);
+        }
+        return path.is_file().then_some(path);
+    }
+    on_path(exe)
+}
+
 /// Finds ffprobe and reads media files with it.
 #[derive(Debug, Clone)]
 pub struct MediaAnalyzer {
@@ -118,17 +135,7 @@ impl MediaAnalyzer {
     /// Where ffprobe is: the configured path (a file, or a folder holding it), else on the
     /// `PATH`.
     pub fn locate(configured: &str) -> Option<PathBuf> {
-        let exe = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
-        let configured = configured.trim();
-        if !configured.is_empty() {
-            let path = PathBuf::from(configured);
-            if path.is_dir() {
-                let inside = path.join(exe);
-                return inside.is_file().then_some(inside);
-            }
-            return path.is_file().then_some(path);
-        }
-        on_path(exe)
+        locate_program("ffprobe", configured)
     }
 
     /// Analyses a file; `None` when ffprobe is not there or cannot read the file.

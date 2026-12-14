@@ -9,6 +9,7 @@
 pub mod announce;
 pub mod extras;
 pub mod follow;
+pub mod group;
 pub mod kind;
 pub mod local;
 pub mod manual;
@@ -29,6 +30,7 @@ use mediarr_core::housekeeping::HousekeepingJob;
 use mediarr_downloads::Downloads;
 use mediarr_releases::service::Releases;
 
+pub use group::{GroupContext, GroupImport, Identified};
 pub use kind::MediaImport;
 pub use pipeline::{ImportItem, ImportRequest, ImportResult, Pipeline};
 pub use transfer::ImportMode;

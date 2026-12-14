@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::error::{Error, Result};
 use crate::provider::Provider;
 
+pub mod acoustid;
 pub mod animelists;
 pub mod coverart;
 pub mod fanart;
@@ -29,6 +30,7 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(fanart::FanartTv),
         Arc::new(thexem::TheXem),
         Arc::new(animelists::AnimeLists::default()),
+        Arc::new(acoustid::AcoustId),
     ]
 }
 

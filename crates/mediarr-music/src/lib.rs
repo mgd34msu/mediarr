@@ -9,6 +9,13 @@
 //! The core knows this media type only through [`MediaModule`]; everything specific to it
 //! lives in this crate.
 
+pub mod data;
+pub mod fingerprint;
+pub mod identify;
+pub mod profiles;
+pub mod settings;
+pub mod tags;
+
 use mediarr_core::media::{
     DataField, DataKind, ItemKind, MediaModule, MediaTypeDescriptor, SettingField, SortKey,
 };
