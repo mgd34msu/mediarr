@@ -164,7 +164,7 @@ pub struct ArtistEditorDelete {
     #[serde(default)]
     pub delete_files: bool,
     #[serde(default)]
-    pub add_import_list_exclusion: bool,
+    pub add_import_exclusion: bool,
 }
 
 /// Changes many artists at once: monitoring, new albums, quality and metadata profile,
@@ -212,7 +212,7 @@ pub async fn delete_many(
 ) -> Result<StatusCode, ApiError> {
     let service = artists(&core)?;
     let options =
-        DeleteOptions { delete_files: input.delete_files, add_import_list_exclusion: input.add_import_list_exclusion };
+        DeleteOptions { delete_files: input.delete_files, add_import_exclusion: input.add_import_exclusion };
     for id in input.title_ids {
         service.delete(id, &options).await?;
     }

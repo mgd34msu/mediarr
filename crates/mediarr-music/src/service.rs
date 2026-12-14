@@ -127,7 +127,7 @@ pub struct DeleteOptions {
     /// is set.
     pub delete_files: bool,
     /// Keep import lists from adding the artist (or the album) again.
-    pub add_import_list_exclusion: bool,
+    pub add_import_exclusion: bool,
 }
 
 /// Many artists changed at once (upstream's artist editor).
@@ -230,6 +230,10 @@ pub struct ImportExisting {
     pub root_folder_id: i64,
     /// The folder's name inside the root folder.
     pub folder: String,
+    /// The provider the id is of; only `musicbrainz`.
+    #[serde(default)]
+    #[schema(required = false)]
+    pub source: Option<String>,
     /// MusicBrainz id of the artist.
     pub id: String,
     #[serde(default)]
@@ -247,6 +251,9 @@ pub struct ImportExisting {
     /// Look for missing albums right after.
     #[serde(default)]
     pub search: bool,
+    /// The same as `search`, as the add options name it.
+    #[serde(default)]
+    pub search_for_missing_albums: bool,
 }
 
 fn yes() -> bool {
@@ -1117,7 +1124,7 @@ impl ArtistService {
                 self.pipeline().ok_or_else(|| Error::Internal("the import pipeline is not running".into()))?;
             pipeline.delete_title_folders(title_id).await?;
         }
-        if options.add_import_list_exclusion
+        if options.add_import_exclusion
             && let Some(lists) = self.core.service::<mediarr_importlists::ImportLists>()
         {
             lists.add_exclusion(MEDIA_TYPE, &detail.title.links, &detail.title.name, detail.title.year).await?;
@@ -1157,7 +1164,7 @@ impl ArtistService {
             let gone: Vec<i64> = tracks.iter().copied().collect();
             self.unlink_files(&detail, &gone).await?;
         }
-        if options.add_import_list_exclusion
+        if options.add_import_exclusion
             && let Some(lists) = self.core.service::<mediarr_importlists::ImportLists>()
             && let Some(mbid) = &album.foreign_id
         {
@@ -1352,7 +1359,7 @@ impl ArtistService {
                 version_name: None,
                 folder: Some(folder.folder.clone()),
                 tags: folder.tags.clone(),
-                search: folder.search,
+                search: folder.search || folder.search_for_missing_albums,
                 options,
             };
             out.push(self.add_artist(request).await?);

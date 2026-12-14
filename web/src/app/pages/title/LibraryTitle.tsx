@@ -349,11 +349,12 @@ export function RenameDialog({ title, onClose }: { title: TitleDetail; onClose: 
 export function DeleteTitleDialog({ title, type, onClose, onDeleted }: { title: TitleDetail; type: MediaTypeDescriptor; onClose: () => void; onDeleted: () => void }) {
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [exclude, setExclude] = useState(false);
-  const movie = type.id === "movie";
+  // Films and artists are removed by their own routes, which also delete files and exclude.
+  const movie = type.id === "movie" || type.id === "artist";
   const remove = useAction(
     () =>
       movie
-        ? apiDelete(`/movie/${title.id}?deleteFiles=${deleteFiles}&addImportExclusion=${exclude}`)
+        ? apiDelete(`/${type.api}/${title.id}?deleteFiles=${deleteFiles}&addImportExclusion=${exclude}`)
         : apiDelete(`/title/${title.id}`),
     {
       refresh: REFRESH,

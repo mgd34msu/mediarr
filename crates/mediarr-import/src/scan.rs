@@ -138,12 +138,28 @@ impl Pipeline {
         }
         // Files on disk the record does not know.
         let known: Vec<&str> = recorded.iter().map(|f| f.path.as_str()).collect();
-        for path in media.into_iter().filter(|p| !known.contains(&p.display().to_string().as_str())) {
-            match self.record_existing(detail, version, path).await {
-                Ok(Some(file)) => result.added.push(file.relative_path),
+        let unknown: Vec<&PathBuf> =
+            media.into_iter().filter(|p| !known.contains(&p.display().to_string().as_str())).collect();
+        let identified = self.identify_existing(detail, version, &unknown).await;
+        let group = self.group_handler(&detail.title.media_type);
+        let mut held: Vec<i64> = Vec::new();
+        for path in unknown {
+            match self.record_existing(detail, version, path, identified.get(path.as_path())).await {
+                Ok(Some(file)) => {
+                    if let Some(group) = &group {
+                        group.imported(&file, false).await;
+                        held.extend(file.item_ids.iter().copied());
+                    }
+                    result.added.push(file.relative_path);
+                }
                 Ok(None) => {}
                 Err(error) => result.skipped.push(format!("{}: {error}", path.display())),
             }
+        }
+        if let Some(group) = &group
+            && !held.is_empty()
+        {
+            group.accepted(detail, version, &held).await;
         }
         let now_recorded = self.core().files().of_version(version.id).await?;
         crate::extras::discover_extras(self, &version.path, &now_recorded, &found).await;
@@ -158,12 +174,53 @@ impl Pipeline {
         Ok(result)
     }
 
-    /// Records a media file already in a version's folder.
+    /// What the files of a version's folder that are not recorded hold, for a media type that
+    /// tells its files apart in groups: the files of each folder, together.
+    async fn identify_existing(
+        &self,
+        detail: &TitleDetail,
+        version: &Version,
+        paths: &[&PathBuf],
+    ) -> std::collections::HashMap<PathBuf, crate::group::Identified> {
+        let mut out = std::collections::HashMap::new();
+        let Some(group) = self.group_handler(&detail.title.media_type) else { return out };
+        let Ok(handler) = self.handler(&detail.title.media_type) else { return out };
+        let entries = paths.iter().map(|p| (detail.title.id, Some(version.id), (*p).clone(), (*p).clone())).collect();
+        for (_, members) in crate::group::groups(entries) {
+            let mut locals = Vec::new();
+            for path in members {
+                let folder_name = path
+                    .parent()
+                    .filter(|p| *p != Path::new(&version.path))
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned());
+                match self.local_file(handler.kind(), &path, folder_name, None, true).await {
+                    Ok(local) => locals.push(local),
+                    Err(error) => {
+                        out.insert(path, crate::group::Identified::unknown(error.to_string()));
+                    }
+                }
+            }
+            if locals.is_empty() {
+                continue;
+            }
+            let context = crate::group::GroupContext { new_download: false, manual: false };
+            let found = group.identify(detail, version, &locals, &[], context).await;
+            for (local, identified) in locals.into_iter().zip(found) {
+                out.insert(local.path, identified);
+            }
+        }
+        out
+    }
+
+    /// Records a media file already in a version's folder; `identified` is what its group
+    /// said it holds, for a media type that tells its files apart in groups.
     async fn record_existing(
         &self,
         detail: &TitleDetail,
         version: &Version,
         path: &Path,
+        identified: Option<&crate::group::Identified>,
     ) -> Result<Option<MediaFile>> {
         let handler = self.handler(&detail.title.media_type)?;
         let kind = handler.kind();
@@ -173,9 +230,21 @@ impl Pipeline {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned());
         let mut local = self.local_file(kind, path, folder_name, None, true).await?;
-        let items = match handler.items_of(detail, &local) {
-            Ok(items) => items,
-            Err(reason) => return Err(Error::invalid(reason)),
+        if let Some(found) = identified {
+            if let Some(quality) = found.quality.filter(|_| local.quality.quality.id == 0) {
+                local.quality = quality;
+            }
+            if local.media_info.is_none() {
+                local.media_info = found.media_info.clone();
+            }
+        }
+        let items = match identified.map(|f| &f.items) {
+            Some(Ok(items)) => items.clone(),
+            Some(Err(reason)) => return Err(Error::invalid(reason.clone())),
+            None => match handler.items_of(detail, &local) {
+                Ok(items) => items,
+                Err(reason) => return Err(Error::invalid(reason)),
+            },
         };
         self.score(&mut local, detail, version).await;
         // Of the decisions only those about the file itself apply to a file already in place.

@@ -438,7 +438,7 @@ function AlbumDialog({
 function DeleteAlbumDialog({ album, onClose, onDeleted }: { album: Item; onClose: () => void; onDeleted: () => void }) {
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [exclude, setExclude] = useState(false);
-  const remove = useAction(() => apiDelete(`/album/${album.id}?deleteFiles=${deleteFiles}&addImportListExclusion=${exclude}`), {
+  const remove = useAction(() => apiDelete(`/album/${album.id}?deleteFiles=${deleteFiles}&addImportExclusion=${exclude}`), {
     refresh: REFRESH,
     done: () => `${album.name} was deleted`,
     failed: `${album.name} was not deleted.`,

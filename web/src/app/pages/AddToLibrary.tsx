@@ -15,6 +15,8 @@ import { metadataProfilesQuery } from "./settings/profiles/MetadataProfiles";
 
 /** A setting a media type gives each version, as a form control. */
 export function VersionFieldInput({ field, value, onChange }: { field: SettingField; value: unknown; onChange: (value: unknown) => void }) {
+  // An artist's metadata profile is chosen by name among those there are.
+  if (field.key === "metadataProfileId") return <MetadataProfileSelect help={field.help} value={value} onChange={onChange} />;
   const kind = field.kind;
   switch (kind.type) {
     case "boolean":
@@ -149,13 +151,9 @@ export function AddToLibraryDialog({ type, source, id, name, onClose }: { type: 
                 ))}
               </SelectField>
               {choosesMonitor ? null : <Switch label="Monitored" checked={monitored} onChange={setMonitored} />}
-              {[...type.addOptions, ...type.titleSettings].map((field) =>
-                field.key === "metadataProfileId" ? (
-                  <MetadataProfileSelect key={field.key} help={field.help} value={options[field.key]} onChange={(value) => setOptions({ ...options, [field.key]: value })} />
-                ) : (
-                  <VersionFieldInput key={field.key} field={field} value={options[field.key]} onChange={(value) => setOptions({ ...options, [field.key]: value })} />
-                ),
-              )}
+              {[...type.addOptions, ...type.titleSettings].map((field) => (
+                <VersionFieldInput key={field.key} field={field} value={options[field.key]} onChange={(value) => setOptions({ ...options, [field.key]: value })} />
+              ))}
               {type.versionFields.map((field) => (
                 <VersionFieldInput key={field.key} field={field} value={data[field.key]} onChange={(value) => setData({ ...data, [field.key]: value })} />
               ))}
