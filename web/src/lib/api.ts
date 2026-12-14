@@ -88,14 +88,16 @@ export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> 
   return parsed<T>(await send(path, { method: "GET", accept: JSON_TYPE, signal }));
 }
 
-export async function apiPost<T = void>(path: string, body?: unknown): Promise<T> {
-  return parsed<T>(await send(path, { method: "POST", json: body, accept: JSON_TYPE }));
+/** `signal` is for a POST that only reads, such as a search made by a query. */
+export async function apiPost<T = void>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  return parsed<T>(await send(path, { method: "POST", json: body, accept: JSON_TYPE, signal }));
 }
 
 export async function apiPut<T = void>(path: string, body: unknown): Promise<T> {
   return parsed<T>(await send(path, { method: "PUT", json: body, accept: JSON_TYPE }));
 }
 
+/** `body` is for a delete of several things at once, which names them in the body. */
 export async function apiDelete<T = void>(path: string, body?: unknown): Promise<T> {
   return parsed<T>(await send(path, { method: "DELETE", json: body, accept: JSON_TYPE }));
 }

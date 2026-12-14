@@ -103,6 +103,20 @@ const paths = {
   chevronRight: <path d="M9 5l7 7-7 7" />,
   chevronDown: <path d="M5 9l7 7 7-7" />,
   shield: <path d="M12 3l8 3v6c0 4.5-3.2 7.8-8 9-4.8-1.2-8-4.5-8-9V6z" />,
+  // A mast sending in all directions: the sites releases are found on.
+  indexer: (
+    <>
+      <circle cx="12" cy="10" r="2" />
+      <path d="M12 12l-3 9M12 12l3 9M7.5 5.5a6.5 6.5 0 0 0 0 9M16.5 5.5a6.5 6.5 0 0 1 0 9M4.5 3a10 10 0 0 0 0 14M19.5 3a10 10 0 0 1 0 14" />
+    </>
+  ),
+  stats: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
+  history: (
+    <>
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5M12 7v5l3 2" />
+    </>
+  ),
   sun: (
     <>
       <circle cx="12" cy="12" r="4" />

@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 mediarr-core.workspace = true
 mediarr-metadata.workspace = true
+mediarr-indexers.workspace = true
 serde_json.workspace = true
 
 [lints]

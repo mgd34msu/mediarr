@@ -13,6 +13,7 @@ pub mod backups;
 pub mod commands;
 pub mod downloads;
 pub mod events;
+pub mod indexers;
 pub mod library;
 pub mod logs;
 pub mod metadata;
@@ -77,6 +78,8 @@ application's own pages and from programs; a page of another site gets `403`, co
         (name = "Remote path mappings", description = "How folders a download client names are reached from this machine"),
         (name = "Queue", description = "Downloads that were grabbed and are followed until they are imported"),
         (name = "Blocklist", description = "Releases that are not grabbed again"),
+        (name = "Indexers", description = "The indexers releases are searched on, their history and statistics"),
+        (name = "Search", description = "Searches across indexers, and each indexer as a Newznab or Torznab API"),
     ),
     components(schemas(
         ErrorBody,
@@ -85,6 +88,7 @@ application's own pages and from programs; a page of another site gets `403`, co
         mediarr_core::housekeeping::HistorySettings,
         mediarr_core::logs::LogSettings,
         mediarr_downloads::settings::DownloadHandling,
+        mediarr_indexers::service::IndexerSettings,
     ))
 )]
 struct Description;
@@ -164,6 +168,33 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(downloads::delete_blocked))
         .routes(routes!(downloads::clear_blocklist))
         .routes(routes!(downloads::grab))
+        .routes(routes!(indexers::list, indexers::create))
+        .routes(routes!(indexers::schema))
+        .routes(routes!(indexers::categories))
+        .routes(routes!(indexers::bulk_update, indexers::bulk_delete))
+        .routes(routes!(indexers::test))
+        .routes(routes!(indexers::test_all))
+        .routes(routes!(indexers::get, indexers::update, indexers::delete))
+        .routes(routes!(indexers::test_saved))
+        .routes(routes!(indexers::download))
+        .routes(routes!(indexers::newznab))
+        .routes(routes!(indexers::statuses))
+        .routes(routes!(indexers::stats))
+        .routes(routes!(indexers::history))
+        .routes(routes!(indexers::history_since))
+        .routes(routes!(indexers::history_of))
+        .routes(routes!(indexers::search, indexers::search_with))
+        .routes(routes!(indexers::list_profiles, indexers::create_profile))
+        .routes(routes!(indexers::profile_schema))
+        .routes(routes!(indexers::get_profile, indexers::update_profile, indexers::delete_profile))
+        .routes(routes!(indexers::list_proxies, indexers::create_proxy))
+        .routes(routes!(indexers::proxy_schema))
+        .routes(routes!(indexers::test_proxy))
+        .routes(routes!(indexers::test_all_proxies))
+        .routes(routes!(indexers::test_saved_proxy))
+        .routes(routes!(indexers::action))
+        .routes(routes!(indexers::proxy_action))
+        .routes(routes!(indexers::get_proxy, indexers::update_proxy, indexers::delete_proxy))
 }
 
 pub fn router() -> Router<Core> {

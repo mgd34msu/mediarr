@@ -149,6 +149,10 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
           <Icon name="download" />
           Activity
         </Link>
+        <Link to="/indexers" className={sideItem}>
+          <Icon name="indexer" />
+          Indexers
+        </Link>
         <Link to="/system" className={sideItem}>
           <span className="relative">
             <Icon name="system" />
@@ -214,6 +218,10 @@ function BottomBar({ areas, issues }: { areas: Areas; issues: Health }) {
           <Link to="/activity" className={sheetItem} onClick={close}>
             <Icon name="download" />
             Activity
+          </Link>
+          <Link to="/indexers" className={sheetItem} onClick={close}>
+            <Icon name="indexer" />
+            Indexers
           </Link>
           <Link to="/system" className={sheetItem} onClick={close}>
             <Icon name="system" />

@@ -16,8 +16,12 @@ pub struct Tv;
 impl MediaModule for Tv {
     /// The metadata gateway serves series from the providers it knows for them, in their usual
     /// order unless the user set another.
+    /// Searches for this media type are made in the indexers' TV categories (5000 and
+    /// those below it).
     fn declarations(&self) -> mediarr_core::Declarations {
-        mediarr_core::Declarations::new().with(mediarr_metadata::Needs::of(mediarr_metadata::Kind::Series))
+        mediarr_core::Declarations::new()
+            .with(mediarr_metadata::Needs::of(mediarr_metadata::Kind::Series))
+            .with(mediarr_indexers::service::IndexerUse { categories: vec![5000] })
     }
 
     fn descriptor(&self) -> MediaTypeDescriptor {

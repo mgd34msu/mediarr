@@ -23,6 +23,7 @@ import type {
   PendingRestore,
   RootFolder,
   SystemStatus,
+  Tag,
   TagDetail,
   Task,
   Title,
@@ -45,6 +46,9 @@ export const healthQuery = () => queryOptions({ queryKey: ["health"], queryFn: (
 export const diskSpaceQuery = () => queryOptions({ queryKey: ["rootFolder", "diskSpace"], queryFn: ({ signal }) => apiGet<DiskSpace[]>("/diskspace", signal) });
 
 export const tagsQuery = () => queryOptions({ queryKey: ["tag", "detail"], queryFn: ({ signal }) => apiGet<TagDetail[]>("/tag/detail", signal) });
+
+/** The tags alone, for pickers: what each is called, without what carries it. */
+export const tagListQuery = () => queryOptions({ queryKey: ["tag", "list"], queryFn: ({ signal }) => apiGet<Tag[]>("/tag", signal) });
 
 export const rootFoldersQuery = () => queryOptions({ queryKey: ["rootFolder", "list"], queryFn: ({ signal }) => apiGet<RootFolder[]>("/rootfolder", signal) });
 
@@ -165,6 +169,9 @@ const ALSO: Record<string, string[]> = {
   downloadFailed: ["queue", "blocklist"],
   downloadImported: ["queue", "title"],
   queue: ["blocklist"],
+  // Indexers and proxies carry tags; what a tag is used by counts them.
+  indexer: ["tag"],
+  indexerProxy: ["tag"],
 };
 
 /** The first parts of the keys to refresh when the server announces a change to `resource`. */

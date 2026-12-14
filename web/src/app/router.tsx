@@ -2,6 +2,13 @@ import { createRootRoute, createRoute, createRouter, redirect, type SearchSchema
 import { urlBase } from "@/lib/api";
 import type { LogLevel } from "@/lib/shapes";
 import { Dashboard } from "./pages/Dashboard";
+import { AppProfilesPage } from "./pages/indexers/AppProfiles";
+import { HistoryPage as IndexerHistoryPage } from "./pages/indexers/History";
+import { IndexersPage } from "./pages/indexers/Indexers";
+import { ProxiesPage } from "./pages/indexers/Proxies";
+import { SearchPage } from "./pages/indexers/Search";
+import { IndexerSettingsPage } from "./pages/indexers/Settings";
+import { StatsPage } from "./pages/indexers/Stats";
 import { LibraryPage } from "./pages/Library";
 import { MetadataAlbumPage, MetadataTitlePage } from "./pages/MetadataDetail";
 import { MetadataSearchPage } from "./pages/MetadataSearch";
@@ -21,7 +28,7 @@ import { QueuePage } from "./pages/system/Queue";
 import { StatusPage } from "./pages/system/Status";
 import { TasksPage } from "./pages/system/Tasks";
 import { TitleDetailPage } from "./pages/TitleDetail";
-import { ActivitySection, SettingsSection, SystemSection } from "./sections";
+import { ActivitySection, IndexersSection, SettingsSection, SystemSection } from "./sections";
 import { Shell } from "./Shell";
 
 /** A page number from an address: whole and at least one, whatever was typed there. */
@@ -69,6 +76,22 @@ const logs = createRoute({
   search: { middlewares: [stripSearchParams({ page: 1, level: "" as const, q: "" })] },
 });
 const backups = createRoute({ getParentRoute: () => system, path: "backups", component: BackupsPage });
+
+const indexers = createRoute({ getParentRoute: () => root, path: "indexers", component: IndexersSection });
+const indexersIndex = createRoute({
+  getParentRoute: () => indexers,
+  path: "/",
+  beforeLoad: () => {
+    throw redirect({ to: "/indexers/list", replace: true });
+  },
+});
+const indexerList = createRoute({ getParentRoute: () => indexers, path: "list", component: IndexersPage });
+const indexerSearch = createRoute({ getParentRoute: () => indexers, path: "search", component: SearchPage });
+const indexerStats = createRoute({ getParentRoute: () => indexers, path: "stats", component: StatsPage });
+const indexerHistory = createRoute({ getParentRoute: () => indexers, path: "history", component: IndexerHistoryPage });
+const indexerProxies = createRoute({ getParentRoute: () => indexers, path: "proxies", component: ProxiesPage });
+const indexerProfiles = createRoute({ getParentRoute: () => indexers, path: "profiles", component: AppProfilesPage });
+const indexerSettings = createRoute({ getParentRoute: () => indexers, path: "settings", component: IndexerSettingsPage });
 
 const settings = createRoute({ getParentRoute: () => root, path: "settings", component: SettingsSection });
 const settingsIndex = createRoute({
@@ -135,6 +158,7 @@ const album = createRoute({ getParentRoute: () => root, path: "$area/album/$sour
 const routeTree = root.addChildren([
   home,
   system.addChildren([systemIndex, status, health, tasks, queue, logs, backups]),
+  indexers.addChildren([indexersIndex, indexerList, indexerSearch, indexerStats, indexerHistory, indexerProxies, indexerProfiles, indexerSettings]),
   settings.addChildren([settingsIndex, general, rootFolders, downloadClients, remotePathMappings, tags, metadata]),
   activity.addChildren([activityIndex, activityQueue, activityBlocklist]),
   area,
