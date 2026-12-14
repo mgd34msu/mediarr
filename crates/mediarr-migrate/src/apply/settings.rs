@@ -386,11 +386,12 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 );
             }
         }
-        if changed && !ctx.dry_run {
-            if let Err(e) = ctx.core.settings().set_named(section, Value::Object(doc)).await {
-                failed = true;
-                ctx.tally.failed(&src.key, "mediaManagement", format!("settings: {section}"), e.to_string());
-            }
+        if changed
+            && !ctx.dry_run
+            && let Err(e) = ctx.core.settings().set_named(section, Value::Object(doc)).await
+        {
+            failed = true;
+            ctx.tally.failed(&src.key, "mediaManagement", format!("settings: {section}"), e.to_string());
         }
     }
     if !failed {

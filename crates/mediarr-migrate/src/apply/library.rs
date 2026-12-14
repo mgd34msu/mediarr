@@ -97,8 +97,11 @@ fn int_choice(value: Option<&Value>, choices: &[&'static str]) -> Option<&'stati
     }
 }
 
+/// A title's foreign id, the value it is linked under, and all its links.
+type Identity = (String, String, Vec<(String, String)>);
+
 /// The title's identifier, the scheme it is linked under and its other links.
-fn identity(app: SourceApp, record: &Value) -> Option<(String, String, Vec<(String, String)>)> {
+fn identity(app: SourceApp, record: &Value) -> Option<Identity> {
     let mut links = Vec::new();
     let positive = |key: &str| v::i(record, key).filter(|i| *i > 0).map(|i| i.to_string());
     match app {

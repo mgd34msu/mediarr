@@ -10,7 +10,7 @@ use mediarr_subtitles::Subtitles;
 use mediarr_subtitles::entity::history as history_row;
 use mediarr_subtitles::profiles::{HiMode, SubtitleProfileInput, SubtitleProfileItem};
 use mediarr_subtitles::providers::FieldKind;
-use mediarr_subtitles::settings::{DefaultProfile, SubtitleSettings};
+use mediarr_subtitles::settings::SubtitleSettings;
 use mediarr_subtitles::model::SubtitleProviderInput;
 use serde_json::{Map, Value, json};
 
@@ -131,7 +131,7 @@ pub async fn settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         if on && source.is_some() && target.is_none() && !ctx.dry_run {
             ctx.tally.unmapped(&src.key, "subtitle settings", profile, source.map(|s| s.to_string()), "the profile was not imported");
         }
-        let entry = settings.default_profiles.entry(media_type.to_string()).or_insert_with(DefaultProfile::default);
+        let entry = settings.default_profiles.entry(media_type.to_string()).or_default();
         entry.enabled = on && (target.is_some() || ctx.dry_run);
         entry.profile_id = target;
     }
