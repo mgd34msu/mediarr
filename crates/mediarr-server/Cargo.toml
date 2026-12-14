@@ -36,6 +36,7 @@ mediarr-movies.workspace = true
 mediarr-import.workspace = true
 mediarr-subtitles.workspace = true
 mediarr-trash.workspace = true
+mediarr-maintenance.workspace = true
 mediarr-music.workspace = true
 mediarr-tv.workspace = true
 mime_guess.workspace = true

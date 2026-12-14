@@ -949,10 +949,8 @@ impl Downloads {
         Ok(())
     }
 
-    /// Searches for another release of what a queue entry was grabbed for, leaving the entry
-    /// itself as it is.
-    pub async fn search_for(&self, queue_id: i64) -> Result<()> {
-        self.inner.events.allow_change()?;
+    /// The grab a queue entry came from, when Mediarr grabbed it.
+    pub async fn grab_of(&self, queue_id: i64) -> Result<GrabInfo> {
         let tracked = self
             .inner
             .tracker
@@ -960,10 +958,16 @@ impl Downloads {
             .await
             .find(queue_id)
             .ok_or_else(|| Error::not_found(format!("queue entry {queue_id}")))?;
-        let Some(grab) = tracked.grab else {
-            return Err(Error::invalid("Mediarr did not grab this download, so it does not know what to search for"));
-        };
-        self.search_again(&grab).await
+        tracked
+            .grab
+            .ok_or_else(|| Error::invalid("Mediarr did not grab this download, so it does not know what it was for"))
+    }
+
+    /// Searches for another release of what a grab was for, whatever the setting to search
+    /// again after a failed download says.
+    pub async fn search_instead_of(&self, grab: &GrabInfo) -> Result<()> {
+        self.inner.events.allow_change()?;
+        self.search_again(grab).await
     }
 
     /// Tries a stuck entry again: a blocked import is checked and imported again; for a

@@ -34,6 +34,11 @@ impl RecycleBin {
         (!configured.is_empty()).then(|| PathBuf::from(configured))
     }
 
+    /// Whether a recycle bin is set, so that deleted files can still be got back.
+    pub fn is_set(&self) -> bool {
+        self.bin().is_some()
+    }
+
     /// A place in `folder` for something called `name` that is not taken yet.
     async fn free_place(&self, folder: &Path, name: &str) -> PathBuf {
         let first = folder.join(name);

@@ -2426,6 +2426,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mediarr-maintenance"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "mediarr-core",
+ "mediarr-db",
+ "mediarr-downloads",
+ "mediarr-import",
+ "mediarr-mediaservers",
+ "mediarr-movies",
+ "mediarr-tv",
+ "mediarr-users",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "utoipa",
+]
+
+[[package]]
 name = "mediarr-mediaservers"
 version = "0.1.0"
 dependencies = [
@@ -2582,6 +2603,7 @@ dependencies = [
  "mediarr-import",
  "mediarr-importlists",
  "mediarr-indexers",
+ "mediarr-maintenance",
  "mediarr-mediaservers",
  "mediarr-metadata",
  "mediarr-metafiles",

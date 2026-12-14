@@ -1,0 +1,139 @@
+//! Stalled downloads: how each download in the queue has been doing, sampled every time the
+//! rules are looked at, and which of them a rule's conditions call stalled.
+
+use std::collections::{BTreeMap, HashSet};
+
+use chrono::{DateTime, Duration, Utc};
+use mediarr_downloads::model::ItemStatus;
+use mediarr_downloads::tracking::{QueueItem, TrackedState};
+use serde::{Deserialize, Serialize};
+
+use crate::model::{Combine, MAX_WINDOW_MINUTES, StalledConditions};
+
+/// What one look at a download saw.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sample {
+    pub at: DateTime<Utc>,
+    /// Bytes still to download.
+    pub left: i64,
+    #[serde(default)]
+    pub seeds: Option<i64>,
+    #[serde(default)]
+    pub peers: Option<i64>,
+    #[serde(default)]
+    pub metadata: bool,
+}
+
+/// The key a download is known by between looks.
+pub fn key_of(item: &QueueItem) -> String {
+    format!("{}:{}", item.download_client_id, item.download_id)
+}
+
+/// Whether the download is being downloaded right now, as opposed to waiting, paused or done.
+pub fn active(item: &QueueItem) -> bool {
+    item.status == ItemStatus::Downloading && item.tracked_state == TrackedState::Downloading
+}
+
+/// The samples after one more look: a download that is not active starts over, since a
+/// paused or queued download is not stalled; samples older than the longest window go.
+pub fn next_samples(previous: Vec<Sample>, item: &QueueItem, now: DateTime<Utc>) -> Vec<Sample> {
+    if !active(item) {
+        return Vec::new();
+    }
+    let horizon = now - Duration::minutes(MAX_WINDOW_MINUTES + 30);
+    let mut samples: Vec<Sample> = previous.into_iter().filter(|s| s.at >= horizon && s.at < now).collect();
+    samples.push(Sample {
+        at: now,
+        left: item.size_left.max(0),
+        seeds: item.seeds,
+        peers: item.peers,
+        metadata: item.fetching_metadata,
+    });
+    samples
+}
+
+/// The samples of the last `minutes`, when the download has been looked at for that long:
+/// the first of them at most a sampling round after the window began.
+fn window(samples: &[Sample], now: DateTime<Utc>, minutes: i64) -> Option<&[Sample]> {
+    let start = now - Duration::minutes(minutes);
+    let first = samples.iter().position(|s| s.at >= start)?;
+    // The sample just before the window shows what things were like when it began.
+    let from = first.checked_sub(1)?;
+    let covered = &samples[from..];
+    (covered.len() >= 2).then_some(covered)
+}
+
+/// Why a download matches the conditions, or `None` when it does not.
+pub fn matches(
+    conditions: &StalledConditions,
+    combine: Combine,
+    item: &QueueItem,
+    samples: &[Sample],
+    now: DateTime<Utc>,
+) -> Option<Vec<String>> {
+    let mut checks: Vec<Option<String>> = Vec::new();
+    let running = active(item);
+    if let Some(minutes) = conditions.no_progress_minutes {
+        checks.push(window(samples, now, minutes).filter(|_| running).and_then(|w| {
+            let first = w.first()?.left;
+            (first > 0 && w.iter().all(|s| s.left >= first))
+                .then(|| format!("nothing downloaded for {minutes} minutes"))
+        }));
+    }
+    if let Some(minutes) = conditions.no_peers_minutes {
+        checks.push(window(samples, now, minutes).filter(|_| running).and_then(|w| {
+            w.iter()
+                .all(|s| s.seeds == Some(0) && s.peers == Some(0))
+                .then(|| format!("no seeds or peers for {minutes} minutes"))
+        }));
+    }
+    if let Some(minutes) = conditions.metadata_minutes {
+        checks.push(window(samples, now, minutes).filter(|_| running).and_then(|w| {
+            w.iter().all(|s| s.metadata).then(|| format!("still fetching metadata after {minutes} minutes"))
+        }));
+    }
+    if let Some(kib) = conditions.slow_below_kib {
+        let minutes = conditions.slow_minutes.max(1);
+        checks.push(window(samples, now, minutes).filter(|_| running).and_then(|w| {
+            let (first, last) = (w.first()?, w.last()?);
+            let seconds = (last.at - first.at).num_seconds();
+            if seconds <= 0 || last.left == 0 {
+                return None;
+            }
+            let speed = (first.left - last.left).max(0) as f64 / seconds as f64 / 1024.0;
+            (speed < kib as f64).then(|| format!("{speed:.1} KiB/s over {minutes} minutes, below {kib} KiB/s"))
+        }));
+    }
+    if conditions.failed_import {
+        checks.push((item.tracked_state == TrackedState::ImportBlocked).then(|| {
+            let why = item.status_messages.iter().flat_map(|m| m.messages.iter()).next().cloned();
+            match why {
+                Some(why) => format!("import failed: {why}"),
+                None => "import failed".to_string(),
+            }
+        }));
+    }
+    if checks.is_empty() {
+        return None;
+    }
+    let hit = match combine {
+        Combine::All => checks.iter().all(Option::is_some),
+        Combine::Any => checks.iter().any(Option::is_some),
+    };
+    hit.then(|| checks.into_iter().flatten().collect())
+}
+
+/// The keys of the downloads in the queue, for dropping what is known of those that left it.
+pub fn keys(items: &[QueueItem]) -> HashSet<String> {
+    items.iter().map(key_of).collect()
+}
+
+/// The samples stored for each download, by key.
+pub fn parse_samples(stored: &serde_json::Value) -> Vec<Sample> {
+    serde_json::from_value(stored.clone()).unwrap_or_default()
+}
+
+/// The queue's downloads by key.
+pub fn by_key(items: &[QueueItem]) -> BTreeMap<String, &QueueItem> {
+    items.iter().map(|item| (key_of(item), item)).collect()
+}

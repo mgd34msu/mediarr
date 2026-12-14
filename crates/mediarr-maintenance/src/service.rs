@@ -1,0 +1,1180 @@
+//! The maintenance rules: storing them, running them on their schedule or on request, and
+//! keeping each run's report.
+//!
+//! A run first finds what matches; exclusions keep some of it; the grace period keeps what has
+//! not matched for long enough. A dry run stops there and writes its report. A real run acts on
+//! the rest, one action after another, stopping at the first that fails for a thing. With safe
+//! mode on, a rule whose actions delete anything does not act at all: its run is refused and
+//! says what it would have done.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use chrono::{DateTime, Duration, Utc};
+use mediarr_core::announce::{Body, DeleteReason};
+use mediarr_core::events::Action as EventAction;
+use mediarr_core::media::library::{Title, VersionChange};
+use mediarr_core::paging::{Page, Paging};
+use mediarr_core::{Core, Error, Result};
+use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+};
+use mediarr_downloads::Downloads;
+use mediarr_downloads::tracking::{QueueItem, QueueRemoval};
+use mediarr_mediaservers::MediaServers;
+use mediarr_mediaservers::model::MediaServerLibraryKind;
+use mediarr_mediaservers::service::TitleIds;
+use serde_json::Value;
+use tokio::sync::Mutex;
+
+use crate::cleanup::{self, RequestFact, TitleFacts};
+use crate::entity::{candidate, download_watch, rule, run, run_item};
+use crate::model::*;
+use crate::stalled::{self, Sample};
+
+/// The command that looks at the rules every few minutes.
+pub const COMMAND: &str = "MaintenanceRules";
+pub const RULE_RESOURCE: &str = "maintenanceRule";
+pub const RUN_RESOURCE: &str = "maintenanceRun";
+
+/// Media types whose titles cleanup rules can delete.
+const CLEANUP_TYPES: [&str; 2] = [mediarr_movies::MEDIA_TYPE, mediarr_tv::MEDIA_TYPE];
+
+/// Something a run found, before anything is done to it.
+#[derive(Debug, Clone)]
+struct Found {
+    subject: &'static str,
+    key: String,
+    title_id: Option<i64>,
+    name: String,
+    reasons: Vec<String>,
+    excluded: Option<String>,
+    target: Target,
+}
+
+#[derive(Debug, Clone)]
+enum Target {
+    Download { queue_id: i64 },
+    Title { title: Box<Title> },
+}
+
+/// One thing of a run, as it is stored.
+#[derive(Debug, Clone)]
+struct Done {
+    found: Found,
+    outcome: Outcome,
+    actions: Vec<ActionResult>,
+    note: Option<String>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    core: Core,
+    /// Held while a rule runs or downloads are sampled: one at a time.
+    running: Mutex<()>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Maintenance {
+    inner: Arc<Inner>,
+}
+
+fn kind_of(row: &rule::Model) -> RuleKind {
+    RuleKind::parse(&row.kind).unwrap_or_default()
+}
+
+fn input_of(row: &rule::Model) -> RuleInput {
+    let definition: Definition = serde_json::from_value(row.definition.clone()).unwrap_or_default();
+    RuleInput {
+        name: row.name.clone(),
+        kind: kind_of(row),
+        enabled: row.enabled,
+        dry_run: row.dry_run,
+        interval_minutes: row.interval_minutes,
+        grace_hours: definition.grace_hours,
+        combine: definition.combine,
+        stalled: definition.stalled,
+        cleanup: definition.cleanup,
+        filters: definition.filters,
+        exclusions: definition.exclusions,
+        actions: definition.actions,
+        add_import_exclusion: definition.add_import_exclusion,
+    }
+}
+
+fn definition_of(input: &RuleInput) -> Definition {
+    Definition {
+        grace_hours: input.grace_hours,
+        combine: input.combine,
+        stalled: input.stalled.clone(),
+        cleanup: input.cleanup.clone(),
+        filters: input.filters.clone(),
+        exclusions: input.exclusions.clone(),
+        actions: input.actions.clone(),
+        add_import_exclusion: input.add_import_exclusion,
+    }
+}
+
+fn summary_of(row: run::Model) -> RunSummary {
+    RunSummary {
+        id: row.id,
+        rule_id: row.rule_id,
+        rule_name: row.rule_name,
+        kind: RuleKind::parse(&row.kind).unwrap_or_default(),
+        dry_run: row.dry_run,
+        trigger: row.trigger,
+        started_at: row.started_at,
+        finished_at: row.finished_at,
+        status: RunStatus::parse(&row.status),
+        matched: row.matched,
+        acted: row.acted,
+        failed: row.failed,
+        waiting: row.waiting,
+        excluded: row.excluded,
+        message: row.message,
+    }
+}
+
+fn item_of(row: run_item::Model) -> RunItem {
+    RunItem {
+        id: row.id,
+        subject: row.subject,
+        title_id: row.title_id,
+        name: row.name,
+        reasons: serde_json::from_value(row.reasons).unwrap_or_default(),
+        outcome: Outcome::parse(&row.outcome),
+        actions: serde_json::from_value(row.actions).unwrap_or_default(),
+        note: row.note,
+    }
+}
+
+fn minutes_in(value: Option<i64>, what: &str) -> Result<()> {
+    if let Some(minutes) = value
+        && !(1..=MAX_WINDOW_MINUTES).contains(&minutes)
+    {
+        return Err(Error::invalid(format!("{what} is 1 to {MAX_WINDOW_MINUTES} minutes")));
+    }
+    Ok(())
+}
+
+fn days_in(value: Option<i64>, what: &str) -> Result<()> {
+    if let Some(days) = value
+        && !(0..=36_500).contains(&days)
+    {
+        return Err(Error::invalid(format!("{what} is 0 to 36500 days")));
+    }
+    Ok(())
+}
+
+fn ids_of(title: &Title) -> TitleIds {
+    TitleIds {
+        tmdb: title.links.get("tmdb").cloned(),
+        tvdb: title.links.get("tvdb").cloned(),
+        imdb: title.links.get("imdb").cloned(),
+        musicbrainz: title.links.get("musicbrainz").cloned(),
+    }
+}
+
+fn server_kind(media_type: &str) -> MediaServerLibraryKind {
+    if media_type == mediarr_tv::MEDIA_TYPE { MediaServerLibraryKind::Show } else { MediaServerLibraryKind::Movie }
+}
+
+fn named(title: &Title) -> String {
+    match title.year {
+        Some(year) => format!("{} ({year})", title.name),
+        None => title.name.clone(),
+    }
+}
+
+fn ok(action: Action, message: impl Into<String>) -> ActionResult {
+    ActionResult { action, ok: true, message: Some(message.into()) }
+}
+
+fn failed(action: Action, message: impl std::fmt::Display) -> ActionResult {
+    ActionResult { action, ok: false, message: Some(message.to_string()) }
+}
+
+impl Maintenance {
+    pub fn new(core: Core) -> Self {
+        Self { inner: Arc::new(Inner { core, running: Mutex::new(()) }) }
+    }
+
+    fn core(&self) -> &Core {
+        &self.inner.core
+    }
+
+    fn downloads(&self) -> Result<Arc<Downloads>> {
+        self.core()
+            .service::<Downloads>()
+            .ok_or_else(|| Error::Internal("the download clients are not running".into()))
+    }
+
+    fn servers(&self) -> Option<Arc<MediaServers>> {
+        self.core().service::<MediaServers>()
+    }
+
+    // ----- rules ---------------------------------------------------------------------------
+
+    /// Whether rules can act right now, and what they can be about.
+    pub async fn status(&self) -> Result<Status> {
+        let watch_status = match self.servers() {
+            Some(servers) => servers
+                .list()
+                .await
+                .map_err(|e| Error::Internal(e.to_string()))?
+                .iter()
+                .any(|s| s.enabled && s.sync_watch_status),
+            None => false,
+        };
+        let media_types = self
+            .core()
+            .media_types()
+            .descriptors()
+            .into_iter()
+            .filter(|d| CLEANUP_TYPES.contains(&d.id.as_str()))
+            .map(|d| MediaTypeOption { media_type: d.id, label: d.label })
+            .collect();
+        Ok(Status {
+            safe_mode: self.core().fs().safe_mode(),
+            recycle_bin: self.core().recycle_bin().is_set(),
+            watch_status,
+            media_types,
+        })
+    }
+
+    async fn view(&self, row: rule::Model) -> Result<Rule> {
+        let last = run::Entity::find()
+            .filter(run::Column::RuleId.eq(row.id))
+            .order_by_desc(run::Column::StartedAt)
+            .order_by_desc(run::Column::Id)
+            .one(self.core().db().conn())
+            .await?;
+        Ok(Rule {
+            id: row.id,
+            rule: input_of(&row),
+            last_run_at: row.last_run_at,
+            next_run_at: row.next_run_at,
+            last_run: last.map(summary_of),
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    async fn row(&self, id: i64) -> Result<rule::Model> {
+        rule::Entity::find_by_id(id)
+            .one(self.core().db().conn())
+            .await?
+            .ok_or_else(|| Error::not_found(format!("maintenance rule {id}")))
+    }
+
+    pub async fn rules(&self) -> Result<Vec<Rule>> {
+        let rows = rule::Entity::find().order_by_asc(rule::Column::Name).all(self.core().db().conn()).await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.view(row).await?);
+        }
+        Ok(out)
+    }
+
+    pub async fn rule(&self, id: i64) -> Result<Rule> {
+        let row = self.row(id).await?;
+        self.view(row).await
+    }
+
+    async fn checked(&self, mut input: RuleInput, except: Option<i64>) -> Result<RuleInput> {
+        input.name = input.name.trim().to_string();
+        if input.name.is_empty() || input.name.chars().count() > 200 {
+            return Err(Error::invalid("a rule needs a name of at most 200 characters"));
+        }
+        let taken = rule::Entity::find()
+            .filter(rule::Column::Name.eq(input.name.clone()))
+            .one(self.core().db().conn())
+            .await?
+            .is_some_and(|other| Some(other.id) != except);
+        if taken {
+            return Err(Error::conflict(format!("a rule called {} exists already", input.name)));
+        }
+        if !(MIN_INTERVAL_MINUTES..=MAX_INTERVAL_MINUTES).contains(&input.interval_minutes) {
+            return Err(Error::invalid(format!(
+                "a rule runs every {MIN_INTERVAL_MINUTES} to {MAX_INTERVAL_MINUTES} minutes"
+            )));
+        }
+        if !(0..=MAX_GRACE_HOURS).contains(&input.grace_hours) {
+            return Err(Error::invalid(format!("the grace period is 0 to {MAX_GRACE_HOURS} hours")));
+        }
+        let mut actions = input.actions.clone();
+        actions.sort();
+        actions.dedup();
+        if actions.is_empty() {
+            return Err(Error::invalid("a rule needs at least one action"));
+        }
+        if let Some(wrong) = actions.iter().find(|a| !a.applies_to(input.kind)) {
+            return Err(Error::invalid(format!(
+                "{} is not something a {} rule can do",
+                wrong.label(),
+                input.kind.as_str()
+            )));
+        }
+        input.actions = actions;
+        for media_type in &input.filters.media_types {
+            if self.core().media_types().get(media_type).is_none() {
+                return Err(Error::invalid(format!("there is no media type {media_type}")));
+            }
+            if input.kind == RuleKind::Cleanup && !CLEANUP_TYPES.contains(&media_type.as_str()) {
+                return Err(Error::invalid(format!("titles of {media_type} cannot be cleaned up")));
+            }
+        }
+        match input.kind {
+            RuleKind::Stalled => {
+                let c = &mut input.stalled;
+                if !c.any_set() {
+                    return Err(Error::invalid("a stalled-download rule needs at least one condition"));
+                }
+                minutes_in(c.no_progress_minutes, "the time without progress")?;
+                minutes_in(c.no_peers_minutes, "the time without peers")?;
+                minutes_in(c.metadata_minutes, "the time fetching metadata")?;
+                if c.slow_below_kib.is_some() {
+                    if c.slow_minutes == 0 {
+                        c.slow_minutes = 30;
+                    }
+                    minutes_in(Some(c.slow_minutes), "the window the speed is averaged over")?;
+                }
+                if c.slow_below_kib.is_some_and(|k| k <= 0) {
+                    return Err(Error::invalid("the slowest speed allowed is more than 0 KiB/s"));
+                }
+            }
+            RuleKind::Cleanup => {
+                let c = &mut input.cleanup;
+                if !c.any_set() {
+                    return Err(Error::invalid("a cleanup rule needs at least one condition"));
+                }
+                days_in(c.added_days, "the age")?;
+                days_in(c.unwatched_days, "the time unwatched")?;
+                for size in [c.size_above_gib, c.size_below_gib].into_iter().flatten() {
+                    if !size.is_finite() || size < 0.0 {
+                        return Err(Error::invalid("a size is a number of GiB, 0 or more"));
+                    }
+                }
+                c.qualities = c.qualities.iter().map(|q| q.trim().to_string()).filter(|q| !q.is_empty()).collect();
+                if let Some(rating) = &mut c.rating {
+                    rating.source = rating.source.trim().to_lowercase();
+                    if rating.source.is_empty() || (rating.below.is_none() && rating.above.is_none()) {
+                        return Err(Error::invalid("a rating condition needs a source and a bound"));
+                    }
+                }
+            }
+        }
+        days_in(input.exclusions.requested_within_days, "the request window")?;
+        Ok(input)
+    }
+
+    pub async fn create(&self, input: RuleInput) -> Result<Rule> {
+        self.core().events().allow_change()?;
+        let input = self.checked(input, None).await?;
+        let now = mediarr_db::now();
+        let saved = rule::ActiveModel {
+            name: Set(input.name.clone()),
+            kind: Set(input.kind.as_str().to_string()),
+            enabled: Set(input.enabled),
+            dry_run: Set(input.dry_run),
+            interval_minutes: Set(input.interval_minutes),
+            definition: Set(serde_json::to_value(definition_of(&input)).unwrap_or(Value::Null)),
+            last_run_at: Set(None),
+            next_run_at: Set(Some(now + Duration::minutes(input.interval_minutes))),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(self.core().db().conn())
+        .await?;
+        let view = self.view(saved).await?;
+        self.core().events().publish(RULE_RESOURCE, EventAction::Created, Some(view.id), &view);
+        Ok(view)
+    }
+
+    pub async fn update(&self, id: i64, input: RuleInput) -> Result<Rule> {
+        self.core().events().allow_change()?;
+        let row = self.row(id).await?;
+        let input = self.checked(input, Some(id)).await?;
+        if input.kind != kind_of(&row) {
+            return Err(Error::invalid("a rule keeps its kind; make a new rule for the other kind"));
+        }
+        let next = row.last_run_at.unwrap_or(row.created_at) + Duration::minutes(input.interval_minutes);
+        let mut active: rule::ActiveModel = row.into();
+        active.name = Set(input.name.clone());
+        active.enabled = Set(input.enabled);
+        active.dry_run = Set(input.dry_run);
+        active.interval_minutes = Set(input.interval_minutes);
+        active.definition = Set(serde_json::to_value(definition_of(&input)).unwrap_or(Value::Null));
+        active.next_run_at = Set(Some(next));
+        active.updated_at = Set(mediarr_db::now());
+        let saved = active.update(self.core().db().conn()).await?;
+        let view = self.view(saved).await?;
+        self.core().events().publish(RULE_RESOURCE, EventAction::Updated, Some(id), &view);
+        Ok(view)
+    }
+
+    /// Deletes a rule. Its runs stay in the history.
+    pub async fn delete(&self, id: i64) -> Result<()> {
+        self.core().events().allow_change()?;
+        self.row(id).await?;
+        self.core()
+            .db()
+            .write(|txn| async move {
+                candidate::Entity::delete_many().filter(candidate::Column::RuleId.eq(id)).exec(&*txn).await?;
+                rule::Entity::delete_by_id(id).exec(&*txn).await?;
+                Ok::<_, Error>(())
+            })
+            .await?;
+        self.core().events().deleted(RULE_RESOURCE, id);
+        Ok(())
+    }
+
+    // ----- runs ----------------------------------------------------------------------------
+
+    /// Runs newest first: of one rule or of all, only dry runs or only real ones or both.
+    pub async fn runs(&self, paging: Paging, rule_id: Option<i64>, dry_run: Option<bool>) -> Result<Page<RunSummary>> {
+        let mut select = run::Entity::find();
+        if let Some(rule_id) = rule_id {
+            select = select.filter(run::Column::RuleId.eq(rule_id));
+        }
+        if let Some(dry_run) = dry_run {
+            select = select.filter(run::Column::DryRun.eq(dry_run));
+        }
+        let total = select.clone().count(self.core().db().conn()).await?;
+        let rows = select
+            .order_by_desc(run::Column::StartedAt)
+            .order_by_desc(run::Column::Id)
+            .offset(paging.offset())
+            .limit(paging.page_size())
+            .all(self.core().db().conn())
+            .await?;
+        Ok(paging.page_of(total, rows.into_iter().map(summary_of).collect()))
+    }
+
+    pub async fn run_detail(&self, id: i64) -> Result<RunDetail> {
+        let row = run::Entity::find_by_id(id)
+            .one(self.core().db().conn())
+            .await?
+            .ok_or_else(|| Error::not_found(format!("maintenance run {id}")))?;
+        let items = run_item::Entity::find()
+            .filter(run_item::Column::RunId.eq(id))
+            .order_by_asc(run_item::Column::Id)
+            .all(self.core().db().conn())
+            .await?;
+        Ok(RunDetail { run: summary_of(row), items: items.into_iter().map(item_of).collect() })
+    }
+
+    /// Deletes the stored runs of a rule, or every run.
+    pub async fn clear_runs(&self, rule_id: Option<i64>) -> Result<()> {
+        self.core().events().allow_change()?;
+        self.core()
+            .db()
+            .write(|txn| async move {
+                let mut runs = run::Entity::find().select_only().column(run::Column::Id);
+                if let Some(rule_id) = rule_id {
+                    runs = runs.filter(run::Column::RuleId.eq(rule_id));
+                }
+                let ids: Vec<i64> = runs.into_tuple().all(&*txn).await?;
+                for chunk in ids.chunks(500) {
+                    run_item::Entity::delete_many()
+                        .filter(run_item::Column::RunId.is_in(chunk.to_vec()))
+                        .exec(&*txn)
+                        .await?;
+                    run::Entity::delete_many().filter(run::Column::Id.is_in(chunk.to_vec())).exec(&*txn).await?;
+                }
+                Ok::<_, Error>(())
+            })
+            .await?;
+        self.core().events().publish(RUN_RESOURCE, EventAction::Sync, None, &Value::Null);
+        Ok(())
+    }
+
+    /// What the scheduled command does: takes a look at the queue's downloads, then runs
+    /// every enabled rule whose time has come.
+    pub async fn tick(&self) -> Result<String> {
+        if let Err(error) = self.sample().await {
+            tracing::warn!(%error, "the queue could not be looked at for stalled downloads");
+        }
+        let now = mediarr_db::now();
+        let due = rule::Entity::find()
+            .filter(rule::Column::Enabled.eq(true))
+            .order_by_asc(rule::Column::Id)
+            .all(self.core().db().conn())
+            .await?
+            .into_iter()
+            .filter(|r| r.next_run_at.is_none_or(|next| next <= now))
+            .collect::<Vec<_>>();
+        let mut lines = Vec::new();
+        for row in due {
+            let name = row.name.clone();
+            match self.run_row(row, None, "scheduled").await {
+                Ok(detail) => lines.push(format!("{name}: {}", detail.run.message)),
+                Err(error) => lines.push(format!("{name}: {error}")),
+            }
+        }
+        Ok(if lines.is_empty() { "No rule was due".into() } else { lines.join("; ") })
+    }
+
+    /// Runs a rule now; `dry_run` overrides the rule's own setting for this run.
+    pub async fn run_now(&self, id: i64, request: RunRequest) -> Result<RunDetail> {
+        let row = self.row(id).await?;
+        let dry_run = request.dry_run.unwrap_or(row.dry_run);
+        let input = input_of(&row);
+        if !dry_run && self.core().fs().safe_mode() && input.actions.iter().any(|a| a.deletes()) {
+            return Err(Error::conflict(
+                "Safe mode is on and this rule deletes: only a dry run can be done. Turn safe mode off to let it act.",
+            ));
+        }
+        if !dry_run {
+            self.core().events().allow_change()?;
+        }
+        self.run_row(row, Some(dry_run), "manual").await
+    }
+
+    async fn run_row(&self, row: rule::Model, dry_run: Option<bool>, trigger: &str) -> Result<RunDetail> {
+        let _one_at_a_time = self.inner.running.lock().await;
+        let input = input_of(&row);
+        let dry_run = dry_run.unwrap_or(input.dry_run);
+        let started = mediarr_db::now();
+        let refused =
+            !dry_run && input.actions.iter().any(|a| a.deletes()) && self.core().fs().safe_mode();
+        let found = match input.kind {
+            RuleKind::Stalled => self.stalled_found(&input, started).await,
+            RuleKind::Cleanup => self.cleanup_found(&input, started).await,
+        };
+        let (status, done, message) = match found {
+            Err(error) => (RunStatus::Failed, Vec::new(), format!("The rule could not look at everything: {error}")),
+            Ok(found) => {
+                let waiting = self.grace(row.id, &input, &found, started).await?;
+                let mut done = Vec::with_capacity(found.len());
+                for item in found {
+                    done.push(self.decide(&input, item, &waiting, dry_run, refused).await);
+                }
+                let status = if refused { RunStatus::Refused } else { RunStatus::Completed };
+                let message = Self::message(&input, &done, dry_run, refused);
+                (status, done, message)
+            }
+        };
+        let finished = mediarr_db::now();
+        let count = |outcome: Outcome| done.iter().filter(|d| d.outcome == outcome).count() as i32;
+        let summary = run::ActiveModel {
+            rule_id: Set(row.id),
+            rule_name: Set(row.name.clone()),
+            kind: Set(row.kind.clone()),
+            dry_run: Set(dry_run),
+            trigger: Set(trigger.to_string()),
+            started_at: Set(started),
+            finished_at: Set(finished),
+            status: Set(status.as_str().to_string()),
+            matched: Set(done.iter().filter(|d| d.outcome != Outcome::Excluded).count() as i32),
+            acted: Set(count(Outcome::Acted) + count(Outcome::WouldAct)),
+            failed: Set(count(Outcome::Failed)),
+            waiting: Set(count(Outcome::Waiting)),
+            excluded: Set(count(Outcome::Excluded)),
+            message: Set(message.clone()),
+            ..Default::default()
+        };
+        let rule_id = row.id;
+        let next = finished + Duration::minutes(row.interval_minutes);
+        let scheduled = trigger == "scheduled";
+        let (summary, done_ref) = (&summary, &done);
+        let run_id = self
+            .core()
+            .db()
+            .write(|txn| async move {
+                let saved = summary.clone().insert(&*txn).await?;
+                for chunk in done_ref.chunks(200) {
+                    let rows = chunk.iter().map(|d| run_item::ActiveModel {
+                        run_id: Set(saved.id),
+                        subject: Set(d.found.subject.to_string()),
+                        subject_key: Set(d.found.key.chars().take(300).collect()),
+                        title_id: Set(d.found.title_id),
+                        name: Set(d.found.name.chars().take(500).collect()),
+                        reasons: Set(serde_json::to_value(&d.found.reasons).unwrap_or(Value::Null)),
+                        outcome: Set(d.outcome.as_str().to_string()),
+                        actions: Set(serde_json::to_value(&d.actions).unwrap_or(Value::Null)),
+                        note: Set(d.note.clone()),
+                        ..Default::default()
+                    });
+                    run_item::Entity::insert_many(rows).exec(&*txn).await?;
+                }
+                if let Some(rule) = rule::Entity::find_by_id(rule_id).one(&*txn).await? {
+                    // A run on request leaves the schedule as it is.
+                    let reschedule = scheduled || rule.next_run_at.is_none();
+                    let mut active: rule::ActiveModel = rule.into();
+                    active.last_run_at = Set(Some(finished));
+                    if reschedule {
+                        active.next_run_at = Set(Some(next));
+                    }
+                    active.update(&*txn).await?;
+                }
+                Ok::<_, Error>(saved.id)
+            })
+            .await?;
+        let detail = self.run_detail(run_id).await?;
+        self.core().events().publish(RUN_RESOURCE, EventAction::Created, Some(run_id), &detail.run);
+        if let Ok(view) = self.rule(rule_id).await {
+            self.core().events().publish(RULE_RESOURCE, EventAction::Updated, Some(rule_id), &view);
+        }
+        if !dry_run && !refused && input.actions.contains(&Action::Notify) {
+            self.notify(&input, &done);
+        }
+        tracing::info!(rule = %row.name, dry_run, status = status.as_str(), "{message}");
+        Ok(detail)
+    }
+
+    fn message(input: &RuleInput, done: &[Done], dry_run: bool, refused: bool) -> String {
+        let count = |outcome: Outcome| done.iter().filter(|d| d.outcome == outcome).count();
+        let noun = if input.kind == RuleKind::Stalled { "download" } else { "title" };
+        let plural = |n: usize| if n == 1 { noun.to_string() } else { format!("{noun}s") };
+        let mut parts = Vec::new();
+        if refused {
+            let n = count(Outcome::Refused);
+            parts.push(format!("Safe mode is on: {n} {} would have been acted on", plural(n)));
+        } else if dry_run {
+            let n = count(Outcome::WouldAct);
+            parts.push(format!("Dry run: {n} {} would be acted on", plural(n)));
+        } else {
+            let n = count(Outcome::Acted);
+            parts.push(format!("{n} {} acted on", plural(n)));
+            let failed = count(Outcome::Failed);
+            if failed > 0 {
+                parts.push(format!("{failed} failed"));
+            }
+        }
+        let waiting = count(Outcome::Waiting);
+        if waiting > 0 {
+            parts.push(format!("{waiting} in their grace period"));
+        }
+        let excluded = count(Outcome::Excluded);
+        if excluded > 0 {
+            parts.push(format!("{excluded} excluded"));
+        }
+        parts.join(", ")
+    }
+
+    fn notify(&self, input: &RuleInput, done: &[Done]) {
+        let acted: Vec<&Done> = done.iter().filter(|d| matches!(d.outcome, Outcome::Acted | Outcome::Failed)).collect();
+        if acted.is_empty() {
+            return;
+        }
+        let lines = acted
+            .iter()
+            .map(|d| {
+                let what: Vec<String> = d
+                    .actions
+                    .iter()
+                    .filter(|a| a.action != Action::Notify)
+                    .map(|a| {
+                        if a.ok {
+                            a.action.label().to_string()
+                        } else {
+                            format!("{} failed: {}", a.action.label(), a.message.clone().unwrap_or_default())
+                        }
+                    })
+                    .collect();
+                format!("{} — {} ({})", d.found.name, d.found.reasons.join("; "), what.join(", "))
+            })
+            .collect();
+        let failed = acted.iter().filter(|d| d.outcome == Outcome::Failed).count();
+        let noun = if input.kind == RuleKind::Stalled { "download" } else { "title" };
+        let subject = if failed > 0 {
+            format!("{} {noun}(s) handled, {failed} with failures", acted.len())
+        } else {
+            format!("{} {noun}(s) handled", acted.len())
+        };
+        self.core().events().announce(Body::Maintenance { source: input.name.clone(), subject, lines });
+    }
+
+    /// The keys still in their grace period. What matches is remembered from the first time
+    /// it matched; what no longer matches is forgotten, so its grace starts over.
+    async fn grace(
+        &self,
+        rule_id: i64,
+        input: &RuleInput,
+        found: &[Found],
+        now: DateTime<Utc>,
+    ) -> Result<HashMap<String, DateTime<Utc>>> {
+        let matched: Vec<String> = found.iter().filter(|f| f.excluded.is_none()).map(|f| f.key.clone()).collect();
+        let matched = &matched;
+        let firsts: HashMap<String, DateTime<Utc>> = self
+            .core()
+            .db()
+            .write(|txn| async move {
+                let known = candidate::Entity::find().filter(candidate::Column::RuleId.eq(rule_id)).all(&*txn).await?;
+                let wanted: HashSet<&String> = matched.iter().collect();
+                let gone: Vec<i64> =
+                    known.iter().filter(|c| !wanted.contains(&c.subject_key)).map(|c| c.id).collect();
+                for chunk in gone.chunks(500) {
+                    candidate::Entity::delete_many().filter(candidate::Column::Id.is_in(chunk.to_vec())).exec(&*txn).await?;
+                }
+                let mut firsts = HashMap::new();
+                let known: HashMap<&String, &candidate::Model> = known.iter().map(|c| (&c.subject_key, c)).collect();
+                for key in matched {
+                    match known.get(key) {
+                        Some(row) => {
+                            firsts.insert(key.clone(), row.first_matched_at);
+                            let mut active: candidate::ActiveModel = (*row).clone().into();
+                            active.last_matched_at = Set(now);
+                            active.update(&*txn).await?;
+                        }
+                        None => {
+                            candidate::ActiveModel {
+                                rule_id: Set(rule_id),
+                                subject_key: Set(key.chars().take(300).collect()),
+                                first_matched_at: Set(now),
+                                last_matched_at: Set(now),
+                                ..Default::default()
+                            }
+                            .insert(&*txn)
+                            .await?;
+                            firsts.insert(key.clone(), now);
+                        }
+                    }
+                }
+                Ok::<_, Error>(firsts)
+            })
+            .await?;
+        let grace = Duration::hours(input.grace_hours);
+        Ok(firsts.into_iter().filter(|(_, first)| now - *first < grace).map(|(key, first)| (key, first + grace)).collect())
+    }
+
+    async fn decide(
+        &self,
+        input: &RuleInput,
+        found: Found,
+        waiting: &HashMap<String, DateTime<Utc>>,
+        dry_run: bool,
+        refused: bool,
+    ) -> Done {
+        if let Some(why) = found.excluded.clone() {
+            return Done { found, outcome: Outcome::Excluded, actions: Vec::new(), note: Some(why) };
+        }
+        if let Some(until) = waiting.get(&found.key) {
+            let note = format!("in its grace period until {}", until.format("%Y-%m-%d %H:%M UTC"));
+            return Done { found, outcome: Outcome::Waiting, actions: Vec::new(), note: Some(note) };
+        }
+        let planned: Vec<ActionResult> = input
+            .actions
+            .iter()
+            .map(|a| ActionResult { action: *a, ok: true, message: None })
+            .collect();
+        if refused {
+            let note = "safe mode is on, so nothing was done".to_string();
+            return Done { found, outcome: Outcome::Refused, actions: planned, note: Some(note) };
+        }
+        if dry_run {
+            return Done { found, outcome: Outcome::WouldAct, actions: planned, note: None };
+        }
+        let actions = match &found.target {
+            Target::Download { queue_id } => self.act_on_download(input, *queue_id).await,
+            Target::Title { title } => self.act_on_title(input, title).await,
+        };
+        let outcome = if actions.iter().all(|a| a.ok) { Outcome::Acted } else { Outcome::Failed };
+        Done { found, outcome, actions, note: None }
+    }
+
+    // ----- stalled downloads ---------------------------------------------------------------
+
+    async fn queue(&self) -> Result<Vec<QueueItem>> {
+        let downloads = self.downloads()?;
+        let mut out = Vec::new();
+        let mut page = 1;
+        loop {
+            let paging = Paging::new(page, mediarr_core::paging::MAX_PAGE_SIZE)?;
+            let found = downloads.queue(paging, None, false).await.map_err(|e| Error::Internal(e.to_string()))?;
+            let got = found.records.len();
+            out.extend(found.records);
+            if got == 0 || out.len() as u64 >= found.total {
+                return Ok(out);
+            }
+            page += 1;
+        }
+    }
+
+    /// Takes one more look at each download in the queue and keeps what it saw.
+    async fn sample(&self) -> Result<()> {
+        let items = self.queue().await?;
+        let now = mediarr_db::now();
+        let items = &items;
+        self.core()
+            .db()
+            .write(|txn| async move {
+                let known = download_watch::Entity::find().all(&*txn).await?;
+                let present = stalled::keys(items);
+                let mut by_key: HashMap<String, download_watch::Model> = HashMap::new();
+                for row in known {
+                    let key = format!("{}:{}", row.client_id, row.download_id);
+                    if present.contains(&key) {
+                        by_key.insert(key, row);
+                    } else {
+                        download_watch::Entity::delete_by_id(row.id).exec(&*txn).await?;
+                    }
+                }
+                for item in items {
+                    let key = stalled::key_of(item);
+                    match by_key.remove(&key) {
+                        Some(row) => {
+                            let samples = stalled::next_samples(stalled::parse_samples(&row.samples), item, now);
+                            let restarted = samples.len() <= 1;
+                            let mut active: download_watch::ActiveModel = row.into();
+                            active.samples = Set(serde_json::to_value(&samples).unwrap_or(Value::Null));
+                            active.sampled_at = Set(now);
+                            if restarted {
+                                active.first_seen_at = Set(now);
+                            }
+                            active.update(&*txn).await?;
+                        }
+                        None => {
+                            let samples = stalled::next_samples(Vec::new(), item, now);
+                            download_watch::ActiveModel {
+                                client_id: Set(item.download_client_id),
+                                download_id: Set(item.download_id.chars().take(300).collect()),
+                                first_seen_at: Set(now),
+                                sampled_at: Set(now),
+                                samples: Set(serde_json::to_value(&samples).unwrap_or(Value::Null)),
+                                ..Default::default()
+                            }
+                            .insert(&*txn)
+                            .await?;
+                        }
+                    }
+                }
+                Ok::<_, Error>(())
+            })
+            .await
+    }
+
+    async fn stalled_found(&self, input: &RuleInput, now: DateTime<Utc>) -> Result<Vec<Found>> {
+        self.sample().await?;
+        let items = self.queue().await?;
+        let samples: HashMap<String, Vec<Sample>> = download_watch::Entity::find()
+            .all(self.core().db().conn())
+            .await?
+            .into_iter()
+            .map(|row| (format!("{}:{}", row.client_id, row.download_id), stalled::parse_samples(&row.samples)))
+            .collect();
+        let title_ids: Vec<i64> = items.iter().filter_map(|i| i.title_id).collect();
+        let titles: HashMap<i64, Title> =
+            self.core().library().titles(&title_ids).await?.into_iter().map(|t| (t.id, t)).collect();
+        let requests = self.requests(&title_ids).await?;
+        let tag_names = self.tag_names().await?;
+        let filters = &input.filters;
+        let empty_files = Vec::new();
+        let mut out = Vec::new();
+        for item in &items {
+            if !filters.media_types.is_empty()
+                && !item.media_type.as_ref().is_some_and(|m| filters.media_types.contains(m))
+            {
+                continue;
+            }
+            if !filters.download_clients.is_empty() && !filters.download_clients.contains(&item.download_client_id) {
+                continue;
+            }
+            let title = item.title_id.and_then(|id| titles.get(&id));
+            let no_requests = Vec::new();
+            let title_requests = item.title_id.and_then(|id| requests.get(&id)).unwrap_or(&no_requests);
+            let title_filters = !filters.include_tags.is_empty()
+                || !filters.exclude_tags.is_empty()
+                || !filters.root_folders.is_empty()
+                || !filters.profiles.is_empty()
+                || filters.monitored.is_some();
+            if title_filters {
+                let Some(title) = title else { continue };
+                let facts = TitleFacts { title, files: &empty_files, requests: title_requests, watches: None };
+                if !cleanup::passes(filters, &facts) {
+                    continue;
+                }
+            }
+            let key = stalled::key_of(item);
+            let seen = samples.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+            let Some(reasons) = stalled::matches(&input.stalled, input.combine, item, seen, now) else { continue };
+            let excluded = match (item.title_id, title) {
+                (Some(id), Some(title)) => {
+                    let mut tags = title.tags.clone();
+                    title.versions.iter().for_each(|v| tags.extend(v.tags.iter().copied()));
+                    cleanup::excluded(&input.exclusions, id, &tags, title_requests, &tag_names, now)
+                }
+                _ => None,
+            };
+            let name = match &item.title_name {
+                Some(title_name) => format!("{} ({title_name})", item.title),
+                None => item.title.clone(),
+            };
+            out.push(Found {
+                subject: "download",
+                key,
+                title_id: item.title_id,
+                name,
+                reasons,
+                excluded,
+                target: Target::Download { queue_id: item.id },
+            });
+        }
+        Ok(out)
+    }
+
+    async fn act_on_download(&self, input: &RuleInput, queue_id: i64) -> Vec<ActionResult> {
+        let has = |a: Action| input.actions.contains(&a);
+        let mut out = Vec::new();
+        let downloads = match self.downloads() {
+            Ok(downloads) => downloads,
+            Err(error) => {
+                return input.actions.iter().map(|a| failed(*a, &error)).collect();
+            }
+        };
+        // What it was grabbed for, kept before the entry leaves the queue.
+        let grab = if has(Action::Research) { Some(downloads.grab_of(queue_id).await) } else { None };
+        if has(Action::Blocklist) || has(Action::RemoveFromClient) {
+            let removal = QueueRemoval {
+                remove_from_client: has(Action::RemoveFromClient),
+                blocklist: has(Action::Blocklist),
+                skip_redownload: true,
+                change_category: false,
+            };
+            match downloads.remove_from_queue(queue_id, removal).await {
+                Ok(()) => {
+                    if has(Action::RemoveFromClient) {
+                        out.push(ok(Action::RemoveFromClient, "removed from the client with its data"));
+                    }
+                    if has(Action::Blocklist) {
+                        out.push(ok(Action::Blocklist, "the release is blocklisted"));
+                    }
+                }
+                Err(error) => {
+                    for action in [Action::RemoveFromClient, Action::Blocklist] {
+                        if has(action) {
+                            out.push(failed(action, &error));
+                        }
+                    }
+                    return out;
+                }
+            }
+        }
+        if let Some(grab) = grab {
+            let result = match grab {
+                Ok(grab) => downloads.search_instead_of(&grab).await,
+                Err(error) => Err(error),
+            };
+            out.push(match result {
+                Ok(()) => ok(Action::Research, "searching for another release"),
+                Err(error) => failed(Action::Research, error),
+            });
+        }
+        if has(Action::Notify) {
+            out.push(ok(Action::Notify, "in the notification"));
+        }
+        out
+    }
+
+    // ----- library cleanup -----------------------------------------------------------------
+
+    async fn tag_names(&self) -> Result<BTreeMap<i64, String>> {
+        Ok(self.core().tags().list().await?.into_iter().map(|t| (t.id, t.label)).collect())
+    }
+
+    /// The requests made for each of the titles, with who made them.
+    async fn requests(&self, title_ids: &[i64]) -> Result<HashMap<i64, Vec<RequestFact>>> {
+        use mediarr_users::entity::{request, user};
+        let mut out: HashMap<i64, Vec<RequestFact>> = HashMap::new();
+        if title_ids.is_empty() {
+            return Ok(out);
+        }
+        let users: HashMap<i64, String> = user::Entity::find()
+            .all(self.core().db().conn())
+            .await?
+            .into_iter()
+            .map(|u| (u.id, u.display_name.clone().filter(|d| !d.trim().is_empty()).unwrap_or(u.username)))
+            .collect();
+        let mut ids = title_ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        for chunk in ids.chunks(500) {
+            let rows = request::Entity::find()
+                .filter(request::Column::TitleId.is_in(chunk.to_vec()))
+                .all(self.core().db().conn())
+                .await?;
+            for row in rows {
+                let Some(title_id) = row.title_id else { continue };
+                out.entry(title_id).or_default().push(RequestFact {
+                    user_id: row.requested_by,
+                    user_name: users.get(&row.requested_by).cloned().unwrap_or_else(|| format!("user {}", row.requested_by)),
+                    status: row.status,
+                    created_at: row.created_at,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    async fn cleanup_found(&self, input: &RuleInput, now: DateTime<Utc>) -> Result<Vec<Found>> {
+        let media_types: Vec<String> = if input.filters.media_types.is_empty() {
+            CLEANUP_TYPES
+                .iter()
+                .filter(|m| self.core().media_types().get(m).is_some())
+                .map(|m| m.to_string())
+                .collect()
+        } else {
+            input.filters.media_types.clone()
+        };
+        let conditions = &input.cleanup;
+        let wants_watch = conditions.watched_by.is_some() || conditions.unwatched_days.is_some();
+        let servers = if wants_watch { self.servers() } else { None };
+        let tag_names = self.tag_names().await?;
+        let mut out = Vec::new();
+        for media_type in media_types {
+            let titles = self.core().library().all_titles(&media_type).await?;
+            let ids: Vec<i64> = titles.iter().map(|t| t.id).collect();
+            let files = self.core().files().of_titles(&ids).await?;
+            let requests = self.requests(&ids).await?;
+            let (no_files, no_requests) = (Vec::new(), Vec::new());
+            for title in &titles {
+                let mut facts = TitleFacts {
+                    title,
+                    files: files.get(&title.id).unwrap_or(&no_files),
+                    requests: requests.get(&title.id).unwrap_or(&no_requests),
+                    watches: None,
+                };
+                if !cleanup::passes(&input.filters, &facts) {
+                    continue;
+                }
+                if let Some(servers) = &servers {
+                    facts.watches = servers
+                        .watched(&ids_of(title), server_kind(&media_type))
+                        .await
+                        .map_err(|e| Error::Internal(e.to_string()))
+                        .map(Some)?;
+                }
+                let Some(reasons) = cleanup::matches(conditions, input.combine, &facts, now) else { continue };
+                let excluded =
+                    cleanup::excluded(&input.exclusions, title.id, &facts.tags(), facts.requests, &tag_names, now);
+                out.push(Found {
+                    subject: "title",
+                    key: format!("title:{}", title.id),
+                    title_id: Some(title.id),
+                    name: named(title),
+                    reasons,
+                    excluded,
+                    target: Target::Title { title: Box::new(title.clone()) },
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    async fn act_on_title(&self, input: &RuleInput, title: &Title) -> Vec<ActionResult> {
+        let has = |a: Action| input.actions.contains(&a);
+        let mut out = Vec::new();
+        let core = self.core();
+        let deletes_files = has(Action::DeleteFiles);
+        if deletes_files && !core.recycle_bin().is_set() {
+            out.push(failed(
+                Action::DeleteFiles,
+                "no recycle bin is set; set one in Media Management so deleted files can be got back",
+            ));
+            return out;
+        }
+        if has(Action::RemoveFromCollections) {
+            let result = match self.servers() {
+                Some(servers) => servers
+                    .remove_from_collections(&ids_of(title), server_kind(&title.media_type))
+                    .await
+                    .map_err(|e| e.to_string()),
+                None => Err("no media servers are set up".to_string()),
+            };
+            match result {
+                Ok(names) if names.is_empty() => out.push(ok(Action::RemoveFromCollections, "in no collection")),
+                Ok(names) => out.push(ok(Action::RemoveFromCollections, format!("taken out of {}", names.join(", ")))),
+                Err(error) => {
+                    out.push(failed(Action::RemoveFromCollections, error));
+                    return out;
+                }
+            }
+        }
+        if has(Action::Unmonitor) {
+            let mut error = None;
+            let mut changed = 0;
+            for version in title.versions.iter().filter(|v| v.monitored) {
+                let change = VersionChange { monitored: Some(false), ..Default::default() };
+                match core.library().update_version(version.id, change).await {
+                    Ok(_) => changed += 1,
+                    Err(e) => {
+                        error = Some(e);
+                        break;
+                    }
+                }
+            }
+            match error {
+                None => out.push(ok(Action::Unmonitor, format!("{changed} version(s) unmonitored"))),
+                Some(error) => {
+                    out.push(failed(Action::Unmonitor, error));
+                    return out;
+                }
+            }
+        }
+        if deletes_files && !has(Action::DeleteTitle) {
+            let result = self.delete_files(title).await;
+            match result {
+                Ok(count) => out.push(ok(Action::DeleteFiles, format!("{count} file(s) moved to the recycle bin"))),
+                Err(error) => {
+                    out.push(failed(Action::DeleteFiles, error));
+                    return out;
+                }
+            }
+        }
+        if has(Action::DeleteTitle) {
+            let result = self.delete_title(title, deletes_files, input.add_import_exclusion).await;
+            match result {
+                Ok(()) => {
+                    if deletes_files {
+                        out.push(ok(Action::DeleteFiles, "the folders went to the recycle bin"));
+                    }
+                    out.push(ok(Action::DeleteTitle, "removed from the library"));
+                }
+                Err(error) => {
+                    out.push(failed(Action::DeleteTitle, error));
+                    return out;
+                }
+            }
+        }
+        if has(Action::Notify) {
+            out.push(ok(Action::Notify, "in the notification"));
+        }
+        out
+    }
+
+    async fn delete_files(&self, title: &Title) -> Result<usize> {
+        let pipeline = self
+            .core()
+            .service::<mediarr_import::Pipeline>()
+            .ok_or_else(|| Error::Internal("the import pipeline is not running".into()))?;
+        let files = self.core().files().of_title(title.id).await?;
+        let count = files.len();
+        for file in files {
+            pipeline.delete_file(file.id, DeleteReason::Manual).await.map_err(|e| Error::Internal(e.to_string()))?;
+        }
+        Ok(count)
+    }
+
+    async fn delete_title(&self, title: &Title, delete_files: bool, add_import_exclusion: bool) -> Result<()> {
+        if title.media_type == mediarr_movies::MEDIA_TYPE {
+            let movies = self
+                .core()
+                .service::<mediarr_movies::service::MovieService>()
+                .ok_or_else(|| Error::Internal("movies are not running".into()))?;
+            let options = mediarr_movies::service::DeleteOptions { delete_files, add_import_exclusion };
+            movies.delete(title.id, &options).await
+        } else if title.media_type == mediarr_tv::MEDIA_TYPE {
+            let series = self
+                .core()
+                .service::<mediarr_tv::service::SeriesService>()
+                .ok_or_else(|| Error::Internal("series are not running".into()))?;
+            let options = mediarr_tv::service::DeleteOptions { delete_files, add_import_exclusion };
+            series.delete(title.id, &options).await
+        } else {
+            Err(Error::invalid(format!("titles of {} cannot be deleted by a rule", title.media_type)))
+        }
+    }
+}
