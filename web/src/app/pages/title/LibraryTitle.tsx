@@ -4,7 +4,7 @@ import { type ReactNode, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost } from "@/lib/api";
 import type { MediaFile, MediaHistoryRecord, MediaTypeDescriptor, RenamePreview, ScanResult, Title, TitleDetail } from "@/lib/api-types";
-import { formatBytes, formatDateTime, formatRelative } from "@/lib/format";
+import { formatBytes, formatDateTime, formatRelative, formatRuntime } from "@/lib/format";
 import {
   dataCollection,
   dataCredits,
@@ -37,7 +37,7 @@ export function TitleHero({ title, type, actions, children }: { title: Title; ty
   const poster = pickDataImage(images, "poster", "cover", "thumb");
   const logo = pickDataImage(images, "clearlogo", "logo");
   const runtime = dataText(title, "runtime");
-  const facts = [title.year, runtime ? `${runtime} min` : undefined, dataText(title, "certification"), dataText(title, "status")].filter(
+  const facts = [title.year, runtime ? formatRuntime(Number(runtime)) || `${runtime} min` : undefined, dataText(title, "certification"), dataText(title, "status")].filter(
     (fact) => fact !== undefined && fact !== null && fact !== "",
   );
   const ratings = dataRatings(title);

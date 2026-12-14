@@ -32,8 +32,11 @@ pub enum AuthMethod {
 pub enum AuthRequired {
     #[default]
     Enabled,
-    /// Requests from private and loopback addresses act as the owner.
+    /// Requests from private and loopback addresses, and from the trusted networks, act as
+    /// the owner.
     DisabledForLocalAddresses,
+    /// Requests from this machine act as the owner.
+    DisabledForLocalhost,
 }
 
 /// Sign-in: the method, who may sign in how, and what a new user starts with.
@@ -43,6 +46,12 @@ pub enum AuthRequired {
 pub struct AuthSettings {
     pub method: AuthMethod,
     pub required: AuthRequired,
+    /// Further networks (`192.0.2.0/24`) whose addresses count as local when sign-in is not
+    /// required for local addresses.
+    pub trusted_networks: Vec<String>,
+    /// Whether carrier-grade NAT addresses (100.64.0.0/10, as Tailscale uses) count as local
+    /// when sign-in is not required for local addresses.
+    pub trust_cgnat_addresses: bool,
     /// Addresses (or networks, `10.0.0.0/8`) of the proxies whose forwarded headers are
     /// believed: the client address, the scheme, and with the external method the user.
     pub trusted_proxies: Vec<String>,
@@ -73,6 +82,8 @@ impl Default for AuthSettings {
         Self {
             method: AuthMethod::Forms,
             required: AuthRequired::Enabled,
+            trusted_networks: Vec::new(),
+            trust_cgnat_addresses: false,
             trusted_proxies: Vec::new(),
             external_user_header: "Remote-User".into(),
             external_create_users: false,
@@ -127,6 +138,15 @@ impl Network {
     }
 }
 
+/// Whether an address is in the carrier-grade NAT range, 100.64.0.0/10.
+pub fn is_cgnat(address: std::net::IpAddr) -> bool {
+    let address = match address {
+        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map(std::net::IpAddr::V4).unwrap_or(address),
+        v4 => v4,
+    };
+    matches!(address, std::net::IpAddr::V4(v4) if v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64)
+}
+
 /// Whether an address is on this machine or a private network.
 pub fn is_local(address: std::net::IpAddr) -> bool {
     match address {
@@ -149,6 +169,14 @@ impl Section for AuthSettings {
         }
         if self.trusted_proxies.len() > 50 {
             return Err("at most 50 trusted proxies".into());
+        }
+        for network in &self.trusted_networks {
+            if Network::parse(network).is_none() {
+                return Err(format!("{network} is not an address or a network like 192.168.1.0/24"));
+            }
+        }
+        if self.trusted_networks.len() > 50 {
+            return Err("at most 50 trusted networks".into());
         }
         let header = self.external_user_header.trim();
         if header.is_empty()

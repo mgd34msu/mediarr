@@ -6,7 +6,7 @@ import { apiDelete, apiPost } from "@/lib/api";
 import type { SubtitleActionResult, SubtitleBlacklistItem, SubtitleCount, SubtitleHistoryItem } from "@/lib/api-types";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { mediaTypesQuery } from "@/lib/queries";
-import { SUBTITLE_ACTIONS, SUBTITLE_PAGE_SIZE, subtitleBlacklistQuery, subtitleHistoryQuery, subtitleProvidersQuery, subtitleStatsQuery } from "@/lib/subtitles";
+import { SUBTITLE_ACTIONS, subtitlePageSize, subtitleBlacklistQuery, subtitleHistoryQuery, subtitleProvidersQuery, subtitleStatsQuery } from "@/lib/subtitles";
 import { useAction } from "@/lib/useAction";
 import { usePageWithinRange } from "@/lib/usePageWithinRange";
 import { Button, IconButton } from "@/ui/Button";
@@ -217,7 +217,7 @@ function Blacklist() {
                 rowKey={(item) => item.id}
                 actions={(item) => <IconButton icon="close" label={`Take ${item.label} off the blacklist`} onClick={() => remove.mutate(item)} />}
               />
-              <Pagination page={data.page} pageSize={SUBTITLE_PAGE_SIZE} total={data.total} onPage={setPage} />
+              <Pagination page={data.page} pageSize={subtitlePageSize()} total={data.total} onPage={setPage} />
             </>
           )
         }
@@ -308,7 +308,7 @@ export function SubtitleHistoryPage() {
                   rowKey={(item) => item.id}
                   actions={(item) => <IconButton icon="info" label={`Details of ${item.label}`} onClick={() => setShown(item)} />}
                 />
-                <Pagination page={page.page} pageSize={SUBTITLE_PAGE_SIZE} total={page.total} onPage={(next) => void navigate({ search: (old) => ({ ...old, page: next }) })} />
+                <Pagination page={page.page} pageSize={subtitlePageSize()} total={page.total} onPage={(next) => void navigate({ search: (old) => ({ ...old, page: next }) })} />
               </>
             )
           }

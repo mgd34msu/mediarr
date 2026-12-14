@@ -121,10 +121,23 @@ impl Users {
             AuthMethod::None => return self.as_owner("none").await,
             AuthMethod::Forms => {}
         }
-        if settings.required == AuthRequired::DisabledForLocalAddresses
-            && let Some(address) = self.client_address(credentials.peer, credentials.forwarded_for.as_deref())
-            && is_local(address)
-        {
+        let address = self.client_address(credentials.peer, credentials.forwarded_for.as_deref());
+        let waived = match (settings.required, address) {
+            (AuthRequired::Enabled, _) | (_, None) => false,
+            (AuthRequired::DisabledForLocalhost, Some(address)) => {
+                address.is_loopback() || address.to_canonical().is_loopback()
+            }
+            (AuthRequired::DisabledForLocalAddresses, Some(address)) => {
+                is_local(address)
+                    || (settings.trust_cgnat_addresses && crate::settings::is_cgnat(address))
+                    || settings
+                        .trusted_networks
+                        .iter()
+                        .filter_map(|network| crate::settings::Network::parse(network))
+                        .any(|network| network.contains(address))
+            }
+        };
+        if waived {
             return self.as_owner("local").await;
         }
         Ok(None)

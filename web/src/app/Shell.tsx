@@ -2,7 +2,9 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, type LinkProps, Outlet, useLocation } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { hasAny, useMe } from "@/lib/auth";
-import { healthQuery, mediaTypesQuery, statusQuery } from "@/lib/queries";
+import { healthQuery, mediaTypesQuery, settingsQuery, statusQuery } from "@/lib/queries";
+import { setInstanceName, setUiSettings, type UiSettings, useInstanceName, useUiSettings } from "@/lib/uiSettings";
+import { applyDefaultTheme } from "@/lib/theme";
 import { localSrc } from "@/lib/requests";
 import type { ConnectionState } from "@/lib/realtime";
 import type { HealthIssue, MediaTypeDescriptor } from "@/lib/shapes";
@@ -71,6 +73,18 @@ export function ThemeButton() {
   const theme = useTheme();
   const other: Theme = theme === "dark" ? "light" : "dark";
   return <IconButton icon={theme === "dark" ? "sun" : "moon"} label={`Switch to the ${other} theme`} onClick={() => chooseTheme(other)} />;
+}
+
+/** Says that updates arrive as they happen, when the UI settings ask for it. */
+function LiveBadge({ state }: { state: ConnectionState }) {
+  const { showLiveBadge } = useUiSettings();
+  if (!showLiveBadge || state !== "online") return null;
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent" data-testid="live-badge" title="Changes show as they happen">
+      <span aria-hidden="true" className="size-1.5 rounded-full bg-accent" />
+      Live
+    </span>
+  );
 }
 
 function Connection({ state }: { state: ConnectionState }) {
@@ -169,12 +183,13 @@ function ShellLoading({ what }: { what: string[] }) {
 
 function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: Health; version: string | undefined; loading: string[] }) {
   const nav = useNav();
+  const instanceName = useInstanceName();
   const types = nav.library ? areas.types : [];
   return (
     <nav aria-label="Main" className="sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-line bg-surface md:flex md:w-24 lg:w-60">
       <div className="flex h-16 items-center gap-2 px-4 md:justify-center lg:justify-start">
         <Icon name="library" className="size-6 shrink-0 text-accent" />
-        <span className="text-lg font-semibold md:hidden lg:inline">Mediarr</span>
+        <span className="text-lg font-semibold md:hidden lg:inline">{instanceName}</span>
       </div>
       <div className="flex flex-1 flex-col gap-1 overflow-y-auto p-2">
         {nav.requesting.map((link) => (
@@ -355,6 +370,17 @@ export function Shell() {
   const me = useMe();
   const admin = hasAny(me.user.permissions, "MANAGE_SETTINGS");
   const status = useQuery(statusQuery());
+  const ui = useQuery(settingsQuery<UiSettings>("ui"));
+  const instanceName = useInstanceName();
+  useEffect(() => {
+    if (ui.data) {
+      setUiSettings(ui.data);
+      applyDefaultTheme(ui.data.theme);
+    }
+  }, [ui.data]);
+  useEffect(() => {
+    if (status.data?.instanceName) setInstanceName(status.data.instanceName);
+  }, [status.data?.instanceName]);
   const mediaTypes = useQuery(mediaTypesQuery());
   const health = useQuery({ ...healthQuery(), enabled: admin });
   const areas: Areas = { types: mediaTypes.data ?? [], state: mediaTypes.data !== undefined ? "known" : mediaTypes.isError ? "failed" : "loading" };
@@ -407,9 +433,10 @@ export function Shell() {
         <header className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-surface pr-2 pl-4 md:hidden">
           <span className="flex items-center gap-2 text-lg font-semibold">
             <Icon name="library" className="size-6 text-accent" />
-            Mediarr
+            {instanceName}
           </span>
-          <span className="flex items-center">
+          <span className="flex items-center gap-2">
+            <LiveBadge state={connection} />
             <ShellLoading what={loading} />
             <ThemeButton />
           </span>

@@ -48,7 +48,7 @@ impl MediaModule for Music {
     fn declarations(&self) -> mediarr_core::Declarations {
         mediarr_core::Declarations::new()
             .with(mediarr_metadata::Needs::of(mediarr_metadata::Kind::Music))
-            .with(mediarr_indexers::service::IndexerUse { categories: vec![3000] })
+            .with(mediarr_indexers::service::IndexerUse { categories: vec![3000], setting: "musicCategories" })
             .with(mediarr_importlists::ImportListUse { kind: mediarr_importlists::ListKind::Music })
             .with(mediarr_releases::ReleasesUse::of(mediarr_releases::ReleaseKind::Music))
             .with(mediarr_metafiles::MetadataFilesUse { kind: mediarr_metafiles::MetadataKind::Music })

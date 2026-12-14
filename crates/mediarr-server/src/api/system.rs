@@ -36,6 +36,15 @@ pub async fn ping() -> Json<Pong> {
 #[serde(rename_all = "camelCase")]
 pub struct SystemStatus {
     pub app_name: &'static str,
+    /// What this installation is called (host settings).
+    pub instance_name: String,
+    /// The address it is reached at, when the host settings give one.
+    pub application_url: Option<String>,
+    /// How it is run: `service` under a service manager, `docker` in a container, `console`
+    /// otherwise.
+    pub runtime_mode: &'static str,
+    /// The process id.
+    pub process_id: u32,
     pub version: &'static str,
     pub safe_mode: bool,
     /// Services that are read-only for this process whatever its settings say (the live
@@ -91,8 +100,13 @@ pub async fn status(State(core): State<Core>) -> ApiResult<SystemStatus> {
         mediarr_db::Backend::Sqlite => "sqlite",
         mediarr_db::Backend::Postgres => "postgres",
     };
+    let host: mediarr_core::host::HostSettings = core.settings().get();
     Ok(Json(SystemStatus {
         app_name: "Mediarr",
+        instance_name: host.instance_name().to_string(),
+        application_url: host.application_url().map(str::to_string),
+        runtime_mode: runtime_mode(),
+        process_id: std::process::id(),
         version: env!("CARGO_PKG_VERSION"),
         safe_mode: core.fs().safe_mode(),
         read_only_services: core.http().policy().guard_labels().into_iter().map(str::to_string).collect(),
@@ -142,4 +156,146 @@ pub async fn health(State(core): State<Core>) -> Json<Vec<HealthIssue>> {
 )]
 pub async fn openapi_document() -> Json<&'static utoipa::openapi::OpenApi> {
     Json(super::openapi())
+}
+
+/// How the process is run, from what its environment says.
+fn runtime_mode() -> &'static str {
+    if std::path::Path::new("/.dockerenv").exists() {
+        "docker"
+    } else if std::env::var_os("INVOCATION_ID").is_some() || std::env::var_os("NOTIFY_SOCKET").is_some() {
+        // systemd sets these for the services it starts.
+        "service"
+    } else {
+        "console"
+    }
+}
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StopAccepted {
+    /// `shutdown` or `restart`.
+    pub what: mediarr_core::host::StopRequest,
+}
+
+/// Restarts Mediarr: requests in flight are finished, running commands get a moment to end,
+/// the database is closed and the program starts again with the same arguments.
+#[utoipa::path(
+    post,
+    path = "/system/restart",
+    operation_id = "restartSystem",
+    tag = "System",
+    responses((status = 202, description = "Mediarr is restarting", body = StopAccepted), answers::Internal)
+)]
+pub async fn restart(State(core): State<Core>) -> (axum::http::StatusCode, Json<StopAccepted>) {
+    core.lifecycle().request(mediarr_core::host::StopRequest::Restart);
+    (axum::http::StatusCode::ACCEPTED, Json(StopAccepted { what: mediarr_core::host::StopRequest::Restart }))
+}
+
+/// Shuts Mediarr down. It does not start again by itself unless a service manager starts it.
+#[utoipa::path(
+    post,
+    path = "/system/shutdown",
+    operation_id = "shutdownSystem",
+    tag = "System",
+    responses((status = 202, description = "Mediarr is shutting down", body = StopAccepted), answers::Internal)
+)]
+pub async fn shutdown(State(core): State<Core>) -> (axum::http::StatusCode, Json<StopAccepted>) {
+    core.lifecycle().request(mediarr_core::host::StopRequest::Shutdown);
+    (axum::http::StatusCode::ACCEPTED, Json(StopAccepted { what: mediarr_core::host::StopRequest::Shutdown }))
+}
+
+/// The version that runs, how it is updated, and the changelog the build carries. Mediarr
+/// is updated by its package or its container image, never by itself.
+#[utoipa::path(
+    get,
+    path = "/system/updates",
+    operation_id = "getSystemUpdates",
+    tag = "System",
+    responses((status = 200, description = "The installed version and its changelog", body = mediarr_core::host::VersionInfo))
+)]
+pub async fn updates() -> Json<mediarr_core::host::VersionInfo> {
+    Json(mediarr_core::host::version_info())
+}
+
+/// One address of the API.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiRoute {
+    pub method: String,
+    pub path: String,
+    pub operation_id: Option<String>,
+    pub summary: Option<String>,
+}
+
+/// Every address of the API with its method, from the API's own description.
+#[utoipa::path(
+    get,
+    path = "/system/routes",
+    operation_id = "listApiRoutes",
+    tag = "System",
+    responses((status = 200, description = "The routes, by path", body = [ApiRoute]))
+)]
+pub async fn routes() -> Json<Vec<ApiRoute>> {
+    Json(api_routes())
+}
+
+fn api_routes() -> Vec<ApiRoute> {
+    let document = serde_json::to_value(super::openapi()).unwrap_or_default();
+    let mut routes = Vec::new();
+    if let Some(paths) = document.get("paths").and_then(serde_json::Value::as_object) {
+        for (path, operations) in paths {
+            let Some(operations) = operations.as_object() else { continue };
+            for (method, operation) in operations {
+                if !matches!(method.as_str(), "get" | "put" | "post" | "delete" | "patch" | "head" | "options") {
+                    continue;
+                }
+                let text = |key: &str| operation.get(key).and_then(serde_json::Value::as_str).map(str::to_string);
+                routes.push(ApiRoute {
+                    method: method.to_ascii_uppercase(),
+                    path: path.clone(),
+                    operation_id: text("operationId"),
+                    summary: text("summary"),
+                });
+            }
+        }
+    }
+    routes
+}
+
+/// Routes that two operations claim: the same method on the same path. Empty when the API is
+/// sound.
+#[utoipa::path(
+    get,
+    path = "/system/routes/duplicate",
+    operation_id = "listDuplicateApiRoutes",
+    tag = "System",
+    responses((status = 200, description = "Routes listed more than once", body = [ApiRoute]))
+)]
+pub async fn duplicate_routes() -> Json<Vec<ApiRoute>> {
+    let mut seen = std::collections::BTreeMap::<(String, String), usize>::new();
+    let routes = api_routes();
+    for route in &routes {
+        // Paths that differ only in the names of their parameters are the same route.
+        let shape: String = route
+            .path
+            .split('/')
+            .map(|segment| if segment.starts_with('{') { "{}" } else { segment })
+            .collect::<Vec<_>>()
+            .join("/");
+        *seen.entry((route.method.clone(), shape)).or_default() += 1;
+    }
+    Json(
+        routes
+            .into_iter()
+            .filter(|route| {
+                let shape: String = route
+                    .path
+                    .split('/')
+                    .map(|segment| if segment.starts_with('{') { "{}" } else { segment })
+                    .collect::<Vec<_>>()
+                    .join("/");
+                seen.get(&(route.method.clone(), shape)).copied().unwrap_or(0) > 1
+            })
+            .collect(),
+    )
 }

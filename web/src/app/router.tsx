@@ -47,6 +47,8 @@ import { ParsePage } from "./pages/system/Parse";
 import { QueuePage } from "./pages/system/Queue";
 import { StatusPage } from "./pages/system/Status";
 import { TasksPage } from "./pages/system/Tasks";
+import { UpdatesPage } from "./pages/system/Updates";
+import { UiSettingsPage } from "./pages/settings/UiSettings";
 import { TitleDetailPage } from "./pages/TitleDetail";
 import { CalendarPage } from "./pages/Calendar";
 import { CollectionsPage } from "./pages/movies/Collections";
@@ -174,6 +176,7 @@ const logs = createRoute({
 });
 const backups = createRoute({ getParentRoute: () => system, path: "backups", component: BackupsPage });
 const parse = createRoute({ getParentRoute: () => system, path: "parse", component: ParsePage });
+const updates = createRoute({ getParentRoute: () => system, path: "updates", component: UpdatesPage });
 const subtitleProviders = createRoute({ getParentRoute: () => system, path: "subtitle-providers", component: SubtitleProviderStatusPage });
 
 const indexers = createRoute({ getParentRoute: () => root, path: "indexers", component: IndexersSection });
@@ -201,6 +204,7 @@ const settingsIndex = createRoute({
   },
 });
 const general = createRoute({ getParentRoute: () => settings, path: "general", component: GeneralSettingsPage });
+const uiSettingsRoute = createRoute({ getParentRoute: () => settings, path: "ui", component: UiSettingsPage });
 const rootFolders = createRoute({ getParentRoute: () => settings, path: "root-folders", component: RootFoldersPage });
 const tags = createRoute({ getParentRoute: () => settings, path: "tags", component: TagsPage });
 const metadata = createRoute({ getParentRoute: () => settings, path: "metadata", component: MetadataSettingsPage });
@@ -356,11 +360,12 @@ const routeTree = root.addChildren([
   users,
   user,
   profile,
-  system.addChildren([systemIndex, status, health, tasks, queue, subtitleProviders, logs, parse, backups]),
+  system.addChildren([systemIndex, status, health, tasks, queue, subtitleProviders, logs, parse, backups, updates]),
   indexers.addChildren([indexersIndex, indexerList, indexerSearch, indexerStats, indexerHistory, indexerProxies, indexerProfiles, indexerSettings]),
   settings.addChildren([
     settingsIndex,
     general,
+    uiSettingsRoute,
     mediaManagement,
     profiles,
     quality,

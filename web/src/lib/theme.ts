@@ -103,3 +103,14 @@ export function chooseTheme(theme: Theme): void {
   }
   changed();
 }
+
+/**
+ * The theme the UI settings choose for browsers where nobody picked one: `auto` follows the
+ * device. A choice made in this browser stays in effect.
+ */
+export function applyDefaultTheme(theme: "auto" | "dark" | "light"): void {
+  if (stored()) return;
+  if (theme === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  changed();
+}

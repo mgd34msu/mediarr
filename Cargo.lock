@@ -2375,6 +2375,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "url",
+ "utoipa",
  "webpki-roots",
 ]
 
@@ -2639,10 +2640,12 @@ dependencies = [
  "mediarr-users",
  "mime_guess",
  "rust-embed",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tower",
  "tracing",
  "tracing-subscriber",

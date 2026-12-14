@@ -97,6 +97,9 @@ pub struct SearchQuery {
     /// A person searching, who wants to see releases without size or category too.
     #[serde(default)]
     pub interactive: bool,
+    /// A search for an anime series: it goes to the indexers' anime categories.
+    #[serde(default)]
+    pub anime: bool,
 }
 
 fn present(s: &Option<String>) -> bool {

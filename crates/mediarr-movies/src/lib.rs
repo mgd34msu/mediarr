@@ -35,7 +35,7 @@ impl MediaModule for Movies {
     fn declarations(&self) -> mediarr_core::Declarations {
         mediarr_core::Declarations::new()
             .with(mediarr_metadata::Needs::of(mediarr_metadata::Kind::Movie))
-            .with(mediarr_indexers::service::IndexerUse { categories: vec![2000] })
+            .with(mediarr_indexers::service::IndexerUse { categories: vec![2000], setting: "movieCategories" })
             .with(mediarr_importlists::ImportListUse { kind: mediarr_importlists::ListKind::Movie })
             .with(mediarr_releases::ReleasesUse::of(mediarr_releases::ReleaseKind::Movie))
             .with(mediarr_metafiles::MetadataFilesUse { kind: mediarr_metafiles::MetadataKind::Movie })

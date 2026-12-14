@@ -650,6 +650,11 @@ impl IndexerFetch for IndexerFiles {
             Err(error) => Err(error.to_string()),
         }
     }
+
+    async fn setting(&self, indexer_id: i64, name: &str) -> Option<serde_json::Value> {
+        let indexer = self.0.get(indexer_id).await.ok()?;
+        indexer.fields.into_iter().find(|field| field.name == name).map(|field| field.value)
+    }
 }
 
 /// A release from search results, as the download clients take it.

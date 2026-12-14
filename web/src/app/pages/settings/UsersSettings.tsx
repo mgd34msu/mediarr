@@ -54,8 +54,9 @@ function Section({ title, about, children }: { title: string; about?: string; ch
 function AuthForm({ stored }: { stored: AuthSettings }) {
   const [draft, setDraft] = useState<AuthSettings>(stored);
   const [proxies, setProxies] = useState(stored.trustedProxies.join(", "));
+  const [networks, setNetworks] = useState(stored.trustedNetworks.join(", "));
   const set = (change: Partial<AuthSettings>) => setDraft({ ...draft, ...change });
-  const save = useAction(() => apiPut<AuthSettings>("/settings/auth", { ...draft, trustedProxies: list(proxies) }), {
+  const save = useAction(() => apiPut<AuthSettings>("/settings/auth", { ...draft, trustedProxies: list(proxies), trustedNetworks: list(networks) }), {
     refresh: ["settings/auth", "authStatus"],
     done: () => "The sign-in settings were saved",
     failed: "The sign-in settings were not saved.",
@@ -79,8 +80,25 @@ function AuthForm({ stored }: { stored: AuthSettings }) {
         <SelectField label="Signing in is needed" value={draft.required} onChange={(event) => set({ required: event.target.value as AuthSettings["required"] })}>
           <option value="enabled">From everywhere</option>
           <option value="disabledForLocalAddresses">Except from this network (as the owner)</option>
+          <option value="disabledForLocalhost">Except from this machine (as the owner)</option>
         </SelectField>
       </div>
+      {draft.required === "disabledForLocalAddresses" ? (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <TextField
+            label="Further trusted networks"
+            help="Addresses or networks, separated by commas, that count as this network too, such as a VPN's 10.8.0.0/24."
+            value={networks}
+            onChange={(event) => setNetworks(event.target.value)}
+          />
+          <Switch
+            label="Trust carrier-grade NAT addresses"
+            help="100.64.0.0/10, the addresses Tailscale and some providers give out."
+            checked={draft.trustCgnatAddresses}
+            onChange={(trustCgnatAddresses) => set({ trustCgnatAddresses })}
+          />
+        </div>
+      ) : null}
       <TextField
         label="Trusted proxies"
         help="Addresses or networks, separated by commas, whose X-Forwarded-For, X-Forwarded-Proto and sign-in header are believed. Empty: none."

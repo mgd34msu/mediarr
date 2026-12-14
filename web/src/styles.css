@@ -60,6 +60,28 @@
   --shade: rgb(18 23 34 / 0.45);
 }
 
+/* Colour-impaired mode (UI settings): states told apart by blue, orange and vermilion, which
+   people with red-green colour vision deficiency can tell apart, instead of green and red. */
+:root[data-color-impaired="true"] {
+  --ok: #56b4e9;
+  --warn: #e69f00;
+  --danger: #ff8c42;
+}
+
+:root[data-color-impaired="true"][data-theme="light"] {
+  --ok: #0063a0;
+  --warn: #8a5a00;
+  --danger: #b24a00;
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-color-impaired="true"]:not([data-theme]) {
+    --ok: #0063a0;
+    --warn: #8a5a00;
+    --danger: #b24a00;
+  }
+}
+
 @theme inline {
   --color-canvas: var(--canvas);
   --color-surface: var(--surface);

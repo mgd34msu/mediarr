@@ -82,6 +82,9 @@ impl Section for IndexerSettings {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexerUse {
     pub categories: Vec<u32>,
+    /// The indexer setting that can narrow the categories for this media type, such as
+    /// `movieCategories`.
+    pub setting: &'static str,
 }
 
 // ----- resources ----------------------------------------------------------------------------
@@ -578,9 +581,99 @@ fn common_fields(protocol: Protocol) -> Vec<SchemaField> {
             SchemaField::new("seedTime", "Seed time", "number", Json::Null).help("Minutes a torrent should be seeded before it is stopped; empty uses the download client's").advanced(),
             SchemaField::new("packSeedTime", "Season pack seed time", "number", Json::Null).help("Minutes a season pack should be seeded; empty uses the seed time").advanced(),
             SchemaField::new("preferMagnetUrl", "Prefer magnet links", "checkbox", json!(false)).help("Grab the magnet link where a release has both").advanced(),
+            SchemaField::new("rejectBlocklistedTorrentHashesWhileGrabbing", "Reject blocklisted torrent hashes while grabbing", "checkbox", json!(true))
+                .help("A torrent whose info hash is on the blocklist is refused when it is grabbed, even when the indexer gave it another name")
+                .advanced(),
+            SchemaField::new("requiredFlags", "Required flags", "multiselect", json!([]))
+                .options(REQUIRED_FLAGS.iter().map(|(value, name)| FieldOption { value: (*value).into(), name: (*name).into() }).collect())
+                .help("A release must carry at least one of these flags to be grabbed automatically; none chosen allows every release")
+                .advanced(),
         ]);
     }
+    out.extend(media_fields());
     out
+}
+
+/// The flags a release can be required to carry: Mediarr's names, the same for every kind of
+/// media; the ones only movie trackers set say so.
+pub const REQUIRED_FLAGS: &[(&str, &str)] = &[
+    ("Freeleech", "Freeleech"),
+    ("Halfleech", "Halfleech"),
+    ("DoubleUpload", "Double upload"),
+    ("Internal", "Internal"),
+    ("Scene", "Scene"),
+    ("Freeleech75", "Freeleech 75%"),
+    ("Freeleech25", "Freeleech 25%"),
+    ("Nuked", "Nuked"),
+    ("PTP_Golden", "Golden (PassThePopcorn, movies)"),
+    ("PTP_Approved", "Approved (PassThePopcorn, movies)"),
+    ("AHD_Internal", "Internal (AvistaZ family, movies)"),
+    ("AHD_UserRelease", "User release (AvistaZ family, movies)"),
+];
+
+/// The languages a release marked MULTI can be taken to hold.
+pub const MULTI_LANGUAGES: &[&str] = &[
+    "English", "French", "Spanish", "German", "Italian", "Danish", "Dutch", "Japanese", "Icelandic", "Chinese",
+    "Russian", "Polish", "Vietnamese", "Swedish", "Norwegian", "Finnish", "Turkish", "Portuguese", "Flemish",
+    "Greek", "Korean", "Hungarian", "Hebrew", "Lithuanian", "Czech", "Hindi", "Romanian", "Thai", "Bulgarian",
+    "Portuguese (Brazil)", "Arabic", "Ukrainian", "Persian", "Bengali", "Slovak", "Latvian", "Spanish (Latino)",
+    "Catalan", "Croatian", "Serbian", "Bosnian", "Estonian", "Tamil", "Indonesian", "Telugu", "Macedonian",
+    "Slovenian", "Malayalam", "Kannada", "Albanian", "Afrikaans", "Marathi", "Tagalog", "Urdu", "Romansh",
+    "Mongolian", "Georgian", "Irish", "Original",
+];
+
+/// What a finished download may hold before it is failed instead of waiting for a person
+/// (upstream's `FailDownloads`); the values are upstream's.
+pub const FAIL_DOWNLOADS: &[(&str, &str)] =
+    &[("0", "Executables"), ("1", "Potentially dangerous files")];
+
+/// The settings of how Mediarr's own movies, series and music use the indexer.
+fn media_fields() -> Vec<SchemaField> {
+    let family = |low: u32, high: u32| -> Vec<FieldOption> {
+        categories::STANDARD
+            .iter()
+            .filter(|(id, _)| (low..high).contains(id))
+            .map(|(id, name)| FieldOption { value: id.to_string(), name: (*name).to_string() })
+            .collect()
+    };
+    vec![
+        SchemaField::new("movieCategories", "Movie categories", "multiselect", json!([]))
+            .options(family(2000, 3000))
+            .help("The categories movies are searched in on this indexer; none chosen searches every movie category")
+            .advanced(),
+        SchemaField::new("tvCategories", "Series categories", "multiselect", json!([]))
+            .options(family(5000, 6000))
+            .help("The categories series are searched in on this indexer; none chosen searches every TV category")
+            .advanced(),
+        SchemaField::new("animeCategories", "Anime categories", "multiselect", json!([]))
+            .options(family(5000, 6000))
+            .help("The categories anime series are searched in on this indexer; none chosen uses the series categories")
+            .advanced(),
+        SchemaField::new("animeStandardFormatSearch", "Anime standard format search", "checkbox", json!(true))
+            .help("Search anime by season and episode number as well as by absolute number")
+            .advanced(),
+        SchemaField::new("musicCategories", "Music categories", "multiselect", json!([]))
+            .options(family(3000, 4000))
+            .help("The categories music is searched in on this indexer; none chosen searches every audio category")
+            .advanced(),
+        SchemaField::new("removeYear", "Remove year", "checkbox", json!(false))
+            .help("Leave the year out of movie searches by name")
+            .advanced(),
+        SchemaField::new("earlyReleaseLimit", "Early download limit", "number", Json::Null)
+            .help("Days before a release date that a release from this indexer is grabbed automatically; empty for no limit")
+            .advanced(),
+        SchemaField::new("seasonSearchMaximumSingleEpisodeAge", "Season search maximum single episode age", "number", Json::Null)
+            .help("Days after which a season of a series is searched only as a season pack, not episode by episode; empty for no limit")
+            .advanced(),
+        SchemaField::new("multiLanguages", "Multi languages", "multiselect", json!([]))
+            .options(MULTI_LANGUAGES.iter().map(|name| FieldOption { value: (*name).into(), name: (*name).into() }).collect())
+            .help("The languages a release marked MULTI from this indexer holds")
+            .advanced(),
+        SchemaField::new("failDownloads", "Fail downloads", "multiselect", json!([]))
+            .options(FAIL_DOWNLOADS.iter().map(|(value, name)| FieldOption { value: (*value).into(), name: (*name).into() }).collect())
+            .help("A finished download holding any of these is failed, blocklisted and searched for again, instead of waiting for a person")
+            .advanced(),
+    ]
 }
 
 /// The fields of a Cardigann definition.
@@ -1337,7 +1430,15 @@ impl Indexers {
                 }
             }
         }
-        for name in ["queryLimit", "grabLimit", "minimumSeeders", "seedTime", "packSeedTime"] {
+        for name in [
+            "queryLimit",
+            "grabLimit",
+            "minimumSeeders",
+            "seedTime",
+            "packSeedTime",
+            "earlyReleaseLimit",
+            "seasonSearchMaximumSingleEpisodeAge",
+        ] {
             if let Some(f) = fields.iter().find(|f| f.name == name)
                 && !f.value.is_null()
                 && !f.value.as_str().is_some_and(str::is_empty)
@@ -2663,22 +2764,64 @@ impl Indexers {
             .collect())
     }
 
-    /// Searches the indexers a media type can use, in its categories.
+    /// Searches the indexers a media type can use, in its categories: each indexer in the
+    /// categories it is set to search for the media type, when it is set to any.
     pub async fn search_for(
         &self,
         usage: &IndexerUse,
-        mut query: SearchQuery,
+        query: SearchQuery,
         mode: SearchMode,
         source: &str,
     ) -> Result<SearchResults> {
-        let indexers: Vec<i64> = self.for_use(usage).await?.into_iter().map(|i| i.id).collect();
-        if indexers.is_empty() {
-            return Ok(SearchResults { releases: Vec::new(), indexers: Vec::new() });
+        let indexers = self.for_use(usage).await?;
+        let mut groups: Vec<(Vec<u32>, Vec<i64>)> = Vec::new();
+        for indexer in &indexers {
+            let chosen = |name: &str| -> Vec<u32> {
+                indexer
+                    .fields
+                    .iter()
+                    .find(|f| f.name == name)
+                    .and_then(|f| f.value.as_array())
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|v| {
+                                v.as_u64()
+                                    .and_then(|n| u32::try_from(n).ok())
+                                    .or_else(|| v.as_str().and_then(|t| t.trim().parse().ok()))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let flag = |name: &str, default: bool| -> bool {
+                indexer.fields.iter().find(|f| f.name == name).and_then(|f| f.value.as_bool()).unwrap_or(default)
+            };
+            // An anime search by season and episode number goes only to indexers set to
+            // take one (upstream's AnimeStandardFormatSearch).
+            if query.anime && query.season.is_some() && !flag("animeStandardFormatSearch", true) {
+                continue;
+            }
+            let mut categories = if query.anime { chosen("animeCategories") } else { Vec::new() };
+            if categories.is_empty() {
+                categories = chosen(usage.setting);
+            }
+            if categories.is_empty() {
+                categories = if query.categories.is_empty() { usage.categories.clone() } else { query.categories.clone() };
+            }
+            match groups.iter_mut().find(|(c, _)| *c == categories) {
+                Some((_, ids)) => ids.push(indexer.id),
+                None => groups.push((categories, vec![indexer.id])),
+            }
         }
-        if query.categories.is_empty() {
-            query.categories = usage.categories.clone();
+        let mut out = SearchResults { releases: Vec::new(), indexers: Vec::new() };
+        for (categories, indexer_ids) in groups {
+            let mut query = query.clone();
+            query.categories = categories;
+            let found = self.search(SearchRequest { query, indexer_ids, mode }, source).await?;
+            out.releases.extend(found.releases);
+            out.indexers.extend(found.indexers);
         }
-        self.search(SearchRequest { query, indexer_ids: indexers, mode }, source).await
+        Ok(out)
     }
 }
 
@@ -2850,6 +2993,7 @@ pub fn newznab_settings(fields: &[FieldValue]) -> NewznabSettings {
             .unwrap_or_else(|| "/api".into()),
         api_key: field_text(fields, "apiKey").filter(|k| !k.trim().is_empty()),
         additional_parameters: field_text(fields, "additionalParameters").filter(|k| !k.trim().is_empty()),
+        remove_year: fields.iter().find(|f| f.name == "removeYear").and_then(|f| f.value.as_bool()).unwrap_or(false),
     }
 }
 

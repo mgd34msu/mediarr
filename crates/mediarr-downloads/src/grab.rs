@@ -249,7 +249,17 @@ impl Downloads {
         {
             tracing::debug!(said, found = hash, "the indexer gave another info hash than the torrent has");
         }
-        if self.inner.blocklist.hash_blocked(title_id, hash).await? {
+        // The indexer can be told to let torrents through whose hash is blocklisted: the same
+        // torrent can be offered under another name by another tracker.
+        let reject = match (release.indexer_id, self.indexer_fetch()) {
+            (Some(indexer_id), Some(through)) => through
+                .setting(indexer_id, "rejectBlocklistedTorrentHashesWhileGrabbing")
+                .await
+                .and_then(|value| value.as_bool())
+                .unwrap_or(true),
+            _ => true,
+        };
+        if reject && self.inner.blocklist.hash_blocked(title_id, hash).await? {
             return Err(Error::ReleaseRejected(format!("{} is on the blocklist", release.title)));
         }
         Ok(())
@@ -348,4 +358,9 @@ pub enum Fetched {
 #[async_trait::async_trait]
 pub trait IndexerFetch: Send + Sync + 'static {
     async fn fetch(&self, indexer_id: i64, link: &str) -> std::result::Result<Fetched, String>;
+
+    /// The value of one of the indexer's settings, when the indexer and the setting exist.
+    async fn setting(&self, _indexer_id: i64, _name: &str) -> Option<serde_json::Value> {
+        None
+    }
 }

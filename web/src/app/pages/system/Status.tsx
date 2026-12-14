@@ -1,6 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { Disks } from "@/app/pages/Dashboard";
 import { QueryView } from "@/app/QueryView";
+import { apiPost } from "@/lib/api";
+import { useAction } from "@/lib/useAction";
+import { Button } from "@/ui/Button";
+import { Dialog } from "@/ui/Dialog";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { diskSpaceQuery, statusQuery } from "@/lib/queries";
 
@@ -19,6 +24,48 @@ function Row({ label, children, testId }: { label: string; children: React.React
 
 const ENGINES: Record<string, string> = { sqlite: "SQLite", postgres: "PostgreSQL" };
 
+const RUNTIME: Record<string, string> = { console: "Console", service: "Service", docker: "Docker" };
+
+/** Restart and shut down, each asked again before it is done. */
+function Lifecycle() {
+  const [asking, setAsking] = useState<"restart" | "shutdown" | null>(null);
+  const run = useAction((what: "restart" | "shutdown") => apiPost(`/system/${what}`), {
+    done: (_, what) => (what === "restart" ? "Mediarr is restarting" : "Mediarr is shutting down"),
+    refresh: [],
+    failed: "Mediarr could not be stopped.",
+    onDone: () => setAsking(null),
+  });
+  return (
+    <div className="mt-4 flex flex-wrap gap-2">
+      <Button icon="restore" onClick={() => setAsking("restart")}>
+        Restart
+      </Button>
+      <Button variant="danger" onClick={() => setAsking("shutdown")}>
+        Shut down
+      </Button>
+      <Dialog
+        open={asking !== null}
+        onClose={() => setAsking(null)}
+        title={asking === "restart" ? "Restart Mediarr?" : "Shut Mediarr down?"}
+        footer={
+          <>
+            <Button onClick={() => setAsking(null)}>Cancel</Button>
+            <Button variant={asking === "shutdown" ? "danger" : "primary"} busy={run.isPending} onClick={() => asking && run.mutate(asking)}>
+              {asking === "restart" ? "Restart" : "Shut down"}
+            </Button>
+          </>
+        }
+      >
+        <p>
+          {asking === "restart"
+            ? "Running tasks get a moment to finish; the interface comes back when Mediarr has started again."
+            : "Mediarr stops. It only starts again when its service manager or you start it."}
+        </p>
+      </Dialog>
+    </div>
+  );
+}
+
 export function StatusPage() {
   const status = useQuery(statusQuery());
   const disks = useQuery(diskSpaceQuery());
@@ -31,9 +78,14 @@ export function StatusPage() {
         <QueryView query={status} loading="Loading status" failure="The status of the server could not be loaded.">
           {(info) => (
             <dl className={`${card} divide-y divide-line`}>
+              <Row label="Name">{info.instanceName}</Row>
               <Row label="Version" testId="version">
                 {info.version}
               </Row>
+              <Row label="Runs as">
+                {RUNTIME[info.runtimeMode] ?? info.runtimeMode}, process {info.processId}
+              </Row>
+              {info.applicationUrl ? <Row label="Application URL">{info.applicationUrl}</Row> : null}
               <Row label="Safe mode" testId="safe-mode">
                 {info.safeMode ? "On: files, download clients and media servers are not changed" : "Off"}
               </Row>
@@ -59,6 +111,7 @@ export function StatusPage() {
             </dl>
           )}
         </QueryView>
+        <Lifecycle />
       </section>
       <section aria-labelledby="status-disks">
         <h2 id="status-disks" className="mb-3 text-lg font-semibold">

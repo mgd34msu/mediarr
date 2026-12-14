@@ -5,7 +5,7 @@ import { apiPost } from "@/lib/api";
 import type { Command, SubtitleWantedItem } from "@/lib/api-types";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { mediaTypesQuery } from "@/lib/queries";
-import { SUBTITLE_PAGE_SIZE, subtitleWantedCountQuery, subtitleWantedQuery } from "@/lib/subtitles";
+import { subtitlePageSize, subtitleWantedCountQuery, subtitleWantedQuery } from "@/lib/subtitles";
 import { useAction } from "@/lib/useAction";
 import { usePageWithinRange } from "@/lib/usePageWithinRange";
 import { Button } from "@/ui/Button";
@@ -92,7 +92,7 @@ export function WantedSubtitlesPage() {
                   </Button>
                 )}
               />
-              <Pagination page={page.page} pageSize={SUBTITLE_PAGE_SIZE} total={page.total} onPage={(next) => void navigate({ search: (old) => ({ ...old, page: next }) })} />
+              <Pagination page={page.page} pageSize={subtitlePageSize()} total={page.total} onPage={(next) => void navigate({ search: (old) => ({ ...old, page: next }) })} />
             </>
           )
         }

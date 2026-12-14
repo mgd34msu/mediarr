@@ -37,6 +37,9 @@ pub struct NewznabSettings {
     pub api_key: Option<String>,
     #[serde(default)]
     pub additional_parameters: Option<String>,
+    /// Movie searches by name leave the year out.
+    #[serde(default)]
+    pub remove_year: bool,
 }
 
 fn default_api_path() -> String {
@@ -741,8 +744,17 @@ impl Newznab {
             }
             SearchType::Search => !c.search.is_empty(),
         };
-        let term = query.term().replace('+', " ");
+        let mut term = query.term().replace('+', " ");
         if params.is_empty() {
+            // A movie searched by its name only is told apart by its year, unless the indexer
+            // is set to leave it out.
+            if kind == SearchType::Movie
+                && !self.settings.remove_year
+                && let Some(year) = query.year.filter(|_| !term.trim().is_empty())
+                && !term.contains(&year.to_string())
+            {
+                term = format!("{} {year}", term.trim());
+            }
             kind = SearchType::Search;
             if !term.trim().is_empty() && !c.search.is_empty() {
                 set(&mut params, "q", term);

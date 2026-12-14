@@ -2,6 +2,7 @@
 
 import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 import { apiGet } from "./api";
+import { uiSettings } from "./uiSettings";
 import type {
   Page,
   SubtitleBlacklistItem,
@@ -19,7 +20,10 @@ import type {
   SubtitleWantedItem,
 } from "./api-types";
 
-export const SUBTITLE_PAGE_SIZE = 50;
+/** Rows on a page of the subtitle tables: the page size of the UI settings. */
+export function subtitlePageSize(): number {
+  return uiSettings().pageSize;
+}
 
 function withQuery(path: string, values: Record<string, string | number | undefined>): string {
   const query = new URLSearchParams();
@@ -71,9 +75,9 @@ export interface SubtitleWantedView {
 
 export const subtitleWantedQuery = (view: SubtitleWantedView) =>
   queryOptions({
-    queryKey: ["subtitleWanted", view],
+    queryKey: ["subtitleWanted", view, subtitlePageSize()],
     queryFn: ({ signal }) =>
-      apiGet<Page<SubtitleWantedItem>>(withQuery("/subtitle/wanted", { page: view.page, pageSize: SUBTITLE_PAGE_SIZE, kind: view.kind }), signal),
+      apiGet<Page<SubtitleWantedItem>>(withQuery("/subtitle/wanted", { page: view.page, pageSize: subtitlePageSize(), kind: view.kind }), signal),
     placeholderData: keepPreviousData,
   });
 
@@ -90,12 +94,12 @@ export interface SubtitleHistoryView {
 
 export const subtitleHistoryQuery = (view: SubtitleHistoryView) =>
   queryOptions({
-    queryKey: ["subtitleHistory", view],
+    queryKey: ["subtitleHistory", view, subtitlePageSize()],
     queryFn: ({ signal }) =>
       apiGet<Page<SubtitleHistoryItem>>(
         withQuery("/subtitle/history", {
           page: view.page,
-          pageSize: SUBTITLE_PAGE_SIZE,
+          pageSize: subtitlePageSize(),
           kind: view.kind,
           action: view.action,
           provider: view.provider,
@@ -114,8 +118,8 @@ export const subtitleStatsQuery = (days: number) =>
 
 export const subtitleBlacklistQuery = (page: number) =>
   queryOptions({
-    queryKey: ["subtitleBlacklist", page],
-    queryFn: ({ signal }) => apiGet<Page<SubtitleBlacklistItem>>(withQuery("/subtitle/blacklist", { page, pageSize: SUBTITLE_PAGE_SIZE }), signal),
+    queryKey: ["subtitleBlacklist", page, subtitlePageSize()],
+    queryFn: ({ signal }) => apiGet<Page<SubtitleBlacklistItem>>(withQuery("/subtitle/blacklist", { page, pageSize: subtitlePageSize() }), signal),
     placeholderData: keepPreviousData,
   });
 

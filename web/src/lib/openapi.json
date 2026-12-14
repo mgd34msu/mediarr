@@ -28069,6 +28069,116 @@
         }
       }
     },
+    "/system/restart": {
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Restarts Mediarr: requests in flight are finished, running commands get a moment to end,\nthe database is closed and the program starts again with the same arguments.",
+        "operationId": "restartSystem",
+        "responses": {
+          "202": {
+            "description": "Mediarr is restarting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopAccepted"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/routes": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Every address of the API with its method, from the API's own description.",
+        "operationId": "listApiRoutes",
+        "responses": {
+          "200": {
+            "description": "The routes, by path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ApiRoute"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/routes/duplicate": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Routes that two operations claim: the same method on the same path. Empty when the API is\nsound.",
+        "operationId": "listDuplicateApiRoutes",
+        "responses": {
+          "200": {
+            "description": "Routes listed more than once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ApiRoute"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/shutdown": {
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Shuts Mediarr down. It does not start again by itself unless a service manager starts it.",
+        "operationId": "shutdownSystem",
+        "responses": {
+          "202": {
+            "description": "Mediarr is shutting down",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopAccepted"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/system/status": {
       "get": {
         "tags": [
@@ -28093,6 +28203,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/updates": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "The version that runs, how it is updated, and the changelog the build carries. Mediarr\nis updated by its package or its container image, never by itself.",
+        "operationId": "getSystemUpdates",
+        "responses": {
+          "200": {
+            "description": "The installed version and its changelog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionInfo"
                 }
               }
             }
@@ -31863,6 +31994,34 @@
           "importFailure"
         ]
       },
+      "ApiRoute": {
+        "type": "object",
+        "description": "One address of the API.",
+        "required": [
+          "method",
+          "path"
+        ],
+        "properties": {
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "AppProfile": {
         "type": "object",
         "description": "Which kinds of search an indexer takes part in.",
@@ -32600,7 +32759,8 @@
         "description": "Whether addresses on the local network skip signing in.",
         "enum": [
           "enabled",
-          "disabledForLocalAddresses"
+          "disabledForLocalAddresses",
+          "disabledForLocalhost"
         ]
       },
       "AuthSessionView": {
@@ -32665,6 +32825,19 @@
           "required": {
             "$ref": "#/components/schemas/AuthRequired",
             "default": "enabled"
+          },
+          "trustedNetworks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Further networks (`192.0.2.0/24`) whose addresses count as local when sign-in is not\nrequired for local addresses.",
+            "default": []
+          },
+          "trustCgnatAddresses": {
+            "type": "boolean",
+            "description": "Whether carrier-grade NAT addresses (100.64.0.0/10, as Tailscale uses) count as local\nwhen sign-in is not required for local addresses.",
+            "default": false
           },
           "trustedProxies": {
             "type": "array",
@@ -33668,6 +33841,38 @@
           },
           "rating": {
             "type": "string"
+          }
+        }
+      },
+      "ChangelogEntry": {
+        "type": "object",
+        "description": "One version in the changelog.",
+        "required": [
+          "version",
+          "changes",
+          "installed"
+        ],
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The day it was released, as written in the changelog."
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What was added or changed, one line each."
+          },
+          "installed": {
+            "type": "boolean",
+            "description": "Whether this is the version that runs."
           }
         }
       },
@@ -40022,6 +40227,48 @@
             "description": "Age in days at which database records are deleted by the `TrimLogs` command.",
             "default": 7,
             "minimum": 0
+          },
+          "consoleLevel": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LogLevel",
+                "description": "Lowest level shown on the console; `None` keeps the level Mediarr was started with."
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "logSql": {
+            "type": "boolean",
+            "description": "Whether the statements sent to the database are logged too (at the debug level).",
+            "default": false
+          },
+          "logIndexerResponse": {
+            "type": "boolean",
+            "description": "Whether the answers of indexers are logged (at the debug level), to find out why a\nsearch found nothing.",
+            "default": false
+          },
+          "viewIncludeFilter": {
+            "type": "string",
+            "description": "The Logs page shows only records whose message contains this text, when it is set.",
+            "default": ""
+          },
+          "viewExcludeFilter": {
+            "type": "string",
+            "description": "The Logs page leaves out records whose message contains this text, when it is set.",
+            "default": ""
+          },
+          "viewUseRegex": {
+            "type": "boolean",
+            "description": "Whether the two filters are regular expressions.",
+            "default": false
+          },
+          "viewIgnoreCase": {
+            "type": "boolean",
+            "description": "Whether the two filters ignore case.",
+            "default": true
           }
         }
       },
@@ -47851,6 +48098,10 @@
           "interactive": {
             "type": "boolean",
             "description": "A person searching, who wants to see releases without size or category too."
+          },
+          "anime": {
+            "type": "boolean",
+            "description": "A search for an anime series: it goes to the indexers' anime categories."
           }
         },
         "additionalProperties": false
@@ -49185,6 +49436,26 @@
             }
           }
         }
+      },
+      "StopAccepted": {
+        "type": "object",
+        "required": [
+          "what"
+        ],
+        "properties": {
+          "what": {
+            "$ref": "#/components/schemas/StopRequest",
+            "description": "`shutdown` or `restart`."
+          }
+        }
+      },
+      "StopRequest": {
+        "type": "string",
+        "description": "What the program running the server is asked to do.",
+        "enum": [
+          "shutdown",
+          "restart"
+        ]
       },
       "StoredQuality": {
         "type": "object",
@@ -51598,6 +51869,9 @@
         "type": "object",
         "required": [
           "appName",
+          "instanceName",
+          "runtimeMode",
+          "processId",
           "version",
           "safeMode",
           "readOnlyServices",
@@ -51614,6 +51888,27 @@
         "properties": {
           "appName": {
             "type": "string"
+          },
+          "instanceName": {
+            "type": "string",
+            "description": "What this installation is called (host settings)."
+          },
+          "applicationUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address it is reached at, when the host settings give one."
+          },
+          "runtimeMode": {
+            "type": "string",
+            "description": "How it is run: `service` under a service manager, `docker` in a container, `console`\notherwise."
+          },
+          "processId": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The process id.",
+            "minimum": 0
           },
           "version": {
             "type": "string"
@@ -53182,6 +53477,30 @@
           }
         },
         "additionalProperties": false
+      },
+      "VersionInfo": {
+        "type": "object",
+        "description": "The version that runs and how it is updated.",
+        "required": [
+          "version",
+          "updateMechanism",
+          "changelog"
+        ],
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "updateMechanism": {
+            "type": "string",
+            "description": "How a newer version is installed: Mediarr does not update itself."
+          },
+          "changelog": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangelogEntry"
+            }
+          }
+        }
       },
       "WantedEntry": {
         "type": "object",

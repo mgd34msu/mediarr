@@ -22,6 +22,8 @@ interface FieldSpec {
   storedIn?: string;
   /** A password: shown as dots. */
   secret?: boolean;
+  /** The setting may be unset: the empty option stands for that, and is stored as null. */
+  nullable?: boolean;
 }
 
 export interface SectionSpec {
@@ -114,9 +116,73 @@ export const SECTIONS: Record<string, SectionSpec> = {
       bypassLocalAddresses: { label: "Reach this machine and private networks directly" },
     },
   },
+  ui: {
+    title: "Interface",
+    about: "How dates, times and lists are shown, for everyone who uses this installation.",
+    fields: {
+      theme: { label: "Theme", help: "For browsers where nobody picked one with the theme button.", options: [["auto", "As the device is set"], ["dark", "Dark"], ["light", "Light"]] },
+      uiLanguage: { label: "Language and region of dates and numbers", help: "A language tag such as en-GB or de; empty uses the browser's." },
+      firstDayOfWeek: { label: "First day of the week", options: [["0", "Sunday"], ["1", "Monday"]] },
+      calendarWeekColumnHeader: { label: "Day headings in the calendar's week view", options: [["ddd M/D", "Tue 3/25"], ["ddd MM/DD", "Tue 03/25"], ["ddd D/M", "Tue 25/3"], ["ddd DD/MM", "Tue 25/03"]] },
+      shortDateFormat: {
+        label: "Short dates",
+        options: [
+          ["MMM D YYYY", "Mar 25 2026"],
+          ["DD MMM YYYY", "25 Mar 2026"],
+          ["MM/D/YYYY", "03/25/2026"],
+          ["MM/DD/YYYY", "03/25/2026 (padded)"],
+          ["DD/MM/YYYY", "25/03/2026"],
+          ["YYYY-MM-DD", "2026-03-25"],
+        ],
+      },
+      longDateFormat: { label: "Long dates", options: [["dddd, MMMM D YYYY", "Tuesday, March 25 2026"], ["dddd, D MMMM YYYY", "Tuesday, 25 March 2026"]] },
+      timeFormat: { label: "Times", options: [["h(:mm)a", "5pm / 5:30pm"], ["HH:mm", "17:00 / 17:30"]] },
+      showRelativeDates: { label: "Relative dates", help: "Today, yesterday, in 3 days, instead of the date." },
+      enableColorImpairedMode: { label: "Colour-impaired mode", help: "Colours that people with colour vision deficiency tell apart." },
+      movieRuntimeFormat: { label: "Running times", options: [["hoursMinutes", "1h 47m"], ["minutes", "107 mins"]] },
+      pageSize: { label: "Rows on a page of a long table", whole: true },
+      showLiveBadge: { label: "Show a Live badge while changes arrive as they happen" },
+      expandAlbumByDefault: { label: "Open an artist's albums" },
+      expandSingleByDefault: { label: "Open an artist's singles" },
+      expandEPByDefault: { label: "Open an artist's EPs" },
+      expandBroadcastByDefault: { label: "Open an artist's broadcasts" },
+      expandOtherByDefault: { label: "Open an artist's other releases" },
+    },
+  },
+  host: {
+    title: "Host",
+    about: "How this installation presents itself and serves. HTTPS changes take effect when Mediarr is restarted (System, Status).",
+    fields: {
+      instanceName: { label: "Instance name", help: "Shown in the browser's tab and in notifications." },
+      applicationUrl: { label: "Application URL", help: "The address this installation is reached at from outside, such as https://media.example.org. Links in notifications and webhook addresses are made from it." },
+      launchBrowser: { label: "Open the browser when Mediarr starts", help: "Only when Mediarr runs in a desktop session." },
+      certificateValidation: {
+        label: "Certificate validation",
+        help: "How strictly the HTTPS certificates of download clients, indexers and other services are checked. Do not change this unless you understand the risks.",
+        options: [
+          ["enabled", "Enabled"],
+          ["disabledForLocalAddresses", "Disabled for local addresses"],
+          ["disabled", "Disabled"],
+        ],
+      },
+      enableSsl: { label: "Serve over HTTPS too", help: "On the HTTPS port below, besides the HTTP port. Needs a restart." },
+      sslPort: { label: "HTTPS port", whole: true },
+      sslCertPath: { label: "Certificate file", help: "PEM, with the full chain." },
+      sslKeyPath: { label: "Key file", help: "The certificate's private key, PEM, not encrypted." },
+      corsEnabled: { label: "Allow other sites to call the API", help: "Pages of other sites may call the API with an API key. The sign-in cookie is never accepted from them." },
+      allowIframeEmbedding: { label: "Allow other sites to show Mediarr in a frame" },
+    },
+  },
   logs: {
     title: "Logging",
     fields: {
+      consoleLevel: { label: "Least serious level shown on the console", help: "Empty keeps the level Mediarr was started with.", options: [["", "As started"], ...LOG_LEVELS], nullable: true },
+      logSql: { label: "Log database statements", help: "At the debug level; for finding problems only." },
+      logIndexerResponse: { label: "Log indexer answers", help: "At the debug level, to find out why a search found nothing." },
+      viewIncludeFilter: { label: "Logs page: only records containing", help: "Empty shows every record." },
+      viewExcludeFilter: { label: "Logs page: leave out records containing" },
+      viewUseRegex: { label: "Logs page filters are regular expressions" },
+      viewIgnoreCase: { label: "Logs page filters ignore case" },
       fileLevel: { label: "Least serious level written to the log files", options: LOG_LEVELS },
       databaseLevel: { label: "Least serious level kept in the database", help: "What the Logs page shows.", options: LOG_LEVELS },
       rotateSizeBytes: { label: "Size at which a new log file is started, in megabytes", scale: 1_048_576, whole: true, storedIn: "bytes" },
@@ -140,7 +206,12 @@ function Field({ value, numeric, spec, error, onChange }: { value: unknown; nume
   if (typeof value === "boolean") return <Switch label={spec.label} help={spec.help} checked={value} onChange={onChange} />;
   if (spec.options) {
     return (
-      <SelectField label={spec.label} help={spec.help} value={String(value)} onChange={(event) => onChange(event.target.value)}>
+      <SelectField
+        label={spec.label}
+        help={spec.help}
+        value={value === null || value === undefined ? "" : String(value)}
+        onChange={(event) => onChange(spec.nullable && event.target.value === "" ? null : event.target.value)}
+      >
         {spec.options.map(([option, label]) => (
           <option key={option} value={option}>
             {label}
@@ -263,7 +334,7 @@ export function LoadedSection({ name }: { name: string }) {
 }
 
 /** Sections shown on a page of their own instead. */
-const ELSEWHERE = new Set(["downloadHandling", "releases", "auth", "requests", "mediaServerClient", "mediaManagement", "importLists"]);
+const ELSEWHERE = new Set(["ui", "downloadHandling", "releases", "auth", "requests", "mediaServerClient", "mediaManagement", "importLists"]);
 
 /** Every section of settings the server has, the ones media types bring included. */
 export function GeneralSettingsPage() {

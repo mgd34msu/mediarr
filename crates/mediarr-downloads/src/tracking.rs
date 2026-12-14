@@ -606,6 +606,35 @@ impl Downloads {
             );
             return;
         };
+        if let Some((class, file)) = self.unsafe_file(std::path::Path::new(&output_path)).await {
+            let message = match class {
+                UnsafeFile::Executable => format!("Caution: found the executable file {file}"),
+                UnsafeFile::Dangerous => format!("Caution: found the potentially dangerous file {file}"),
+            };
+            // The indexer decides whether such a download fails (and is blocklisted and searched
+            // for again) or waits for a person.
+            let fails = match (grab.release.as_ref().and_then(|r| r.indexer_id), self.indexer_fetch()) {
+                (Some(indexer_id), Some(through)) => through
+                    .setting(indexer_id, "failDownloads")
+                    .await
+                    .and_then(|value| value.as_array().cloned())
+                    .is_some_and(|chosen| {
+                        chosen.iter().any(|c| {
+                            c.as_i64().or_else(|| c.as_str().and_then(|t| t.trim().parse().ok()))
+                                == Some(class as i64)
+                        })
+                    }),
+                _ => false,
+            };
+            if fails {
+                tracked.state = TrackedState::FailedPending;
+                self.process_failed(stored, client, tracked, grab, &message, false, true).await;
+            } else {
+                tracked.state = TrackedState::ImportBlocked;
+                tracked.warn("Unsafe file", vec![message]);
+            }
+            return;
+        }
         let Some(release) = grab.release.clone() else {
             tracked.state = TrackedState::ImportBlocked;
             tracked.fail(
@@ -678,6 +707,33 @@ impl Downloads {
                 tracked.warn("Could not be removed from the download client", vec![error.to_string()]);
             }
         }
+    }
+
+    /// The first executable or potentially dangerous file in a finished download, looked for
+    /// a few folders deep.
+    async fn unsafe_file(&self, path: &std::path::Path) -> Option<(UnsafeFile, String)> {
+        let mut folders = vec![(path.to_path_buf(), 0usize)];
+        let mut looked = 0usize;
+        if let Some(class) = unsafe_class(path) {
+            return Some((class, paths::file_name(&path.to_string_lossy()).to_string()));
+        }
+        while let Some((folder, depth)) = folders.pop() {
+            let Ok(entries) = self.inner.fs.read_dir(&folder).await else { continue };
+            for entry in entries {
+                looked += 1;
+                if looked > 5000 {
+                    return None;
+                }
+                if entry.is_dir && !entry.is_symlink && depth < 4 {
+                    folders.push((entry.path.clone(), depth + 1));
+                } else if entry.is_file
+                    && let Some(class) = unsafe_class(&entry.path)
+                {
+                    return Some((class, entry.file_name.to_string_lossy().into_owned()));
+                }
+            }
+        }
+        None
     }
 
     /// A failed download: blocklisted, announced, removed when the client is set to, and
@@ -991,5 +1047,22 @@ impl Downloads {
     /// Problems with download folders found while following downloads, by client.
     pub(crate) async fn path_problems(&self) -> HashMap<i64, Vec<String>> {
         self.inner.tracker.lock().await.path_problems.clone()
+    }
+}
+
+/// Files no release of media should hold (upstream's `FailDownloads`); the numbers are the
+/// values of the indexers' `failDownloads` setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnsafeFile {
+    Executable = 0,
+    Dangerous = 1,
+}
+
+fn unsafe_class(path: &std::path::Path) -> Option<UnsafeFile> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "bat" | "cmd" | "exe" | "sh" => Some(UnsafeFile::Executable),
+        "arj" | "lnk" | "lzh" | "ps1" | "scr" | "vbs" | "zipx" => Some(UnsafeFile::Dangerous),
+        _ => None,
     }
 }

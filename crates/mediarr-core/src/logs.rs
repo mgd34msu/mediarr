@@ -106,6 +106,21 @@ pub struct LogSettings {
     pub files_kept: u32,
     /// Age in days at which database records are deleted by the `TrimLogs` command.
     pub database_retention_days: u32,
+    /// Lowest level shown on the console; `None` keeps the level Mediarr was started with.
+    pub console_level: Option<LogLevel>,
+    /// Whether the statements sent to the database are logged too (at the debug level).
+    pub log_sql: bool,
+    /// Whether the answers of indexers are logged (at the debug level), to find out why a
+    /// search found nothing.
+    pub log_indexer_response: bool,
+    /// The Logs page shows only records whose message contains this text, when it is set.
+    pub view_include_filter: String,
+    /// The Logs page leaves out records whose message contains this text, when it is set.
+    pub view_exclude_filter: String,
+    /// Whether the two filters are regular expressions.
+    pub view_use_regex: bool,
+    /// Whether the two filters ignore case.
+    pub view_ignore_case: bool,
 }
 
 impl Default for LogSettings {
@@ -116,6 +131,13 @@ impl Default for LogSettings {
             rotate_size_bytes: 1024 * 1024,
             files_kept: 50,
             database_retention_days: 7,
+            console_level: None,
+            log_sql: false,
+            log_indexer_response: false,
+            view_include_filter: String::new(),
+            view_exclude_filter: String::new(),
+            view_use_regex: false,
+            view_ignore_case: true,
         }
     }
 }
@@ -133,16 +155,110 @@ impl Section for LogSettings {
         if !(1..=3650).contains(&self.database_retention_days) {
             return Err("log records must be kept in the database for 1 to 3650 days".into());
         }
+        for (what, filter) in [("include", &self.view_include_filter), ("exclude", &self.view_exclude_filter)] {
+            if filter.chars().count() > MAX_SEARCH {
+                return Err(format!("the {what} filter can be at most {MAX_SEARCH} characters"));
+            }
+            if self.view_use_regex && !filter.is_empty() {
+                regex::RegexBuilder::new(filter)
+                    .case_insensitive(self.view_ignore_case)
+                    .build()
+                    .map_err(|e| format!("the {what} filter is not a regular expression: {e}"))?;
+            }
+        }
         Ok(())
     }
 }
 
 impl LogSettings {
-    /// The lowest level either sink takes.
+    /// The lowest level either sink takes. Logging database statements needs the debug
+    /// level to reach the writer, which keeps only the statements of it.
     fn lowest(&self) -> u8 {
-        rank(self.file_level.min(self.database_level)) as u8
+        let lowest = self.file_level.min(self.database_level);
+        let lowest =
+            if self.log_sql || self.log_indexer_response { lowest.min(LogLevel::Debug) } else { lowest };
+        rank(lowest) as u8
+    }
+
+    /// Whether a record goes to a sink that takes `level` and above.
+    fn keeps(&self, entry: &Entry, level: LogLevel) -> bool {
+        if entry.logger == INDEXER_RESPONSE_LOGGER {
+            // Indexer responses are written only when asked for, whatever the levels.
+            return self.log_indexer_response;
+        }
+        if entry.notice || entry.level >= level {
+            return true;
+        }
+        self.log_sql && entry.level >= LogLevel::Debug && is_sql(&entry.logger)
+    }
+
+    /// The Logs page's filters, ready to use; `None` when neither is set.
+    fn view_filter(&self) -> Option<ViewFilter> {
+        let include = self.view_include_filter.trim();
+        let exclude = self.view_exclude_filter.trim();
+        if include.is_empty() && exclude.is_empty() {
+            return None;
+        }
+        let matcher = |text: &str| -> Option<Matcher> {
+            if text.is_empty() {
+                return None;
+            }
+            if self.view_use_regex {
+                regex::RegexBuilder::new(text)
+                    .case_insensitive(self.view_ignore_case)
+                    .build()
+                    .ok()
+                    .map(Matcher::Regex)
+            } else if self.view_ignore_case {
+                Some(Matcher::Folded(text.to_lowercase()))
+            } else {
+                Some(Matcher::Plain(text.to_string()))
+            }
+        };
+        Some(ViewFilter { include: matcher(include), exclude: matcher(exclude) })
     }
 }
+
+/// The logger (tracing target) indexer responses are written under, at the debug level; they
+/// are kept only when [`LogSettings::log_indexer_response`] is on.
+pub const INDEXER_RESPONSE_LOGGER: &str = "mediarr_indexers::response";
+
+/// Whether a logger is the database driver's statement log.
+fn is_sql(logger: &str) -> bool {
+    logger.starts_with("sqlx") || logger.starts_with("sea_orm")
+}
+
+enum Matcher {
+    Regex(regex::Regex),
+    Folded(String),
+    Plain(String),
+}
+
+impl Matcher {
+    fn finds(&self, text: &str) -> bool {
+        match self {
+            Matcher::Regex(regex) => regex.is_match(text),
+            Matcher::Folded(needle) => text.to_lowercase().contains(needle.as_str()),
+            Matcher::Plain(needle) => text.contains(needle.as_str()),
+        }
+    }
+}
+
+/// What the Logs page leaves out, as the settings say.
+struct ViewFilter {
+    include: Option<Matcher>,
+    exclude: Option<Matcher>,
+}
+
+impl ViewFilter {
+    fn shows(&self, record: &LogRecord) -> bool {
+        let text = format!("{} {}", record.logger, record.message);
+        self.include.as_ref().is_none_or(|m| m.finds(&text)) && self.exclude.as_ref().is_none_or(|m| !m.finds(&text))
+    }
+}
+
+/// The most recent records the Logs page's filters look through.
+const VIEW_FILTER_WINDOW: u64 = 20_000;
 
 fn rank(level: LogLevel) -> i16 {
     match level {
@@ -890,13 +1006,13 @@ impl Writer {
 
         let lines: Vec<String> = entries
             .iter()
-            .filter(|entry| entry.notice || entry.level >= settings.file_level)
+            .filter(|entry| settings.keeps(entry, settings.file_level))
             .map(Entry::line)
             .collect();
         let mut rows: Vec<log::ActiveModel> = entries
             .iter()
             .filter(|entry| {
-                entry.notice || (entry.level >= settings.database_level && !feeds_itself(&entry.logger))
+                settings.keeps(entry, settings.database_level) && !feeds_itself(&entry.logger)
             })
             .map(Entry::row)
             .collect();
@@ -1074,6 +1190,18 @@ impl Logs {
             find = find.filter(log::Column::Search.like(LikeExpr::new(format!("%{needle}%")).escape('\\')));
         }
         find = find.order_by_desc(log::Column::Time).order_by_desc(log::Column::Id);
+        if let Some(view) = self.settings.get::<LogSettings>().view_filter() {
+            // The filters can be regular expressions, which no database runs alike: the
+            // most recent records are filtered here, and the page is cut from what is left.
+            let rows = find.limit(VIEW_FILTER_WINDOW).all(self.db.conn()).await?;
+            let shown: Vec<LogRecord> =
+                rows.into_iter().map(LogRecord::from).filter(|record| view.shows(record)).collect();
+            let total = shown.len() as u64;
+            let start = usize::try_from(paging.offset()).unwrap_or(usize::MAX);
+            let size = usize::try_from(paging.page_size()).unwrap_or(usize::MAX);
+            let page = shown.into_iter().skip(start).take(size).collect();
+            return Ok(paging.page_of(total, page));
+        }
         let total = find.clone().count(self.db.conn()).await?;
         let rows = find.offset(paging.offset()).limit(paging.page_size()).all(self.db.conn()).await?;
         Ok(paging.page_of(total, rows.into_iter().map(LogRecord::from).collect()))
@@ -1122,6 +1250,25 @@ impl Logs {
         }
     }
 
+    /// Deletes the log files that were set aside; the one being written stays. Returns how
+    /// many were deleted.
+    pub async fn delete_files(&self) -> Result<usize> {
+        let mut deleted = 0;
+        for file in self.files().await? {
+            if file.name == FILE_NAME {
+                continue;
+            }
+            match self.fs.remove_file(&self.dir.join(&file.name)).await {
+                Ok(()) => deleted += 1,
+                Err(error) if error.io_kind() == Some(std::io::ErrorKind::NotFound) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        self.events.publish("logFile", Action::Sync, None, &Value::Null);
+        tracing::info!(deleted, "log files were deleted");
+        Ok(deleted)
+    }
+
     /// Deletes every database record, including those captured but not yet written. The log
     /// files are not touched. Returns how many records were removed.
     pub async fn clear(&self) -> Result<u64> {
@@ -1150,6 +1297,35 @@ impl Logs {
     pub async fn trim_expired(&self) -> Result<u64> {
         let days = self.settings.get::<LogSettings>().database_retention_days.max(1);
         self.trim(mediarr_db::now() - TimeDelta::days(i64::from(days))).await
+    }
+}
+
+pub const DELETE_LOG_FILES: &str = "DeleteLogFiles";
+
+/// The command that deletes the log files set aside.
+#[derive(Debug)]
+pub struct DeleteLogFilesCommand(pub Logs);
+
+#[async_trait::async_trait]
+impl CommandHandler for DeleteLogFilesCommand {
+    fn name(&self) -> &'static str {
+        DELETE_LOG_FILES
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    async fn run(
+        &self,
+        _ctx: &CommandContext,
+        _body: serde_json::Value,
+    ) -> std::result::Result<Option<String>, String> {
+        let deleted = self.0.delete_files().await.map_err(|error| error.to_string())?;
+        Ok(Some(match deleted {
+            1 => "1 log file deleted".to_string(),
+            n => format!("{n} log files deleted"),
+        }))
     }
 }
 

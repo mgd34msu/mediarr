@@ -3,7 +3,7 @@ import { Link, useParams } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import type { Album, Artist, Credit, Episode, Freshness, Image, MediaTypeDescriptor, Movie, Rating, Release, Series } from "@/lib/api-types";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, formatRuntime } from "@/lib/format";
 import { duration, imageSrc, metadataAlbumQuery, metadataMediaTypesQuery, metadataTitleQuery, pickImage, primaryId, staleNote } from "@/lib/metadata";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Badge, Banner, EmptyState } from "@/ui/feedback";
@@ -164,7 +164,7 @@ function MovieDetail({ movie, type, freshness }: { movie: Movie; type: MediaType
         icon={type.icon}
         square={false}
         title={movie.title}
-        facts={[movie.year, movie.runtime ? `${movie.runtime} min` : null, certification?.rating, movie.status]}
+        facts={[movie.year, movie.runtime ? formatRuntime(movie.runtime) : null, certification?.rating, movie.status]}
         badges={movie.genres}
       />
       <Sources freshness={freshness} sources={movie.sources} />
@@ -229,7 +229,7 @@ function SeriesDetail({ series, type, freshness }: { series: Series; type: Media
         icon={type.icon}
         square={false}
         title={series.title}
-        facts={[years, series.networks[0]?.name, series.runtime ? `${series.runtime} min` : null, certification?.rating, series.status]}
+        facts={[years, series.networks[0]?.name, series.runtime ? formatRuntime(series.runtime) : null, certification?.rating, series.status]}
         badges={series.genres}
       />
       <Sources freshness={freshness} sources={series.sources} />

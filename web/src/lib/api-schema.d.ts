@@ -5182,6 +5182,80 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restarts Mediarr: requests in flight are finished, running commands get a moment to end,
+         *     the database is closed and the program starts again with the same arguments.
+         */
+        post: operations["restartSystem"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/routes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every address of the API with its method, from the API's own description. */
+        get: operations["listApiRoutes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/routes/duplicate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Routes that two operations claim: the same method on the same path. Empty when the API is
+         *     sound.
+         */
+        get: operations["listDuplicateApiRoutes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/shutdown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Shuts Mediarr down. It does not start again by itself unless a service manager starts it. */
+        post: operations["shutdownSystem"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/status": {
         parameters: {
             query?: never;
@@ -5191,6 +5265,26 @@ export interface paths {
         };
         /** What is running: version, platform, database, safe mode and the media types. */
         get: operations["getSystemStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The version that runs, how it is updated, and the changelog the build carries. Mediarr
+         *     is updated by its package or its container image, never by itself.
+         */
+        get: operations["getSystemUpdates"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5974,6 +6068,13 @@ export interface components {
          * @enum {string}
          */
         AnnouncementKind: "grab" | "download" | "upgrade" | "rename" | "titleAdded" | "titleDelete" | "fileDelete" | "fileDeleteForUpgrade" | "healthIssue" | "healthRestored" | "applicationUpdate" | "manualInteractionRequired" | "importComplete" | "subtitleDownload" | "itemDelete" | "retag" | "downloadFailure" | "importFailure";
+        /** @description One address of the API. */
+        ApiRoute: {
+            method: string;
+            path: string;
+            operationId?: string | null;
+            summary?: string | null;
+        };
         /** @description Which kinds of search an indexer takes part in. */
         AppProfile: {
             /** Format: int64 */
@@ -6213,7 +6314,7 @@ export interface components {
          * @description Whether addresses on the local network skip signing in.
          * @enum {string}
          */
-        AuthRequired: "enabled" | "disabledForLocalAddresses";
+        AuthRequired: "enabled" | "disabledForLocalAddresses" | "disabledForLocalhost";
         /** @description A signed-in browser. */
         AuthSessionView: {
             /** @description The first characters of the session's hash, to name it. */
@@ -6236,6 +6337,18 @@ export interface components {
             method: components["schemas"]["AuthMethod"];
             /** @default enabled */
             required: components["schemas"]["AuthRequired"];
+            /**
+             * @description Further networks (`192.0.2.0/24`) whose addresses count as local when sign-in is not
+             *     required for local addresses.
+             * @default []
+             */
+            trustedNetworks: string[];
+            /**
+             * @description Whether carrier-grade NAT addresses (100.64.0.0/10, as Tailscale uses) count as local
+             *     when sign-in is not required for local addresses.
+             * @default false
+             */
+            trustCgnatAddresses: boolean;
             /**
              * @description Addresses (or networks, `10.0.0.0/8`) of the proxies whose forwarded headers are
              *     believed: the client address, the scheme, and with the external method the user.
@@ -6616,6 +6729,16 @@ export interface components {
         Certification: {
             country: string;
             rating: string;
+        };
+        /** @description One version in the changelog. */
+        ChangelogEntry: {
+            version: string;
+            /** @description The day it was released, as written in the changelog. */
+            date?: string | null;
+            /** @description What was added or changed, one line each. */
+            changes: string[];
+            /** @description Whether this is the version that runs. */
+            installed: boolean;
         };
         /** @description One choice of a setting that takes one of a fixed set of values. */
         Choice: {
@@ -8769,6 +8892,39 @@ export interface components {
              * @default 7
              */
             databaseRetentionDays: number;
+            /** @default null */
+            consoleLevel: components["schemas"]["LogLevel"] | null;
+            /**
+             * @description Whether the statements sent to the database are logged too (at the debug level).
+             * @default false
+             */
+            logSql: boolean;
+            /**
+             * @description Whether the answers of indexers are logged (at the debug level), to find out why a
+             *     search found nothing.
+             * @default false
+             */
+            logIndexerResponse: boolean;
+            /**
+             * @description The Logs page shows only records whose message contains this text, when it is set.
+             * @default
+             */
+            viewIncludeFilter: string;
+            /**
+             * @description The Logs page leaves out records whose message contains this text, when it is set.
+             * @default
+             */
+            viewExcludeFilter: string;
+            /**
+             * @description Whether the two filters are regular expressions.
+             * @default false
+             */
+            viewUseRegex: boolean;
+            /**
+             * @description Whether the two filters ignore case.
+             * @default true
+             */
+            viewIgnoreCase: boolean;
         };
         /** @description What an archive says about itself, stored in it as `backup.json`. */
         Manifest: {
@@ -11478,6 +11634,8 @@ export interface components {
             publisher?: string | null;
             /** @description A person searching, who wants to see releases without size or category too. */
             interactive?: boolean;
+            /** @description A search for an anime series: it goes to the indexers' anime categories. */
+            anime?: boolean;
         };
         /** @description A search across indexers. */
         SearchRequest: {
@@ -11921,6 +12079,15 @@ export interface components {
             title: string;
             messages: string[];
         };
+        StopAccepted: {
+            /** @description `shutdown` or `restart`. */
+            what: components["schemas"]["StopRequest"];
+        };
+        /**
+         * @description What the program running the server is asked to do.
+         * @enum {string}
+         */
+        StopRequest: "shutdown" | "restart";
         /** @description A quality as it is stored and accepted: the id within the kind's catalog and the revision. */
         StoredQuality: {
             /** Format: int32 */
@@ -13074,6 +13241,20 @@ export interface components {
         };
         SystemStatus: {
             appName: string;
+            /** @description What this installation is called (host settings). */
+            instanceName: string;
+            /** @description The address it is reached at, when the host settings give one. */
+            applicationUrl?: string | null;
+            /**
+             * @description How it is run: `service` under a service manager, `docker` in a container, `console`
+             *     otherwise.
+             */
+            runtimeMode: string;
+            /**
+             * Format: int32
+             * @description The process id.
+             */
+            processId: number;
             version: string;
             safeMode: boolean;
             /**
@@ -13657,6 +13838,13 @@ export interface components {
             data?: unknown;
             /** @description The tags the version carries from now on. */
             tags?: number[] | null;
+        };
+        /** @description The version that runs and how it is updated. */
+        VersionInfo: {
+            version: string;
+            /** @description How a newer version is installed: Mediarr does not update itself. */
+            updateMechanism: string;
+            changelog: components["schemas"]["ChangelogEntry"][];
         };
         /** @description Something the library wants: a whole title's version, or an item of it. */
         WantedEntry: {
@@ -37930,6 +38118,104 @@ export interface operations {
             };
         };
     };
+    restartSystem: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Mediarr is restarting */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StopAccepted"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listApiRoutes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The routes, by path */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiRoute"][];
+                };
+            };
+        };
+    };
+    listDuplicateApiRoutes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Routes listed more than once */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiRoute"][];
+                };
+            };
+        };
+    };
+    shutdownSystem: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Mediarr is shutting down */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StopAccepted"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     getSystemStatus: {
         parameters: {
             query?: never;
@@ -37955,6 +38241,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getSystemUpdates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The installed version and its changelog */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionInfo"];
                 };
             };
         };

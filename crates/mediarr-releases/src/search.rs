@@ -517,8 +517,8 @@ impl ReleaseSearch {
                         let Ok((items, scene_mapping)) = mapped else {
                             continue;
                         };
-                        let indexer = candidate_indexer(resource, known.get(&resource.indexer_id));
-                        let languages = languages_of(parsed, resource);
+                        let indexer = candidate_indexer(kind, resource, known.get(&resource.indexer_id));
+                        let languages = languages_of(parsed, resource, known.get(&resource.indexer_id));
                         let candidate = Candidate::new(
                             &ctx,
                             resource.release.clone(),
@@ -703,8 +703,8 @@ impl ReleaseSearch {
     ) -> std::result::Result<Candidate, Box<Decision>> {
         let title = resource.release.title.clone().unwrap_or_default();
         let parsed = parser::parse(ctx.kind, &title);
-        let indexer = candidate_indexer(&resource, known.get(&resource.indexer_id));
-        let languages = languages_of(&parsed, &resource);
+        let indexer = candidate_indexer(ctx.kind, &resource, known.get(&resource.indexer_id));
+        let languages = languages_of(&parsed, &resource, known.get(&resource.indexer_id));
         let mapped = match planner.and_then(|p| p.map_items(detail, scope, asked, &parsed, &resource.release))
         {
             Some(mapped) => mapped,
@@ -1040,6 +1040,7 @@ fn query_of(
                 }
                 SearchScope::AnimeEpisode { is_season_search: false } => {
                     // Anime is searched by name and absolute number.
+                    query.anime = true;
                     query.tvdb_id = None;
                     query.imdb_id = None;
                     query.tmdb_id = None;
@@ -1078,11 +1079,32 @@ fn field_i64(indexer: Option<&IndexerResource>, names: &[&str]) -> Option<i64> {
         .and_then(|f| f.value.as_i64().or_else(|| f.value.as_str().and_then(|s| s.trim().parse().ok())))
 }
 
-fn candidate_indexer(resource: &ReleaseResource, indexer: Option<&IndexerResource>) -> CandidateIndexer {
+fn candidate_indexer(
+    kind: ReleaseKind,
+    resource: &ReleaseResource,
+    indexer: Option<&IndexerResource>,
+) -> CandidateIndexer {
+    // Flags are chosen by name, the same for every kind of media, and checked as the kind's bits.
+    let bits = crate::custom_formats::indexer_flags(kind);
+    let bit_of = |value: &Value| -> Option<i32> {
+        if let Some(n) = value.as_i64() {
+            return i32::try_from(n).ok();
+        }
+        let name = value.as_str()?.trim();
+        if let Ok(n) = name.parse::<i32>() {
+            return Some(n);
+        }
+        bits.iter()
+            .find(|(_, known)| {
+                known.eq_ignore_ascii_case(name)
+                    || (kind == ReleaseKind::Movie && known.eq_ignore_ascii_case(&format!("G_{name}")))
+            })
+            .map(|(bit, _)| *bit)
+    };
     let required_flags = indexer
         .and_then(|i| i.fields.iter().find(|f| f.name.eq_ignore_ascii_case("requiredFlags")))
         .and_then(|f| f.value.as_array())
-        .map(|a| a.iter().filter_map(Value::as_i64).filter_map(|v| i32::try_from(v).ok()).collect())
+        .map(|a| a.iter().filter_map(bit_of).collect())
         .unwrap_or_default();
     CandidateIndexer {
         id: resource.indexer_id,
@@ -1105,8 +1127,41 @@ fn candidate_indexer(resource: &ReleaseResource, indexer: Option<&IndexerResourc
 }
 
 /// The parsed languages, with the indexer's word when the title names none.
-fn languages_of(parsed: &ParsedRelease, resource: &ReleaseResource) -> Vec<Language> {
-    if parsed.languages.iter().any(|l| *l != Language::UNKNOWN) {
+fn languages_of(
+    parsed: &ParsedRelease,
+    resource: &ReleaseResource,
+    indexer: Option<&IndexerResource>,
+) -> Vec<Language> {
+    // A release marked MULTI holds the languages its indexer is set to say (upstream's
+    // `MultiLanguages`), besides those its title names.
+    static MULTI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)[_. ]multi[_. ]").unwrap_or_else(|e| panic!("{e}"))
+    });
+    let multi: Vec<Language> = indexer
+        .and_then(|i| i.fields.iter().find(|f| f.name.eq_ignore_ascii_case("multiLanguages")))
+        .and_then(|f| f.value.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| match v {
+                    Value::Number(n) => n.as_i64().and_then(|id| i32::try_from(id).ok()).and_then(Language::find),
+                    Value::String(name) => Language::by_name(name),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let title = resource.release.title.as_deref().unwrap_or_default();
+    let named: Vec<Language> = parsed.languages.iter().copied().filter(|l| *l != Language::UNKNOWN).collect();
+    if !multi.is_empty() && MULTI.is_match(title) {
+        let mut out = named;
+        for language in multi {
+            if !out.contains(&language) {
+                out.push(language);
+            }
+        }
+        return out;
+    }
+    if !named.is_empty() {
         return parsed.languages.clone();
     }
     let from_indexer: Vec<Language> =
