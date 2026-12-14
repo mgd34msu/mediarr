@@ -22,6 +22,8 @@ pub mod folder;
 pub mod nzbget;
 pub mod nzbvortex;
 pub mod pneumatic;
+pub mod download_station;
+pub mod freebox;
 pub mod qbittorrent;
 pub mod sabnzbd;
 pub mod torrent_blackhole;
@@ -193,6 +195,9 @@ pub fn kinds() -> Vec<ClientKind> {
         nzbvortex::kind(),
         pneumatic::kind(),
         usenet_blackhole::kind(),
+        download_station::torrent_kind(),
+        freebox::kind(),
+        download_station::usenet_kind(),
     ]
 }
 
