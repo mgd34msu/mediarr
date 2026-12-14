@@ -265,8 +265,10 @@ pub struct Manifest {
     pub migrations: Vec<String>,
     /// Number of rows of every table, the migration record table included.
     pub tables: BTreeMap<String, u64>,
-    /// What the archive holds of the configuration file.
+    /// What the archive holds of the configuration file. Read as `unstated` from archives
+    /// made before it was written; always written.
     #[serde(default)]
+    #[schema(required = true)]
     pub config: ConfigCopy,
 }
 
@@ -1111,6 +1113,7 @@ impl Backups {
                 match CommandQueue::end_unfinished_from_backup(&self.inner.db).await {
                     Ok(ended) if ended > 0 => {
                         tracing::info!(ended, "commands that were unfinished in the backup were ended");
+                        self.inner.events.publish("command", Action::Sync, None, &serde_json::Value::Null);
                     }
                     Ok(_) => {}
                     // They are ended at the next start like any command left behind.

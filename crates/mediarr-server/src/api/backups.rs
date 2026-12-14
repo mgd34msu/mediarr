@@ -67,6 +67,9 @@ pub async fn get(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<Bac
 }
 
 /// Deletes a backup's archive from the backup folder.
+///
+/// Answered with `409` while a backup is being made or restored, and after a restore that
+/// requires a restart, until the restart.
 #[utoipa::path(
     delete,
     path = "/backup/{id}",
@@ -77,6 +80,7 @@ pub async fn get(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<Bac
         (status = 204, description = "The backup was deleted"),
         answers::OtherSite,
         answers::NotFound,
+        answers::Conflict,
         answers::Internal
     )
 )]
@@ -240,6 +244,7 @@ pub async fn upload(
         answers::Invalid,
         answers::OtherSite,
         answers::NotFound,
+        answers::Conflict,
         answers::Internal
     )
 )]
@@ -270,6 +275,9 @@ pub struct Cancelled {
 }
 
 /// Gives up the restore waiting for the next start.
+///
+/// Answered with `409` after a restore that requires a restart (PostgreSQL), until the
+/// restart: that restore cannot be given up.
 #[utoipa::path(
     delete,
     path = "/backup/restore",
@@ -278,6 +286,7 @@ pub struct Cancelled {
     responses(
         (status = 200, description = "Whether there was one to give up", body = Cancelled),
         answers::OtherSite,
+        answers::Conflict,
         answers::Internal
     )
 )]

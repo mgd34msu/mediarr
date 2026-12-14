@@ -226,6 +226,9 @@ pub async fn add_root_folder(
 /// Removes a root folder from the configuration.
 ///
 /// Nothing on disk is touched, and versions that lived under it keep their paths.
+///
+/// Answered with `409` while a backup is being restored, and after a restore that requires a
+/// restart, until the restart.
 #[utoipa::path(
     delete,
     path = "/rootfolder/{id}",
@@ -236,6 +239,7 @@ pub async fn add_root_folder(
         (status = 204, description = "The root folder is no longer configured"),
         answers::OtherSite,
         answers::NotFound,
+        answers::Conflict,
         answers::Internal
     )
 )]
@@ -305,6 +309,9 @@ pub async fn get_settings(
 ///
 /// Fields that are left out get their defaults; a field of the wrong type or a value the
 /// section refuses is an error and nothing is saved.
+///
+/// Answered with `409` while a backup is being restored, and after a restore that requires a
+/// restart, until the restart.
 #[utoipa::path(
     put,
     path = "/settings/{section}",
@@ -319,6 +326,7 @@ pub async fn get_settings(
         answers::NotFound,
         answers::BodyTooLarge,
         answers::BodyNotJson,
+        answers::Conflict,
         answers::Internal
     )
 )]

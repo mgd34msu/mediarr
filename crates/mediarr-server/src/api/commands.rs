@@ -69,6 +69,9 @@ pub struct NewCommand {
 ///
 /// If the same command with the same body is already waiting or running, that one is
 /// returned instead of queueing the work twice.
+///
+/// Answered with `409` while a backup is being restored, and after a restore that requires a
+/// restart, until the restart.
 #[utoipa::path(
     post,
     path = "/command",
@@ -82,6 +85,7 @@ pub struct NewCommand {
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::Conflict,
         answers::Internal
     )
 )]

@@ -2,8 +2,8 @@
 //!
 //! A service that changes something a page shows publishes the change here: the resource the
 //! change is to, or, when a change to one resource changes what is shown of another (a root
-//! folder removed from under the versions that lived in it, a tag taken off its titles), an
-//! event for that other resource as well. The realtime channel forwards events to connected
+//! folder removed from under the versions that lived in it, or added back), an event for that
+//! other resource as well. The realtime channel forwards events to connected
 //! clients; services subscribe to react to each other without direct dependencies. That every
 //! operation of the API that changes something is followed by an event naming what it changed
 //! is checked operation by operation in the server's `realtime` tests.
