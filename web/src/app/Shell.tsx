@@ -519,33 +519,16 @@ export interface SectionTab {
   icon: string;
 }
 
-/** The pages of one section, as tabs across the top; they scroll sideways when they do not fit. */
+/** The pages of one section, as tabs that wrap onto as many rows as they need: every one is in sight. */
 export function SectionTabs({ label, tabs }: { label: string; tabs: SectionTab[] }) {
-  const { pathname } = useLocation();
-  const strip = useRef<HTMLElement>(null);
-  // On a narrow screen the tab of the page being shown may be off to the side: bring it in.
-  useEffect(() => {
-    const current = strip.current?.querySelector<HTMLElement>('[data-status="active"]');
-    if (current && typeof current.scrollIntoView === "function") current.scrollIntoView({ block: "nearest", inline: "center" });
-  }, [pathname]);
   return (
-    <nav
-      ref={strip}
-      aria-label={label}
-      data-scrolls-sideways=""
-      className="-mx-4 mb-6 scroll-px-4 overflow-x-auto border-b border-line px-4 sm:-mx-6 sm:scroll-px-6 sm:px-6"
-      // A tab reached with the keyboard is brought wholly into sight; the browser stops at
-      // any part of it, and the rest may be past the edge of the window.
-      onFocus={(event) => {
-        if (typeof event.target.scrollIntoView === "function") event.target.scrollIntoView({ block: "nearest", inline: "nearest" });
-      }}
-    >
-      <ul className="flex gap-1">
+    <nav aria-label={label} className="mb-6 border-b border-line pb-4">
+      <ul className="flex flex-wrap gap-2">
         {tabs.map((tab) => (
           <li key={tab.to}>
             <Link
               to={tab.to}
-              className="flex min-h-11 items-center gap-2 border-b-2 border-transparent px-3 text-sm whitespace-nowrap text-ink-muted hover:text-ink data-[status=active]:border-accent data-[status=active]:text-ink"
+              className="flex min-h-10 items-center gap-2 rounded-lg border border-line bg-surface px-3 text-sm whitespace-nowrap text-ink-muted hover:border-ink-muted hover:text-ink data-[status=active]:border-accent data-[status=active]:bg-accent data-[status=active]:text-on-accent"
             >
               <Icon name={tab.icon} className="size-4 shrink-0" />
               {tab.label}
