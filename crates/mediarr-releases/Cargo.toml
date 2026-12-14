@@ -13,6 +13,7 @@ chrono.workspace = true
 fancy-regex.workspace = true
 mediarr-core.workspace = true
 mediarr-db.workspace = true
+mediarr-downloads.workspace = true
 mediarr-indexers.workspace = true
 regex.workspace = true
 serde.workspace = true

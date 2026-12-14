@@ -17,6 +17,7 @@ pub mod indexers;
 pub mod library;
 pub mod logs;
 pub mod metadata;
+pub mod releases;
 pub mod resources;
 pub mod system;
 
@@ -80,6 +81,7 @@ application's own pages and from programs; a page of another site gets `403`, co
         (name = "Blocklist", description = "Releases that are not grabbed again"),
         (name = "Indexers", description = "The indexers releases are searched on, their history and statistics"),
         (name = "Search", description = "Searches across indexers, and each indexer as a Newznab or Torznab API"),
+        (name = "Releases", description = "Qualities, quality, release and delay profiles, custom formats, naming, parsing and decisions on releases"),
     ),
     components(schemas(
         ErrorBody,
@@ -89,6 +91,7 @@ application's own pages and from programs; a page of another site gets `403`, co
         mediarr_core::logs::LogSettings,
         mediarr_downloads::settings::DownloadHandling,
         mediarr_indexers::service::IndexerSettings,
+        mediarr_releases::decision::DecisionSettings,
     ))
 )]
 struct Description;
@@ -170,6 +173,27 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(downloads::grab))
         .routes(routes!(downloads::grab_found))
         .routes(routes!(downloads::grab_found_bulk))
+        .routes(routes!(releases::media_types))
+        .routes(routes!(releases::catalog))
+        .routes(routes!(releases::definitions, releases::update_definitions))
+        .routes(routes!(releases::reset_definitions))
+        .routes(routes!(releases::quality_profiles, releases::create_quality_profile))
+        .routes(routes!(releases::quality_profile_schema))
+        .routes(routes!(releases::quality_profile, releases::update_quality_profile, releases::delete_quality_profile))
+        .routes(routes!(releases::custom_formats, releases::create_custom_format))
+        .routes(routes!(releases::custom_format_schema))
+        .routes(routes!(releases::import_custom_formats))
+        .routes(routes!(releases::delete_custom_formats))
+        .routes(routes!(releases::custom_format, releases::update_custom_format, releases::delete_custom_format))
+        .routes(routes!(releases::export_custom_format))
+        .routes(routes!(releases::release_profiles, releases::create_release_profile))
+        .routes(routes!(releases::release_profile, releases::update_release_profile, releases::delete_release_profile))
+        .routes(routes!(releases::delay_profiles, releases::create_delay_profile))
+        .routes(routes!(releases::delay_profile, releases::update_delay_profile, releases::delete_delay_profile))
+        .routes(routes!(releases::reorder_delay_profile))
+        .routes(routes!(releases::get_naming, releases::put_naming))
+        .routes(routes!(releases::preview_naming))
+        .routes(routes!(releases::naming_tokens))
         .routes(routes!(indexers::list, indexers::create))
         .routes(routes!(indexers::schema))
         .routes(routes!(indexers::categories))

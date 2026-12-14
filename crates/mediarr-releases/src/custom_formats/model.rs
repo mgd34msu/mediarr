@@ -138,6 +138,21 @@ pub enum ConditionKind {
 }
 
 impl ConditionKind {
+    /// Every implementation, of every kind.
+    pub const ALL: [ConditionKind; 11] = [
+        ConditionKind::ReleaseTitle,
+        ConditionKind::Edition,
+        ConditionKind::Language,
+        ConditionKind::IndexerFlag,
+        ConditionKind::Source,
+        ConditionKind::Resolution,
+        ConditionKind::QualityModifier,
+        ConditionKind::Size,
+        ConditionKind::ReleaseGroup,
+        ConditionKind::Year,
+        ConditionKind::ReleaseType,
+    ];
+
     /// Upstream's implementation name.
     pub fn implementation(self) -> &'static str {
         match self {

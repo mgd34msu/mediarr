@@ -10,6 +10,7 @@ use utoipa::ToSchema;
 /// What a release holds: a film, episodes of a series, or music.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = MediaReleaseKind)]
 pub enum ReleaseKind {
     Movie,
     Episode,

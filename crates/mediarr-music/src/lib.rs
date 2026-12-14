@@ -28,6 +28,7 @@ impl MediaModule for Music {
         mediarr_core::Declarations::new()
             .with(mediarr_metadata::Needs::of(mediarr_metadata::Kind::Music))
             .with(mediarr_indexers::service::IndexerUse { categories: vec![3000] })
+            .with(mediarr_releases::ReleasesUse::of(mediarr_releases::ReleaseKind::Music))
     }
 
     fn descriptor(&self) -> MediaTypeDescriptor {

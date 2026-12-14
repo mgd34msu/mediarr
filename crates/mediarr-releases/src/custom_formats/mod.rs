@@ -1,5 +1,11 @@
 //! Custom formats: their model, matching and scoring, and their import and export.
 
+pub mod import;
+pub mod matching;
 pub mod model;
+pub mod schema;
 
+pub use import::{CustomFormatDraft, export_json, import_json};
+pub use matching::{FormatInput, indexer_flag_bits, matches, matching, satisfied, validate, validate_specifications};
 pub use model::*;
+pub use schema::{ConditionFieldSchema, ConditionFieldType, ConditionOption, ConditionSchema, condition_schema};

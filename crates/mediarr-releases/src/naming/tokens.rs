@@ -1,0 +1,258 @@
+//! Every naming token of a kind with an example, for the token picker of the settings page
+//! (upstream's `NamingModal` lists, completed with the tokens it leaves out).
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::kind::ReleaseKind;
+
+/// One token of the picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NamingToken {
+    /// The picker's section: `fileName`, `movie`, `series`, `season`, `quality`...
+    pub group: String,
+    /// The token as written in a format, or a whole format for the `fileName` presets.
+    pub token: String,
+    /// What it gives for upstream's sample.
+    pub example: String,
+}
+
+type Row = (&'static str, &'static str, &'static str);
+
+const MOVIE: &[Row] = &[
+    (
+        "fileName",
+        "{Movie Title} ({Release Year}) - {Edition Tags }{[Custom Formats]}{[Quality Full]}{-Release Group}",
+        "The Movie - Title (2010) - Ultimate Extended Edition [Surround Sound x264][Bluray-1080p Proper]-EVOLVE",
+    ),
+    (
+        "fileName",
+        "{Movie CleanTitle} {Release Year} - {Edition Tags }{[Custom Formats]}{[Quality Full]}{-Release Group}",
+        "The Movie Title 2010 - Ultimate Extended Edition [Surround Sound x264][Bluray-1080p Proper]-EVOLVE",
+    ),
+    (
+        "fileName",
+        "{Movie.CleanTitle}{.Release.Year}{.Edition.Tags}{.Custom.Formats}{.Quality.Full}{-Release Group}",
+        "The.Movie.Title.2010.Ultimate.Extended.Edition.Surround.Sound.x264.Bluray-1080p.Proper-EVOLVE",
+    ),
+    ("movie", "{Movie Title}", "Movie's Title"),
+    ("movie", "{Movie Title:DE}", "Titel des Films"),
+    ("movie", "{Movie CleanTitle}", "Movies Title"),
+    ("movie", "{Movie CleanTitle:DE}", "Titel des Films"),
+    ("movie", "{Movie TitleThe}", "Movie's Title, The"),
+    ("movie", "{Movie CleanTitleThe}", "Movies Title, The"),
+    ("movie", "{Movie OriginalTitle}", "Τίτλος ταινίας"),
+    ("movie", "{Movie CleanOriginalTitle}", "Τίτλος ταινίας"),
+    ("movie", "{Movie TitleFirstCharacter}", "M"),
+    ("movie", "{Movie TitleFirstCharacter:DE}", "T"),
+    ("movie", "{Movie Collection}", "The Movie Collection"),
+    ("movie", "{Movie CollectionThe}", "Movie's Collection, The"),
+    ("movie", "{Movie CleanCollectionThe}", "Movies Collection, The"),
+    ("movie", "{Movie Certification}", "R"),
+    ("movie", "{Release Year}", "2009"),
+    ("movieId", "{ImdbId}", "tt12345"),
+    ("movieId", "{TmdbId}", "123456"),
+    ("quality", "{Quality Full}", "HDTV-720p Proper"),
+    ("quality", "{Quality Title}", "HDTV-720p"),
+    ("quality", "{Quality Proper}", "Proper"),
+    ("quality", "{Quality Real}", "REAL"),
+    ("mediaInfo", "{MediaInfo Simple}", "x264 DTS"),
+    ("mediaInfo", "{MediaInfo Full}", "x264 DTS [EN+DE]"),
+    ("mediaInfo", "{MediaInfo Video}", "x264"),
+    ("mediaInfo", "{MediaInfo Audio}", "DTS"),
+    ("mediaInfo", "{MediaInfo AudioCodec}", "DTS"),
+    ("mediaInfo", "{MediaInfo AudioChannels}", "5.1"),
+    ("mediaInfo", "{MediaInfo AudioLanguages}", "[EN+DE]"),
+    ("mediaInfo", "{MediaInfo AudioLanguagesAll}", "[EN]"),
+    ("mediaInfo", "{MediaInfo SubtitleLanguages}", "[DE]"),
+    ("mediaInfo", "{MediaInfo SubtitleLanguagesAll}", "[DE]"),
+    ("mediaInfo", "{MediaInfo VideoCodec}", "x264"),
+    ("mediaInfo", "{MediaInfo VideoBitDepth}", "10"),
+    ("mediaInfo", "{MediaInfo VideoDynamicRange}", "HDR"),
+    ("mediaInfo", "{MediaInfo VideoDynamicRangeType}", "DV HDR10"),
+    ("mediaInfo", "{MediaInfo 3D}", "3D"),
+    ("releaseGroup", "{Release Group}", "Rls Grp"),
+    ("edition", "{Edition Tags}", "IMAX"),
+    ("customFormats", "{Custom Formats}", "Surround Sound x264"),
+    ("customFormats", "{Custom Formats:-Surround Sound}", "x264"),
+    ("customFormats", "{Custom Format:FormatName}", "AMZN"),
+    ("original", "{Original Title}", "Movie.Title.HDTV.x264-EVOLVE"),
+    ("original", "{Original Filename}", "movie title hdtv.x264-Evolve"),
+    ("other", "{Movie Title:30}", "Movie's Title cut to 30 charac..."),
+    ("other", "{ellipsis}", "..."),
+];
+
+const EPISODE: &[Row] = &[
+    (
+        "fileName",
+        "{Series TitleYear} - S{season:00}E{episode:00} - {Episode CleanTitle} {Quality Full}",
+        "The Series Title's! (2010) - S01E01 - Episode Title WEBDL-1080p Proper",
+    ),
+    (
+        "fileName",
+        "{Series TitleYear} - {season:0}x{episode:00} - {Episode CleanTitle} {Quality Full}",
+        "The Series Title's! (2010) - 1x01 - Episode Title WEBDL-1080p Proper",
+    ),
+    (
+        "fileName",
+        "{Series.CleanTitleYear}.S{season:00}E{episode:00}.{Episode.CleanTitle}.{Quality.Full}",
+        "The.Series.Title's!.2010.S01E01.Episode.Title.WEBDL-1080p.Proper",
+    ),
+    (
+        "fileNameDaily",
+        "{Series TitleYear} - {Air-Date} - {Episode CleanTitle} {Quality Full}",
+        "The Series Title's! (2010) - 2013-10-30 - Episode Title WEBDL-1080p Proper",
+    ),
+    (
+        "fileNameDaily",
+        "{Series.CleanTitleYear}.{Air.Date}.{Episode.CleanTitle}.{Quality.Full}",
+        "The.Series.Title's!.2010.2013.10.30.Episode.Title.WEBDL-1080p.Proper",
+    ),
+    (
+        "fileNameAnime",
+        "{Series TitleYear} - S{season:00}E{episode:00} - {absolute:000} - {Episode CleanTitle} {Quality Full}",
+        "The Series Title's! (2010) - S01E01 - 001 - Episode Title WEBDL-1080p v2",
+    ),
+    (
+        "fileNameAnime",
+        "{Series TitleYear} - {season:0}x{episode:00} - {absolute:000} - {Episode CleanTitle} {Quality Full}",
+        "The Series Title's! (2010) - 1x01 - 001 - Episode Title WEBDL-1080p v2",
+    ),
+    (
+        "fileNameAnime",
+        "{Series.CleanTitleYear}.S{season:00}E{episode:00}.{absolute:000}.{Episode.CleanTitle}.{Quality.Full}",
+        "The.Series.Title's!.2010.S01E01.001.Episode.Title.WEBDL-1080p.v2",
+    ),
+    ("series", "{Series Title}", "The Series Title's!"),
+    ("series", "{Series CleanTitle}", "The Series Title's!"),
+    ("series", "{Series TitleYear}", "The Series Title's! (2010)"),
+    ("series", "{Series CleanTitleYear}", "The Series Title's! 2010"),
+    ("series", "{Series TitleWithoutYear}", "The Series Title's!"),
+    ("series", "{Series CleanTitleWithoutYear}", "The Series Title's!"),
+    ("series", "{Series TitleThe}", "Series Title's!, The"),
+    ("series", "{Series CleanTitleThe}", "Series Title's!, The"),
+    ("series", "{Series TitleTheYear}", "Series Title's!, The (2010)"),
+    ("series", "{Series CleanTitleTheYear}", "Series Title's!, The 2010"),
+    ("series", "{Series TitleTheWithoutYear}", "Series Title's!, The"),
+    ("series", "{Series CleanTitleTheWithoutYear}", "Series Title's!, The"),
+    ("series", "{Series TitleFirstCharacter}", "S"),
+    ("series", "{Series Year}", "2010"),
+    ("seriesId", "{ImdbId}", "tt12345"),
+    ("seriesId", "{TvdbId}", "12345"),
+    ("seriesId", "{TmdbId}", "11223"),
+    ("seriesId", "{TvMazeId}", "54321"),
+    ("season", "{season:0}", "1"),
+    ("season", "{season:00}", "01"),
+    ("episode", "{episode:0}", "1"),
+    ("episode", "{episode:00}", "01"),
+    ("airDate", "{Air-Date}", "2016-03-20"),
+    ("airDate", "{Air Date}", "2016 03 20"),
+    ("absolute", "{absolute:0}", "1"),
+    ("absolute", "{absolute:00}", "01"),
+    ("absolute", "{absolute:000}", "001"),
+    ("episodeTitle", "{Episode Title}", "Episode's Title"),
+    ("episodeTitle", "{Episode CleanTitle}", "Episodes Title"),
+    ("quality", "{Quality Full}", "WEBDL-1080p Proper"),
+    ("quality", "{Quality Title}", "WEBDL-1080p"),
+    ("quality", "{Quality Proper}", "Proper"),
+    ("quality", "{Quality Real}", "REAL"),
+    ("mediaInfo", "{MediaInfo Simple}", "x264 DTS"),
+    ("mediaInfo", "{MediaInfo Full}", "x264 DTS [EN+DE]"),
+    ("mediaInfo", "{MediaInfo Video}", "x264"),
+    ("mediaInfo", "{MediaInfo Audio}", "DTS"),
+    ("mediaInfo", "{MediaInfo AudioCodec}", "DTS"),
+    ("mediaInfo", "{MediaInfo AudioChannels}", "5.1"),
+    ("mediaInfo", "{MediaInfo AudioLanguages}", "[EN+DE]"),
+    ("mediaInfo", "{MediaInfo AudioLanguagesAll}", "[EN+DE]"),
+    ("mediaInfo", "{MediaInfo SubtitleLanguages}", "[DE]"),
+    ("mediaInfo", "{MediaInfo SubtitleLanguagesAll}", "[DE]"),
+    ("mediaInfo", "{MediaInfo VideoCodec}", "x264"),
+    ("mediaInfo", "{MediaInfo VideoBitDepth}", "10"),
+    ("mediaInfo", "{MediaInfo VideoDynamicRange}", "HDR"),
+    ("mediaInfo", "{MediaInfo VideoDynamicRangeType}", "DV HDR10"),
+    ("other", "{Release Group}", "Rls Grp"),
+    ("other", "{Custom Formats}", "iNTERNAL"),
+    ("other", "{Custom Formats:-iNTERNAL}", "AMZN"),
+    ("other", "{Custom Format:FormatName}", "AMZN"),
+    ("other", "{Series Title:30}", "The Series Title's! cut to 3..."),
+    ("other", "{ellipsis}", "..."),
+    ("otherAnime", "{Release Hash}", "ABCDEFGH"),
+    ("original", "{Original Title}", "The.Series.Title's!.S01E01.WEBDL.1080p.x264-EVOLVE"),
+    ("original", "{Original Filename}", "the.series.title's!.s01e01.webdl.1080p.x264-EVOLVE"),
+];
+
+const MUSIC: &[Row] = &[
+    (
+        "fileName",
+        "{Artist Name} - {Album Title} - {track:00} - {Track Title} {Quality Full}",
+        "Artist Name - Album Title - 01 - Track Title MP3-320 Proper",
+    ),
+    (
+        "fileName",
+        "{Artist.Name}.{Album.Title}.{track:00}.{TrackClean.Title}.{Quality.Full}",
+        "Artist.Name.Album.Title.01.Track.Title.MP3-320",
+    ),
+    ("artist", "{Artist Name}", "Artist Name"),
+    ("artist", "{Artist CleanName}", "Artist Name"),
+    ("artist", "{Artist NameThe}", "Artist Name, The"),
+    ("artist", "{Artist CleanNameThe}", "Artist Name, The"),
+    ("artist", "{Artist NameFirstCharacter}", "A"),
+    ("artist", "{Artist Disambiguation}", "Disambiguation"),
+    ("artist", "{Artist Genre}", "Pop"),
+    ("artist", "{Artist MbId}", "db92a151-1ac2-438b-bc43-b82e149ddd50"),
+    ("album", "{Album Title}", "Album Title"),
+    ("album", "{Album CleanTitle}", "Album Title"),
+    ("album", "{Album TitleThe}", "Album Title, The"),
+    ("album", "{Album CleanTitleThe}", "Album Title, The"),
+    ("album", "{Album Type}", "Album Type"),
+    ("album", "{Album Disambiguation}", "Disambiguation"),
+    ("album", "{Album Genre}", "Rock"),
+    ("album", "{Album MbId}", "082c6aff-a7cc-36e0-a960-35a578ecd937"),
+    ("medium", "{medium:0}", "1"),
+    ("medium", "{medium:00}", "01"),
+    ("mediumFormat", "{Medium Name}", "First Medium"),
+    ("mediumFormat", "{Medium Format}", "CD"),
+    ("track", "{track:0}", "1"),
+    ("track", "{track:00}", "01"),
+    ("releaseDate", "{Release Year}", "2016"),
+    ("trackTitle", "{Track Title}", "Track Title"),
+    ("trackTitle", "{Track CleanTitle}", "Track Title"),
+    ("trackArtist", "{Track ArtistName}", "Artist Name"),
+    ("trackArtist", "{Track ArtistCleanName}", "Artist Name"),
+    ("trackArtist", "{Track ArtistNameThe}", "Artist Name, The"),
+    ("trackArtist", "{Track ArtistCleanNameThe}", "Artist Name, The"),
+    ("trackArtist", "{Track ArtistMbId}", "db92a151-1ac2-438b-bc43-b82e149ddd50"),
+    ("quality", "{Quality Full}", "FLAC Proper"),
+    ("quality", "{Quality Title}", "FLAC"),
+    ("quality", "{Quality Proper}", "Proper"),
+    ("quality", "{Quality Real}", ""),
+    ("mediaInfo", "{MediaInfo AudioCodec}", "FLAC"),
+    ("mediaInfo", "{MediaInfo AudioChannels}", "2.0"),
+    ("mediaInfo", "{MediaInfo AudioBitRate}", "320 kbps"),
+    ("mediaInfo", "{MediaInfo AudioBitsPerSample}", "24bit"),
+    ("mediaInfo", "{MediaInfo AudioSampleRate}", "44.1kHz"),
+    ("other", "{Release Group}", "Rls Grp"),
+    ("other", "{Custom Formats}", "iNTERNAL"),
+    ("other", "{Custom Format:FormatName}", "AMZN"),
+    ("other", "{Album Title:30}", "Album Title cut to 30 charac..."),
+    ("other", "{ellipsis}", "..."),
+    ("original", "{Original Title}", "Artist.Name.Album.Name.2018.FLAC-EVOLVE"),
+    ("original", "{Original Filename}", "01 - track name"),
+];
+
+/// Every token of the kind, in the picker's order.
+pub fn tokens(kind: ReleaseKind) -> Vec<NamingToken> {
+    let rows = match kind {
+        ReleaseKind::Movie => MOVIE,
+        ReleaseKind::Episode => EPISODE,
+        ReleaseKind::Music => MUSIC,
+    };
+    rows.iter()
+        .map(|(group, token, example)| NamingToken {
+            group: (*group).to_string(),
+            token: (*token).to_string(),
+            example: (*example).to_string(),
+        })
+        .collect()
+}

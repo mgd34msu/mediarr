@@ -15,14 +15,14 @@
 
 pub mod custom_formats;
 pub mod decision;
-// pub mod extension;
+pub mod extension;
 pub mod kind;
 pub mod language;
 pub mod naming;
 pub mod parser;
 pub mod profiles;
 pub mod quality;
-// pub mod service;
-// pub mod store;
+pub mod service;
+pub mod store;
 
 pub use kind::{ReleaseKind, ReleasesUse};

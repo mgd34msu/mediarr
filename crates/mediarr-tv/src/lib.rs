@@ -22,6 +22,7 @@ impl MediaModule for Tv {
         mediarr_core::Declarations::new()
             .with(mediarr_metadata::Needs::of(mediarr_metadata::Kind::Series))
             .with(mediarr_indexers::service::IndexerUse { categories: vec![5000] })
+            .with(mediarr_releases::ReleasesUse::of(mediarr_releases::ReleaseKind::Episode))
     }
 
     fn descriptor(&self) -> MediaTypeDescriptor {

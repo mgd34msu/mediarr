@@ -191,6 +191,7 @@ pub fn extensions() -> Vec<Arc<dyn mediarr_core::extension::Extension>> {
         mediarr_metadata::extension(),
         Arc::new(mediarr_indexers::extension::IndexersExtension),
         mediarr_downloads::extension(),
+        mediarr_releases::extension::extension(),
     ]
 }
 

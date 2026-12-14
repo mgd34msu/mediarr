@@ -2316,6 +2316,7 @@ dependencies = [
  "mediarr-core",
  "mediarr-indexers",
  "mediarr-metadata",
+ "mediarr-releases",
  "serde_json",
 ]
 
@@ -2326,6 +2327,7 @@ dependencies = [
  "mediarr-core",
  "mediarr-indexers",
  "mediarr-metadata",
+ "mediarr-releases",
  "serde_json",
 ]
 
@@ -2338,6 +2340,7 @@ dependencies = [
  "fancy-regex",
  "mediarr-core",
  "mediarr-db",
+ "mediarr-downloads",
  "mediarr-indexers",
  "regex",
  "serde",
@@ -2367,6 +2370,7 @@ dependencies = [
  "mediarr-metadata",
  "mediarr-movies",
  "mediarr-music",
+ "mediarr-releases",
  "mediarr-tv",
  "mime_guess",
  "rust-embed",
@@ -2388,6 +2392,7 @@ dependencies = [
  "mediarr-core",
  "mediarr-indexers",
  "mediarr-metadata",
+ "mediarr-releases",
  "serde_json",
 ]
 
