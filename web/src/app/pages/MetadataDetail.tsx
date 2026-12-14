@@ -13,12 +13,12 @@ import { AddToLibraryDialog } from "./AddToLibrary";
 import { AreaUnknown, useArea } from "./Library";
 import { Artwork } from "./MetadataSearch";
 import { NotFound } from "./NotFound";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 
 function ratingText(rating: Rating): string {
-  const votes = rating.votes ? ` (${rating.votes.toLocaleString()} votes)` : "";
+  const votes = rating.votes ? ` (${rating.votes.toLocaleString(locale())} votes)` : "";
   return `${rating.source} ${rating.value.toFixed(1)}${votes}`;
 }
 
@@ -204,7 +204,7 @@ function EpisodeRow({ episode }: { episode: Episode }) {
         <p className="font-medium">
           <span className="text-ink-muted tabular-nums">{episode.number}.</span> {episode.title ?? t("Episode {number}", { number: episode.number })}
           {episode.finale ? (
-            <span className="ml-2">
+            <span className="ms-2">
               <Badge tone="accent">{t("{finale} finale", { finale: episode.finale })}</Badge>
             </span>
           ) : null}
@@ -263,7 +263,7 @@ function SeriesDetail({ series, type, freshness }: { series: Series; type: Media
               const panel = `season-${number}`;
               return (
                 <div key={number} className={card}>
-                  <button type="button" aria-expanded={expanded} aria-controls={panel} onClick={() => setOpen(expanded ? null : number)} className="flex min-h-12 w-full items-center gap-3 px-4 text-left">
+                  <button type="button" aria-expanded={expanded} aria-controls={panel} onClick={() => setOpen(expanded ? null : number)} className="flex min-h-12 w-full items-center gap-3 px-4 text-start">
                     <Icon name="chevronDown" className={`size-5 shrink-0 transition-transform ${expanded ? "" : "-rotate-90"}`} />
                     <span className="flex-1 font-medium">{number === 0 ? t("Specials") : (season?.title ?? t("Season {number}", { number }))}</span>
                     <span className="text-sm text-ink-muted">
@@ -367,7 +367,7 @@ function ReleaseTracks({ release }: { release: Release }) {
           <ol className="divide-y divide-line">
             {medium.tracks.map((track) => (
               <li key={`${medium.position}-${track.position}`} className="flex min-h-10 items-center gap-3 py-1.5">
-                <span className="w-8 text-right text-sm text-ink-muted tabular-nums">{track.number}</span>
+                <span className="w-8 text-end text-sm text-ink-muted tabular-nums">{track.number}</span>
                 <span className="min-w-0 flex-1 truncate">{track.title}</span>
                 <span className="text-sm text-ink-muted tabular-nums">{duration(track.durationMs)}</span>
               </li>

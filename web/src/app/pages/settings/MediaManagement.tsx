@@ -145,7 +145,7 @@ function TokenPicker({ tokens, open, onPick, onClose, format }: { tokens: Naming
                   <button
                     type="button"
                     onClick={() => onPick(token.token)}
-                    className="flex min-h-11 w-full flex-col items-start rounded-lg border border-line px-3 py-1.5 text-left hover:border-accent focus-visible:border-accent"
+                    className="flex min-h-11 w-full flex-col items-start rounded-lg border border-line px-3 py-1.5 text-start hover:border-accent focus-visible:border-accent"
                   >
                     <span className="font-mono text-sm">{token.token}</span>
                     <span className="text-xs text-ink-muted wrap-anywhere">{token.example}</span>

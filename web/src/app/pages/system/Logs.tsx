@@ -14,7 +14,7 @@ import { Badge, EmptyState, Loading, type Tone } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const LEVELS: LogLevel[] = ["trace", "debug", "info", "warn", "error"];
 const LEVEL_NAME: Record<LogLevel, string> = { trace: t("Trace"), debug: t("Debug"), info: t("Info"), warn: t("Warning"), error: t("Error") };
@@ -94,7 +94,7 @@ export function LogsPage() {
   usePageWithinRange(records, view.page, (page) => void navigate({ search: { ...view, page }, replace: true }));
   const clear = useAction(() => apiDelete<{ removed: number }>("/log"), {
     refresh: ["log"],
-    done: (result) => (result.removed === 1 ? t("1 record was removed") : t("{removed} records were removed", { removed: result.removed.toLocaleString() })),
+    done: (result) => (result.removed === 1 ? t("1 record was removed") : t("{removed} records were removed", { removed: result.removed.toLocaleString(locale()) })),
     failed: t("The log was not cleared."),
     onDone: () => setClearing(false),
   });

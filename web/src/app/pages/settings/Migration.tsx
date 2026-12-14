@@ -207,11 +207,11 @@ function CountRow({ count }: { count: MigrationKindCount }) {
           </details>
         )}
       </td>
-      <td className="px-2 py-1.5 text-right tabular-nums">{count.found}</td>
-      <td className="px-2 py-1.5 text-right tabular-nums">{count.imported}</td>
-      <td className="px-2 py-1.5 text-right tabular-nums">{count.merged}</td>
-      <td className="px-2 py-1.5 text-right tabular-nums">{count.skipped}</td>
-      <td className={`px-2 py-1.5 text-right tabular-nums ${count.failed > 0 ? "text-danger" : ""}`}>{count.failed}</td>
+      <td className="px-2 py-1.5 text-end tabular-nums">{count.found}</td>
+      <td className="px-2 py-1.5 text-end tabular-nums">{count.imported}</td>
+      <td className="px-2 py-1.5 text-end tabular-nums">{count.merged}</td>
+      <td className="px-2 py-1.5 text-end tabular-nums">{count.skipped}</td>
+      <td className={`px-2 py-1.5 text-end tabular-nums ${count.failed > 0 ? "text-danger" : ""}`}>{count.failed}</td>
     </tr>
   );
 }
@@ -250,7 +250,7 @@ function ReportView({ detail }: { detail: MigrationRunDetail }) {
         <div className="overflow-x-auto">
           <table className="w-full min-w-xl text-sm">
             <caption className="sr-only">{t("What was found in each install and what became of it")}</caption>
-            <thead className="text-left text-ink-muted">
+            <thead className="text-start text-ink-muted">
               <tr>
                 <th scope="col" className="px-2 py-1.5 font-medium">
                   {t("Install")}
@@ -258,19 +258,19 @@ function ReportView({ detail }: { detail: MigrationRunDetail }) {
                 <th scope="col" className="px-2 py-1.5 font-medium">
                   {t("Kind")}
                 </th>
-                <th scope="col" className="px-2 py-1.5 text-right font-medium">
+                <th scope="col" className="px-2 py-1.5 text-end font-medium">
                   {t("Found")}
                 </th>
-                <th scope="col" className="px-2 py-1.5 text-right font-medium">
+                <th scope="col" className="px-2 py-1.5 text-end font-medium">
                   {report.dryRun ? t("Would import") : t("Imported")}
                 </th>
-                <th scope="col" className="px-2 py-1.5 text-right font-medium">
+                <th scope="col" className="px-2 py-1.5 text-end font-medium">
                   {report.dryRun ? t("Would merge") : t("Merged")}
                 </th>
-                <th scope="col" className="px-2 py-1.5 text-right font-medium">
+                <th scope="col" className="px-2 py-1.5 text-end font-medium">
                   {t("Skipped")}
                 </th>
-                <th scope="col" className="px-2 py-1.5 text-right font-medium">
+                <th scope="col" className="px-2 py-1.5 text-end font-medium">
                   {t("Failed")}
                 </th>
               </tr>
@@ -328,7 +328,7 @@ function RunReport({ id }: { id: number }) {
 function RunRow({ run, open, onToggle }: { run: MigrationRunSummary; open: boolean; onToggle: () => void }) {
   return (
     <li className="flex flex-col gap-3 px-4 py-3" data-testid="migration-run">
-      <button type="button" className="flex flex-wrap items-center gap-3 text-left" aria-expanded={open} onClick={onToggle}>
+      <button type="button" className="flex flex-wrap items-center gap-3 text-start" aria-expanded={open} onClick={onToggle}>
         <Badge tone={STATUS_TONE[run.status] ?? "neutral"}>{RUN_STATUS_LABEL[run.status] ?? run.status}</Badge>
         <Badge tone={run.dryRun ? "accent" : "neutral"}>{run.dryRun ? t("Dry run") : t("Import")}</Badge>
         <span className="text-sm text-ink-muted">{formatDateTime(run.startedAt)}</span>

@@ -85,7 +85,7 @@ function MetadataProfileForm({ profile, schema, onClose }: { profile: MetadataPr
       onClose={onClose}
       footer={
         <>
-          {problem ? <span className="mr-auto text-sm text-ink-muted">{problem}</span> : null}
+          {problem ? <span className="me-auto text-sm text-ink-muted">{problem}</span> : null}
           <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending} disabled={problem !== null}>
             {t("Save")}

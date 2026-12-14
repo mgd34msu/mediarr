@@ -45,9 +45,9 @@ function TitlePicker({ onPick, onClose }: { onPick: (title: Title) => void; onCl
                 <ul className="flex flex-col">
                   {page.records.map((title) => (
                     <li key={title.id}>
-                      <button type="button" className="flex min-h-11 w-full cursor-pointer items-center rounded-lg px-2 text-left hover:bg-line/40" onClick={() => onPick(title)}>
+                      <button type="button" className="flex min-h-11 w-full cursor-pointer items-center rounded-lg px-2 text-start hover:bg-line/40" onClick={() => onPick(title)}>
                         {title.name}
-                        {title.year ? <span className="ml-1 text-ink-muted">({title.year})</span> : null}
+                        {title.year ? <span className="ms-1 text-ink-muted">({title.year})</span> : null}
                       </button>
                     </li>
                   ))}
@@ -182,7 +182,7 @@ export function ManualImportPage() {
                     <option value="copy">{t("Copy or hard link")}</option>
                   </SelectField>
                 </div>
-                <div className="ml-auto">
+                <div className="ms-auto">
                   <Button variant="primary" icon="download" busy={run.isPending} disabled={chosen.length === 0} onClick={() => run.mutate(undefined)}>
                     {t("Import")}{" "}{chosen.length > 0 ? chosen.length : ""}
                   </Button>

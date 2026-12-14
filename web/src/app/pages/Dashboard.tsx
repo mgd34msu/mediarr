@@ -9,7 +9,7 @@ import { Spinner } from "@/ui/Button";
 import { Badge, Banner, ErrorState, type Tone } from "@/ui/feedback";
 import { Icon } from "@/ui/Icon";
 import { PageHeader } from "@/ui/PageHeader";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 
@@ -88,7 +88,7 @@ export function Disks({ disks }: { disks: UseQueryResult<DiskSpace[]> }) {
  */
 function Count({ counts, mediaType }: { counts: UseQueryResult<Record<string, number>>; mediaType: string }) {
   const count = counts.data?.[mediaType];
-  if (count !== undefined) return <span className="block text-2xl font-semibold tabular-nums">{count.toLocaleString()}</span>;
+  if (count !== undefined) return <span className="block text-2xl font-semibold tabular-nums">{count.toLocaleString(locale())}</span>;
   if (counts.data === undefined && !counts.isError) {
     return (
       <span className="flex h-8 items-center">

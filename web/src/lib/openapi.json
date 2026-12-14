@@ -34924,7 +34924,8 @@
           "plexLogin",
           "jellyfinServer",
           "embyServer",
-          "signedIn"
+          "signedIn",
+          "uiLanguage"
         ],
         "properties": {
           "setupRequired": {
@@ -34957,6 +34958,10 @@
           "signedIn": {
             "type": "boolean",
             "description": "Whether this visitor is signed in."
+          },
+          "uiLanguage": {
+            "type": "string",
+            "description": "The installation's language of the interface; empty for the browser's."
           }
         }
       },
@@ -57490,7 +57495,7 @@
         "properties": {
           "locale": {
             "type": "string",
-            "description": "The language of the interface, as a code (`en`, `de`); empty for the browser's.",
+            "description": "The language of the interface, as a code (`en`, `de`, `pt-BR`); empty for the installation's.",
             "default": ""
           },
           "discoverRegion": {

@@ -145,7 +145,7 @@ function Chips({ label, help, values, onChange, placeholder }: { label: string; 
       {values.length > 0 ? (
         <ul className="flex flex-wrap gap-1.5" aria-label={label}>
           {values.map((value) => (
-            <li key={value} className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-raised py-0.5 pr-1 pl-3 text-sm">
+            <li key={value} className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-raised py-0.5 pe-1 ps-3 text-sm">
               <span className="wrap-anywhere">{value}</span>
               <IconButton icon="close" label={t("Remove {value}", { value })} className="min-h-8 min-w-8" onClick={() => onChange(values.filter((v) => v !== value))} />
             </li>
@@ -572,7 +572,7 @@ function Languages({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
                   <li key={profile.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
                     <span className="min-w-0 flex-1">
                       <span className="font-medium">{profile.name}</span>
-                      <span className="ml-2 inline-flex flex-wrap gap-1">
+                      <span className="ms-2 inline-flex flex-wrap gap-1">
                         {(profile.profileType === "enhanced" ? profile.groups.flatMap((g) => g.items) : profile.items).map((item) => (
                           <Badge key={item.id}>
                             {names.get(item.language) ?? item.language}

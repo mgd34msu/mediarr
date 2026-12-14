@@ -27,7 +27,7 @@ import type {
   TagChange,
   TestOutcome,
 } from "./api-types";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 export type {
   AppProfile,
@@ -306,7 +306,7 @@ export function releaseAge(hours: number): string {
   if (hours < 1) return `${Math.max(0, Math.round(hours * 60))} min`;
   if (hours < 48) return `${Math.round(hours)} h`;
   const days = Math.round(hours / 24);
-  return `${days.toLocaleString()} ${days === 1 ? "day" : "days"}`;
+  return `${days.toLocaleString(locale())} ${days === 1 ? "day" : "days"}`;
 }
 
 /** Where the categories of a release are shown: the most specific name of each. */

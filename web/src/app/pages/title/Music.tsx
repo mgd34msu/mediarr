@@ -211,7 +211,7 @@ function AlbumCard({
   const complete = figures && figures.totalTrackCount > 0 && figures.trackFileCount >= figures.totalTrackCount;
   return (
     <li className={`${card} flex flex-col overflow-hidden`}>
-      <button type="button" className="group cursor-pointer text-left" onClick={onOpen} aria-label={t("Open {name}", { name: album.name })}>
+      <button type="button" className="group cursor-pointer text-start" onClick={onOpen} aria-label={t("Open {name}", { name: album.name })}>
         <div className="aspect-square w-full bg-line/40">
           {cover ? (
             <img src={cover} alt="" loading="lazy" className="size-full object-cover transition-opacity group-hover:opacity-90" />

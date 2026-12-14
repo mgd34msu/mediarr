@@ -19,7 +19,7 @@ import type {
   SettingsView,
   TitleAnswer,
 } from "./api-types";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 export const metadataProvidersQuery = () =>
   queryOptions({ queryKey: ["metadataProvider", "list"], queryFn: ({ signal }) => apiGet<ProviderStatus[]>("/metadata/provider", signal) });
@@ -128,7 +128,7 @@ export function primaryId(source: string, ids: Record<string, string>): { source
 /** "Served from the cache, as of …" when what is shown is not current, and nothing otherwise. */
 export function staleNote(freshness: Freshness): string | undefined {
   if (!freshness.stale) return undefined;
-  const since = freshness.staleSince ? new Date(freshness.staleSince).toLocaleString() : undefined;
+  const since = freshness.staleSince ? new Date(freshness.staleSince).toLocaleString(locale()) : undefined;
   return since
     ? t("The providers could not be asked, so this is what was kept from them; it has been out of date since {since}.", { since })
     : t("The providers could not be asked, so this is what was kept from them.");

@@ -28,7 +28,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState, Loading } from "@/ui/feedback";
 import { SelectField, TextField } from "@/ui/form";
 import { IndexerForm } from "./IndexerForm";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const REFRESH = ["indexer", "indexerStatus"];
 /** The schema list is long; this many are shown before the search has to narrow it. */
@@ -67,7 +67,7 @@ function SchemaPicker({ onPick, onClose }: { onPick: (schema: IndexerSchema) => 
         ) : (
           <>
             <p className="text-sm text-ink-muted" aria-live="polite">
-              {list.length.toLocaleString()} {list.length === 1 ? t("indexer") : t("indexers")}
+              {list.length.toLocaleString(locale())} {list.length === 1 ? t("indexer") : t("indexers")}
               {list.length > SHOWN ? t("; the first {sHOWN} are shown", { sHOWN: SHOWN }) : ""}
             </p>
             <ul className="flex flex-col gap-1" aria-label={t("Indexers that can be added")}>
@@ -76,7 +76,7 @@ function SchemaPicker({ onPick, onClose }: { onPick: (schema: IndexerSchema) => 
                   <button
                     type="button"
                     onClick={() => onPick(item)}
-                    className="flex min-h-11 w-full flex-col items-start gap-1 rounded-lg px-3 py-2 text-left hover:bg-canvas focus-visible:outline-2 focus-visible:outline-accent"
+                    className="flex min-h-11 w-full flex-col items-start gap-1 rounded-lg px-3 py-2 text-start hover:bg-canvas focus-visible:outline-2 focus-visible:outline-accent"
                   >
                     <span className="flex w-full flex-wrap items-center gap-2">
                       <span className="font-medium">{item.name}</span>
@@ -143,7 +143,7 @@ function BulkEdit({ ids, profiles, onClose, onDone }: { ids: number[]; profiles:
   const changes = Object.keys(change).length > 1;
   const save = useAction(() => apiPut<IndexerResource[]>("/indexer/bulk", change), {
     refresh: ["indexer", "tag"],
-    done: (saved) => t("{length} {value} changed", { length: saved.length.toLocaleString(), value: saved.length === 1 ? "indexer was" : "indexers were" }),
+    done: (saved) => t("{length} {value} changed", { length: saved.length.toLocaleString(locale()), value: saved.length === 1 ? "indexer was" : "indexers were" }),
     failed: t("The indexers were not changed."),
     onDone,
   });
@@ -155,7 +155,7 @@ function BulkEdit({ ids, profiles, onClose, onDone }: { ids: number[]; profiles:
   return (
     <Dialog
       open
-      title={t("Change {length} {value}", { length: ids.length.toLocaleString(), value: ids.length === 1 ? "indexer" : "indexers" })}
+      title={t("Change {length} {value}", { length: ids.length.toLocaleString(locale()), value: ids.length === 1 ? "indexer" : "indexers" })}
       onClose={onClose}
       footer={
         <>
@@ -268,25 +268,25 @@ export function IndexersPage() {
     refresh: ["indexerStatus", "indexer"],
     done: (results) => {
       const failed = results.filter((result) => !result.ok).length;
-      return failed === 0 ? `All ${results.length.toLocaleString()} enabled indexers work` : undefined;
+      return failed === 0 ? `All ${results.length.toLocaleString(locale())} enabled indexers work` : undefined;
     },
     failed: t("The indexers could not be tested."),
     onDone: (results) => {
       const failed = results.filter((result) => !result.ok);
       if (failed.length > 0) {
-        toast.show("danger", t("{length} of {length2} indexers failed the test", { length: failed.length.toLocaleString(), length2: results.length.toLocaleString() }));
+        toast.show("danger", t("{length} of {length2} indexers failed the test", { length: failed.length.toLocaleString(locale()), length2: results.length.toLocaleString(locale()) }));
         setFailures(failed);
       }
     },
   });
   const setEnabled = useAction((enable: boolean) => apiPut<IndexerResource[]>("/indexer/bulk", { ids: chosen, enable } satisfies BulkChange), {
     refresh: REFRESH,
-    done: (saved, enable) => `${saved.length.toLocaleString()} ${saved.length === 1 ? "indexer was" : "indexers were"} ${enable ? "enabled" : "disabled"}`,
+    done: (saved, enable) => `${saved.length.toLocaleString(locale())} ${saved.length === 1 ? "indexer was" : "indexers were"} ${enable ? "enabled" : "disabled"}`,
     failed: t("The indexers were not changed."),
   });
   const removeAll = useAction((ids: number[]) => apiDelete("/indexer/bulk", { ids }), {
     refresh: [...REFRESH, "tag"],
-    done: (_, ids) => t("{length} {value} deleted", { length: ids.length.toLocaleString(), value: ids.length === 1 ? "indexer was" : "indexers were" }),
+    done: (_, ids) => t("{length} {value} deleted", { length: ids.length.toLocaleString(locale()), value: ids.length === 1 ? "indexer was" : "indexers were" }),
     failed: t("The indexers were not deleted."),
     onDone: () => {
       setBulkRemoving(false);
@@ -319,8 +319,8 @@ export function IndexersPage() {
       </div>
       {chosen.length > 0 ? (
         <div role="toolbar" aria-label={t("Act on the chosen indexers")} className="sticky top-0 z-10 mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface-raised p-3 shadow-lg">
-          <p className="mr-auto text-sm font-medium" aria-live="polite">
-            {chosen.length.toLocaleString()} {chosen.length === 1 ? t("indexer") : t("indexers")}{" "}{t("chosen")}
+          <p className="me-auto text-sm font-medium" aria-live="polite">
+            {chosen.length.toLocaleString(locale())} {chosen.length === 1 ? t("indexer") : t("indexers")}{" "}{t("chosen")}
           </p>
           <Button busy={setEnabled.isPending && setEnabled.variables === true} onClick={() => setEnabled.mutate(true)}>
             {t("Enable")}
@@ -388,7 +388,7 @@ export function IndexersPage() {
       </ConfirmDialog>
       <ConfirmDialog
         open={bulkRemoving}
-        title={t("Delete {length} {value}?", { length: chosen.length.toLocaleString(), value: chosen.length === 1 ? "indexer" : "indexers" })}
+        title={t("Delete {length} {value}?", { length: chosen.length.toLocaleString(locale()), value: chosen.length === 1 ? "indexer" : "indexers" })}
         confirmLabel={t("Delete indexers")}
         destructive
         busy={removeAll.isPending}

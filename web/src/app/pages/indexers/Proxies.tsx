@@ -14,7 +14,7 @@ import { Banner, EmptyState } from "@/ui/feedback";
 import { TextField } from "@/ui/form";
 import { useToast } from "@/ui/toast";
 import { FieldInput, InfoBlocks } from "./fields";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const REFRESH = ["indexerProxy", "tag"];
 
@@ -31,7 +31,7 @@ function KindPicker({ onPick, onClose }: { onPick: (kind: ProxyResource) => void
                 <button
                   type="button"
                   onClick={() => onPick(kind)}
-                  className="flex min-h-11 w-full items-center rounded-lg px-3 py-2 text-left font-medium hover:bg-canvas focus-visible:outline-2 focus-visible:outline-accent"
+                  className="flex min-h-11 w-full items-center rounded-lg px-3 py-2 text-start font-medium hover:bg-canvas focus-visible:outline-2 focus-visible:outline-accent"
                 >
                   {kind.name}
                 </button>
@@ -142,12 +142,12 @@ export function ProxiesPage() {
   );
   const testAll = useAction(() => apiPost<TestOutcome[]>("/indexerproxy/testall"), {
     refresh: [],
-    done: (results) => (results.every((result) => result.ok) ? t("All {length} proxies work", { length: results.length.toLocaleString() }) : undefined),
+    done: (results) => (results.every((result) => result.ok) ? t("All {length} proxies work", { length: results.length.toLocaleString(locale()) }) : undefined),
     failed: t("The proxies could not be tested."),
     onDone: (results) => {
       const failed = results.filter((result) => !result.ok);
       if (failed.length > 0) {
-        toast.show("danger", t("{length} of {length2} proxies failed the test", { length: failed.length.toLocaleString(), length2: results.length.toLocaleString() }));
+        toast.show("danger", t("{length} of {length2} proxies failed the test", { length: failed.length.toLocaleString(locale()), length2: results.length.toLocaleString(locale()) }));
         setFailures(failed);
       }
     },

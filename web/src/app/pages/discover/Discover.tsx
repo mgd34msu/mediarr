@@ -72,7 +72,7 @@ function Hero() {
         </div>
       </div>
       {entries.length > 1 ? (
-        <div className="absolute right-4 bottom-4 flex gap-1.5 sm:right-10">
+        <div className="absolute end-4 bottom-4 flex gap-1.5 sm:end-10">
           {entries.map((one, index) => (
             <button
               key={one.title}

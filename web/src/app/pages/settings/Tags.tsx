@@ -11,7 +11,7 @@ import { type Column, DataList } from "@/ui/DataList";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { EmptyState } from "@/ui/feedback";
 import { TextField } from "@/ui/form";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const REFRESH = ["tag"];
 
@@ -24,7 +24,7 @@ export function usedBy(tag: TagDetail): string {
     .filter(([, ids]) => ids.length > 0)
     .map(([kind, ids]) => {
       const [one, many] = USERS[kind] ?? [kind, kind];
-      return `${ids.length.toLocaleString()} ${ids.length === 1 ? one : many}`;
+      return `${ids.length.toLocaleString(locale())} ${ids.length === 1 ? one : many}`;
     });
   return parts.length > 0 ? parts.join(", ") : t("Not used");
 }

@@ -24,7 +24,7 @@ function ConditionPicker({ schemas, onPick, onClose }: { schemas: CustomFormatCo
       <ul className="grid gap-2 sm:grid-cols-2">
         {schemas.map((schema) => (
           <li key={schema.implementation}>
-            <button type="button" onClick={() => onPick(schema)} className="flex min-h-11 w-full flex-col items-start rounded-lg border border-line px-3 py-2 text-left hover:border-accent">
+            <button type="button" onClick={() => onPick(schema)} className="flex min-h-11 w-full flex-col items-start rounded-lg border border-line px-3 py-2 text-start hover:border-accent">
               <span className="font-medium">{schema.label}</span>
               <span className="text-xs text-ink-muted">{schema.fields.map((field) => field.label).join(", ")}</span>
             </button>

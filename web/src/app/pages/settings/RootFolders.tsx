@@ -11,7 +11,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge } from "@/ui/feedback";
 import { SelectField, TextField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const REFRESH = ["rootFolder"];
 const card = "rounded-xl border border-line bg-surface";
@@ -102,9 +102,9 @@ function Folder({ folder, onRemove }: { folder: RootFolder; onRemove: () => void
                 <details className="group">
                   <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-sm text-accent [&::-webkit-details-marker]:hidden">
                     <Icon name="more" className="size-4 shrink-0 transition-transform group-open:rotate-90" />
-                    {unmapped.length === 1 ? t("1 folder in it belongs to nothing in the library") : t("{length} folders in it belong to nothing in the library", { length: unmapped.length.toLocaleString() })}
+                    {unmapped.length === 1 ? t("1 folder in it belongs to nothing in the library") : t("{length} folders in it belong to nothing in the library", { length: unmapped.length.toLocaleString(locale()) })}
                   </summary>
-                  <ul className="mt-1 ml-6 flex flex-col gap-1 text-sm text-ink-muted">
+                  <ul className="mt-1 ms-6 flex flex-col gap-1 text-sm text-ink-muted">
                     {unmapped.map((folderInside) => (
                       <li key={folderInside.path}>{folderInside.name}</li>
                     ))}

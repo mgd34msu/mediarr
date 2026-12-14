@@ -6768,6 +6768,8 @@ export interface components {
             embyServer: string | null;
             /** @description Whether this visitor is signed in. */
             signedIn: boolean;
+            /** @description The installation's language of the interface; empty for the browser's. */
+            uiLanguage: string;
         };
         /** @description A rule. */
         AutoTag: {
@@ -14886,7 +14888,7 @@ export interface components {
         /** @description A user's own settings. */
         UserPreferences: {
             /**
-             * @description The language of the interface, as a code (`en`, `de`); empty for the browser's.
+             * @description The language of the interface, as a code (`en`, `de`, `pt-BR`); empty for the installation's.
              * @default
              */
             locale: string;

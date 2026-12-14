@@ -1,5 +1,5 @@
 import { IconButton } from "./Button";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 export interface PaginationProps {
   page: number;
@@ -17,7 +17,7 @@ export function Pagination({ page, pageSize, total, onPage }: PaginationProps) {
   return (
     <nav aria-label={t("Pages")} className="flex items-center justify-between gap-3 pt-3">
       <p className="text-sm text-ink-muted" aria-live="polite">
-        {t("{first} to {last} of {total}", { first: first.toLocaleString(), last: last.toLocaleString(), total: total.toLocaleString() })}
+        {t("{first} to {last} of {total}", { first: first.toLocaleString(locale()), last: last.toLocaleString(locale()), total: total.toLocaleString(locale()) })}
       </p>
       <div className="flex items-center gap-1">
         <IconButton icon="chevronLeft" label={t("Previous page")} variant="secondary" disabled={page <= 1} onClick={() => onPage(page - 1)} />

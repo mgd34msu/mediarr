@@ -6,7 +6,7 @@ import { statsQuery } from "@/lib/indexers";
 import { type Column, DataList } from "@/ui/DataList";
 import { EmptyState } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const PERIODS = [
   { days: 1, label: t("The last day") },
@@ -33,7 +33,7 @@ function Bars({ title, rows, value, unit }: { title: string; rows: IndexerStats[
                 <span className="block h-2 rounded-full bg-accent" style={{ width: `${(value(row) / most) * 100}%` }} />
               </span>
               <span className="tabular-nums text-ink-muted">
-                {value(row).toLocaleString()} {unit}
+                {value(row).toLocaleString(locale())} {unit}
               </span>
             </li>
           ))}
@@ -48,16 +48,16 @@ export function StatsPage() {
   const stats = useQuery(statsQuery({ days }));
   const columns: Column<IndexerStats>[] = [
     { id: "name", header: t("Indexer"), primary: true, cell: (row) => row.indexerName },
-    { id: "queries", header: t("Queries"), align: "end", cell: (row) => row.numberOfQueries.toLocaleString() },
-    { id: "rss", header: t("RSS"), align: "end", cell: (row) => row.numberOfRssQueries.toLocaleString(), wideOnly: true },
-    { id: "grabs", header: t("Grabs"), align: "end", cell: (row) => row.numberOfGrabs.toLocaleString() },
-    { id: "failed", header: t("Failed"), align: "end", cell: (row) => (row.numberOfFailedQueries + row.numberOfFailedRssQueries + row.numberOfFailedGrabs).toLocaleString() },
-    { id: "time", header: t("Average answer"), align: "end", cell: (row) => `${row.averageResponseTime.toLocaleString()} ms` },
+    { id: "queries", header: t("Queries"), align: "end", cell: (row) => row.numberOfQueries.toLocaleString(locale()) },
+    { id: "rss", header: t("RSS"), align: "end", cell: (row) => row.numberOfRssQueries.toLocaleString(locale()), wideOnly: true },
+    { id: "grabs", header: t("Grabs"), align: "end", cell: (row) => row.numberOfGrabs.toLocaleString(locale()) },
+    { id: "failed", header: t("Failed"), align: "end", cell: (row) => (row.numberOfFailedQueries + row.numberOfFailedRssQueries + row.numberOfFailedGrabs).toLocaleString(locale()) },
+    { id: "time", header: t("Average answer"), align: "end", cell: (row) => `${row.averageResponseTime.toLocaleString(locale())} ms` },
   ];
   const sourceColumns: Column<SourceStats>[] = [
     { id: "source", header: t("Asked by"), primary: true, cell: (row) => row.source },
-    { id: "queries", header: t("Queries"), align: "end", cell: (row) => row.numberOfQueries.toLocaleString() },
-    { id: "grabs", header: t("Grabs"), align: "end", cell: (row) => row.numberOfGrabs.toLocaleString() },
+    { id: "queries", header: t("Queries"), align: "end", cell: (row) => row.numberOfQueries.toLocaleString(locale()) },
+    { id: "grabs", header: t("Grabs"), align: "end", cell: (row) => row.numberOfGrabs.toLocaleString(locale()) },
   ];
   return (
     <div className="flex flex-col gap-4">

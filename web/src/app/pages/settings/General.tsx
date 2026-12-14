@@ -6,7 +6,7 @@ import { settingsQuery, settingsSectionsQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { SelectField, Switch, TextField } from "@/ui/form";
-import { t } from "@/lib/i18n";
+import { languageOptions, t } from "@/lib/i18n";
 
 export type Document = Record<string, unknown>;
 
@@ -42,6 +42,17 @@ const LOG_LEVELS: [string, string][] = [
 // What the sections that ship are called. A section not listed here, such as one a media
 // type brings, is shown all the same: its fields are named after their keys.
 export const SECTIONS: Record<string, SectionSpec> = {
+  ui: {
+    title: t("Interface"),
+    about: t("What everyone sees who has not chosen otherwise in their own profile, and what the sign-in page shows."),
+    fields: {
+      uiLanguage: {
+        label: t("Language"),
+        help: t("Each user can choose their own in their profile."),
+        options: [["", t("The language each browser asks for")], ...languageOptions()],
+      },
+    },
+  },
   backup: {
     title: t("Backups"),
     about: t("A backup holds the database and the configuration file."),

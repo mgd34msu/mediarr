@@ -94,7 +94,7 @@ function Results({ type, sources, term, scope }: { type: MediaTypeDescriptor; so
                     .filter((report) => report.outcome === "used")
                     .map((report) => report.provider)
                     .map((provider) => (
-                      <span key={provider} className="ml-2">
+                      <span key={provider} className="ms-2">
                         <Badge>{provider}</Badge>
                       </span>
                     ))}

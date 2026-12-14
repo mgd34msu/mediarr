@@ -12,7 +12,7 @@ import { Switch } from "@/ui/form";
 import { PageHeader } from "@/ui/PageHeader";
 import { useToast } from "@/ui/toast";
 import { Artwork } from "./MetadataSearch";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -77,7 +77,7 @@ export function CalendarPage() {
   const [unmonitored, setUnmonitored] = useState(false);
   const types = useQuery(mediaTypesQuery());
   const entries = useQuery(calendarQuery({ start: iso(days[0] ?? first), end: iso(days[41] ?? first), unmonitored }));
-  const heading = first.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  const heading = first.toLocaleDateString(locale(), { month: "long", year: "numeric" });
   usePageTitle(heading, t("Calendar"));
   const today = iso(new Date());
 
@@ -106,7 +106,7 @@ export function CalendarPage() {
           {t("Today")}
         </Button>
         <IconButton icon="chevronRight" label={t("Month after")} onClick={() => void navigate({ search: { month: shiftMonth(month, 1) } })} />
-        <div className="ml-auto sm:w-64">
+        <div className="ms-auto sm:w-64">
           <Switch label={t("Show unmonitored")} checked={unmonitored} onChange={setUnmonitored} />
         </div>
       </div>
@@ -134,7 +134,7 @@ export function CalendarPage() {
                     const key = iso(day);
                     const outside = day.getMonth() !== first.getMonth();
                     return (
-                      <div key={key} className={`min-h-28 border-r border-b border-line p-1 ${outside ? "bg-canvas text-ink-muted" : "bg-surface"}`}>
+                      <div key={key} className={`min-h-28 border-e border-b border-line p-1 ${outside ? "bg-canvas text-ink-muted" : "bg-surface"}`}>
                         <div className={`mb-1 px-1 text-xs ${key === today ? "font-semibold text-accent" : ""}`}>{day.getDate()}</div>
                         <div className="flex flex-col gap-0.5">
                           {(byDay.get(key) ?? []).map((entry) => (
@@ -152,7 +152,7 @@ export function CalendarPage() {
                   .sort(([a], [b]) => a.localeCompare(b))
                   .map(([key, dayEntries]) => (
                     <li key={key}>
-                      <h2 className="mb-2 text-sm font-semibold text-ink-muted">{new Date(`${key}T00:00:00`).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</h2>
+                      <h2 className="mb-2 text-sm font-semibold text-ink-muted">{new Date(`${key}T00:00:00`).toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long" })}</h2>
                       <ul className="flex flex-col gap-2">
                         {dayEntries.map((entry) => {
                           const type = all.find((candidate) => candidate.id === entry.mediaType);

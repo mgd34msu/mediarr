@@ -52,7 +52,7 @@ export function RequestsPage() {
               key={label}
               type="button"
               onClick={() => go({ filter })}
-              className={cn("rounded-xl border bg-surface p-3 text-left hover:border-accent", search.filter === filter ? "border-accent" : "border-line")}
+              className={cn("rounded-xl border bg-surface p-3 text-start hover:border-accent", search.filter === filter ? "border-accent" : "border-line")}
             >
               <dt className="text-xs text-ink-muted">{label}</dt>
               <dd className="text-2xl font-semibold">{count}</dd>

@@ -12,7 +12,7 @@ import { ConfirmDialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const EVENTS: Record<string, string> = { query: "Search", rss: "RSS", grab: "Grab", auth: "Login" };
 
@@ -33,7 +33,7 @@ export function HistoryPage() {
     { id: "what", header: t("What"), primary: true, cell: (record) => record.title ?? record.query ?? (record.eventType === "rss" ? t("Newest releases") : EVENTS[record.eventType] ?? record.eventType) },
     { id: "event", header: t("Event"), cell: (record) => <Badge tone={record.successful ? "neutral" : "danger"}>{`${EVENTS[record.eventType] ?? record.eventType}${record.successful ? "" : ", failed"}`}</Badge> },
     { id: "indexer", header: t("Indexer"), cell: (record) => names.get(record.indexerId) ?? `Indexer ${record.indexerId}` },
-    { id: "results", header: t("Results"), align: "end", cell: (record) => (record.results ?? "").toLocaleString(), wideOnly: true },
+    { id: "results", header: t("Results"), align: "end", cell: (record) => (record.results ?? "").toLocaleString(locale()), wideOnly: true },
     { id: "source", header: t("Source"), cell: (record) => record.source, wideOnly: true },
     { id: "date", header: t("When"), cell: (record) => formatDateTime(record.date) },
   ];

@@ -72,7 +72,7 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
     >
       {open ? (
         <div className="flex max-h-[85dvh] flex-col">
-          <header className="flex items-center justify-between gap-3 border-b border-line py-2 pr-2 pl-5">
+          <header className="flex items-center justify-between gap-3 border-b border-line py-2 pe-2 ps-5">
             <h2 id={titleId} className="min-w-0 text-lg font-semibold">
               {title}
             </h2>

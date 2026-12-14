@@ -21,7 +21,7 @@ import { SelectField } from "@/ui/form";
 import { Artwork } from "./MetadataSearch";
 import { NotFound } from "./NotFound";
 import { TitleEditor } from "./title/TitleEditor";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const secondaryLink = "inline-flex min-h-11 items-center gap-2 rounded-lg border border-line px-4 text-sm font-medium";
 
@@ -207,7 +207,7 @@ export function LibraryPage() {
     <>
       <PageHeader
         title={type.plural}
-        description={list.data ? `${list.data.total.toLocaleString()} ${list.data.total === 1 ? type.titleLabel.toLowerCase() : type.titlePlural.toLowerCase()}` : undefined}
+        description={list.data ? `${list.data.total.toLocaleString(locale())} ${list.data.total === 1 ? type.titleLabel.toLowerCase() : type.titlePlural.toLowerCase()}` : undefined}
         actions={
           <>
             {type.id === "movie" ? (

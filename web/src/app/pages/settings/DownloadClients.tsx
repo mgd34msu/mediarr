@@ -338,7 +338,7 @@ function KindPicker({ kinds, onPick, onClose }: { kinds: DownloadClientKind[]; o
             <ul className="grid gap-2 sm:grid-cols-2">
               {list.map((kind) => (
                 <li key={kind.id}>
-                  <button type="button" onClick={() => onPick(kind)} className="flex min-h-11 w-full flex-col items-start rounded-lg border border-line px-3 py-2 text-left hover:border-accent">
+                  <button type="button" onClick={() => onPick(kind)} className="flex min-h-11 w-full flex-col items-start rounded-lg border border-line px-3 py-2 text-start hover:border-accent">
                     <span className="font-medium">{kind.name}</span>
                     <span className="text-xs text-ink-muted">{kind.description}</span>
                   </button>

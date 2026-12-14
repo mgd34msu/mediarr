@@ -438,7 +438,7 @@ function RunRow({ run }: { run: MaintenanceRunSummary }) {
   const tone: Tone = run.status === "failed" ? "danger" : run.status === "refused" ? "warn" : run.dryRun ? "accent" : "ok";
   return (
     <li className="flex flex-col gap-2 px-4 py-3">
-      <button type="button" className="flex flex-wrap items-center gap-3 text-left" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button type="button" className="flex flex-wrap items-center gap-3 text-start" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="font-medium">{run.ruleName}</span>
         <Badge tone={tone}>{run.status === "refused" ? t("Refused") : run.status === "failed" ? t("Failed") : run.dryRun ? t("Dry run") : t("Run")}</Badge>
         <span className="text-sm text-ink-muted">{formatDateTime(run.startedAt)}</span>
@@ -560,7 +560,7 @@ function RuleRow({ view, status, onEdit, onRemove, onReports }: { view: Maintena
         {rule.nextRunAt && rule.rule.enabled ? " " + t("Next run {relative}.", { relative: formatRelative(rule.nextRunAt) }) : ""}
       </p>
       {rule.lastRun ? (
-        <button type="button" className="text-left text-sm" onClick={onReports}>
+        <button type="button" className="text-start text-sm" onClick={onReports}>
           <span className="text-ink-muted">{t("Last run {relative}:", { relative: formatRelative(rule.lastRun.startedAt) })}{" "}</span>
           {rule.lastRun.message}
         </button>

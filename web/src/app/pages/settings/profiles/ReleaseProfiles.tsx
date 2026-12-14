@@ -112,7 +112,7 @@ function ReleaseProfileForm({ media, profile, onClose }: { media: ReleaseMediaTy
       onClose={onClose}
       footer={
         <>
-          {ready ? null : <span className="mr-auto text-sm text-ink-muted">{t("Give at least one required, ignored or preferred term.")}</span>}
+          {ready ? null : <span className="me-auto text-sm text-ink-muted">{t("Give at least one required, ignored or preferred term.")}</span>}
           <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending} disabled={!ready}>
             {t("Save")}

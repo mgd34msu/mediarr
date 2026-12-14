@@ -21,7 +21,7 @@ const AREAS_IN_BAR = 3;
 const item =
   "flex items-center gap-3 rounded-lg px-3 text-ink-muted hover:bg-surface-raised hover:text-ink data-[status=active]:bg-surface-raised data-[status=active]:text-ink";
 // In the sidebar: icon over a short label on a tablet, icon beside the label on a desktop.
-const sideItem = cn(item, "min-h-11 py-2 md:flex-col md:gap-1 md:px-1 md:text-center md:text-xs lg:flex-row lg:gap-3 lg:px-3 lg:text-left lg:text-sm");
+const sideItem = cn(item, "min-h-11 py-2 md:flex-col md:gap-1 md:px-1 md:text-center md:text-xs lg:flex-row lg:gap-3 lg:px-3 lg:text-start lg:text-sm");
 const barItem = "flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-1 text-xs text-ink-muted data-[status=active]:text-accent";
 const sheetItem = cn(item, "min-h-12 text-base");
 
@@ -88,7 +88,7 @@ function Connection({ state }: { state: ConnectionState }) {
 function AttentionDot({ issues, className }: { issues: Health; className?: string }) {
   const level = issues === null ? null : worst(issues);
   if (issues !== null && !level) return null;
-  return <span className={cn("absolute -top-1 -right-1.5 size-2.5 rounded-full", issues === null ? "border border-ink-muted bg-surface" : level === "error" ? "bg-danger" : "bg-warn", className)} />;
+  return <span className={cn("absolute -top-1 -end-1.5 size-2.5 rounded-full", issues === null ? "border border-ink-muted bg-surface" : level === "error" ? "bg-danger" : "bg-warn", className)} />;
 }
 
 /** A place the navigation leads to, for those who may go there. */
@@ -172,7 +172,7 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
   const nav = useNav();
   const types = nav.library ? areas.types : [];
   return (
-    <nav aria-label={t("Main")} className="sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-line bg-surface md:flex md:w-24 lg:w-60">
+    <nav aria-label={t("Main")} className="sticky top-0 hidden h-dvh shrink-0 flex-col border-e border-line bg-surface md:flex md:w-24 lg:w-60">
       <div className="flex h-16 items-center gap-2 px-4 md:justify-center lg:justify-start">
         <Icon name="library" className="size-6 shrink-0 text-accent" />
         <span className="text-lg font-semibold md:hidden lg:inline">{t("Mediarr")}</span>
@@ -400,12 +400,12 @@ export function Shell() {
 
   return (
     <div className="flex min-h-dvh flex-col md:flex-row">
-      <a href="#content" className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-accent focus:px-4 focus:py-2 focus:text-on-accent">
+      <a href="#content" className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:start-2 focus:z-50 focus:rounded-lg focus:bg-accent focus:px-4 focus:py-2 focus:text-on-accent">
         {t("Skip to the content")}
       </a>
       <Sidebar areas={areas} issues={issues} version={status.data?.version} loading={loading} />
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-surface pr-2 pl-4 md:hidden">
+        <header className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-surface pe-2 ps-4 md:hidden">
           <span className="flex items-center gap-2 text-lg font-semibold">
             <Icon name="library" className="size-6 text-accent" />
             {t("Mediarr")}

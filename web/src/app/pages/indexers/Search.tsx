@@ -26,7 +26,7 @@ import { type Column, DataList } from "@/ui/DataList";
 import { Badge, Banner, EmptyState, ErrorState, Loading } from "@/ui/feedback";
 import { SelectField, TextField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const DETAIL_LABEL: Record<keyof SearchDetails, { label: string; placeholder?: string }> = {
   imdbId: { label: t("IMDb id"), placeholder: "tt0111161" },
@@ -144,7 +144,7 @@ function Results({ view }: { view: SearchView }) {
       ) : null}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <p className="text-sm text-ink-muted" aria-live="polite">
-          {results.data.releases.length.toLocaleString()} {results.data.releases.length === 1 ? t("release") : t("releases")}{" "}{t("from {length}", { length: results.data.indexers.length.toLocaleString() })}{" "}
+          {results.data.releases.length.toLocaleString(locale())} {results.data.releases.length === 1 ? t("release") : t("releases")}{" "}{t("from {length}", { length: results.data.indexers.length.toLocaleString(locale()) })}{" "}
           {results.data.indexers.length === 1 ? t("indexer") : t("indexers")}
         </p>
         <div className="w-48">

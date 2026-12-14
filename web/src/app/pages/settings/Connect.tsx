@@ -576,7 +576,7 @@ function KindPicker({ kinds, onPick, onClose }: { kinds: NotificationKind[]; onP
       <ul className="grid gap-2 sm:grid-cols-2 md:grid-cols-3">
         {kinds.map((kind) => (
           <li key={kind.id}>
-            <button type="button" onClick={() => onPick(kind)} className="flex min-h-11 w-full items-center rounded-lg border border-line px-3 py-2 text-left font-medium hover:border-accent">
+            <button type="button" onClick={() => onPick(kind)} className="flex min-h-11 w-full items-center rounded-lg border border-line px-3 py-2 text-start font-medium hover:border-accent">
               {kind.name}
             </button>
           </li>

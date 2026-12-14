@@ -149,7 +149,7 @@ function Definitions({ media, catalog, definitions }: { media: ReleaseMediaType;
       <div className="overflow-x-auto rounded-xl border border-line bg-surface">
         <table className="w-full min-w-[46rem] text-sm">
           <thead>
-            <tr className="border-b border-line text-left text-ink-muted">
+            <tr className="border-b border-line text-start text-ink-muted">
               <th scope="col" className="px-3 py-2 font-medium">
                 {t("Quality")}
               </th>
@@ -172,7 +172,7 @@ function Definitions({ media, catalog, definitions }: { media: ReleaseMediaType;
               const problem = problemOf(row, limit);
               return (
                 <tr key={row.quality} className="align-top">
-                  <th scope="row" className="px-3 py-2 text-left font-medium">
+                  <th scope="row" className="px-3 py-2 text-start font-medium">
                     <div className="flex flex-col gap-2 pt-2">
                       <span>{row.name}</span>
                       <Range row={row} limit={limit} />

@@ -12,12 +12,12 @@ import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { Pagination } from "@/ui/Pagination";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const REFRESH = ["blocklist"];
 
 function removedText(result: BlocklistRemoved): string {
-  return result.removed === 1 ? "1 release was taken off the blocklist" : `${result.removed.toLocaleString()} releases were taken off the blocklist`;
+  return result.removed === 1 ? "1 release was taken off the blocklist" : `${result.removed.toLocaleString(locale())} releases were taken off the blocklist`;
 }
 
 function Entry({ item, selected, onSelect, onRemove }: { item: BlocklistItem; selected: boolean; onSelect: (on: boolean) => void; onRemove: () => void }) {

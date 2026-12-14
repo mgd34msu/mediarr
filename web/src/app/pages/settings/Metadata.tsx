@@ -11,7 +11,7 @@ import { ConfirmDialog } from "@/ui/Dialog";
 import { Badge, Banner, EmptyState, type Tone } from "@/ui/feedback";
 import { SelectField, TextField } from "@/ui/form";
 import { MetadataWriters } from "./MetadataWriters";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface p-4";
 const PROVIDER_KEYS = ["metadataProvider", "metadataSettings", "health"];
@@ -468,9 +468,9 @@ function CacheTable({ stats }: { stats: CacheStatistics }) {
     <div className={card}>
       <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[
-          ["Answers", stats.entries.toLocaleString()],
+          ["Answers", stats.entries.toLocaleString(locale())],
           [t("Size of answers"), formatBytes(stats.bytes)],
-          ["Pictures", stats.images.toLocaleString()],
+          ["Pictures", stats.images.toLocaleString(locale())],
           [t("Size of pictures"), formatBytes(stats.imageBytes)],
         ].map(([label, value]) => (
           <div key={label}>
@@ -481,26 +481,26 @@ function CacheTable({ stats }: { stats: CacheStatistics }) {
       </dl>
       {stats.classes.length > 0 ? (
         <div className="mt-4 overflow-x-auto">
-          <table className="w-full text-left text-sm">
+          <table className="w-full text-start text-sm">
             <thead className="text-ink-muted">
               <tr>
-                <th className="py-2 pr-3 font-medium">{t("Provider")}</th>
-                <th className="py-2 pr-3 font-medium">{t("Kind")}</th>
-                <th className="py-2 pr-3 text-right font-medium">{t("Answers")}</th>
-                <th className="py-2 pr-3 text-right font-medium">{t("Not found")}</th>
-                <th className="py-2 pr-3 text-right font-medium">{t("Out of date")}</th>
-                <th className="py-2 text-right font-medium">{t("Size")}</th>
+                <th className="py-2 pe-3 font-medium">{t("Provider")}</th>
+                <th className="py-2 pe-3 font-medium">{t("Kind")}</th>
+                <th className="py-2 pe-3 text-end font-medium">{t("Answers")}</th>
+                <th className="py-2 pe-3 text-end font-medium">{t("Not found")}</th>
+                <th className="py-2 pe-3 text-end font-medium">{t("Out of date")}</th>
+                <th className="py-2 text-end font-medium">{t("Size")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
               {stats.classes.map((row) => (
                 <tr key={`${row.provider}-${row.class}`}>
-                  <td className="py-2 pr-3">{row.provider}</td>
-                  <td className="py-2 pr-3">{CLASS_LABEL[row.class] ?? row.class}</td>
-                  <td className="py-2 pr-3 text-right tabular-nums">{row.entries.toLocaleString()}</td>
-                  <td className="py-2 pr-3 text-right tabular-nums">{row.notFound.toLocaleString()}</td>
-                  <td className="py-2 pr-3 text-right tabular-nums">{row.expired.toLocaleString()}</td>
-                  <td className="py-2 text-right tabular-nums">{formatBytes(row.bytes)}</td>
+                  <td className="py-2 pe-3">{row.provider}</td>
+                  <td className="py-2 pe-3">{CLASS_LABEL[row.class] ?? row.class}</td>
+                  <td className="py-2 pe-3 text-end tabular-nums">{row.entries.toLocaleString(locale())}</td>
+                  <td className="py-2 pe-3 text-end tabular-nums">{row.notFound.toLocaleString(locale())}</td>
+                  <td className="py-2 pe-3 text-end tabular-nums">{row.expired.toLocaleString(locale())}</td>
+                  <td className="py-2 text-end tabular-nums">{formatBytes(row.bytes)}</td>
                 </tr>
               ))}
             </tbody>

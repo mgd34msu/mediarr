@@ -62,7 +62,7 @@ function TitleCell({ release }: { release: SearchedRelease }) {
           <summary className="cursor-pointer">
             {rejections.length === 1 ? t("1 reason") : t("{length} reasons", { length: rejections.length })}{" "}{t("it is not taken")}
           </summary>
-          <ul className="mt-1 list-disc pl-5">
+          <ul className="mt-1 list-disc ps-5">
             {rejections.map((rejection) => (
               <li key={`${rejection.spec}:${rejection.reason}`} className={rejection.kind === "temporary" ? "text-warn" : "text-danger"}>
                 {rejection.reason}
@@ -193,7 +193,7 @@ function AutomaticOutcome({ result }: { result: AutomaticSearchResult }) {
         {t("{found} found, {approved} approved.", { found: result.found, approved: result.approved })}
       </p>
       {result.grabbed.length > 0 ? (
-        <ul className="mt-1 list-disc pl-5">
+        <ul className="mt-1 list-disc ps-5">
           {result.grabbed.map((name) => (
             <li key={name} className="wrap-anywhere">
               {name}
@@ -202,7 +202,7 @@ function AutomaticOutcome({ result }: { result: AutomaticSearchResult }) {
         </ul>
       ) : null}
       {result.failed.length > 0 ? (
-        <ul className="mt-1 list-disc pl-5 text-danger">
+        <ul className="mt-1 list-disc ps-5 text-danger">
           {result.failed.map((line) => (
             <li key={line} className="wrap-anywhere">
               {line}

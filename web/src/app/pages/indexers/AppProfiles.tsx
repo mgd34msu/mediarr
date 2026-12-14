@@ -9,7 +9,7 @@ import { type Column, DataList } from "@/ui/DataList";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { Switch, TextField } from "@/ui/form";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const REFRESH = ["appProfile", "indexer"];
 
@@ -144,7 +144,7 @@ export function AppProfilesPage() {
   const columns: Column<AppProfile>[] = [
     { id: "name", header: t("App profile"), primary: true, cell: (profile) => profile.name },
     { id: "uses", header: t("Used for"), cell: (profile) => <Uses profile={profile} /> },
-    { id: "seeders", header: t("Minimum seeders"), align: "end", cell: (profile) => profile.minimumSeeders.toLocaleString() },
+    { id: "seeders", header: t("Minimum seeders"), align: "end", cell: (profile) => profile.minimumSeeders.toLocaleString(locale()) },
   ];
 
   return (

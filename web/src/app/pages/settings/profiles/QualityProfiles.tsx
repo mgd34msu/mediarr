@@ -207,7 +207,7 @@ function QualityItems({ catalog, draft, setDraft }: { catalog: ReleaseCatalog; d
                 </div>
               </div>
               {isGroup(item) ? (
-                <ul className="ml-16 flex flex-wrap gap-2">
+                <ul className="ms-16 flex flex-wrap gap-2">
                   {(item.items ?? []).map((inner) => (
                     <li key={inner.quality ?? 0} className="inline-flex items-center gap-1 rounded-lg border border-line px-2 py-0.5 text-sm">
                       {qualityName(catalog, inner.quality)}
@@ -273,7 +273,7 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
       onClose={onClose}
       footer={
         <>
-          {problem ? <span className="mr-auto text-sm text-ink-muted">{problem}</span> : null}
+          {problem ? <span className="me-auto text-sm text-ink-muted">{problem}</span> : null}
           <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending} disabled={problem !== null}>
             {t("Save")}
@@ -350,7 +350,7 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
           ) : (
             <table className="w-full text-sm">
               <thead>
-                <tr className="text-left text-ink-muted">
+                <tr className="text-start text-ink-muted">
                   <th scope="col" className="py-1 font-medium">
                     {t("Custom format")}
                   </th>
@@ -362,7 +362,7 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
               <tbody className="divide-y divide-line">
                 {profile.formatItems.map((format) => (
                   <tr key={format.format}>
-                    <td className="py-1 pr-3">{format.name ?? t("Format {format}", { format: format.format })}</td>
+                    <td className="py-1 pe-3">{format.name ?? t("Format {format}", { format: format.format })}</td>
                     <td className="py-1">
                       <input
                         type="number"

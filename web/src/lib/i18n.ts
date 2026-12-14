@@ -21,7 +21,8 @@ const english: Record<string, string> = en;
 let messages: Record<string, string> = english;
 let active = "en";
 
-const catalogues = import.meta.glob<Record<string, string>>("../i18n/*.json", { import: "default" });
+// Each language but English is a file of its own, fetched only by those who read it.
+const catalogues = import.meta.glob<Record<string, string>>(["../i18n/*.json", "!../i18n/en.json"], { import: "default" });
 
 /** The message for `key` in the language in use, with `values` put in place. */
 export function t(key: MessageKey, values?: MessageValues): string {
@@ -121,4 +122,15 @@ export function switchLocale(tag: string): void {
     return;
   }
   window.location.reload();
+}
+
+/**
+ * The languages there are catalogues of, as `[tag, name]` in a menu's order; with `current` among
+ * them when a stored value names a language there is no catalogue of, so that it is not lost.
+ */
+export function languageOptions(current = ""): [string, string][] {
+  const options: [string, string][] = LOCALES.map((spec) => [spec.tag, languageName(spec.tag)]);
+  options.sort((a, b) => a[1].localeCompare(b[1], active));
+  if (current !== "" && !LOCALES.some((spec) => spec.tag === current)) options.unshift([current, current]);
+  return options;
 }

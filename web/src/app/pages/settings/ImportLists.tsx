@@ -29,7 +29,7 @@ import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
 import { LoadedSection } from "./General";
 import { qualityProfilesQuery } from "./profiles/common";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const REFRESH = ["importList", "health"];
 const SYNC_TASK = "ImportListSync";
@@ -517,7 +517,7 @@ function KindPicker({ kinds, onPick, onClose }: { kinds: ImportListKindResource[
               <ul className="grid gap-2 sm:grid-cols-2">
                 {list.map((kind) => (
                   <li key={kind.id}>
-                    <button type="button" onClick={() => onPick(kind)} className="flex min-h-11 w-full flex-col items-start rounded-lg border border-line px-3 py-2 text-left hover:border-accent">
+                    <button type="button" onClick={() => onPick(kind)} className="flex min-h-11 w-full flex-col items-start rounded-lg border border-line px-3 py-2 text-start hover:border-accent">
                       <span className="font-medium">{kind.name}</span>
                       <span className="text-xs text-ink-muted">{kind.description}</span>
                     </button>
@@ -543,7 +543,7 @@ function ListRow({ list, onEdit, onRemove, onSync }: { list: ImportListResource;
           {list.enabled ? <Badge tone="ok">{t("Enabled")}</Badge> : <Badge>{t("Disabled")}</Badge>}
           {list.enableAuto ? <Badge tone="accent">{t("Adds automatically")}</Badge> : <Badge>{t("Only shown")}</Badge>}
           {failing ? <Badge tone="danger">{t("Left alone after failures")}</Badge> : null}
-          {list.health.lastSync ? <span>{t("Read {value}", { value: new Date(list.health.lastSync).toLocaleString() })}</span> : <span>{t("Not read yet")}</span>}
+          {list.health.lastSync ? <span>{t("Read {value}", { value: new Date(list.health.lastSync).toLocaleString(locale()) })}</span> : <span>{t("Not read yet")}</span>}
         </p>
         {list.health.lastError ? <p className="mt-1 text-sm wrap-anywhere text-danger">{list.health.lastError}</p> : null}
       </div>

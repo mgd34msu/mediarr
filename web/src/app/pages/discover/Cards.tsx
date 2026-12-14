@@ -22,7 +22,7 @@ export function StatusMark({ status }: { status: DiscoverMediaStatus }) {
   if (availability === "unknown") return null;
   const label = AVAILABILITY_LABEL[availability];
   return (
-    <span className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-xs font-medium text-white backdrop-blur" title={label}>
+    <span className="absolute top-2 end-2 inline-flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-xs font-medium text-white backdrop-blur" title={label}>
       <span className={cn("size-2 rounded-full", AVAILABILITY_DOT[availability])} />
       {availability === "available" ? <Icon name="check" className="size-3" /> : null}
       <span className={availability === "available" ? "sr-only" : undefined}>{label}</span>
@@ -68,7 +68,7 @@ export function PosterCard({ entry, className }: { entry: DiscoverEntry; classNa
         ) : (
           <div className="flex size-full items-center justify-center p-3 text-center text-sm text-ink-muted">{entry.title}</div>
         )}
-        <span className="absolute top-2 left-2 rounded-full bg-black/75 px-2 py-0.5 text-[0.7rem] font-medium tracking-wide text-white uppercase">{MEDIA_LABEL[entry.media] ?? entry.media}</span>
+        <span className="absolute top-2 start-2 rounded-full bg-black/75 px-2 py-0.5 text-[0.7rem] font-medium tracking-wide text-white uppercase">{MEDIA_LABEL[entry.media] ?? entry.media}</span>
         <StatusMark status={entry.status} />
         <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent p-2 pt-8 opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">
           {entry.overview ? <p className="line-clamp-4 text-xs text-white/90">{entry.overview}</p> : null}

@@ -501,7 +501,7 @@ function ItemRow({
       <div className="flex items-center gap-3 px-4">
         <button
           type="button"
-          className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+          className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 text-start"
           aria-expanded={open}
           aria-controls={belowId}
           onClick={() => setOpen(!open)}
@@ -518,7 +518,7 @@ function ItemRow({
       <ul
         id={belowId}
         hidden={!open}
-        className="ml-6 divide-y divide-line border-l border-line"
+        className="ms-6 divide-y divide-line border-s border-line"
       >
         {below.map((child) => (
           <ItemRow

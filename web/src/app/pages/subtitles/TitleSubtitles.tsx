@@ -139,7 +139,7 @@ function ManualSearch({ file, onClose }: { file: SubtitleFileOverview; onClose: 
                     {result.forced ? <Badge>{t("Forced")}</Badge> : null}
                     {result.machine ? <Badge tone="warn">{t("Machine")}</Badge> : null}
                     {result.filtered ? <Badge tone="danger">{t("Filtered")}</Badge> : null}
-                    <span className="ml-auto">
+                    <span className="ms-auto">
                       <Button icon="download" busy={download.isPending && download.variables?.token === result.token} onClick={() => download.mutate(result)}>
                         {t("Download")}
                       </Button>

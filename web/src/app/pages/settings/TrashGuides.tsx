@@ -73,7 +73,7 @@ function GuideState({ guide }: { guide: TrashGuideState }) {
       ) : null}
       {guide.problems.length > 0 ? (
         <Banner tone="warn" title={t("{length} file(s) of the guide could not be read", { length: guide.problems.length })}>
-          <ul className="list-disc pl-5">
+          <ul className="list-disc ps-5">
             {guide.problems.slice(0, 10).map((problem) => (
               <li key={problem}>{problem}</li>
             ))}
@@ -303,7 +303,7 @@ function ProfilePick({
                   </span>
                 </label>
                 {on && optional.length > 0 ? (
-                  <div className="mt-3 grid gap-2 pl-8 sm:grid-cols-2">
+                  <div className="mt-3 grid gap-2 ps-8 sm:grid-cols-2">
                     {optional.map((format) => (
                       <label key={format.trashId} className="flex items-center gap-2 text-sm">
                         <input
@@ -515,21 +515,21 @@ function PlanItemRow({
         <span className="min-w-0 flex-1 font-medium wrap-anywhere">{item.name}</span>
       </div>
       {item.changes.length > 0 ? (
-        <table className="w-full text-left text-sm">
+        <table className="w-full text-start text-sm">
           <thead className="text-ink-muted">
             <tr>
-              <th className="py-1 pr-3 font-normal">{t("Value")}</th>
-              <th className="py-1 pr-3 font-normal">{t("Now")}</th>
-              <th className="py-1 pr-3 font-normal">{t("Guide")}</th>
+              <th className="py-1 pe-3 font-normal">{t("Value")}</th>
+              <th className="py-1 pe-3 font-normal">{t("Now")}</th>
+              <th className="py-1 pe-3 font-normal">{t("Guide")}</th>
               {pinnable ? <th className="py-1 font-normal">{t("Keep")}</th> : null}
             </tr>
           </thead>
           <tbody>
             {item.changes.map((change) => (
               <tr key={change.field} className="align-top">
-                <td className="py-1 pr-3">{change.label}</td>
-                <td className="py-1 pr-3 text-ink-muted wrap-anywhere">{change.before ?? "—"}</td>
-                <td className="py-1 pr-3 wrap-anywhere">{change.after ?? "—"}</td>
+                <td className="py-1 pe-3">{change.label}</td>
+                <td className="py-1 pe-3 text-ink-muted wrap-anywhere">{change.before ?? "—"}</td>
+                <td className="py-1 pe-3 wrap-anywhere">{change.after ?? "—"}</td>
                 {pinnable ? (
                   <td className="py-1">
                     {(PINNABLE.has(change.field) || change.field.startsWith("score:")) && change.before !== null ? (
@@ -615,7 +615,7 @@ function PreviewList({ plan }: { plan: TrashSyncPlan }) {
       </p>
       {plan.problems.length > 0 ? (
         <Banner tone="warn" title={t("Some picks could not be planned")}>
-          <ul className="list-disc pl-5">
+          <ul className="list-disc ps-5">
             {plan.problems.map((problem) => (
               <li key={problem}>{problem}</li>
             ))}
@@ -741,7 +741,7 @@ function History() {
             <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
               {data.records.map((record) => (
                 <li key={record.id} className="flex flex-col gap-2 px-4 py-3">
-                  <button type="button" className="flex flex-wrap items-center gap-3 text-left" aria-expanded={open === record.id} onClick={() => setOpen(open === record.id ? null : record.id)}>
+                  <button type="button" className="flex flex-wrap items-center gap-3 text-start" aria-expanded={open === record.id} onClick={() => setOpen(open === record.id ? null : record.id)}>
                     <span className="font-medium">{formatDateTime(record.startedAt)}</span>
                     <Badge>{record.trigger}</Badge>
                     {record.failed > 0 ? <Badge tone="danger">{t("{failed} failed", { failed: record.failed })}</Badge> : <Badge tone="ok">{t("{applied} applied", { applied: record.applied })}</Badge>}
@@ -760,7 +760,7 @@ function History() {
                             </div>
                             {item.error ? <p className="mt-1 text-danger">{item.error}</p> : null}
                             {item.changes.length > 0 ? (
-                              <ul className="mt-1 list-disc pl-5 text-ink-muted">
+                              <ul className="mt-1 list-disc ps-5 text-ink-muted">
                                 {item.changes.map((change) => (
                                   <li key={change.field} className="wrap-anywhere">
                                     {change.label}: {change.before ?? "—"} → {change.after ?? "—"}

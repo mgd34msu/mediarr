@@ -24,7 +24,7 @@ function Frame({ title, children }: { title: string; children: React.ReactNode }
   usePageTitle(title);
   return (
     <div className="relative flex min-h-dvh items-center justify-center bg-canvas px-4 py-10">
-      <div className="absolute top-3 right-3">
+      <div className="absolute top-3 end-3">
         <ThemeButton />
       </div>
       <main className="w-full max-w-md">

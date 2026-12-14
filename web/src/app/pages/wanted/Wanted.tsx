@@ -113,7 +113,7 @@ function WantedPage({ kind }: { kind: Kind }) {
         <div className="sm:w-64">
           <Switch label={t("Monitored only")} checked={monitored} onChange={setMonitored} />
         </div>
-        <div className="ml-auto">
+        <div className="ms-auto">
           <Button variant="primary" icon="search" busy={searchAll.isPending} disabled={mediaType === ""} onClick={() => searchAll.mutate(undefined)}>
             {t("Search all")}
           </Button>

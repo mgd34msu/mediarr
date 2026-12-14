@@ -13,7 +13,7 @@ import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
-import { t } from "@/lib/i18n";
+import { locale, t } from "@/lib/i18n";
 
 const REFRESH = ["autoTag"];
 
@@ -263,7 +263,7 @@ export function AutoTagging() {
   });
   const apply = useAction(() => apiPost<AutoTagsApplied>("/autotagging/apply", {}), {
     refresh: ["title", "tag"],
-    done: (result) => (result.changed === 1 ? t("1 title was tagged differently") : t("{changed} of {checked} titles were tagged differently", { changed: result.changed.toLocaleString(), checked: result.checked.toLocaleString() })),
+    done: (result) => (result.changed === 1 ? t("1 title was tagged differently") : t("{changed} of {checked} titles were tagged differently", { changed: result.changed.toLocaleString(locale()), checked: result.checked.toLocaleString(locale()) })),
     failed: t("The rules were not applied."),
   });
   const label = (id: number) => tags.data?.find((tag) => tag.id === id)?.label ?? `Tag ${id}`;

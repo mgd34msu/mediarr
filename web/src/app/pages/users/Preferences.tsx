@@ -4,7 +4,7 @@ import { mediaTypesQuery, rootFoldersQuery } from "@/lib/queries";
 import { NOTIFICATION_LABEL } from "@/lib/requests";
 import type { NotificationType, UserMediaDefaults, UserPreferences, UserQuotaLimit, UserQuotaStatus } from "@/lib/shapes";
 import { SelectField, Switch, TextField } from "@/ui/form";
-import { t } from "@/lib/i18n";
+import { languageOptions, t } from "@/lib/i18n";
 
 const TYPES = Object.keys(NOTIFICATION_LABEL) as NotificationType[];
 
@@ -27,12 +27,24 @@ function Card({ title, about, children }: { title: string; about?: string; child
   );
 }
 
-/** Language and region of Discover, and the Plex watchlist. */
+/** The language of the interface and of Discover, the region of Discover, and the Plex watchlist. */
 export function DisplayPreferences({ value, onChange }: { value: UserPreferences; onChange: (value: UserPreferences) => void }) {
   return (
-    <Card title={t("Discover")}>
+    <Card title={t("Language and Discover")}>
       <div className="grid gap-4 sm:grid-cols-3">
-        <TextField label={t("Language")} help={t("ISO 639-1, as en. Empty: the server's.")} value={value.locale} onChange={(event) => onChange({ ...value, locale: event.target.value.trim() })} />
+        <SelectField
+          label={t("Language")}
+          help={t("Of the interface and of what Discover lists. Saving it shows the page again in the language chosen.")}
+          value={value.locale}
+          onChange={(event) => onChange({ ...value, locale: event.target.value })}
+        >
+          <option value="">{t("The installation's language")}</option>
+          {languageOptions(value.locale).map(([tag, name]) => (
+            <option key={tag} value={tag} lang={tag}>
+              {name}
+            </option>
+          ))}
+        </SelectField>
         <TextField label={t("Region")} help={t("ISO 3166-1, as US. Empty: the server's.")} value={value.discoverRegion} onChange={(event) => onChange({ ...value, discoverRegion: event.target.value.trim().toUpperCase() })} />
         <TextField
           label={t("Original language")}
