@@ -89,7 +89,7 @@ const ours = read(join(WEB, "src", "i18n", "en.json"));
 const servarr = SERVARR.map((app) => source(read(servarrPath(app, "en")), (file) => read(servarrPath(app, file))));
 const seerr = source(read(seerrPath("en")), (file) => read(seerrPath(file)));
 if (servarr.every((one) => Object.keys(one.english).length === 0) && Object.keys(seerr.english).length === 0) {
-  console.error(`no upstream catalogues under ${REFERENCE}; set MEDIARR_REFERENCE_ROOT`);
+  process.stderr.write(`${`no upstream catalogues under ${REFERENCE}; set MEDIARR_REFERENCE_ROOT`}\n`);
   process.exit(1);
 }
 
@@ -119,5 +119,5 @@ for (const locale of LOCALES) {
   done.set(locale.tag, out);
   const sorted = Object.fromEntries(Object.keys(out).sort().map((key) => [key, out[key]]));
   writeFileSync(join(WEB, "src", "i18n", `${locale.tag}.json`), `${JSON.stringify(sorted, null, 2)}\n`);
-  console.log(`${locale.tag}\t${Object.keys(out).length} of ${Object.keys(ours).length}`);
+  process.stdout.write(`${`${locale.tag}\t${Object.keys(out).length} of ${Object.keys(ours).length}`}\n`);
 }

@@ -101,17 +101,6 @@ export interface HistoryView {
   eventType: "" | "query" | "rss" | "grab" | "auth";
 }
 
-export const historyQuery = (view: HistoryView) =>
-  queryOptions({
-    queryKey: ["indexerHistory", "page", view],
-    queryFn: ({ signal }) => {
-      const params = new URLSearchParams({ page: String(view.page), pageSize: String(HISTORY_PAGE_SIZE) });
-      if (view.eventType) params.set("eventType", view.eventType);
-      return apiGet<HistoryPage>(`/history?${params.toString()}`, signal);
-    },
-    placeholderData: keepPreviousData,
-  });
-
 /** The identifiers and details a search can narrow to, as typed: empty where not given. */
 export interface SearchDetails {
   imdbId: string;

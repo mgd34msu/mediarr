@@ -4,17 +4,17 @@ import { useId, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, urlBase } from "@/lib/api";
 import { formatBytes, formatDateTime, formatRelative } from "@/lib/format";
-import { logFilesQuery, logQuery, PAGE_SIZE } from "@/lib/queries";
+import { logFilesQuery } from "@/lib/queries";
 import type { LogLevel, LogRecord } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
-import { usePageWithinRange } from "@/lib/usePageWithinRange";
 import { Button } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
-import { Badge, EmptyState, Loading, type Tone } from "@/ui/feedback";
+import { Badge, EmptyState, type Tone } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
-import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
 import { locale, t } from "@/lib/i18n";
+import { VirtualList } from "@/ui/VirtualList";
+import { serverList, usePagedRows } from "@/lib/paged";
 
 const LEVELS: LogLevel[] = ["trace", "debug", "info", "warn", "error"];
 const LEVEL_NAME: Record<LogLevel, string> = { trace: t("Trace"), debug: t("Debug"), info: t("Info"), warn: t("Warning"), error: t("Error") };
@@ -27,7 +27,7 @@ function shown(value: unknown): string {
 function Record({ record }: { record: LogRecord }) {
   const fields = Object.entries(record.fields);
   return (
-    <li className="px-4 py-3" data-testid="log-record">
+    <div className="px-4 py-3" data-testid="log-record">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         <Badge tone={LEVEL_TONE[record.level]}>{LEVEL_NAME[record.level]}</Badge>
         <time dateTime={record.time} title={formatDateTime(record.time)} className="text-ink-muted">
@@ -46,7 +46,7 @@ function Record({ record }: { record: LogRecord }) {
           ))}
         </dl>
       ) : null}
-    </li>
+    </div>
   );
 }
 
@@ -90,8 +90,7 @@ export function LogsPage() {
   const view = useSearch({ from: "/system/logs" });
   const navigate = useNavigate({ from: "/system/logs" });
   const [clearing, setClearing] = useState(false);
-  const records = useQuery(logQuery({ page: view.page, minLevel: view.level, search: view.q }));
-  usePageWithinRange(records, view.page, (page) => void navigate({ search: { ...view, page }, replace: true }));
+  const records = usePagedRows(serverList<LogRecord>(["log", "records"], "/log", { minLevel: view.level, search: view.q }));
   const clear = useAction(() => apiDelete<{ removed: number }>("/log"), {
     refresh: ["log"],
     done: (result) => (result.removed === 1 ? t("1 record was removed") : t("{removed} records were removed", { removed: result.removed.toLocaleString(locale()) })),
@@ -104,11 +103,11 @@ export function LogsPage() {
   return (
     <>
       <div className="mb-2 grid gap-3 sm:grid-cols-[1fr_14rem_auto] sm:items-end">
-        <SearchBox key={view.q} label={t("Search the log")} describedBy={searchNote} value={view.q} onSearch={(q) => void navigate({ search: { page: 1, level: view.level, q } })} />
+        <SearchBox key={view.q} label={t("Search the log")} describedBy={searchNote} value={view.q} onSearch={(q) => void navigate({ search: { level: view.level, q } })} />
         <SelectField
           label={t("Least serious level shown")}
           value={view.level}
-          onChange={(event) => void navigate({ search: { page: 1, level: event.target.value as LogLevel | "", q: view.q } })}
+          onChange={(event) => void navigate({ search: { level: event.target.value as LogLevel | "", q: view.q } })}
         >
           <option value="">{t("All levels")}</option>
           {LEVELS.map((level) => (
@@ -125,24 +124,23 @@ export function LogsPage() {
         {t("The search looks at the message of a record and at the name of its logger, not at the other things a record carries.")}
       </p>
 
-      <QueryView query={records} loading={t("Loading the log")} failure={t("The log could not be loaded.")}>
-        {(page) =>
-          page.total > 0 && page.records.length === 0 ? (
-            // A page past the end; the last page there is is on its way.
-            <Loading label={t("Loading the log")} />
-          ) : page.records.length === 0 ? (
+      <QueryView query={records.first} loading={t("Loading the log")} failure={t("The log could not be loaded.")}>
+        {() =>
+          records.total === 0 ? (
             <EmptyState icon="logs" title={filtered ? t("Nothing in the log matches") : t("The log is empty")}>
               {filtered ? t("Search for less, or show more levels. The search looks only at messages and at the names of loggers.") : t("What the server reports is listed here.")}
             </EmptyState>
           ) : (
-            <>
-              <ul className="divide-y divide-line rounded-xl border border-line bg-surface" aria-label={t("Log records")}>
-                {page.records.map((record) => (
-                  <Record key={record.id} record={record} />
-                ))}
-              </ul>
-              <Pagination page={page.page} pageSize={PAGE_SIZE} total={page.total} onPage={(next) => void navigate({ search: { ...view, page: next } })} />
-            </>
+            <VirtualList
+              label={t("Log records")}
+              count={records.total ?? 0}
+              rowAt={records.rowAt}
+              onRange={records.setRange}
+              rowKey={(record) => record.id}
+              estimate={76}
+              resetKey={`${view.level}|${view.q}`}
+              render={(record) => <Record record={record} />}
+            />
           )
         }
       </QueryView>

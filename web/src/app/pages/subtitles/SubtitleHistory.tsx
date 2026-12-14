@@ -6,9 +6,8 @@ import { apiDelete, apiPost } from "@/lib/api";
 import type { SubtitleActionResult, SubtitleBlacklistItem, SubtitleCount, SubtitleHistoryItem } from "@/lib/api-types";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { mediaTypesQuery } from "@/lib/queries";
-import { SUBTITLE_ACTIONS, SUBTITLE_PAGE_SIZE, subtitleBlacklistQuery, subtitleHistoryQuery, subtitleProvidersQuery, subtitleStatsQuery } from "@/lib/subtitles";
+import { SUBTITLE_ACTIONS, SUBTITLE_PAGE_SIZE, subtitleBlacklistQuery, subtitleProvidersQuery, subtitleStatsQuery } from "@/lib/subtitles";
 import { useAction } from "@/lib/useAction";
-import { usePageWithinRange } from "@/lib/usePageWithinRange";
 import { Button, IconButton } from "@/ui/Button";
 import { type Column, DataList } from "@/ui/DataList";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
@@ -16,6 +15,8 @@ import { Badge, EmptyState, type Tone } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
 import { t } from "@/lib/i18n";
+import { VirtualDataList } from "@/ui/VirtualDataList";
+import { serverList, usePagedRows } from "@/lib/paged";
 
 const card = "rounded-xl border border-line bg-surface";
 
@@ -234,9 +235,8 @@ function Blacklist() {
 export function SubtitleHistoryPage() {
   const view = useSearch({ from: "/activity/subtitles" });
   const navigate = useNavigate({ from: "/activity/subtitles" });
-  const list = useQuery(subtitleHistoryQuery({ page: view.page, kind: view.kind, action: view.action, provider: view.provider }));
+  const list = usePagedRows(serverList<SubtitleHistoryItem>(["subtitleHistory", "list"], "/subtitle/history", { kind: view.kind, action: view.action, provider: view.provider }));
   const providers = useQuery(subtitleProvidersQuery());
-  usePageWithinRange(list, view.page, (page) => void navigate({ search: (old) => ({ ...old, page }), replace: true }));
   const [shown, setShown] = useState<SubtitleHistoryItem | null>(null);
   const columns: Column<SubtitleHistoryItem>[] = [
     { id: "label", header: t("Media file"), primary: true, cell: (item) => <TitleLink mediaType={item.mediaType} titleId={item.titleId} label={item.label} /> },
@@ -255,7 +255,7 @@ export function SubtitleHistoryPage() {
     { id: "score", header: t("Score"), wideOnly: true, align: "end", cell: (item) => (item.scorePercent !== null ? `${item.scorePercent.toFixed(1)}%` : "") },
     { id: "date", header: t("When"), cell: (item) => <span title={formatDateTime(item.createdAt)}>{formatRelative(item.createdAt)}</span> },
   ];
-  const set = (change: Partial<typeof view>) => void navigate({ search: (old) => ({ ...old, ...change, page: 1 }) });
+  const set = (change: Partial<typeof view>) => void navigate({ search: (old) => ({ ...old, ...change }) });
   return (
     <>
       <Statistics />
@@ -294,23 +294,24 @@ export function SubtitleHistoryPage() {
             </div>
           </div>
         </div>
-        <QueryView query={list} loading={t("Loading the history")} failure={t("The history could not be loaded.")}>
-          {(page) =>
-            page.records.length === 0 ? (
+        <QueryView query={list.first} loading={t("Loading the history")} failure={t("The history could not be loaded.")}>
+          {() =>
+            list.total === 0 ? (
               <EmptyState icon="history" title={t("Nothing has been done with subtitles yet")}>
                 {t("Downloads, uploads, syncs, translations and deletions of subtitles are listed here.")}
               </EmptyState>
             ) : (
-              <>
-                <DataList
-                  label={t("Subtitle history")}
-                  columns={columns}
-                  rows={page.records}
-                  rowKey={(item) => item.id}
-                  actions={(item) => <IconButton icon="info" label={t("Details of {label}", { label: item.label })} onClick={() => setShown(item)} />}
-                />
-                <Pagination page={page.page} pageSize={SUBTITLE_PAGE_SIZE} total={page.total} onPage={(next) => void navigate({ search: (old) => ({ ...old, page: next }) })} />
-              </>
+              <VirtualDataList
+                label={t("Subtitle history")}
+                columns={columns}
+                count={list.total ?? 0}
+                rowAt={list.rowAt}
+                onRange={list.setRange}
+                resetKey={`${view.kind}|${view.action}|${view.provider}`}
+                rowKey={(item) => item.id}
+                actionsWidth="4rem"
+                actions={(item) => <IconButton icon="info" label={t("Details of {label}", { label: item.label })} onClick={() => setShown(item)} />}
+              />
             )
           }
         </QueryView>

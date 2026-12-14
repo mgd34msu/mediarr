@@ -1,19 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost } from "@/lib/api";
 import { formatBytes, formatDuration, formatRelative } from "@/lib/format";
-import { PAGE_SIZE, queueQuery, queueStatusQuery } from "@/lib/queries";
+import { queueStatusQuery } from "@/lib/queries";
 import type { Command, QueueItem, TrackedState } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
-import { usePageWithinRange } from "@/lib/usePageWithinRange";
 import { Button, IconButton } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState, type Tone } from "@/ui/feedback";
 import { Switch } from "@/ui/form";
-import { Pagination } from "@/ui/Pagination";
 import { t } from "@/lib/i18n";
+import { VirtualList } from "@/ui/VirtualList";
+import { serverList, usePagedRows } from "@/lib/paged";
 
 const REFRESH = ["queue", "blocklist"];
 
@@ -125,7 +124,7 @@ function Entry({ item, onRemove }: { item: QueueItem; onRemove: () => void }) {
   });
   const canRetry = item.grabbed && (item.trackedState === "importBlocked" || item.trackedState === "importPending" || item.trackedState === "failed" || item.trackedState === "failedPending");
   return (
-    <li className="px-4 py-3" data-testid="queue-item">
+    <div className="px-4 py-3" data-testid="queue-item">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <p className="font-medium wrap-anywhere">{item.titleName ?? item.title}</p>
@@ -155,16 +154,13 @@ function Entry({ item, onRemove }: { item: QueueItem; onRemove: () => void }) {
           {item.errorMessage && item.statusMessages.length === 0 ? <li>{item.errorMessage}</li> : null}
         </ul>
       ) : null}
-    </li>
+    </div>
   );
 }
 
 export function ActivityQueuePage() {
-  const view = useSearch({ from: "/activity/queue" });
-  const navigate = useNavigate({ from: "/activity/queue" });
-  const queue = useQuery(queueQuery({ page: view.page }));
+  const queue = usePagedRows(serverList<QueueItem>(["queue", "list"], "/queue"));
   const status = useQuery(queueStatusQuery());
-  usePageWithinRange(queue, view.page, (page) => void navigate({ search: { page }, replace: true }));
   const [removing, setRemoving] = useState<QueueItem | null>(null);
   const refresh = useAction(() => apiPost<Command>("/queue/refresh"), {
     refresh: ["command"],
@@ -184,21 +180,22 @@ export function ActivityQueuePage() {
           {t("Check now")}
         </Button>
       </div>
-      <QueryView query={queue} loading={t("Loading the queue")} failure={t("The queue could not be loaded.")}>
-        {(page) =>
-          page.records.length === 0 ? (
+      <QueryView query={queue.first} loading={t("Loading the queue")} failure={t("The queue could not be loaded.")}>
+        {() =>
+          queue.total === 0 ? (
             <EmptyState icon="download" title={t("Nothing is downloading")}>
               {t("Releases Mediarr grabs show here until they are imported.")}
             </EmptyState>
           ) : (
-            <>
-              <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
-                {page.records.map((item) => (
-                  <Entry key={item.id} item={item} onRemove={() => setRemoving(item)} />
-                ))}
-              </ul>
-              <Pagination page={page.page} pageSize={PAGE_SIZE} total={page.total} onPage={(next) => void navigate({ search: { page: next } })} />
-            </>
+            <VirtualList
+              label={t("Queue")}
+              count={queue.total ?? 0}
+              rowAt={queue.rowAt}
+              onRange={queue.setRange}
+              rowKey={(item) => item.id}
+              estimate={96}
+              render={(item) => <Entry item={item} onRemove={() => setRemoving(item)} />}
+            />
           )
         }
       </QueryView>

@@ -5,16 +5,17 @@ import { QueryView } from "@/app/QueryView";
 import { apiPost } from "@/lib/api";
 import type { Command, MediaTypeDescriptor, WantedEntry } from "@/lib/api-types";
 import { formatBytes } from "@/lib/format";
-import { dataImages, pickDataImage, pictureSrc, WANTED_PAGE_SIZE, wantedQuery } from "@/lib/library";
+import { dataImages, pickDataImage, pictureSrc } from "@/lib/library";
 import { mediaTypesQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
-import { type Column, DataList } from "@/ui/DataList";
+import { type Column } from "@/ui/DataList";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
-import { Pagination } from "@/ui/Pagination";
 import { Artwork } from "../MetadataSearch";
 import { t } from "@/lib/i18n";
+import { VirtualDataList } from "@/ui/VirtualDataList";
+import { serverList, usePagedRows } from "@/lib/paged";
 
 type Kind = "missing" | "cutoff";
 
@@ -84,7 +85,10 @@ function WantedPage({ kind }: { kind: Kind }) {
   const mediaType = view.mediaType || types.data?.[0]?.id || "";
   const type = types.data?.find((candidate) => candidate.id === mediaType);
   const [monitored, setMonitored] = useState(true);
-  const list = useQuery({ ...wantedQuery(kind, { mediaType, page: view.page, monitored, sortKey: "releaseDate", ascending: false }), enabled: mediaType !== "" });
+  const list = usePagedRows({
+    ...serverList<WantedEntry>(["title", "wanted", kind], `/wanted/${kind}`, { mediaType, monitored, sortKey: "releaseDate", ascending: false }),
+    enabled: mediaType !== "",
+  });
   const searchAll = useAction(() => apiPost<Command>("/command", { name: "WantedSearch", body: { mediaType, cutoff: kind === "cutoff" } }), {
     refresh: ["command"],
     done: () => (kind === "cutoff" ? t("Searching for everything below its cutoff") : t("Searching for everything missing")),
@@ -101,7 +105,7 @@ function WantedPage({ kind }: { kind: Kind }) {
       <div className="mb-4 flex flex-wrap items-end gap-4">
         {(types.data?.length ?? 0) > 1 ? (
           <div className="w-full sm:w-56">
-            <SelectField label={t("Media type")} value={mediaType} onChange={(event) => void navigate({ search: { mediaType: event.target.value, page: 1 } })}>
+            <SelectField label={t("Media type")} value={mediaType} onChange={(event) => void navigate({ search: { mediaType: event.target.value } })}>
               {types.data?.map((candidate) => (
                 <option key={candidate.id} value={candidate.id}>
                   {candidate.plural}
@@ -119,27 +123,28 @@ function WantedPage({ kind }: { kind: Kind }) {
           </Button>
         </div>
       </div>
-      <QueryView query={list} loading={t("Loading what is wanted")} failure={t("What is wanted could not be loaded.")}>
-        {(page) =>
-          page.records.length === 0 ? (
+      <QueryView query={list.first} loading={t("Loading what is wanted")} failure={t("What is wanted could not be loaded.")}>
+        {() =>
+          list.total === 0 ? (
             <EmptyState icon="check" title={kind === "missing" ? t("Nothing is missing") : t("Everything has reached its cutoff")}>
               {kind === "missing" ? t("Every monitored title that is out has a file.") : t("No file is below the cutoff of its quality profile.")}
             </EmptyState>
           ) : (
-            <>
-              <DataList
-                label={kind === "missing" ? t("Missing") : t("Cutoff unmet")}
-                columns={columns(kind, type)}
-                rows={page.records}
-                rowKey={(entry) => `${entry.versionId}-${entry.item?.id ?? 0}`}
-                actions={(entry) => (
-                  <Button variant="quiet" icon="search" busy={searchOne.isPending && searchOne.variables === entry} onClick={() => searchOne.mutate(entry)}>
-                    {t("Search")}
-                  </Button>
-                )}
-              />
-              <Pagination page={page.page} pageSize={WANTED_PAGE_SIZE} total={page.total} onPage={(next) => void navigate({ search: { mediaType: view.mediaType, page: next } })} />
-            </>
+            <VirtualDataList
+              label={kind === "missing" ? t("Missing") : t("Cutoff unmet")}
+              columns={columns(kind, type)}
+              count={list.total ?? 0}
+              rowAt={list.rowAt}
+              onRange={list.setRange}
+              resetKey={`${mediaType}|${monitored}`}
+              rowKey={(entry) => `${entry.versionId}-${entry.item?.id ?? 0}`}
+              actionsWidth="8rem"
+              actions={(entry) => (
+                <Button variant="quiet" icon="search" busy={searchOne.isPending && searchOne.variables === entry} onClick={() => searchOne.mutate(entry)}>
+                  {t("Search")}
+                </Button>
+              )}
+            />
           )
         }
       </QueryView>

@@ -1,18 +1,15 @@
-import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost } from "@/lib/api";
 import { formatBytes, formatDateTime, formatRelative } from "@/lib/format";
-import { blocklistQuery, PAGE_SIZE } from "@/lib/queries";
 import type { BlocklistItem, BlocklistRemoved } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
-import { usePageWithinRange } from "@/lib/usePageWithinRange";
 import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
-import { Pagination } from "@/ui/Pagination";
 import { locale, t } from "@/lib/i18n";
+import { VirtualList } from "@/ui/VirtualList";
+import { serverList, usePagedRows } from "@/lib/paged";
 
 const REFRESH = ["blocklist"];
 
@@ -22,7 +19,7 @@ function removedText(result: BlocklistRemoved): string {
 
 function Entry({ item, selected, onSelect, onRemove }: { item: BlocklistItem; selected: boolean; onSelect: (on: boolean) => void; onRemove: () => void }) {
   return (
-    <li className="flex items-start gap-3 px-4 py-3" data-testid="blocklist-item">
+    <div className="flex items-start gap-3 px-4 py-3" data-testid="blocklist-item">
       <input
         type="checkbox"
         className="mt-1 size-5 shrink-0 accent-accent"
@@ -43,15 +40,12 @@ function Entry({ item, selected, onSelect, onRemove }: { item: BlocklistItem; se
         {item.message ? <p className="mt-1 text-sm wrap-anywhere text-ink-muted">{item.message}</p> : null}
       </div>
       <IconButton icon="trash" label={t("Take {sourceTitle} off the blocklist", { sourceTitle: item.sourceTitle })} onClick={onRemove} />
-    </li>
+    </div>
   );
 }
 
 export function ActivityBlocklistPage() {
-  const view = useSearch({ from: "/activity/blocklist" });
-  const navigate = useNavigate({ from: "/activity/blocklist" });
-  const list = useQuery(blocklistQuery({ page: view.page }));
-  usePageWithinRange(list, view.page, (page) => void navigate({ search: { page }, replace: true }));
+  const list = usePagedRows(serverList<BlocklistItem>(["blocklist"], "/blocklist"));
   const [selected, setSelected] = useState<number[]>([]);
   const [clearing, setClearing] = useState(false);
   const removeOne = useAction((item: BlocklistItem) => apiDelete(`/blocklist/${item.id}`), {
@@ -85,31 +79,33 @@ export function ActivityBlocklistPage() {
           <Button icon="trash" disabled={selected.length === 0} busy={removeSelected.isPending} onClick={() => removeSelected.mutate(undefined)}>
             {t("Remove selected")}
           </Button>
-          <Button variant="danger" disabled={(list.data?.total ?? 0) === 0} onClick={() => setClearing(true)}>
+          <Button variant="danger" disabled={(list.total ?? 0) === 0} onClick={() => setClearing(true)}>
             {t("Clear")}
           </Button>
         </div>
       </div>
       <p className="mb-4 max-w-3xl text-sm text-ink-muted">{t("Releases here are not grabbed again: those whose download failed, and those removed from the queue with blocklisting.")}</p>
-      <QueryView query={list} loading={t("Loading the blocklist")} failure={t("The blocklist could not be loaded.")}>
-        {(page) =>
-          page.records.length === 0 ? (
+      <QueryView query={list.first} loading={t("Loading the blocklist")} failure={t("The blocklist could not be loaded.")}>
+        {() =>
+          list.total === 0 ? (
             <EmptyState icon="shield" title={t("The blocklist is empty")} />
           ) : (
-            <>
-              <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
-                {page.records.map((item) => (
-                  <Entry
-                    key={item.id}
-                    item={item}
-                    selected={selected.includes(item.id)}
-                    onSelect={(on) => setSelected(on ? [...selected, item.id] : selected.filter((id) => id !== item.id))}
-                    onRemove={() => removeOne.mutate(item)}
-                  />
-                ))}
-              </ul>
-              <Pagination page={page.page} pageSize={PAGE_SIZE} total={page.total} onPage={(next) => void navigate({ search: { page: next } })} />
-            </>
+            <VirtualList
+              label={t("Blocklist")}
+              count={list.total ?? 0}
+              rowAt={list.rowAt}
+              onRange={list.setRange}
+              rowKey={(item) => item.id}
+              estimate={84}
+              render={(item) => (
+                <Entry
+                  item={item}
+                  selected={selected.includes(item.id)}
+                  onSelect={(on) => setSelected(on ? [...selected, item.id] : selected.filter((id) => id !== item.id))}
+                  onRemove={() => removeOne.mutate(item)}
+                />
+              )}
+            />
           )
         }
       </QueryView>

@@ -5,17 +5,17 @@ import { applyCustomFilter, CustomFilterMenu, type FilterField } from "@/app/com
 import { QueryView } from "@/app/QueryView";
 import { apiPost } from "@/lib/api";
 import { formatDateTime, formatRelative } from "@/lib/format";
-import { historyQuery, mediaTypesQuery, PAGE_SIZE } from "@/lib/queries";
+import { mediaTypesQuery } from "@/lib/queries";
+import { serverList, usePagedRows } from "@/lib/paged";
 import type { CustomFilter, MediaHistoryRecord } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
-import { usePageWithinRange } from "@/lib/usePageWithinRange";
 import { Button, IconButton } from "@/ui/Button";
-import { type Column, DataList } from "@/ui/DataList";
+import type { Column } from "@/ui/DataList";
+import { VirtualDataList } from "@/ui/VirtualDataList";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { Icon } from "@/ui/Icon";
 import { SelectField } from "@/ui/form";
-import { Pagination } from "@/ui/Pagination";
 import type { Tone } from "@/ui/feedback";
 import { t } from "@/lib/i18n";
 
@@ -80,9 +80,8 @@ function Details({ record, onClose }: { record: MediaHistoryRecord; onClose: () 
 export function ActivityHistoryPage() {
   const view = useSearch({ from: "/activity/history" });
   const navigate = useNavigate({ from: "/activity/history" });
-  const list = useQuery(historyQuery({ page: view.page, eventType: view.eventType }));
+  const rows = usePagedRows(serverList<MediaHistoryRecord>(["history", "media"], "/media-history", { eventType: view.eventType }));
   const types = useQuery(mediaTypesQuery());
-  usePageWithinRange(list, view.page, (page) => void navigate({ search: (old) => ({ ...old, page }), replace: true }));
   const [filter, setFilter] = useState<CustomFilter | null>(null);
   const [shown, setShown] = useState<MediaHistoryRecord | null>(null);
   const [failing, setFailing] = useState<MediaHistoryRecord | null>(null);
@@ -138,7 +137,7 @@ export function ActivityHistoryPage() {
         </h2>
         <div className="flex flex-wrap items-end gap-3">
           <div className="min-w-48">
-            <SelectField label={t("Event")} value={view.eventType} onChange={(event) => void navigate({ search: { page: 1, eventType: event.target.value } })}>
+            <SelectField label={t("Event")} value={view.eventType} onChange={(event) => void navigate({ search: { eventType: event.target.value } })}>
               <option value="">{t("All events")}</option>
               {Object.entries(EVENTS).map(([value, event]) => (
                 <option key={value} value={value}>
@@ -150,20 +149,25 @@ export function ActivityHistoryPage() {
           <CustomFilterMenu screen="history" fields={FILTER_FIELDS} value={filter?.id ?? null} onChange={setFilter} />
         </div>
       </div>
-      <QueryView query={list} loading={t("Loading the history")} failure={t("The history could not be loaded.")}>
-        {(page) => {
-          const rows = applyCustomFilter(page.records, filter);
-          return rows.length === 0 ? (
-            <EmptyState icon="history" title={page.records.length === 0 ? t("Nothing has happened yet") : t("No record on this page meets the filter")}>
-              {page.records.length === 0 ? t("Grabs, imports, failures and deletions are listed here.") : t("The filter applies to the records of the page shown.")}
+      <QueryView query={rows.first} loading={t("Loading the history")} failure={t("The history could not be loaded.")}>
+        {() =>
+          rows.total === 0 ? (
+            <EmptyState icon="history" title={t("Nothing has happened yet")}>
+              {t("Grabs, imports, failures and deletions are listed here.")}
             </EmptyState>
           ) : (
             <>
-              <DataList
+              {filter ? <p className="mb-2 text-sm text-ink-muted">{t("The filter applies to the records loaded so far, as the list is scrolled.")}</p> : null}
+              <VirtualDataList
                 label={t("History")}
                 columns={columns}
-                rows={rows}
+                count={rows.total ?? 0}
+                rowAt={rows.rowAt}
+                onRange={rows.setRange}
                 rowKey={(record) => record.id}
+                resetKey={view.eventType}
+                actionsWidth="7rem"
+                {...(filter ? { hidden: (record: MediaHistoryRecord) => applyCustomFilter([record], filter).length === 0 } : {})}
                 actions={(record) => (
                   <>
                     {record.eventType === "grabbed" && record.downloadId ? (
@@ -173,10 +177,9 @@ export function ActivityHistoryPage() {
                   </>
                 )}
               />
-              <Pagination page={page.page} pageSize={PAGE_SIZE} total={page.total} onPage={(next) => void navigate({ search: (old) => ({ ...old, page: next }) })} />
             </>
-          );
-        }}
+          )
+        }
       </QueryView>
       {shown ? <Details record={shown} onClose={() => setShown(null)} /> : null}
       <ConfirmDialog

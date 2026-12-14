@@ -167,13 +167,12 @@ const logs = createRoute({
   getParentRoute: () => system,
   path: "logs",
   component: LogsPage,
-  validateSearch: (search: { page?: number; level?: LogLevel | ""; q?: string } & SearchSchemaInput) => ({
-    page: pageFrom(search.page),
+  validateSearch: (search: { level?: LogLevel | ""; q?: string } & SearchSchemaInput) => ({
     level: levelFrom(search.level),
     q: textFrom(search.q),
   }),
-  // What is not said in an address is the first page of everything.
-  search: { middlewares: [stripSearchParams({ page: 1, level: "" as const, q: "" })] },
+  // What is not said in an address is everything.
+  search: { middlewares: [stripSearchParams({ level: "" as const, q: "" })] },
 });
 const backups = createRoute({ getParentRoute: () => system, path: "backups", component: BackupsPage });
 const parse = createRoute({ getParentRoute: () => system, path: "parse", component: ParsePage });
@@ -240,39 +239,31 @@ const activityQueue = createRoute({
   getParentRoute: () => activity,
   path: "queue",
   component: ActivityQueuePage,
-  validateSearch: (search: { page?: number } & SearchSchemaInput) => ({ page: pageFrom(search.page) }),
-  search: { middlewares: [stripSearchParams({ page: 1 })] },
 });
 const activityBlocklist = createRoute({
   getParentRoute: () => activity,
   path: "blocklist",
   component: ActivityBlocklistPage,
-  validateSearch: (search: { page?: number } & SearchSchemaInput) => ({ page: pageFrom(search.page) }),
-  search: { middlewares: [stripSearchParams({ page: 1 })] },
 });
 
 const activityHistory = createRoute({
   getParentRoute: () => activity,
   path: "history",
   component: ActivityHistoryPage,
-  validateSearch: (search: { page?: number; eventType?: string } & SearchSchemaInput) => ({
-    page: pageFrom(search.page),
-    eventType: textFrom(search.eventType),
-  }),
-  search: { middlewares: [stripSearchParams({ page: 1, eventType: "" })] },
+  validateSearch: (search: { eventType?: string } & SearchSchemaInput) => ({ eventType: textFrom(search.eventType) }),
+  search: { middlewares: [stripSearchParams({ eventType: "" })] },
 });
 
 const activitySubtitles = createRoute({
   getParentRoute: () => activity,
   path: "subtitles",
   component: SubtitleHistoryPage,
-  validateSearch: (search: { page?: number; kind?: string; action?: string; provider?: string } & SearchSchemaInput) => ({
-    page: pageFrom(search.page),
+  validateSearch: (search: { kind?: string; action?: string; provider?: string } & SearchSchemaInput) => ({
     kind: textFrom(search.kind),
     action: textFrom(search.action),
     provider: textFrom(search.provider),
   }),
-  search: { middlewares: [stripSearchParams({ page: 1, kind: "", action: "", provider: "" })] },
+  search: { middlewares: [stripSearchParams({ kind: "", action: "", provider: "" })] },
 });
 
 const calendar = createRoute({
@@ -291,27 +282,27 @@ const wantedIndex = createRoute({
     throw redirect({ to: "/wanted/missing", replace: true });
   },
 });
-const wantedSearch = (search: { mediaType?: string; page?: number } & SearchSchemaInput) => ({ mediaType: textFrom(search.mediaType), page: pageFrom(search.page) });
+const wantedSearch = (search: { mediaType?: string } & SearchSchemaInput) => ({ mediaType: textFrom(search.mediaType) });
 const wantedMissing = createRoute({
   getParentRoute: () => wanted,
   path: "missing",
   component: WantedMissingPage,
   validateSearch: wantedSearch,
-  search: { middlewares: [stripSearchParams({ mediaType: "", page: 1 })] },
+  search: { middlewares: [stripSearchParams({ mediaType: "" })] },
 });
 const wantedCutoff = createRoute({
   getParentRoute: () => wanted,
   path: "cutoff",
   component: WantedCutoffPage,
   validateSearch: wantedSearch,
-  search: { middlewares: [stripSearchParams({ mediaType: "", page: 1 })] },
+  search: { middlewares: [stripSearchParams({ mediaType: "" })] },
 });
 const wantedSubtitles = createRoute({
   getParentRoute: () => wanted,
   path: "subtitles",
   component: WantedSubtitlesPage,
-  validateSearch: (search: { kind?: string; page?: number } & SearchSchemaInput) => ({ kind: textFrom(search.kind), page: pageFrom(search.page) }),
-  search: { middlewares: [stripSearchParams({ kind: "", page: 1 })] },
+  validateSearch: (search: { kind?: string } & SearchSchemaInput) => ({ kind: textFrom(search.kind) }),
+  search: { middlewares: [stripSearchParams({ kind: "" })] },
 });
 const manualImport = createRoute({
   getParentRoute: () => wanted,

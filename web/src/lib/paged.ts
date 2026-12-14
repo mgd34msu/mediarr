@@ -6,6 +6,7 @@
 
 import { keepPreviousData, type QueryKey, useQueries, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
+import { apiGet } from "./api";
 import type { Page } from "./api-types";
 
 export interface PagedSource<T> {
@@ -67,4 +68,19 @@ export function usePagedRows<T>({ key, fetch, pageSize = LIST_PAGE_SIZE, enabled
   };
 
   return { first, total, rowAt, setRange, fetching: reads.some((read) => read.isFetching) };
+}
+
+/** A list the API serves at `path` with `page` and `pageSize`, narrowed by `params`. */
+export function serverList<T>(key: QueryKey, path: string, params: Record<string, string | number | boolean | undefined> = {}): PagedSource<T> {
+  return {
+    key: [...key, params],
+    fetch: (page, pageSize, signal) => {
+      const query = new URLSearchParams();
+      const values: Record<string, string | number | boolean | undefined> = { ...params, page, pageSize };
+      for (const [name, value] of Object.entries(values)) {
+        if (value !== undefined && value !== "") query.set(name, String(value));
+      }
+      return apiGet<Page<T>>(`${path}?${query.toString()}`, signal);
+    },
+  };
 }

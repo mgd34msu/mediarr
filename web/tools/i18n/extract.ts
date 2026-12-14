@@ -34,4 +34,4 @@ keys.delete("");
 const catalogue: Record<string, string> = {};
 for (const key of [...keys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) catalogue[key] = key;
 writeFileSync(OUT, `${JSON.stringify(catalogue, null, 2)}\n`);
-console.log(`${keys.size} strings in ${OUT}`);
+process.stdout.write(`${`${keys.size} strings in ${OUT}`}\n`);

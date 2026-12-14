@@ -5,7 +5,6 @@ import { apiGet } from "./api";
 import type {
   Page,
   SubtitleBlacklistItem,
-  SubtitleHistoryItem,
   SubtitleHistoryStats,
   SubtitleLanguageOption,
   SubtitleModInfo,
@@ -16,7 +15,6 @@ import type {
   SubtitleSettings,
   SubtitleTitleOverview,
   SubtitleWantedCounts,
-  SubtitleWantedItem,
 } from "./api-types";
 import { t } from "@/lib/i18n";
 
@@ -65,47 +63,8 @@ export const subtitleProviderStatusQuery = () =>
 export const titleSubtitlesQuery = (titleId: number) =>
   queryOptions({ queryKey: ["subtitle", "title", titleId], queryFn: ({ signal }) => apiGet<SubtitleTitleOverview>(`/subtitle/title/${titleId}`, signal) });
 
-export interface SubtitleWantedView {
-  page: number;
-  kind: string;
-}
-
-export const subtitleWantedQuery = (view: SubtitleWantedView) =>
-  queryOptions({
-    queryKey: ["subtitleWanted", view],
-    queryFn: ({ signal }) =>
-      apiGet<Page<SubtitleWantedItem>>(withQuery("/subtitle/wanted", { page: view.page, pageSize: SUBTITLE_PAGE_SIZE, kind: view.kind }), signal),
-    placeholderData: keepPreviousData,
-  });
-
 export const subtitleWantedCountQuery = () =>
   queryOptions({ queryKey: ["subtitleWanted", "count"], queryFn: ({ signal }) => apiGet<SubtitleWantedCounts>("/subtitle/wanted/count", signal) });
-
-export interface SubtitleHistoryView {
-  page: number;
-  kind: string;
-  action: string;
-  provider: string;
-  titleId?: number;
-}
-
-export const subtitleHistoryQuery = (view: SubtitleHistoryView) =>
-  queryOptions({
-    queryKey: ["subtitleHistory", view],
-    queryFn: ({ signal }) =>
-      apiGet<Page<SubtitleHistoryItem>>(
-        withQuery("/subtitle/history", {
-          page: view.page,
-          pageSize: SUBTITLE_PAGE_SIZE,
-          kind: view.kind,
-          action: view.action,
-          provider: view.provider,
-          titleId: view.titleId,
-        }),
-        signal,
-      ),
-    placeholderData: keepPreviousData,
-  });
 
 export const subtitleStatsQuery = (days: number) =>
   queryOptions({

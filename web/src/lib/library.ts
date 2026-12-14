@@ -15,7 +15,6 @@ import type {
   SeriesImportCandidate,
   Title,
   TitleStats,
-  WantedEntry,
 } from "./api-types";
 import { t } from "@/lib/i18n";
 
@@ -42,24 +41,6 @@ export const renamePreviewQuery = (titleId: number) =>
 
 export const statsQuery = (mediaType: string) =>
   queryOptions({ queryKey: ["mediaFile", "stats", mediaType], queryFn: ({ signal }) => apiGet<TitleStats[]>(`/stats/${encodeURIComponent(mediaType)}`, signal) });
-
-export interface WantedView {
-  mediaType: string;
-  page: number;
-  monitored: boolean;
-  sortKey: string;
-  ascending: boolean;
-}
-
-export const WANTED_PAGE_SIZE = 50;
-
-export const wantedQuery = (kind: "missing" | "cutoff", view: WantedView) =>
-  queryOptions({
-    queryKey: ["title", "wanted", kind, view],
-    queryFn: ({ signal }) =>
-      apiGet<Page<WantedEntry>>(withQuery(`/wanted/${kind}`, { ...view, pageSize: WANTED_PAGE_SIZE }), signal),
-    placeholderData: keepPreviousData,
-  });
 
 export interface CalendarView {
   start: string;
