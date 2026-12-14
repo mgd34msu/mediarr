@@ -52,6 +52,80 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/autotagging": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The rules, by name. */
+        get: operations["listAutoTags"];
+        put?: never;
+        /** Saves a rule. */
+        post: operations["createAutoTag"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/autotagging/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Applies the rules to titles now, adding the tags of the rules they meet and removing those
+         *     of rules with `removeTagsAutomatically` that they no longer meet.
+         */
+        post: operations["applyAutoTags"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/autotagging/schema": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The kinds of condition a rule can have, and what value each takes. */
+        get: operations["getAutoTagSchema"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/autotagging/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One rule. */
+        get: operations["getAutoTag"];
+        /** Replaces a rule. */
+        put: operations["updateAutoTag"];
+        post?: never;
+        /** Deletes a rule. Tags it gave stay where they are. */
+        delete: operations["deleteAutoTag"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/backup": {
         parameters: {
             query?: never;
@@ -299,6 +373,43 @@ export interface paths {
          *     restored).
          */
         delete: operations["cancelCommand"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/customfilter": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The saved filters, by name. */
+        get: operations["listCustomFilters"];
+        put?: never;
+        /** Saves a filter. */
+        post: operations["createCustomFilter"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/customfilter/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One saved filter. */
+        get: operations["getCustomFilter"];
+        /** Replaces a saved filter. */
+        put: operations["updateCustomFilter"];
+        post?: never;
+        /** Deletes a saved filter. */
+        delete: operations["deleteCustomFilter"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1142,6 +1253,96 @@ export interface paths {
         get: operations["getLogFile"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/media-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What happened to the titles of the library, newest first unless `ascending`. */
+        get: operations["listMediaHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/media-history/since": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every record since a moment, oldest first. */
+        get: operations["listMediaHistorySince"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/media-history/title/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The records of one title, newest first. */
+        get: operations["listMediaHistoryOfTitle"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/media-history/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One record of the history. */
+        get: operations["getMediaHistoryRecord"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/media-history/{id}/failed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Marks the download a grab started as failed: it is removed from its client, the release is
+         *     blocklisted and another release is searched for, as for any failed download. This can only
+         *     be done while Mediarr still follows the download (it is in the queue); once it was
+         *     imported or removed there is nothing left to fail, and the answer says so.
+         */
+        post: operations["markMediaHistoryFailed"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2499,6 +2700,17 @@ export interface components {
             /** Format: int32 */
             minimumSeeders?: number;
         };
+        /** @description Which titles to apply the rules to. */
+        ApplyAutoTags: {
+            /**
+             * @description Titles to apply the rules to. Empty: all titles of `mediaType`, or of every media
+             *     type when that is not given either.
+             * @default []
+             */
+            titleIds: number[];
+            /** @default null */
+            mediaType: string | null;
+        };
         /**
          * Format: binary
          * @description A backup archive: the bytes of a zip file, as they are.
@@ -2540,6 +2752,58 @@ export interface components {
             /** @description Each with the address of its provider and the address it is served at here (`local`). */
             images: components["schemas"]["Image"][];
             freshness: components["schemas"]["Freshness"];
+        };
+        /** @description A rule. */
+        AutoTag: {
+            /** Format: int64 */
+            id: number;
+            name: string;
+            removeTagsAutomatically: boolean;
+            tags: number[];
+            specifications: components["schemas"]["AutoTagSpecification"][];
+        };
+        /**
+         * @description What a condition looks at.
+         * @enum {string}
+         */
+        AutoTagCondition: "GenreSpecification" | "KeywordSpecification" | "MonitoredSpecification" | "OriginalLanguageSpecification" | "QualityProfileSpecification" | "RootFolderSpecification" | "RuntimeSpecification" | "StatusSpecification" | "StudioSpecification" | "TagSpecification" | "YearSpecification";
+        /** @description A kind of condition, for the form that edits rules. */
+        AutoTagConditionSchema: {
+            implementation: components["schemas"]["AutoTagCondition"];
+            label: string;
+            /** @description `texts`, `ids`, `paths`, `range` or `none`. */
+            valueKind: string;
+        };
+        /** @description A rule to save. */
+        AutoTagInput: {
+            name: string;
+            removeTagsAutomatically?: boolean;
+            tags: number[];
+            specifications: components["schemas"]["AutoTagSpecification"][];
+        };
+        /** @description One condition of a rule. */
+        AutoTagSpecification: {
+            name: string;
+            implementation: components["schemas"]["AutoTagCondition"];
+            /** @description The condition is met when what it describes is not the case. */
+            negate?: boolean;
+            /** @description The condition must be met; of those that need not be, one must. */
+            required?: boolean;
+            /** @description What it compares with, as `implementation`'s kind of value says. */
+            value?: unknown;
+        };
+        /** @description How many titles the rules changed. */
+        AutoTagsApplied: {
+            /**
+             * Format: int64
+             * @description Titles whose tags changed.
+             */
+            changed: number;
+            /**
+             * Format: int64
+             * @description Titles the rules were applied to.
+             */
+            checked: number;
         };
         /** @description What an automatic search did. */
         AutomaticSearchResult: {
@@ -2716,6 +2980,18 @@ export interface components {
              */
             imageBytes: number;
             limits: components["schemas"]["CacheLimits"];
+        };
+        /**
+         * @description A date of a title or of its items that the calendar shows, and that decides when a
+         *     monitored title or item is wanted.
+         */
+        CalendarDate: {
+            /** @description The key of a date field: of the title's data, or of the data of items of `itemKind`. */
+            key: string;
+            /** @description What the date is called on the calendar, for example `In cinemas`. */
+            label: string;
+            /** @description The kind of item whose data holds the date; none for the title's own data. */
+            itemKind: string | null;
         };
         Cancelled: {
             /** @description Whether a restore was waiting. */
@@ -2955,6 +3231,21 @@ export interface components {
         CreditsAnswer: {
             credits: components["schemas"]["Credit"][];
             freshness: components["schemas"]["Freshness"];
+        };
+        /** @description A saved filter. */
+        CustomFilter: {
+            /** Format: int64 */
+            id: number;
+            /** @description The list it filters, for example `library:movie` or `history`. */
+            screen: string;
+            label: string;
+            filters: components["schemas"]["FilterCondition"][];
+        };
+        /** @description A filter to save. */
+        CustomFilterInput: {
+            screen: string;
+            label: string;
+            filters: components["schemas"]["FilterCondition"][];
         };
         /** @description A custom format of one media type. */
         CustomFormat: {
@@ -3537,6 +3828,24 @@ export interface components {
             name: string;
             value: unknown;
         };
+        /**
+         * @description Which date imported files are given.
+         * @enum {string}
+         */
+        FileDate: "none" | "localAirDate" | "release";
+        /** @description One condition of a filter. */
+        FilterCondition: {
+            /** @description What is compared: a field of the list, such as `monitored` or `data.studio`. */
+            key: string;
+            /**
+             * @description The comparison: `equal`, `notEqual`, `lessThan`, `lessThanOrEqual`, `greaterThan`,
+             *     `greaterThanOrEqual`, `contains`, `notContains`, `inLast`, `notInLast`, `inNext`,
+             *     `notInNext`.
+             */
+            type: string;
+            /** @description What it is compared with: one value or several. */
+            value: unknown;
+        };
         /** @description The score a profile gives a custom format. */
         FormatScore: {
             /** Format: int64 */
@@ -3660,6 +3969,11 @@ export interface components {
             level: components["schemas"]["Level"];
             message: string;
         };
+        /**
+         * @description What a history record tells of.
+         * @enum {string}
+         */
+        HistoryEventType: "unknown" | "grabbed" | "downloadFolderImported" | "downloadFailed" | "fileDeleted" | "folderImported" | "fileRenamed" | "downloadIgnored";
         /** @description A page of the history. */
         HistoryPage: {
             /** Format: int64 */
@@ -4137,6 +4451,132 @@ export interface components {
             anime: components["schemas"]["AnimeEntry"][];
             freshness: components["schemas"]["Freshness"];
         };
+        /** @description One record of the history. */
+        MediaHistoryRecord: {
+            /** Format: int64 */
+            id: number;
+            mediaType: string;
+            /** Format: int64 */
+            titleId: number | null;
+            /** Format: int64 */
+            versionId: number | null;
+            itemIds: number[];
+            eventType: components["schemas"]["HistoryEventType"];
+            /** @description The release or file the record is about. */
+            sourceTitle: string;
+            /** @description The quality as the release pipeline describes it. */
+            quality: unknown;
+            qualityName: string | null;
+            languages: string[];
+            /** @description Names of the custom formats it matched. */
+            customFormats: string[];
+            /** Format: int32 */
+            customFormatScore: number;
+            /** @description The download client's id for the download. */
+            downloadId: string | null;
+            /** @description Whatever else is known: the indexer, the client, paths, the reason for a failure. */
+            data: {
+                [key: string]: string;
+            };
+            /** Format: date-time */
+            date: string;
+        };
+        /** @description The media management settings. */
+        MediaManagementSettings: {
+            /**
+             * @description Deleted files go here instead of being removed; empty removes them.
+             * @default
+             */
+            recycleBin: string;
+            /**
+             * Format: int32
+             * @description Files in the recycle bin older than this many days are removed; 0 keeps them.
+             * @default 7
+             */
+            recycleBinCleanupDays: number;
+            /**
+             * @description Make a folder for every title when it is added, even before it has files.
+             * @default false
+             */
+            createEmptyFolders: boolean;
+            /**
+             * @description Remove a title's folder when the last file in it was deleted or moved away.
+             * @default false
+             */
+            deleteEmptyFolders: boolean;
+            /** @default none */
+            fileDate: components["schemas"]["FileDate"];
+            /** @default always */
+            rescanAfterRefresh: components["schemas"]["RescanAfterRefresh"];
+            /**
+             * @description Rename a title's folder when its name format gives another name.
+             * @default false
+             */
+            autoRenameFolders: boolean;
+            /**
+             * @description Change the permissions of imported files and folders (Linux and macOS).
+             * @default false
+             */
+            setPermissionsLinux: boolean;
+            /**
+             * @description Octal mode given to folders; files get the same without the execute bits.
+             * @default 755
+             */
+            chmodFolder: string;
+            /**
+             * @description Group (name or id) given to imported files and folders; empty leaves it.
+             * @default
+             */
+            chownGroup: string;
+            /**
+             * @description Import the files that came with a download besides the media files.
+             * @default false
+             */
+            importExtraFiles: boolean;
+            /**
+             * @description Extensions of the extra files to import, separated by commas: `srt,nfo`.
+             * @default srt
+             */
+            extraFileExtensions: string;
+            /**
+             * @description Read what is inside media files (codecs, resolution, languages) with ffprobe.
+             * @default true
+             */
+            enableMediaInfo: boolean;
+            /**
+             * @description Where ffprobe is (the program or its folder); empty looks for it on the PATH.
+             * @default
+             */
+            ffprobePath: string;
+            /**
+             * @description Import with a script instead of moving, copying or linking.
+             * @default false
+             */
+            useScriptImport: boolean;
+            /** @default  */
+            scriptImportPath: string;
+            /**
+             * @description Unmonitor a title or item when its file is deleted from disk outside Mediarr.
+             * @default false
+             */
+            autoUnmonitorPreviouslyDownloaded: boolean;
+            /**
+             * @description Import without looking at the free space of the destination first.
+             * @default false
+             */
+            skipFreeSpaceCheckWhenImporting: boolean;
+            /**
+             * Format: int32
+             * @description Megabytes that must stay free on the disk of a root folder after an import.
+             * @default 100
+             */
+            minimumFreeSpaceWhenImporting: number;
+            /**
+             * @description Copy files with hard links when the download is on the same disk.
+             * @default true
+             */
+            copyUsingHardlinks: boolean;
+        };
         /**
          * @description What a release holds: a film, episodes of a series, or music.
          * @enum {string}
@@ -4191,6 +4631,8 @@ export interface components {
             settings: components["schemas"]["SettingsSection"][];
             /** @description What the list of titles can be ordered by; the first is the usual order. */
             sortKeys: components["schemas"]["SortKey"][];
+            /** @description The dates the calendar shows for titles of this type. */
+            calendar?: components["schemas"]["CalendarDate"][];
         };
         /** @description One disc, record or other medium of a release. */
         Medium: {
@@ -4398,6 +4840,10 @@ export interface components {
             items?: components["schemas"]["NewItem"][];
             versions: components["schemas"]["NewVersion"][];
             tags?: number[];
+            /** @description The title's identifiers at metadata providers, by provider (`tmdb`, `imdb`, `tvdb`). */
+            links?: {
+                [key: string]: string;
+            };
         };
         NewVersion: {
             /** @description At most 100 characters; unique within the title, without regard to case. */
@@ -4448,6 +4894,16 @@ export interface components {
             /** Format: int64 */
             total: number;
             records: components["schemas"]["LogRecord"][];
+        };
+        /** @description One page of a longer list. */
+        Page_MediaHistoryRecord: {
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            pageSize: number;
+            /** Format: int64 */
+            total: number;
+            records: components["schemas"]["MediaHistoryRecord"][];
         };
         /** @description One page of a longer list. */
         Page_QueueItem: {
@@ -5083,6 +5539,11 @@ export interface components {
             /** @description The same folder as this machine names it. It must exist. */
             localPath: string;
         };
+        /**
+         * @description When the folders of titles are scanned again after their metadata was refreshed.
+         * @enum {string}
+         */
+        RescanAfterRefresh: "always" | "afterManual" | "never";
         /** @description Why the application has to be restarted before it changes anything again. */
         RestartRequired: {
             /** @description What happened, in a sentence for people. */
@@ -5612,6 +6073,10 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
             tags: number[];
+            /** @description The title's identifiers at metadata providers, by provider. */
+            links: {
+                [key: string]: string;
+            };
             versions: components["schemas"]["Version"][];
         };
         /**
@@ -6071,6 +6536,435 @@ export interface operations {
              *     because the name is taken.
              */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listAutoTags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rules */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoTag"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createAutoTag: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutoTagInput"];
+            };
+        };
+        responses: {
+            /** @description The rule as saved */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoTag"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    applyAutoTags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyAutoTags"];
+            };
+        };
+        responses: {
+            /** @description What changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoTagsApplied"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getAutoTagSchema: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The kinds of condition */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoTagConditionSchema"][];
+                };
+            };
+        };
+    };
+    getAutoTag: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the rule */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rule */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoTag"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateAutoTag: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the rule */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutoTagInput"];
+            };
+        };
+        responses: {
+            /** @description The rule as saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoTag"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteAutoTag: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the rule */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rule is gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6951,6 +7845,321 @@ export interface operations {
              *     because the name is taken.
              */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listCustomFilters: {
+        parameters: {
+            query?: {
+                /** @description Only the filters of this list, for example `history`. */
+                screen?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The filters */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomFilter"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createCustomFilter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomFilterInput"];
+            };
+        };
+        responses: {
+            /** @description The filter as saved */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomFilter"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getCustomFilter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the filter */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The filter */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomFilter"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateCustomFilter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the filter */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomFilterInput"];
+            };
+        };
+        responses: {
+            /** @description The filter as saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomFilter"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteCustomFilter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the filter */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The filter is gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10690,6 +11899,254 @@ export interface operations {
                 };
                 content: {
                     "text/plain": string;
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listMediaHistory: {
+        parameters: {
+            query?: {
+                /** @description Page to return, counted from 1. */
+                page?: number;
+                /** @description Records per page, at most 1000. */
+                pageSize?: number;
+                mediaType?: string;
+                titleId?: number;
+                versionId?: number;
+                /** @description Only records of this kind. */
+                eventType?: components["schemas"]["HistoryEventType"];
+                downloadId?: string;
+                /** @description Oldest first instead of newest first. */
+                ascending?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of the history */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_MediaHistoryRecord"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listMediaHistorySince: {
+        parameters: {
+            query: {
+                /** @description Records from this moment on (RFC 3339). */
+                date: string;
+                eventType?: components["schemas"]["HistoryEventType"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The records */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaHistoryRecord"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listMediaHistoryOfTitle: {
+        parameters: {
+            query?: {
+                eventType?: components["schemas"]["HistoryEventType"];
+            };
+            header?: never;
+            path: {
+                /** @description Id of the title */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The records */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaHistoryRecord"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMediaHistoryRecord: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the record */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The record */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaHistoryRecord"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    markMediaHistoryFailed: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the record of the grab */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The record that was marked */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaHistoryRecord"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description `not_found`: what the address names does not exist. */

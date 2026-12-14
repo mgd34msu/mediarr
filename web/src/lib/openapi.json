@@ -405,6 +405,482 @@
         }
       }
     },
+    "/autotagging": {
+      "get": {
+        "tags": [
+          "Auto tagging"
+        ],
+        "summary": "The rules, by name.",
+        "operationId": "listAutoTags",
+        "responses": {
+          "200": {
+            "description": "The rules",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AutoTag"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Auto tagging"
+        ],
+        "summary": "Saves a rule.",
+        "operationId": "createAutoTag",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoTagInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The rule as saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoTag"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/autotagging/apply": {
+      "post": {
+        "tags": [
+          "Auto tagging"
+        ],
+        "summary": "Applies the rules to titles now, adding the tags of the rules they meet and removing those\nof rules with `removeTagsAutomatically` that they no longer meet.",
+        "operationId": "applyAutoTags",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyAutoTags"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoTagsApplied"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/autotagging/schema": {
+      "get": {
+        "tags": [
+          "Auto tagging"
+        ],
+        "summary": "The kinds of condition a rule can have, and what value each takes.",
+        "operationId": "getAutoTagSchema",
+        "responses": {
+          "200": {
+            "description": "The kinds of condition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AutoTagConditionSchema"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/autotagging/{id}": {
+      "get": {
+        "tags": [
+          "Auto tagging"
+        ],
+        "summary": "One rule.",
+        "operationId": "getAutoTag",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the rule",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoTag"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Auto tagging"
+        ],
+        "summary": "Replaces a rule.",
+        "operationId": "updateAutoTag",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the rule",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoTagInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The rule as saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoTag"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Auto tagging"
+        ],
+        "summary": "Deletes a rule. Tags it gave stay where they are.",
+        "operationId": "deleteAutoTag",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the rule",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The rule is gone"
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/backup": {
       "get": {
         "tags": [
@@ -1412,6 +1888,368 @@
           },
           "409": {
             "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/customfilter": {
+      "get": {
+        "tags": [
+          "Custom filters"
+        ],
+        "summary": "The saved filters, by name.",
+        "operationId": "listCustomFilters",
+        "parameters": [
+          {
+            "name": "screen",
+            "in": "query",
+            "description": "Only the filters of this list, for example `history`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The filters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CustomFilter"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Custom filters"
+        ],
+        "summary": "Saves a filter.",
+        "operationId": "createCustomFilter",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomFilterInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The filter as saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomFilter"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/customfilter/{id}": {
+      "get": {
+        "tags": [
+          "Custom filters"
+        ],
+        "summary": "One saved filter.",
+        "operationId": "getCustomFilter",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the filter",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The filter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomFilter"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Custom filters"
+        ],
+        "summary": "Replaces a saved filter.",
+        "operationId": "updateCustomFilter",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the filter",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomFilterInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The filter as saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomFilter"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Custom filters"
+        ],
+        "summary": "Deletes a saved filter.",
+        "operationId": "deleteCustomFilter",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the filter",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The filter is gone"
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5860,6 +6698,377 @@
               "text/plain": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/media-history": {
+      "get": {
+        "tags": [
+          "History"
+        ],
+        "summary": "What happened to the titles of the library, newest first unless `ascending`.",
+        "operationId": "listMediaHistory",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "Page to return, counted from 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "Records per page, at most 1000.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "mediaType",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "titleId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "versionId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "eventType",
+            "in": "query",
+            "description": "Only records of this kind.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/HistoryEventType"
+            }
+          },
+          {
+            "name": "downloadId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ascending",
+            "in": "query",
+            "description": "Oldest first instead of newest first.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the history",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_MediaHistoryRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/media-history/since": {
+      "get": {
+        "tags": [
+          "History"
+        ],
+        "summary": "Every record since a moment, oldest first.",
+        "operationId": "listMediaHistorySince",
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "description": "Records from this moment on (RFC 3339).",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "eventType",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/HistoryEventType"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The records",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MediaHistoryRecord"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/media-history/title/{id}": {
+      "get": {
+        "tags": [
+          "History"
+        ],
+        "summary": "The records of one title, newest first.",
+        "operationId": "listMediaHistoryOfTitle",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "eventType",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/HistoryEventType"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The records",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MediaHistoryRecord"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/media-history/{id}": {
+      "get": {
+        "tags": [
+          "History"
+        ],
+        "summary": "One record of the history.",
+        "operationId": "getMediaHistoryRecord",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the record",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaHistoryRecord"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/media-history/{id}/failed": {
+      "post": {
+        "tags": [
+          "History"
+        ],
+        "summary": "Marks the download a grab started as failed: it is removed from its client, the release is\nblocklisted and another release is searched for, as for any failed download. This can only\nbe done while Mediarr still follows the download (it is in the queue); once it was\nimported or removed there is nothing left to fail, and the answer says so.",
+        "operationId": "markMediaHistoryFailed",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the record of the grab",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The record that was marked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaHistoryRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -12822,6 +14031,29 @@
         },
         "additionalProperties": false
       },
+      "ApplyAutoTags": {
+        "type": "object",
+        "description": "Which titles to apply the rules to.",
+        "properties": {
+          "titleIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Titles to apply the rules to. Empty: all titles of `mediaType`, or of every media\ntype when that is not given either.",
+            "default": []
+          },
+          "mediaType": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "additionalProperties": false
+      },
       "Archive": {
         "type": "string",
         "format": "binary",
@@ -12999,6 +14231,161 @@
           },
           "freshness": {
             "$ref": "#/components/schemas/Freshness"
+          }
+        }
+      },
+      "AutoTag": {
+        "type": "object",
+        "description": "A rule.",
+        "required": [
+          "id",
+          "name",
+          "removeTagsAutomatically",
+          "tags",
+          "specifications"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "removeTagsAutomatically": {
+            "type": "boolean"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "specifications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AutoTagSpecification"
+            }
+          }
+        }
+      },
+      "AutoTagCondition": {
+        "type": "string",
+        "description": "What a condition looks at.",
+        "enum": [
+          "GenreSpecification",
+          "KeywordSpecification",
+          "MonitoredSpecification",
+          "OriginalLanguageSpecification",
+          "QualityProfileSpecification",
+          "RootFolderSpecification",
+          "RuntimeSpecification",
+          "StatusSpecification",
+          "StudioSpecification",
+          "TagSpecification",
+          "YearSpecification"
+        ]
+      },
+      "AutoTagConditionSchema": {
+        "type": "object",
+        "description": "A kind of condition, for the form that edits rules.",
+        "required": [
+          "implementation",
+          "label",
+          "valueKind"
+        ],
+        "properties": {
+          "implementation": {
+            "$ref": "#/components/schemas/AutoTagCondition"
+          },
+          "label": {
+            "type": "string"
+          },
+          "valueKind": {
+            "type": "string",
+            "description": "`texts`, `ids`, `paths`, `range` or `none`."
+          }
+        }
+      },
+      "AutoTagInput": {
+        "type": "object",
+        "description": "A rule to save.",
+        "required": [
+          "name",
+          "tags",
+          "specifications"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "removeTagsAutomatically": {
+            "type": "boolean"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "specifications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AutoTagSpecification"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "AutoTagSpecification": {
+        "type": "object",
+        "description": "One condition of a rule.",
+        "required": [
+          "name",
+          "implementation"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "implementation": {
+            "$ref": "#/components/schemas/AutoTagCondition"
+          },
+          "negate": {
+            "type": "boolean",
+            "description": "The condition is met when what it describes is not the case."
+          },
+          "required": {
+            "type": "boolean",
+            "description": "The condition must be met; of those that need not be, one must."
+          },
+          "value": {
+            "description": "What it compares with, as `implementation`'s kind of value says."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AutoTagsApplied": {
+        "type": "object",
+        "description": "How many titles the rules changed.",
+        "required": [
+          "changed",
+          "checked"
+        ],
+        "properties": {
+          "changed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Titles whose tags changed.",
+            "minimum": 0
+          },
+          "checked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Titles the rules were applied to.",
+            "minimum": 0
           }
         }
       },
@@ -13445,6 +14832,32 @@
           },
           "limits": {
             "$ref": "#/components/schemas/CacheLimits"
+          }
+        }
+      },
+      "CalendarDate": {
+        "type": "object",
+        "description": "A date of a title or of its items that the calendar shows, and that decides when a\nmonitored title or item is wanted.",
+        "required": [
+          "key",
+          "label",
+          "itemKind"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "The key of a date field: of the title's data, or of the data of items of `itemKind`."
+          },
+          "label": {
+            "type": "string",
+            "description": "What the date is called on the calendar, for example `In cinemas`."
+          },
+          "itemKind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The kind of item whose data holds the date; none for the title's own data."
           }
         }
       },
@@ -14202,6 +15615,59 @@
             "$ref": "#/components/schemas/Freshness"
           }
         }
+      },
+      "CustomFilter": {
+        "type": "object",
+        "description": "A saved filter.",
+        "required": [
+          "id",
+          "screen",
+          "label",
+          "filters"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "screen": {
+            "type": "string",
+            "description": "The list it filters, for example `library:movie` or `history`."
+          },
+          "label": {
+            "type": "string"
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FilterCondition"
+            }
+          }
+        }
+      },
+      "CustomFilterInput": {
+        "type": "object",
+        "description": "A filter to save.",
+        "required": [
+          "screen",
+          "label",
+          "filters"
+        ],
+        "properties": {
+          "screen": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FilterCondition"
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "CustomFormat": {
         "type": "object",
@@ -15697,6 +17163,38 @@
         },
         "additionalProperties": false
       },
+      "FileDate": {
+        "type": "string",
+        "description": "Which date imported files are given.",
+        "enum": [
+          "none",
+          "localAirDate",
+          "release"
+        ]
+      },
+      "FilterCondition": {
+        "type": "object",
+        "description": "One condition of a filter.",
+        "required": [
+          "key",
+          "type",
+          "value"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What is compared: a field of the list, such as `monitored` or `data.studio`."
+          },
+          "type": {
+            "type": "string",
+            "description": "The comparison: `equal`, `notEqual`, `lessThan`, `lessThanOrEqual`, `greaterThan`,\n`greaterThanOrEqual`, `contains`, `notContains`, `inLast`, `notInLast`, `inNext`,\n`notInNext`."
+          },
+          "value": {
+            "description": "What it is compared with: one value or several."
+          }
+        },
+        "additionalProperties": false
+      },
       "FormatScore": {
         "type": "object",
         "description": "The score a profile gives a custom format.",
@@ -16011,6 +17509,20 @@
             "type": "string"
           }
         }
+      },
+      "HistoryEventType": {
+        "type": "string",
+        "description": "What a history record tells of.",
+        "enum": [
+          "unknown",
+          "grabbed",
+          "downloadFolderImported",
+          "downloadFailed",
+          "fileDeleted",
+          "folderImported",
+          "fileRenamed",
+          "downloadIgnored"
+        ]
       },
       "HistoryPage": {
         "type": "object",
@@ -17504,6 +19016,219 @@
           }
         }
       },
+      "MediaHistoryRecord": {
+        "type": "object",
+        "description": "One record of the history.",
+        "required": [
+          "id",
+          "mediaType",
+          "titleId",
+          "versionId",
+          "itemIds",
+          "eventType",
+          "sourceTitle",
+          "quality",
+          "qualityName",
+          "languages",
+          "customFormats",
+          "customFormatScore",
+          "downloadId",
+          "data",
+          "date"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "titleId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "versionId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "itemIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "eventType": {
+            "$ref": "#/components/schemas/HistoryEventType"
+          },
+          "sourceTitle": {
+            "type": "string",
+            "description": "The release or file the record is about."
+          },
+          "quality": {
+            "description": "The quality as the release pipeline describes it."
+          },
+          "qualityName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "customFormats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the custom formats it matched."
+          },
+          "customFormatScore": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "downloadId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The download client's id for the download."
+          },
+          "data": {
+            "type": "object",
+            "description": "Whatever else is known: the indexer, the client, paths, the reason for a failure.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "date": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "MediaManagementSettings": {
+        "type": "object",
+        "description": "The media management settings.",
+        "properties": {
+          "recycleBin": {
+            "type": "string",
+            "description": "Deleted files go here instead of being removed; empty removes them.",
+            "default": ""
+          },
+          "recycleBinCleanupDays": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Files in the recycle bin older than this many days are removed; 0 keeps them.",
+            "default": 7,
+            "minimum": 0
+          },
+          "createEmptyFolders": {
+            "type": "boolean",
+            "description": "Make a folder for every title when it is added, even before it has files.",
+            "default": false
+          },
+          "deleteEmptyFolders": {
+            "type": "boolean",
+            "description": "Remove a title's folder when the last file in it was deleted or moved away.",
+            "default": false
+          },
+          "fileDate": {
+            "$ref": "#/components/schemas/FileDate",
+            "default": "none"
+          },
+          "rescanAfterRefresh": {
+            "$ref": "#/components/schemas/RescanAfterRefresh",
+            "default": "always"
+          },
+          "autoRenameFolders": {
+            "type": "boolean",
+            "description": "Rename a title's folder when its name format gives another name.",
+            "default": false
+          },
+          "setPermissionsLinux": {
+            "type": "boolean",
+            "description": "Change the permissions of imported files and folders (Linux and macOS).",
+            "default": false
+          },
+          "chmodFolder": {
+            "type": "string",
+            "description": "Octal mode given to folders; files get the same without the execute bits.",
+            "default": "755"
+          },
+          "chownGroup": {
+            "type": "string",
+            "description": "Group (name or id) given to imported files and folders; empty leaves it.",
+            "default": ""
+          },
+          "importExtraFiles": {
+            "type": "boolean",
+            "description": "Import the files that came with a download besides the media files.",
+            "default": false
+          },
+          "extraFileExtensions": {
+            "type": "string",
+            "description": "Extensions of the extra files to import, separated by commas: `srt,nfo`.",
+            "default": "srt"
+          },
+          "enableMediaInfo": {
+            "type": "boolean",
+            "description": "Read what is inside media files (codecs, resolution, languages) with ffprobe.",
+            "default": true
+          },
+          "ffprobePath": {
+            "type": "string",
+            "description": "Where ffprobe is (the program or its folder); empty looks for it on the PATH.",
+            "default": ""
+          },
+          "useScriptImport": {
+            "type": "boolean",
+            "description": "Import with a script instead of moving, copying or linking.",
+            "default": false
+          },
+          "scriptImportPath": {
+            "type": "string",
+            "default": ""
+          },
+          "autoUnmonitorPreviouslyDownloaded": {
+            "type": "boolean",
+            "description": "Unmonitor a title or item when its file is deleted from disk outside Mediarr.",
+            "default": false
+          },
+          "skipFreeSpaceCheckWhenImporting": {
+            "type": "boolean",
+            "description": "Import without looking at the free space of the destination first.",
+            "default": false
+          },
+          "minimumFreeSpaceWhenImporting": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Megabytes that must stay free on the disk of a root folder after an import.",
+            "default": 100,
+            "minimum": 0
+          },
+          "copyUsingHardlinks": {
+            "type": "boolean",
+            "description": "Copy files with hard links when the download is on the same disk.",
+            "default": true
+          }
+        },
+        "additionalProperties": false
+      },
       "MediaReleaseKind": {
         "type": "string",
         "description": "What a release holds: a film, episodes of a series, or music.",
@@ -17633,6 +19358,13 @@
               "$ref": "#/components/schemas/SortKey"
             },
             "description": "What the list of titles can be ordered by; the first is the usual order."
+          },
+          "calendar": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CalendarDate"
+            },
+            "description": "The dates the calendar shows for titles of this type."
           }
         }
       },
@@ -18303,6 +20035,16 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          "links": {
+            "type": "object",
+            "description": "The title's identifiers at metadata providers, by provider (`tmdb`, `imdb`, `tvdb`).",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         },
         "additionalProperties": false
@@ -18442,6 +20184,39 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/LogRecord"
+            }
+          }
+        }
+      },
+      "Page_MediaHistoryRecord": {
+        "type": "object",
+        "description": "One page of a longer list.",
+        "required": [
+          "page",
+          "pageSize",
+          "total",
+          "records"
+        ],
+        "properties": {
+          "page": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "pageSize": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaHistoryRecord"
             }
           }
         }
@@ -20427,6 +22202,15 @@
         },
         "additionalProperties": false
       },
+      "RescanAfterRefresh": {
+        "type": "string",
+        "description": "When the folders of titles are scanned again after their metadata was refreshed.",
+        "enum": [
+          "always",
+          "afterManual",
+          "never"
+        ]
+      },
       "RestartRequired": {
         "type": "object",
         "description": "Why the application has to be restarted before it changes anything again.",
@@ -22017,6 +23801,7 @@
           "addedAt",
           "updatedAt",
           "tags",
+          "links",
           "versions"
         ],
         "properties": {
@@ -22063,6 +23848,16 @@
             "items": {
               "type": "integer",
               "format": "int64"
+            }
+          },
+          "links": {
+            "type": "object",
+            "description": "The title's identifiers at metadata providers, by provider.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
             }
           },
           "versions": {
@@ -22465,6 +24260,18 @@
     {
       "name": "Search",
       "description": "Searches across indexers, and each indexer as a Newznab or Torznab API"
+    },
+    {
+      "name": "History",
+      "description": "What happened to the titles of the library: grabs, imports, failures, deletions"
+    },
+    {
+      "name": "Custom filters",
+      "description": "Filters people save for the lists of the interface"
+    },
+    {
+      "name": "Auto tagging",
+      "description": "Rules that tag titles by themselves"
     },
     {
       "name": "Releases",

@@ -11,6 +11,7 @@
 
 pub mod backups;
 pub mod commands;
+pub mod core_extras;
 pub mod downloads;
 pub mod events;
 pub mod indexers;
@@ -81,6 +82,9 @@ application's own pages and from programs; a page of another site gets `403`, co
         (name = "Blocklist", description = "Releases that are not grabbed again"),
         (name = "Indexers", description = "The indexers releases are searched on, their history and statistics"),
         (name = "Search", description = "Searches across indexers, and each indexer as a Newznab or Torznab API"),
+        (name = "History", description = "What happened to the titles of the library: grabs, imports, failures, deletions"),
+        (name = "Custom filters", description = "Filters people save for the lists of the interface"),
+        (name = "Auto tagging", description = "Rules that tag titles by themselves"),
         (name = "Releases", description = "Qualities, quality, release and delay profiles, custom formats, naming, parsing and decisions on releases"),
     ),
     components(schemas(
@@ -89,6 +93,7 @@ application's own pages and from programs; a page of another site gets `403`, co
         mediarr_core::backups::BackupSettings,
         mediarr_core::housekeeping::HistorySettings,
         mediarr_core::logs::LogSettings,
+        mediarr_core::media_settings::MediaManagementSettings,
         mediarr_downloads::settings::DownloadHandling,
         mediarr_indexers::service::IndexerSettings,
         mediarr_releases::decision::DecisionSettings,
@@ -225,6 +230,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(indexers::action))
         .routes(routes!(indexers::proxy_action))
         .routes(routes!(indexers::get_proxy, indexers::update_proxy, indexers::delete_proxy))
+        .merge(core_extras::routes())
 }
 
 pub fn router() -> Router<Core> {

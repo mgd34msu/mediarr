@@ -75,6 +75,7 @@ impl HistoryEventType {
 /// One record of the history.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = MediaHistoryRecord)]
 pub struct HistoryRecord {
     pub id: i64,
     pub media_type: String,
