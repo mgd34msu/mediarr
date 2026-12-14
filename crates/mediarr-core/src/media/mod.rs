@@ -361,6 +361,13 @@ pub trait MediaModule: Send + Sync + 'static {
     fn housekeeping(&self, _core: &crate::Core) -> Vec<Arc<dyn crate::housekeeping::HousekeepingJob>> {
         Vec::new()
     }
+
+    /// What the module needs from the extensions of the application, each need as a value of
+    /// a type the extension defines (see [`crate::extension`]). A module that declares
+    /// nothing is left alone by every extension.
+    fn declarations(&self) -> crate::extension::Declarations {
+        crate::extension::Declarations::new()
+    }
 }
 
 /// The media types this process knows.

@@ -15,6 +15,7 @@ use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::events::EventBus;
 use crate::events::Received;
+use crate::extension::{Declarations, Extension};
 use crate::health::{AppDataCheck, CHECK_HEALTH, CheckHealthCommand, Health, RootFolderCheck, SafeModeCheck};
 use crate::housekeeping::{CommandHistoryJob, HOUSEKEEPING, HistorySettings, Housekeeping};
 use crate::logs::{LogLayer, LogSettings, Logs, TRIM_LOGS, TrimLogsCommand};
@@ -59,6 +60,8 @@ struct Inner {
     logs: Logs,
     log_layer: LogLayer,
     backups: Backups,
+    /// What extensions offer to the rest of the process, by type.
+    provided: std::sync::Mutex<Declarations>,
     /// Tasks that follow events for as long as the core runs; ended at shutdown.
     followers: std::sync::Mutex<Vec<tokio::task::AbortHandle>>,
     /// What makes this process the only one on its data directory and database; let go of
@@ -152,12 +155,15 @@ async fn require_safe_mode_where_marked(fs: &Fs, database: &mediarr_db::DbConfig
     Ok(())
 }
 
-/// The migrations of this build, the core's and then each module's, in the order they are
-/// applied.
-fn migration_set(registry: &MediaRegistry) -> Result<MigrationSet> {
+/// The migrations of this build, the core's, then each module's, then each extension's, in
+/// the order they are applied.
+fn migration_set(registry: &MediaRegistry, extensions: &[Arc<dyn Extension>]) -> Result<MigrationSet> {
     let mut migrations = MigrationSet::new().extend(crate::migrations::all())?;
     for module in registry.modules() {
         migrations = migrations.extend(module.migrations())?;
+    }
+    for extension in extensions {
+        migrations = migrations.extend(extension.migrations())?;
     }
     Ok(migrations)
 }
@@ -187,6 +193,18 @@ impl Core {
         fs: Fs,
         http: HttpClient,
         modules: Vec<Arc<dyn MediaModule>>,
+    ) -> Result<Self> {
+        Self::open_with(config, fs, http, modules, Vec::new()).await
+    }
+
+    /// As [`Core::open`], with the parts of the application that are not media types. Each is
+    /// attached, in the order given, after the media types have registered what they run.
+    pub async fn open_with(
+        config: Config,
+        fs: Fs,
+        http: HttpClient,
+        modules: Vec<Arc<dyn MediaModule>>,
+        extensions: Vec<Arc<dyn Extension>>,
     ) -> Result<Self> {
         let registry = MediaRegistry::new(modules)?;
         let database = config.database.to_db_config();
@@ -225,7 +243,7 @@ impl Core {
             }
             return Err(refusal);
         }
-        db.migrate(migration_set(&registry)?).await?;
+        db.migrate(migration_set(&registry, &extensions)?).await?;
         // A data directory marked before the mark was also kept in the database, or marked
         // by hand, marks its database: from here on the data is marked wherever it goes.
         if fs.data_dir_marked() {
@@ -244,12 +262,12 @@ impl Core {
         let (log_layer, logs) = Logs::start(db.clone(), fs.clone(), events.clone(), settings.clone());
         settings.register::<BackupSettings>();
         let backups = {
-            let registry = registry.clone();
+            let (registry, extensions) = (registry.clone(), extensions.clone());
             Backups::new(db.clone(), fs.clone(), settings.clone(), events.clone(), move || {
                 // The same set was built, and found sound, when the database was opened. Should
                 // it not build now, an empty set makes every backup unfit to restore, which
                 // is the safe answer.
-                migration_set(&registry).unwrap_or_else(|error| {
+                migration_set(&registry, &extensions).unwrap_or_else(|error| {
                     tracing::error!(%error, "the list of migrations could not be built");
                     MigrationSet::new()
                 })
@@ -306,6 +324,7 @@ impl Core {
                 logs,
                 log_layer,
                 backups,
+                provided: std::sync::Mutex::new(Declarations::new()),
                 followers: std::sync::Mutex::new(Vec::new()),
                 instance: tokio::sync::Mutex::new(Some(instance)),
                 started_at: mediarr_db::now(),
@@ -333,7 +352,21 @@ impl Core {
         // versions whose root folder is back get it back.
         core.inner.library.index_sort_fields().await?;
         core.inner.library.relink_versions().await?;
+        for extension in &extensions {
+            extension.attach(&core).await?;
+        }
         Ok(core)
+    }
+
+    /// Offers `service` to the rest of the process under its type, in place of an earlier one
+    /// of the same type. The service must not hold the core.
+    pub fn provide<T: std::any::Any + Send + Sync>(&self, service: Arc<T>) {
+        self.inner.provided.lock().unwrap_or_else(|e| e.into_inner()).insert(service);
+    }
+
+    /// The service of type `T` that an extension provided, when one did.
+    pub fn service<T: std::any::Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.inner.provided.lock().unwrap_or_else(|e| e.into_inner()).get::<T>()
     }
 
     /// Marks the data as imported from real installs: the data directory, which holds this
