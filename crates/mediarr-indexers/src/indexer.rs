@@ -128,6 +128,12 @@ pub trait Indexer: Send + Sync + 'static {
 
     fn parse(&self, request: &IndexerRequest, response: &HttpResponse, now: DateTime<Utc>) -> Result<Vec<Release>, IndexerError>;
 
+    /// Completes the releases parsed from one page with what needs more requests (pages of a
+    /// show, details pages). Called after `parse`, with the session the search runs in.
+    async fn complete(&self, _session: &Session, _request: &IndexerRequest, releases: Vec<Release>) -> Result<Vec<Release>, IndexerError> {
+        Ok(releases)
+    }
+
     /// Cookies the indexer sends of its own accord (from its settings).
     fn cookies(&self) -> Option<String> {
         None
@@ -365,7 +371,11 @@ pub async fn fetch(indexer: &dyn Indexer, session: &mut Session, query: &SearchQ
                         break 'tiers;
                     }
                 };
-                let page = match indexer.parse(request, &response, session.now) {
+                let parsed = match indexer.parse(request, &response, session.now) {
+                    Ok(p) => indexer.complete(session, request, p).await,
+                    Err(e) => Err(e),
+                };
+                let page = match parsed {
                     Ok(p) => p,
                     Err(e) => {
                         result.queries.push(QueryRecord {
