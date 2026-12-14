@@ -28,7 +28,7 @@ fn capitalised(text: &str) -> String {
 pub const CUSTOM_SCRIPT: Kind = Kind {
     id: "CustomScript",
     name: "Custom Script",
-    link: "https://wiki.servarr.com/radarr/settings#connections",
+    link: "",
     message: Some(
         "Testing will execute the script with the EventType set to Test, ensure your script handles this correctly",
     ),

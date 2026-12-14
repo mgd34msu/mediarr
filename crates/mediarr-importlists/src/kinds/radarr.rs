@@ -136,7 +136,7 @@ pub const LIDARR: Implementation = Implementation {
     id: "LidarrImport",
     name: "Lidarr",
     description: "The artists of another Lidarr.",
-    info_url: "https://lidarr.audio",
+    info_url: "",
     list_type: ListType::Program,
     min_refresh: std::time::Duration::from_secs(15 * 60),
     serves: &[ListKind::Music],
