@@ -367,6 +367,40 @@ fn environment(ctx: &Ctx, announcement: &Announcement, usage: &NotificationUse) 
             env.put("Update_PreviousVersion", previous_version);
             env
         }
+        Body::Request { notice } => {
+            let mut env = Env::new(usage, ctx, "Request");
+            env.put("Request_NotificationType", notice.event.upstream_name());
+            env.put("Request_Event", notice.event.label());
+            env.put("Request_Subject", &notice.subject);
+            env.put("Request_Message", &notice.message);
+            env.put("Request_Image", &crate::request::image(ctx, notice).unwrap_or_default());
+            env.put("Request_Url", &crate::request::link(ctx, notice));
+            if let Some(media) = &notice.media {
+                env.put("Request_Media_Type", &media.media_type);
+                env.put("Request_Media_Title", &media.title);
+                env.put("Request_Media_ForeignId", &media.foreign_id);
+                env.put("Request_Media_TmdbId", &media.tmdb_id.map(|i| i.to_string()).unwrap_or_default());
+                env.put("Request_Media_TvdbId", &media.tvdb_id.map(|i| i.to_string()).unwrap_or_default());
+                env.put("Request_Media_Status", &media.status);
+            }
+            if let Some(request) = &notice.request {
+                env.put("Request_Id", &request.id.to_string());
+                env.put("Request_RequestedBy", &request.requested_by.display_name);
+                env.put("Request_Is4k", &request.is_4k.to_string());
+                env.put("Request_Status", &request.status);
+            }
+            if let Some(issue) = &notice.issue {
+                env.put("Issue_Id", &issue.id.to_string());
+                env.put("Issue_Type", &issue.kind);
+                env.put("Issue_Status", &issue.status);
+                env.put("Issue_ReportedBy", &issue.reported_by.display_name);
+            }
+            if let Some(comment) = &notice.comment {
+                env.put("Comment_Message", &comment.message);
+                env.put("Comment_User", &comment.user.display_name);
+            }
+            env
+        }
         Body::Maintenance { source, subject, lines } => {
             let mut env = Env::new(usage, ctx, "Maintenance");
             env.put("Maintenance_Source", source);
@@ -742,6 +776,15 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement) -> Value {
             put("previousVersion", previous_version.clone().into());
             put("newVersion", new_version.clone().into());
         }
+        Body::Request { notice } => {
+            put("eventType", event("Request"));
+            if let Ok(Value::Object(seerr)) = crate::request::webhook_payload(ctx, "", notice) {
+                for (key, value) in seerr {
+                    put(&key, value);
+                }
+            }
+            put("url", crate::request::link(ctx, notice).into());
+        }
         Body::Maintenance { source, subject, lines } => {
             put("eventType", event("Maintenance"));
             put("source", source.clone().into());
@@ -880,9 +923,34 @@ pub const WEBHOOK: Kind = Kind {
             Field::text("username", "Username", ""),
             Field::password("password", "Password", ""),
             Field::key_values("headers", "Headers", "").advanced(),
+            Field::password(
+                "authHeader",
+                "Authorization Header",
+                "Sent as the Authorization header of every request, when given",
+            )
+            .advanced(),
+            Field::text_area(
+                "jsonPayload",
+                "Request JSON Payload",
+                "The JSON sent for request and issue notices, with {{variables}} put in (upstream Seerr's template); empty for the default template",
+            )
+            .default_value(crate::request::DEFAULT_WEBHOOK_TEMPLATE)
+            .advanced(),
+            Field::checkbox(
+                "supportVariables",
+                "Variables in the URL",
+                "Put {{variables}} of request notices into the webhook URL too",
+                false,
+            )
+            .advanced(),
         ]
     },
-    validate: |_| Vec::new(),
+    validate: |settings| {
+        match crate::request::check_template(Cfg(settings.clone()).str("jsonPayload")) {
+            Some(problem) => vec![("jsonPayload".into(), problem)],
+            None => Vec::new(),
+        }
+    },
     build: |settings| Ok(Box::new(Webhook(Cfg(settings.clone())))),
 };
 
@@ -890,9 +958,16 @@ struct Webhook(Cfg);
 
 impl Webhook {
     async fn post(&self, ctx: &Ctx, body: &Value) -> Result<()> {
+        self.post_to(ctx, self.0.str("url"), body).await
+    }
+
+    async fn post_to(&self, ctx: &Ctx, url: &str, body: &Value) -> Result<()> {
         let c = &self.0;
         let method = if c.str("method") == "PUT" { Method::PUT } else { Method::POST };
-        let mut request = built(Request::new(method, c.str("url")))?.json(body).map_err(Error::from)?;
+        let mut request = built(Request::new(method, url))?.json(body).map_err(Error::from)?;
+        if !c.str("authHeader").is_empty() {
+            request = built(request.header("Authorization", c.str("authHeader")))?;
+        }
         if !c.str("username").is_empty() || !c.str("password").is_empty() {
             request =
                 built(request.header("Authorization", &net::basic(c.str("username"), c.str("password"))))?;
@@ -907,6 +982,15 @@ impl Webhook {
 #[async_trait::async_trait]
 impl Target for Webhook {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
+        if let Body::Request { notice } = &announcement.body {
+            let body = crate::request::webhook_payload(ctx, self.0.str("jsonPayload"), notice)?;
+            let url = if self.0.flag("supportVariables") {
+                crate::request::fill_variables(ctx, notice, self.0.str("url"), true)
+            } else {
+                self.0.text("url")
+            };
+            return self.post_to(ctx, &url, &body).await;
+        }
         self.post(ctx, &payload(ctx, announcement)).await
     }
 

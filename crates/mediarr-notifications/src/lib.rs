@@ -17,6 +17,7 @@ use std::sync::Arc;
 use mediarr_core::Extension;
 use mediarr_db::sea_orm_migration::MigrationTrait;
 
+pub mod apprise;
 pub mod entity;
 pub mod error;
 pub mod fields;
@@ -25,11 +26,14 @@ pub mod message;
 pub mod migrations;
 pub mod model;
 pub mod net;
+pub mod pgp;
+pub mod request;
 pub mod service;
 pub mod store;
 pub mod targets;
 pub mod types;
 pub mod usage;
+pub mod webpush;
 
 pub use error::{Error, Result};
 pub use service::Notifications;
@@ -70,7 +74,16 @@ impl Extension for NotificationsExtension {
             version: env!("CARGO_PKG_VERSION").into(),
             application_url: format!("http://{host}:{}{}", config.port, config.url_base),
         };
-        let ctx = model::Ctx { http: core.http().clone(), fs: core.fs().clone(), uses: Arc::new(uses), app };
+        let vapid = webpush::Vapid::load_or_make(core.settings()).await.map_err(mediarr_core::Error::from)?;
+        let ctx = model::Ctx {
+            http: core.http().clone(),
+            fs: core.fs().clone(),
+            uses: Arc::new(uses),
+            app,
+            settings: core.settings().clone(),
+            db: core.db().clone(),
+            vapid: Arc::new(vapid),
+        };
         let notifications =
             Notifications::new(service::Parts { db: core.db().clone(), events: core.events().clone(), ctx });
         core.housekeeping()

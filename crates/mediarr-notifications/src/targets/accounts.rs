@@ -217,6 +217,7 @@ impl Target for Twitter {
             | Body::DownloadFailure { .. }
             | Body::ImportFailure { .. } => format!("{}: {}", note.title, note.body),
             Body::Maintenance { subject, .. } => format!("[{app}] {subject}"),
+            Body::Request { notice } => format!("[{app}] {}", notice.subject),
             Body::Rename { .. } => return Ok(()),
         };
         self.tweet(ctx, &text).await

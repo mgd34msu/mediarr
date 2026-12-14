@@ -121,6 +121,7 @@ export const NOTIFICATION_LABEL: Record<NotificationType, string> = {
   issueComment: t("An issue was commented on"),
   issueResolved: t("An issue was resolved"),
   issueReopened: t("An issue was reopened"),
+  testNotification: t("A test notification"),
 };
 
 // ---- requests ----

@@ -28,9 +28,29 @@ pub struct Ctx {
     /// One for each media type that declared one.
     pub uses: Arc<Vec<(String, NotificationUse)>>,
     pub app: AppInfo,
+    /// The installation's settings: the application's name and address as people know it.
+    pub settings: mediarr_core::settings::SettingsStore,
+    pub db: mediarr_db::Db,
+    /// The keys Web Push messages are signed with.
+    pub vapid: Arc<crate::webpush::Vapid>,
 }
 
 impl Ctx {
+    /// The application's name in messages: the title it was given, else `Mediarr`.
+    pub fn app_title(&self) -> String {
+        let ui = self.settings.get::<mediarr_core::ui::UiSettings>();
+        let title = ui.application_title.trim();
+        if title.is_empty() { self.app.name.clone() } else { title.to_string() }
+    }
+
+    /// The address people reach the application at: the one it was given, else the address it
+    /// listens on.
+    pub fn app_url(&self) -> String {
+        let ui = self.settings.get::<mediarr_core::ui::UiSettings>();
+        let url = ui.application_url.trim().trim_end_matches('/');
+        if url.is_empty() { self.app.application_url.clone() } else { url.to_string() }
+    }
+
     /// The use of the media type an announcement is about; for those that are about none
     /// (health, updates), the first media type's.
     pub fn usage(&self, media_type: Option<&str>) -> NotificationUse {
@@ -137,6 +157,7 @@ pub const COMMON: &[AnnouncementKind] = &[
     AnnouncementKind::DownloadFailure,
     AnnouncementKind::ImportFailure,
     AnnouncementKind::Maintenance,
+    AnnouncementKind::Request,
 ];
 
 /// Everything.

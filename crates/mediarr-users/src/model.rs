@@ -73,7 +73,31 @@ pub struct UserNotificationSettings {
     pub pushover_user_key: Option<String>,
     /// Whether the browser's push notifications are wanted.
     pub web_push: bool,
+    /// The events wanted by each way of delivery (`email`, `discord`, `telegram`, `pushover`,
+    /// `pushbullet`, `webpush`). A way left out takes `types`.
+    pub agent_types: BTreeMap<String, Vec<NotificationType>>,
+    /// More Discord user ids to mention, besides `discord_id`.
+    pub discord_ids: Vec<String>,
+    /// The thread (topic) of the Telegram chat to write in.
+    #[schema(required = true)]
+    pub telegram_thread_id: Option<String>,
+    /// The Pushover application the user's own messages are sent through; the installation's
+    /// when left empty.
+    #[schema(required = true)]
+    pub pushover_application_token: Option<String>,
+    /// The Pushover sound; the device's own when left empty.
+    #[schema(required = true)]
+    pub pushover_sound: Option<String>,
+    /// The Pushbullet access token messages to the user are sent with.
+    #[schema(required = true)]
+    pub pushbullet_access_token: Option<String>,
+    /// The user's public PGP key, which email to them is encrypted with.
+    #[schema(required = true)]
+    pub pgp_key: Option<String>,
 }
+
+/// The ways of delivering to a user that they can choose events for.
+pub const USER_AGENTS: [&str; 6] = ["email", "webpush", "discord", "telegram", "pushover", "pushbullet"];
 
 /// What a user's requests of one media type get unless they say otherwise.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
@@ -859,23 +883,8 @@ pub struct IssueCounts {
 // ---- notifications ----
 
 /// The events users can be told about. They are raised on the event bus as the resource
-/// `notification`; the notification agents deliver them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum NotificationType {
-    RequestPending,
-    /// A request was made by itself, from a watchlist.
-    RequestAutoRequested,
-    RequestAutoApproved,
-    RequestApproved,
-    RequestDeclined,
-    RequestAvailable,
-    RequestFailed,
-    IssueCreated,
-    IssueComment,
-    IssueResolved,
-    IssueReopened,
-}
+/// `notification` for the interface, and announced for the notification services to deliver.
+pub use mediarr_core::announce::NotificationType;
 
 /// One notification, as raised on the event bus.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]

@@ -53,6 +53,12 @@ impl Stored {
             on_download_failure: r.on_download_failure,
             on_import_failure: r.on_import_failure,
             on_maintenance: r.on_maintenance,
+            on_request: r.on_request,
+            request_types: r
+                .request_types
+                .clone()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default(),
         }
     }
 
@@ -127,6 +133,8 @@ fn fill(active: &mut notification::ActiveModel, checked: &Checked) {
     active.on_download_failure = Set(t.on_download_failure);
     active.on_import_failure = Set(t.on_import_failure);
     active.on_maintenance = Set(t.on_maintenance);
+    active.on_request = Set(t.on_request);
+    active.request_types = Set(Some(serde_json::to_value(&t.request_types).unwrap_or(Value::Array(Vec::new()))));
     active.tags = Set(Value::from(checked.tags.clone()));
 }
 

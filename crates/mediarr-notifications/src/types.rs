@@ -1,7 +1,7 @@
 //! What the API shows and takes.
 
 use chrono::{DateTime, Utc};
-use mediarr_core::announce::AnnouncementKind;
+use mediarr_core::announce::{AnnouncementKind, NotificationType};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -41,6 +41,10 @@ pub struct Triggers {
     pub on_import_failure: bool,
     /// When the TRaSH guide sync or a maintenance rule did something or wants a look.
     pub on_maintenance: bool,
+    /// When something happens to a request or an issue (upstream Seerr's notification agents).
+    pub on_request: bool,
+    /// The request and issue events sent; empty for every event (upstream Seerr's `types`).
+    pub request_types: Vec<NotificationType>,
 }
 
 impl Triggers {
@@ -65,6 +69,7 @@ impl Triggers {
             || self.on_download_failure
             || self.on_import_failure
             || self.on_maintenance
+            || self.on_request
     }
 }
 
@@ -162,4 +167,30 @@ pub struct ActionInput {
     /// Further values the action is given: what a sign in came back with.
     #[serde(default)]
     pub query: std::collections::BTreeMap<String, String>,
+}
+
+/// A service Apprise delivers to, and how its URLs are written.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AppriseServiceView {
+    /// The plugin's name: `discord`, `matrix`.
+    pub id: String,
+    pub name: String,
+    /// The URL schemes, the secure one first where there are two.
+    pub schemes: Vec<String>,
+    /// How URLs for it are written, `{schema}` standing for one of the schemes.
+    pub templates: Vec<String>,
+    pub setup_url: String,
+}
+
+impl From<&crate::apprise::AppriseService> for AppriseServiceView {
+    fn from(s: &crate::apprise::AppriseService) -> Self {
+        Self {
+            id: s.id.into(),
+            name: s.name.into(),
+            schemes: s.schemes.iter().map(|x| x.to_string()).collect(),
+            templates: s.templates.iter().map(|x| x.to_string()).collect(),
+            setup_url: s.setup_url.into(),
+        }
+    }
 }

@@ -1,12 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { apiDelete, apiGet, apiPost, urlBase } from "@/lib/api";
 import { TagPicker } from "@/app/TagPicker";
 import { mediaTypesQuery, rootFoldersQuery } from "@/lib/queries";
 import { NOTIFICATION_LABEL } from "@/lib/requests";
-import type { NotificationType, UserMediaDefaults, UserPreferences, UserQuotaLimit, UserQuotaStatus } from "@/lib/shapes";
-import { SelectField, Switch, TextField } from "@/ui/form";
+import type { NotificationType, PushSubscriptionView, UserMediaDefaults, UserPreferences, UserQuotaLimit, UserQuotaStatus, WebPushInfo } from "@/lib/shapes";
+import { Button } from "@/ui/Button";
+import { SelectField, Switch, TextAreaField, TextField } from "@/ui/form";
 import { languageOptions, t } from "@/lib/i18n";
 
-const TYPES = Object.keys(NOTIFICATION_LABEL) as NotificationType[];
+const TYPES = (Object.keys(NOTIFICATION_LABEL) as NotificationType[]).filter((type) => type !== "testNotification");
 
 const EMPTY_DEFAULTS: UserMediaDefaults = { profileId: null, rootFolderId: null, fourKProfileId: null, fourKRootFolderId: null, tags: [] };
 
@@ -64,10 +67,111 @@ export function DisplayPreferences({ value, onChange }: { value: UserPreferences
   );
 }
 
-/** What the user is told about, and where. */
-export function NotificationPreferences({ value, onChange }: { value: UserPreferences; onChange: (value: UserPreferences) => void }) {
+/** The ways of delivery a user chooses events for, with what each is called. */
+const AGENTS: { id: string; label: string }[] = [
+  { id: "email", label: t("Email") },
+  { id: "webpush", label: t("Browser") },
+  { id: "discord", label: t("Discord") },
+  { id: "telegram", label: t("Telegram") },
+  { id: "pushover", label: t("Pushover") },
+  { id: "pushbullet", label: t("Pushbullet") },
+];
+
+function base64ToBytes(text: string): Uint8Array<ArrayBuffer> {
+  const padded = (text + "=".repeat((4 - (text.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(padded);
+  const bytes = new Uint8Array(new ArrayBuffer(raw.length));
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+function bytesToBase64Url(buffer: ArrayBuffer | null): string {
+  if (!buffer) return "";
+  let raw = "";
+  for (const byte of new Uint8Array(buffer)) raw += String.fromCharCode(byte);
+  return btoa(raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** This browser's push subscription for the signed-in user: allowing it and taking it back. */
+function BrowserPush() {
+  const info = useQuery({ queryKey: ["webPush"], queryFn: ({ signal }) => apiGet<WebPushInfo>("/me/push", signal) });
+  const mine = useQuery({ queryKey: ["pushSubscription", "me"], queryFn: ({ signal }) => apiGet<PushSubscriptionView[]>("/me/push-subscription", signal) });
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  const supported = typeof window !== "undefined" && "serviceWorker" in navigator && "PushManager" in window;
+  const subscribe = async () => {
+    if (!info.data) return;
+    setBusy(true);
+    setSaid(null);
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        setSaid(t("The browser did not allow notifications."));
+        return;
+      }
+      const registration = await navigator.serviceWorker.register(`${urlBase()}/sw.js`, { scope: `${urlBase()}/` });
+      await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64ToBytes(info.data.vapidPublic) });
+      await apiPost<PushSubscriptionView>("/me/push-subscription", {
+        endpoint: subscription.endpoint,
+        p256dh: bytesToBase64Url(subscription.getKey("p256dh")),
+        auth: bytesToBase64Url(subscription.getKey("auth")),
+        userAgent: navigator.userAgent,
+      });
+      setSaid(t("This browser now shows your notifications."));
+      await mine.refetch();
+    } catch (caught) {
+      setSaid(caught instanceof Error ? caught.message : t("This browser could not be subscribed."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const forget = async (endpoint: string) => {
+    setBusy(true);
+    try {
+      const registration = await navigator.serviceWorker.getRegistration(`${urlBase()}/`);
+      const current = await registration?.pushManager.getSubscription();
+      if (current?.endpoint === endpoint) await current.unsubscribe();
+      await apiDelete(`/me/push-subscription?endpoint=${encodeURIComponent(endpoint)}`);
+      await mine.refetch();
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!supported) return <p className="text-sm text-ink-muted">{t("This browser cannot show push notifications.")}</p>;
+  return (
+    <div className="flex flex-col gap-2">
+      {info.data && !info.data.enabled ? <p className="text-sm text-ink-muted">{t("Browser notifications are not set up on this installation yet.")}</p> : null}
+      <div>
+        <Button icon="plus" busy={busy} disabled={!info.data} onClick={() => void subscribe()}>
+          {t("Allow notifications in this browser")}
+        </Button>
+      </div>
+      {said ? <p className="text-sm text-ink-muted">{said}</p> : null}
+      {(mine.data ?? []).map((subscription) => (
+        <div key={subscription.id} className="flex items-center justify-between gap-2 text-sm">
+          <span className="truncate text-ink-muted">{subscription.userAgent ?? subscription.endpoint}</span>
+          <Button busy={busy} onClick={() => void forget(subscription.endpoint)}>
+            {t("Remove")}
+          </Button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** What the user is told about, and where. `own` is for one's own profile, where this browser can be subscribed. */
+export function NotificationPreferences({ value, onChange, own = false }: { value: UserPreferences; onChange: (value: UserPreferences) => void; own?: boolean }) {
   const notifications = value.notifications;
   const set = (change: Partial<UserPreferences["notifications"]>) => onChange({ ...value, notifications: { ...notifications, ...change } });
+  const agentTypes = notifications.agentTypes ?? {};
+  const typesOf = (agent: string): NotificationType[] | undefined => agentTypes[agent];
+  const setAgent = (agent: string, types: NotificationType[] | undefined) => {
+    const next = { ...agentTypes };
+    if (types === undefined) delete next[agent];
+    else next[agent] = types;
+    set({ agentTypes: next });
+  };
   return (
     <Card title={t("Notifications")} about={t("Which events to be told about. What reaches you also depends on the notification services this installation has.")}>
       <fieldset className="grid gap-1 sm:grid-cols-2">
@@ -84,14 +188,53 @@ export function NotificationPreferences({ value, onChange }: { value: UserPrefer
           </label>
         ))}
       </fieldset>
+      <details className="rounded-lg border border-line p-3">
+        <summary className="cursor-pointer text-sm font-medium">{t("Events by way of delivery")}</summary>
+        <p className="mt-2 text-sm text-ink-muted">{t("A way left on the events above takes them; choose its own events to tell it apart.")}</p>
+        <div className="mt-2 flex flex-col gap-3">
+          {AGENTS.map((agent) => {
+            const chosen = typesOf(agent.id);
+            return (
+              <fieldset key={agent.id} className="flex flex-col gap-1">
+                <legend className="text-sm font-medium">{agent.label}</legend>
+                <Switch label={t("Its own events")} checked={chosen !== undefined} onChange={(on) => setAgent(agent.id, on ? [...notifications.types] : undefined)} />
+                {chosen !== undefined ? (
+                  <div className="grid gap-1 sm:grid-cols-2">
+                    {TYPES.map((type) => (
+                      <Switch key={type} label={NOTIFICATION_LABEL[type]} checked={chosen.includes(type)} onChange={(on) => setAgent(agent.id, on ? [...chosen, type] : chosen.filter((one) => one !== type))} />
+                    ))}
+                  </div>
+                ) : null}
+              </fieldset>
+            );
+          })}
+        </div>
+      </details>
       <div className="grid gap-4 sm:grid-cols-2">
         <TextField label={t("Email for notifications")} type="email" value={notifications.email ?? ""} onChange={(event) => set({ email: event.target.value || null })} />
         <TextField label={t("Discord user id")} value={notifications.discordId ?? ""} onChange={(event) => set({ discordId: event.target.value || null })} />
+        <TextField
+          label={t("More Discord user ids")}
+          help={t("Separate with commas.")}
+          value={(notifications.discordIds ?? []).join(", ")}
+          onChange={(event) => set({ discordIds: event.target.value.split(",").map((id) => id.trim()).filter(Boolean) })}
+        />
         <TextField label={t("Telegram chat id")} value={notifications.telegramChatId ?? ""} onChange={(event) => set({ telegramChatId: event.target.value || null })} />
+        <TextField label={t("Telegram topic id")} value={notifications.telegramThreadId ?? ""} onChange={(event) => set({ telegramThreadId: event.target.value || null })} />
         <TextField label={t("Pushover user key")} value={notifications.pushoverUserKey ?? ""} onChange={(event) => set({ pushoverUserKey: event.target.value || null })} />
+        <TextField label={t("Pushover application token")} value={notifications.pushoverApplicationToken ?? ""} onChange={(event) => set({ pushoverApplicationToken: event.target.value || null })} />
+        <TextField label={t("Pushover sound")} value={notifications.pushoverSound ?? ""} onChange={(event) => set({ pushoverSound: event.target.value || null })} />
+        <TextField label={t("Pushbullet access token")} type="password" value={notifications.pushbulletAccessToken ?? ""} onChange={(event) => set({ pushbulletAccessToken: event.target.value || null })} autoComplete="off" />
       </div>
+      <TextAreaField
+        label={t("PGP public key")}
+        help={t("Email to you is encrypted with this key.")}
+        value={notifications.pgpKey ?? ""}
+        onChange={(event) => set({ pgpKey: event.target.value || null })}
+      />
       <Switch label={t("Telegram without sound")} checked={notifications.telegramSilent} onChange={(telegramSilent) => set({ telegramSilent })} />
       <Switch label={t("Browser notifications")} checked={notifications.webPush} onChange={(webPush) => set({ webPush })} />
+      {own && notifications.webPush ? <BrowserPush /> : null}
     </Card>
   );
 }

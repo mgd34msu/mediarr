@@ -7,12 +7,14 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use mediarr_core::Core;
-use mediarr_notifications::types::{ActionInput, Input, KindView, TestResult, View};
+use mediarr_notifications::types::{ActionInput, AppriseServiceView, Input, KindView, TestResult, View};
+use mediarr_notifications::webpush::{self, PushSubscriptionInput, PushSubscriptionView};
 use mediarr_notifications::{Error, Notifications};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use super::{ApiError, ApiResult, Body, Path, answers};
+use super::{ApiError, ApiResult, Body, Path, Query, answers};
+use crate::auth::{Caller, MaybeCaller};
 
 impl From<Error> for ApiError {
     fn from(error: Error) -> Self {
@@ -192,8 +194,21 @@ pub async fn delete(State(core): State<Core>, Path(id): Path<i64>) -> Result<Sta
         answers::Internal
     )
 )]
-pub async fn test_new(State(core): State<Core>, Body(input): Body<Input>) -> ApiResult<TestResult> {
-    Ok(Json(service(&core)?.test(None, input).await?))
+pub async fn test_new(
+    State(core): State<Core>,
+    MaybeCaller(me): MaybeCaller,
+    Body(input): Body<Input>,
+) -> ApiResult<TestResult> {
+    let tester = tester(&core, me.as_ref()).await;
+    Ok(Json(service(&core)?.test(None, input, tester).await?))
+}
+
+/// Whoever tries a notification, as request notices reach them: the test notice of the
+/// request platform goes to their own channels too.
+async fn tester(core: &Core, me: Option<&mediarr_users::Identity>) -> Option<mediarr_core::announce::NoticeRecipient> {
+    let me = me?;
+    let users = core.service::<mediarr_users::Users>()?;
+    users.test_recipient(me.id()).await
 }
 
 /// Sends a test message with the settings of a saved notification, as changed in the form;
@@ -218,10 +233,12 @@ pub async fn test_new(State(core): State<Core>, Body(input): Body<Input>) -> Api
 )]
 pub async fn test_stored(
     State(core): State<Core>,
+    MaybeCaller(me): MaybeCaller,
     Path(id): Path<i64>,
     Body(input): Body<Input>,
 ) -> ApiResult<TestResult> {
-    Ok(Json(service(&core)?.test(Some(id), input).await?))
+    let tester = tester(&core, me.as_ref()).await;
+    Ok(Json(service(&core)?.test(Some(id), input, tester).await?))
 }
 
 /// Sends a test message with a notification as it is saved.
@@ -238,8 +255,13 @@ pub async fn test_stored(
         answers::Internal
     )
 )]
-pub async fn test_saved(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<TestResult> {
-    Ok(Json(service(&core)?.test_saved(id).await?))
+pub async fn test_saved(
+    State(core): State<Core>,
+    MaybeCaller(me): MaybeCaller,
+    Path(id): Path<i64>,
+) -> ApiResult<TestResult> {
+    let tester = tester(&core, me.as_ref()).await;
+    Ok(Json(service(&core)?.test_saved(id, tester).await?))
 }
 
 /// Tests every saved notification.
@@ -285,9 +307,193 @@ pub async fn action(
     Ok(Json(service(&core)?.action(&name, input).await?))
 }
 
+/// Every service the Apprise notification delivers to, with its URL schemes and the shapes
+/// its URLs take.
+#[utoipa::path(
+    get,
+    path = "/notification/apprise/service",
+    operation_id = "listAppriseServices",
+    tag = "Notifications",
+    responses((status = 200, description = "The services", body = Vec<AppriseServiceView>))
+)]
+pub async fn apprise_services() -> Json<Vec<AppriseServiceView>> {
+    Json(mediarr_notifications::apprise::SERVICES.iter().map(AppriseServiceView::from).collect())
+}
+
+/// The address of one browser's subscription.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct EndpointQuery {
+    /// The address of the browser's push service.
+    pub endpoint: String,
+}
+
+/// Where Web Push stands: the public key browsers subscribe with, and whether the Web Push
+/// notification is set up.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WebPushInfo {
+    pub vapid_public: String,
+    /// Whether there is a Web Push notification that sends request notices.
+    pub enabled: bool,
+}
+
+/// The public key browsers subscribe with, and whether Web Push is set up.
+#[utoipa::path(
+    get,
+    path = "/me/push",
+    operation_id = "getWebPushInfo",
+    tag = "Notifications",
+    responses((status = 200, description = "Web Push", body = WebPushInfo), answers::Internal)
+)]
+pub async fn push_info(State(core): State<Core>) -> ApiResult<WebPushInfo> {
+    let notifications = service(&core)?;
+    Ok(Json(WebPushInfo {
+        vapid_public: notifications.ctx().vapid.public_key().to_string(),
+        enabled: notifications.web_push_enabled().await?,
+    }))
+}
+
+/// The browsers that take one's own push messages.
+#[utoipa::path(
+    get,
+    path = "/me/push-subscription",
+    operation_id = "listMyPushSubscriptions",
+    tag = "Notifications",
+    responses((status = 200, description = "The browsers", body = Vec<PushSubscriptionView>), answers::Internal)
+)]
+pub async fn my_subscriptions(State(core): State<Core>, Caller(me): Caller) -> ApiResult<Vec<PushSubscriptionView>> {
+    Ok(Json(webpush::subscriptions(&core.db().clone(), me.id()).await?))
+}
+
+/// Keeps this browser for one's own push messages (upstream's `registerPushSubscription`).
+#[utoipa::path(
+    post,
+    path = "/me/push-subscription",
+    operation_id = "registerPushSubscription",
+    tag = "Notifications",
+    request_body = PushSubscriptionInput,
+    responses(
+        (status = 200, description = "The browser", body = PushSubscriptionView),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn register_subscription(
+    State(core): State<Core>,
+    Caller(me): Caller,
+    Body(input): Body<PushSubscriptionInput>,
+) -> ApiResult<PushSubscriptionView> {
+    Ok(Json(webpush::register(&core.db().clone(), me.id(), input).await?))
+}
+
+/// Forgets one of one's own browsers.
+#[utoipa::path(
+    delete,
+    path = "/me/push-subscription",
+    operation_id = "deleteMyPushSubscription",
+    tag = "Notifications",
+    params(EndpointQuery),
+    responses((status = 204, description = "Forgotten"), answers::OtherSite, answers::NotFound, answers::Internal)
+)]
+pub async fn delete_my_subscription(
+    State(core): State<Core>,
+    Caller(me): Caller,
+    Query(query): Query<EndpointQuery>,
+) -> Result<StatusCode, ApiError> {
+    webpush::unregister(&core.db().clone(), me.id(), &query.endpoint).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The browsers that take a user's push messages.
+#[utoipa::path(
+    get,
+    path = "/user/{id}/push-subscription",
+    operation_id = "listPushSubscriptions",
+    tag = "Notifications",
+    params(("id", description = "Id of the user")),
+    responses((status = 200, description = "The browsers", body = Vec<PushSubscriptionView>), answers::Internal)
+)]
+pub async fn user_subscriptions(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<Vec<PushSubscriptionView>> {
+    Ok(Json(webpush::subscriptions(&core.db().clone(), id).await?))
+}
+
+/// One browser of a user, by the address of its push service.
+#[utoipa::path(
+    get,
+    path = "/user/{id}/push-subscription/one",
+    operation_id = "getPushSubscription",
+    tag = "Notifications",
+    params(("id", description = "Id of the user"), EndpointQuery),
+    responses((status = 200, description = "The browser", body = PushSubscriptionView), answers::NotFound, answers::Internal)
+)]
+pub async fn user_subscription(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+    Query(query): Query<EndpointQuery>,
+) -> ApiResult<PushSubscriptionView> {
+    webpush::subscriptions(&core.db().clone(), id)
+        .await?
+        .into_iter()
+        .find(|s| s.endpoint == query.endpoint)
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("there is no such push subscription"))
+}
+
+/// Forgets a browser of a user.
+#[utoipa::path(
+    delete,
+    path = "/user/{id}/push-subscription",
+    operation_id = "deletePushSubscription",
+    tag = "Notifications",
+    params(("id", description = "Id of the user"), EndpointQuery),
+    responses((status = 204, description = "Forgotten"), answers::OtherSite, answers::NotFound, answers::Internal)
+)]
+pub async fn delete_user_subscription(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+    Query(query): Query<EndpointQuery>,
+) -> Result<StatusCode, ApiError> {
+    webpush::unregister(&core.db().clone(), id, &query.endpoint).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The variables a webhook's JSON template and address can hold, and the template a new one
+/// starts with.
+#[utoipa::path(
+    get,
+    path = "/notification/webhook/variables",
+    operation_id = "listWebhookVariables",
+    tag = "Notifications",
+    responses((status = 200, description = "The variables", body = WebhookVariables))
+)]
+pub async fn webhook_variables() -> Json<WebhookVariables> {
+    Json(WebhookVariables {
+        variables: mediarr_notifications::request::WEBHOOK_VARIABLES.iter().map(|v| v.to_string()).collect(),
+        template: mediarr_notifications::request::DEFAULT_WEBHOOK_TEMPLATE.into(),
+    })
+}
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookVariables {
+    pub variables: Vec<String>,
+    pub template: String,
+}
+
 pub fn routes() -> OpenApiRouter<Core> {
     OpenApiRouter::new()
+        .routes(routes!(push_info))
+        .routes(routes!(my_subscriptions, register_subscription, delete_my_subscription))
+        .routes(routes!(user_subscriptions, delete_user_subscription))
+        .routes(routes!(user_subscription))
+        .routes(routes!(webhook_variables))
         .routes(routes!(kinds))
+        .routes(routes!(apprise_services))
         .routes(routes!(list, create))
         .routes(routes!(test_new))
         .routes(routes!(test_all))

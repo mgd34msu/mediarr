@@ -12,7 +12,52 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(SubtitleTrigger),
         Box::new(MusicEvents),
         Box::new(MaintenanceTrigger),
+        Box::new(RequestNotices),
     ]
+}
+
+/// The settings to send request and issue notices, and the browsers that take push messages.
+#[derive(Debug)]
+pub struct RequestNotices;
+
+impl MigrationName for RequestNotices {
+    fn name(&self) -> &str {
+        "notifications_0006_request_notices"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for RequestNotices {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter().table("notification").add_column(boolean("on_request").default(false)).to_owned(),
+        )
+        .await?;
+        m.alter_table(Table::alter().table("notification").add_column(json_binary_null("request_types")).to_owned())
+            .await?;
+        m.create_table(
+            Table::create()
+                .table("user_push_subscription")
+                .if_not_exists()
+                .col(big_pk_auto("id"))
+                .col(big_integer("user_id"))
+                .col(text("endpoint"))
+                .col(string_len("p256dh", 200))
+                .col(string_len("auth", 100))
+                .col(text_null("user_agent"))
+                .col(timestamp_with_time_zone("created_at"))
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .name("ix_user_push_subscription_user")
+                .table("user_push_subscription")
+                .col("user_id")
+                .to_owned(),
+        )
+        .await
+    }
 }
 
 /// The settings to be told of what music adds: an album deleted, tags written, a download

@@ -10,11 +10,17 @@ use crate::fields::{Cfg, Field, valid_email};
 use crate::message::{Note, describe, headline, reason_text};
 use crate::model::{COMMON, Ctx, Kind, Target};
 use crate::net::{self, built};
+use crate::request;
 
 type Problems = Vec<(String, String)>;
 
 fn problem(list: &mut Problems, key: &str, message: &str) {
     list.push((key.to_string(), message.to_string()));
+}
+
+/// The setting of kinds that can show a poster in request notices.
+pub fn request_poster_field() -> Field {
+    Field::checkbox("embedPoster", "Embed Poster", "Show the poster in request and issue notices", true)
 }
 
 fn note_of(ctx: &Ctx, announcement: &Announcement) -> Note {
@@ -99,6 +105,11 @@ impl PushBullet {
 #[async_trait::async_trait]
 impl Target for PushBullet {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
+        if let Body::Request { notice } = &announcement.body {
+            let mut text = request::text(notice);
+            text.push_str(&format!("\n{}", request::link(ctx, notice)));
+            return self.push(ctx, &format!("{} - {}", notice.event.label(), notice.subject), &text).await;
+        }
         let note = note_of(ctx, announcement);
         self.push(ctx, &note.branded, &note.body).await
     }
@@ -172,6 +183,7 @@ pub const SLACK: Kind = Kind {
         AnnouncementKind::ImportComplete,
         AnnouncementKind::SubtitleDownload,
         AnnouncementKind::Maintenance,
+        AnnouncementKind::Request,
     ],
     fields: |_| {
         vec![
@@ -192,6 +204,7 @@ pub const SLACK: Kind = Kind {
                 "Channel",
                 "Overrides the default channel for the incoming webhook (#other-channel)",
             ),
+            request_poster_field(),
         ]
     },
     validate: |_| Vec::new(),
@@ -234,6 +247,12 @@ impl Target for Slack {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
         let note = note_of(ctx, announcement);
         match &announcement.body {
+            Body::Request { notice } => {
+                let payload = request::slack_payload(ctx, &self.0, notice);
+                let request =
+                    built(Request::post(self.0.str("webHookUrl")))?.json(&payload).map_err(Error::from)?;
+                net::send(ctx, "Slack", request).await.map(drop)
+            }
             Body::Grab { title, .. } => {
                 self.push(
                     ctx,
@@ -376,6 +395,28 @@ pub const EMAIL: Kind = Kind {
             Field::text_list("bcc", "BCC Address(es)", "Comma separated list of email bcc recipients")
                 .placeholder("example@email.com,example1@email.com")
                 .advanced(),
+            request_poster_field(),
+            Field::checkbox(
+                "usePublicLogo",
+                "Use the Logo in Request Email",
+                "Show the application's logo, served from the application URL, at the top of request email",
+                false,
+            )
+            .advanced(),
+            Field::checkbox(
+                "userEmailRequired",
+                "Require User Email",
+                "Users must give an email address in their profile, so request notices can reach them",
+                false,
+            ),
+            Field::password(
+                "pgpPrivateKey",
+                "PGP Private Key",
+                "Sign request email with this armored PGP private key (uses the gpg program on this machine)",
+            )
+            .advanced(),
+            Field::password("pgpPassword", "PGP Password", "The passphrase of the PGP private key").advanced(),
+            Field::text("pgpKey", "PGP Public Key", "Set by each user: email to them is encrypted with it").hidden(),
         ]
     },
     validate: |settings| {
@@ -386,8 +427,8 @@ pub const EMAIL: Kind = Kind {
                 problem(&mut out, key, "must be email addresses");
             }
         }
-        if c.list("to").is_empty() && c.list("cc").is_empty() && c.list("bcc").is_empty() {
-            problem(&mut out, "to", "must not be empty unless a CC or BCC address is given");
+        if !c.text("pgpPrivateKey").is_empty() && !c.text("pgpPrivateKey").contains("BEGIN PGP PRIVATE KEY BLOCK") {
+            problem(&mut out, "pgpPrivateKey", "must be an armored PGP private key");
         }
         out
     },
@@ -409,8 +450,24 @@ fn html_body(title: &str, text: &str) -> String {
 }
 
 impl Email {
-    async fn push(&self, ctx: &Ctx, title: &str, text: &str) -> Result<()> {
+    fn addressed(&self) -> bool {
         let c = &self.0;
+        !(c.list("to").is_empty() && c.list("cc").is_empty() && c.list("bcc").is_empty())
+    }
+
+    async fn push(&self, ctx: &Ctx, title: &str, text: &str) -> Result<()> {
+        if !self.addressed() {
+            return Err(Error::invalid("Email: give at least one recipient address"));
+        }
+        self.mail(ctx, title, text, Some(html_body(title, text))).await
+    }
+
+    async fn mail(&self, ctx: &Ctx, title: &str, text: &str, html: Option<String>) -> Result<()> {
+        let c = &self.0;
+        let (text, html) = match crate::pgp::protect(ctx, c, text).await? {
+            Some(armored) => (armored, None),
+            None => (text.to_string(), html),
+        };
         let server = MailServer {
             host: c.text("server"),
             port: c.int("port") as u16,
@@ -428,8 +485,8 @@ impl Email {
             cc: c.list("cc"),
             bcc: c.list("bcc"),
             subject: title.to_string(),
-            text: text.to_string(),
-            html: Some(html_body(title, text)),
+            text,
+            html,
         };
         ctx.http.send_mail(&server, &mail).await.map_err(Error::from)
     }
@@ -438,6 +495,16 @@ impl Email {
 #[async_trait::async_trait]
 impl Target for Email {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
+        if let Body::Request { notice } = &announcement.body {
+            // A notice is mailed to the notification's own addresses when it has any; each
+            // user's copy is sent with settings made for them, which name only their address.
+            if !self.addressed() {
+                return Ok(());
+            }
+            let to = notice.recipients.first().filter(|_| notice.recipients.len() == 1);
+            let (subject, text, html) = request::email(ctx, &self.0, notice, to);
+            return self.mail(ctx, &subject, &text, Some(html)).await;
+        }
         let note = note_of(ctx, announcement);
         let text = match &announcement.body {
             Body::FileDelete { title, file, reason, .. } => {

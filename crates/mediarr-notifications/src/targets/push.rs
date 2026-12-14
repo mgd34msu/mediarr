@@ -56,8 +56,14 @@ pub const APPRISE: Kind = Kind {
 
 fn apprise_fields(_: &Ctx) -> Vec<Field> {
     vec![
+        Field::select(
+            "mode",
+            "Deliver Through",
+            "An Apprise API server you run, or the apprise program installed on this machine",
+            &[("api", "Apprise API server"), ("cli", "Local apprise program")],
+            "api",
+        ),
         Field::url("serverUrl", "Apprise Server URL", "Apprise server URL, including http(s):// and port if needed")
-            .required()
             .placeholder("http://localhost:8000")
             .link("https://github.com/caronc/apprise-api"),
         Field::text(
@@ -69,9 +75,16 @@ fn apprise_fields(_: &Ctx) -> Vec<Field> {
         Field::text(
             "statelessUrls",
             "Apprise Stateless URLs",
-            "One or more URLs separated by commas identifying where the notification should be sent to. Leave empty if Persistent Storage is used.",
+            "One or more service URLs separated by commas or spaces, such as discord://webhook_id/webhook_token. Every service and its URL scheme is listed below the form. Leave empty if Persistent Storage is used.",
         )
         .link("https://github.com/caronc/apprise#productivity-based-notifications"),
+        Field::path(
+            "programPath",
+            "Apprise Program",
+            "With the local program: its path, or apprise to find it on the PATH",
+        )
+        .default_value("apprise")
+        .advanced(),
         Field::select(
             "notificationType",
             "Apprise Notification Type",
@@ -86,23 +99,63 @@ fn apprise_fields(_: &Ctx) -> Vec<Field> {
     ]
 }
 
+/// The service URLs of a list separated by commas, spaces or lines.
+fn apprise_urls(text: &str) -> Vec<String> {
+    text.split([',', ' ', '\n', '\r', '\t']).map(str::trim).filter(|u| !u.is_empty()).map(str::to_string).collect()
+}
+
+/// What is wrong with one service URL, if anything: a scheme Apprise does not know, or a host
+/// Mediarr never contacts.
+fn apprise_url_problem(url: &str) -> Option<String> {
+    let Some(service) = crate::apprise::service_of(url) else {
+        let scheme = url.split_once("://").map(|(s, _)| s).unwrap_or(url);
+        return Some(format!("{scheme}:// is not the URL scheme of any service Apprise delivers to"));
+    };
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or_default();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default();
+    if let Some(domain) = mediarr_http::policy::servarr_domain(host) {
+        return Some(format!("{} URL names {domain}, which Mediarr never contacts", service.name));
+    }
+    None
+}
+
 fn apprise_validate(settings: &Value) -> Problems {
     let c = Cfg(settings.clone());
     let mut out = Vec::new();
     let (key, urls) = (c.text("configurationKey"), c.text("statelessUrls"));
-    let either = "Use either Configuration Key or Stateless URLs";
-    if key.is_empty() && urls.is_empty() {
-        problem(&mut out, "configurationKey", either);
-        problem(&mut out, "statelessUrls", either);
-    }
-    if !key.is_empty() && !urls.is_empty() {
-        problem(&mut out, "statelessUrls", either);
+    if c.str("mode") == "cli" {
+        if urls.is_empty() {
+            problem(&mut out, "statelessUrls", "The local apprise program needs the service URLs");
+        }
+        if !key.is_empty() {
+            problem(&mut out, "configurationKey", "A configuration key is kept by an Apprise API server");
+        }
+        if c.text("programPath").is_empty() {
+            problem(&mut out, "programPath", "Name the apprise program");
+        }
+    } else {
+        if c.text("serverUrl").is_empty() {
+            problem(&mut out, "serverUrl", "An Apprise API server needs its URL");
+        }
+        let either = "Use either Configuration Key or Stateless URLs";
+        if key.is_empty() && urls.is_empty() {
+            problem(&mut out, "configurationKey", either);
+            problem(&mut out, "statelessUrls", either);
+        }
+        if !key.is_empty() && !urls.is_empty() {
+            problem(&mut out, "statelessUrls", either);
+        }
     }
     if !key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
         problem(&mut out, "configurationKey", "Allowed characters a-z, 0-9 and -");
     }
     if !urls.is_empty() && !c.list("tags").is_empty() {
         problem(&mut out, "tags", "Stateless URLs do not support tags");
+    }
+    if let Some(message) = apprise_urls(&urls).iter().find_map(|u| apprise_url_problem(u)) {
+        problem(&mut out, "statelessUrls", &message);
     }
     out
 }
@@ -111,6 +164,9 @@ struct Apprise(Cfg);
 
 impl Apprise {
     async fn push(&self, ctx: &Ctx, title: &str, body: &str, poster: Option<&str>) -> Result<()> {
+        if self.0.str("mode") == "cli" {
+            return self.run(ctx, title, body, poster).await;
+        }
         let c = &self.0;
         let base = c.text("serverUrl");
         let base = base.trim_end_matches(['/', ' ']);
@@ -139,6 +195,41 @@ impl Apprise {
         }
         net::send(ctx, "Apprise", request).await?;
         Ok(())
+    }
+
+    /// Hands the message to the apprise program on this machine, which delivers it to every
+    /// service URL itself. Refused in safe mode, like every program.
+    async fn run(&self, ctx: &Ctx, title: &str, body: &str, poster: Option<&str>) -> Result<()> {
+        let c = &self.0;
+        let urls = apprise_urls(&c.text("statelessUrls"));
+        if urls.is_empty() {
+            return Err(Error::invalid("the local apprise program needs the service URLs"));
+        }
+        if let Some(message) = urls.iter().find_map(|u| apprise_url_problem(u)) {
+            return Err(Error::invalid(message));
+        }
+        let mut program = mediarr_fs::Program::new()
+            .arg("--title")
+            .arg(title)
+            .arg("--body")
+            .arg(body)
+            .arg("--notification-type")
+            .arg(c.str("notificationType"))
+            .timeout(std::time::Duration::from_secs(60));
+        if c.flag("includePoster")
+            && let Some(poster) = poster
+        {
+            program = program.arg("--attach").arg(poster);
+        }
+        program = program.arg("--").args(urls);
+        let path = c.text("programPath");
+        let output = ctx.fs.run_program(std::path::Path::new(&path), program).await?;
+        if output.success() {
+            return Ok(());
+        }
+        let said = if output.stderr.is_empty() { output.stdout_text() } else { output.stderr_text() };
+        let said: String = said.trim().chars().take(300).collect();
+        Err(Error::service("apprise", if said.is_empty() { "it did not deliver the message".into() } else { said }))
     }
 }
 
@@ -759,8 +850,10 @@ pub const PUSHOVER: Kind = Kind {
                 0,
             )
             .advanced(),
-            Field::text("sound", "Sound", "Notification sound, leave blank to use the default")
-                .link("https://pushover.net/api#sounds"),
+            Field::select("sound", "Sound", "Notification sound, leave blank to use the default", &[], "")
+                .link("https://pushover.net/api#sounds")
+                .options_from("getSounds"),
+            crate::targets::services::request_poster_field(),
         ]
     },
     validate: |settings| {
@@ -778,6 +871,10 @@ struct Pushover(Cfg);
 
 impl Pushover {
     async fn push(&self, ctx: &Ctx, title: &str, text: &str) -> Result<()> {
+        self.push_with(ctx, title, text, None).await
+    }
+
+    async fn push_with(&self, ctx: &Ctx, title: &str, text: &str, url: Option<(String, String)>) -> Result<()> {
         let c = &self.0;
         let mut form: Vec<(&str, String)> = vec![
             ("token", c.str("apiKey").to_string()),
@@ -797,6 +894,11 @@ impl Pushover {
         if !c.text("sound").is_empty() {
             form.push(("sound", c.text("sound")));
         }
+        if let Some((url, label)) = url {
+            form.push(("url", url));
+            form.push(("url_title", label));
+            form.push(("html", "0".into()));
+        }
         let request = built(Request::post("https://api.pushover.net/1/messages.json"))?
             .form(&form)
             .map_err(Error::from)?;
@@ -807,8 +909,34 @@ impl Pushover {
 #[async_trait::async_trait]
 impl Target for Pushover {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
+        if let mediarr_core::announce::Body::Request { notice } = &announcement.body {
+            let link = (crate::request::link(ctx, notice), format!("View in {}", ctx.app_title()));
+            let title = format!("{} - {}", notice.event.label(), notice.subject);
+            return self.push_with(ctx, &title, &crate::request::text(notice), Some(link)).await;
+        }
         let (_, note) = usage_and_note(ctx, announcement);
         self.push(ctx, &note.title, &note.body).await
+    }
+
+    async fn action(&self, ctx: &Ctx, name: &str, _query: &std::collections::BTreeMap<String, String>) -> Result<Value> {
+        if name != "getSounds" {
+            return Err(Error::invalid(format!("there is no action named {name}")));
+        }
+        if self.0.str("apiKey").is_empty() {
+            return Ok(json!({ "options": [] }));
+        }
+        let request = built(Request::get("https://api.pushover.net/1/sounds.json"))?
+            .query(&[("token", self.0.str("apiKey"))]);
+        let answer = net::json(ctx, "Pushover", request).await?;
+        let mut options: Vec<(String, String)> = answer["sounds"]
+            .as_object()
+            .map(|sounds| {
+                sounds.iter().map(|(id, name)| (id.clone(), name.as_str().unwrap_or(id).to_string())).collect()
+            })
+            .unwrap_or_default();
+        options.sort_by_key(|(_, name)| name.to_lowercase());
+        options.insert(0, (String::new(), "Device default".into()));
+        Ok(json!({ "options": options.into_iter().map(|(value, label)| json!({ "value": value, "label": label })).collect::<Vec<_>>() }))
     }
 
     async fn test(&self, ctx: &Ctx) -> Result<()> {
@@ -1194,6 +1322,11 @@ impl Telegram {
 #[async_trait::async_trait]
 impl Target for Telegram {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
+        if let mediarr_core::announce::Body::Request { notice } = &announcement.body {
+            let title = format!("{} - {}", notice.event.label(), notice.subject);
+            let link = vec![(format!("View in {}", ctx.app_title()), crate::request::link(ctx, notice))];
+            return self.push(ctx, &title, &crate::request::text(notice), &link).await;
+        }
         let (usage, note) = usage_and_note(ctx, announcement);
         let chosen =
             announcement.title().map(|t| links(t, &usage, &self.0.list("metadataLinks"))).unwrap_or_default();

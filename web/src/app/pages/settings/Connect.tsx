@@ -3,12 +3,13 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { tagsQuery } from "@/lib/queries";
-import type { NotificationActionInput, NotificationField, NotificationInput, NotificationKind, NotificationTestResult, NotificationView, TagDetail } from "@/lib/shapes";
+import type { AppriseServiceView, NotificationActionInput, NotificationField, NotificationInput, NotificationKind, NotificationTestResult, NotificationType, NotificationView, TagDetail, WebhookVariables } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
-import { SelectField, Switch, TextField } from "@/ui/form";
+import { SelectField, Switch, TextAreaField, TextField } from "@/ui/form";
+import { NOTIFICATION_LABEL } from "@/lib/requests";
 import { t } from "@/lib/i18n";
 
 const REFRESH = ["notification", "health"];
@@ -51,9 +52,87 @@ const TRIGGERS = [
   { key: "onDownloadFailure", announcement: "downloadFailure", label: t("On Download Failure"), help: t("When a download fails") },
   { key: "onImportFailure", announcement: "importFailure", label: t("On Import Failure"), help: t("When files of a download could not be imported") },
   { key: "onMaintenance", announcement: "maintenance", label: t("On Maintenance"), help: t("When the TRaSH guide sync or a maintenance rule did something or has something to look at") },
+  { key: "onRequest", announcement: "request", label: t("On Request and Issue"), help: t("When a request or an issue is made, approved, declined, available, failed, commented on or resolved") },
 ] as const;
 
+/** The request and issue events a notification can be limited to. */
+const REQUEST_TYPES = (Object.keys(NOTIFICATION_LABEL) as NotificationType[]).filter((type) => type !== "testNotification");
+
+/** How each kind that reaches people one by one does it, for the form. */
+const PERSONAL: Record<string, string> = {
+  Email: t("Request notices also go to each user's own email address, when they want them by email."),
+  MailGun: t("Request notices also go to each user's own email address, when they want them by email."),
+  SendGrid: t("Request notices also go to each user's own email address, when they want them by email."),
+  Discord: t("Users who gave their Discord id in their profile are mentioned in the notices they want."),
+  Telegram: t("Request notices also go to each user's own Telegram chat, when they gave one in their profile."),
+  Pushover: t("Request notices also go to each user's own Pushover key, when they gave one in their profile."),
+  PushBullet: t("Request notices also go to each user's own Pushbullet token, when they gave one in their profile."),
+  WebPush: t("Request notices go to the browsers of each user who allowed notifications in their profile."),
+};
+
+const appriseServicesQuery = () =>
+  ({
+    queryKey: ["notification", "apprise"],
+    queryFn: ({ signal }: { signal: AbortSignal }) => apiGet<AppriseServiceView[]>("/notification/apprise/service", signal),
+    staleTime: Number.POSITIVE_INFINITY,
+  }) as const;
+
+const webhookVariablesQuery = () =>
+  ({
+    queryKey: ["notification", "webhookVariables"],
+    queryFn: ({ signal }: { signal: AbortSignal }) => apiGet<WebhookVariables>("/notification/webhook/variables", signal),
+    staleTime: Number.POSITIVE_INFINITY,
+  }) as const;
+
+/** Every service Apprise delivers to, with how its URLs are written. */
+function AppriseServices() {
+  const services = useQuery(appriseServicesQuery());
+  const [filter, setFilter] = useState("");
+  const wanted = filter.trim().toLowerCase();
+  const shown = (services.data ?? []).filter((service) => wanted === "" || service.name.toLowerCase().includes(wanted) || service.schemes.some((scheme) => scheme.includes(wanted)) || service.id.includes(wanted));
+  return (
+    <details className="rounded-lg border border-line p-3">
+      <summary className="cursor-pointer text-sm font-medium">{t("Services and their URL schemes ({count})", { count: services.data?.length ?? 0 })}</summary>
+      <div className="mt-3 flex flex-col gap-3">
+        <TextField label={t("Find a service")} value={filter} onChange={(event) => setFilter(event.target.value)} autoComplete="off" />
+        <ul className="flex max-h-96 flex-col gap-3 overflow-y-auto">
+          {shown.map((service) => (
+            <li key={`${service.id}-${service.name}`} className="text-sm">
+              <p className="font-medium">
+                {service.name} <span className="text-ink-muted">({service.schemes.map((scheme) => `${scheme}://`).join(", ")})</span>
+              </p>
+              <ul className="ml-4 list-disc font-mono text-xs text-ink-muted">
+                {service.templates.slice(0, 4).map((template) => (
+                  <li key={template}>{template.replace("{schema}", service.schemes[0] ?? "")}</li>
+                ))}
+              </ul>
+              {service.setupUrl ? (
+                <a href={service.setupUrl} target="_blank" rel="noreferrer noopener" className="text-xs text-accent underline">
+                  {t("How to set it up")}
+                </a>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </details>
+  );
+}
+
+/** The variables a webhook's request template can hold. */
+function WebhookHelp() {
+  const variables = useQuery(webhookVariablesQuery());
+  return (
+    <details className="rounded-lg border border-line p-3">
+      <summary className="cursor-pointer text-sm font-medium">{t("Template variables for request notices")}</summary>
+      <p className="mt-2 text-sm text-ink-muted">{t("Write a variable in double braces, such as {example}. The keys {keys} become null when the notice has no such part.", { example: "{{subject}}", keys: "{{media}}, {{request}}, {{issue}}, {{comment}}" })}</p>
+      <p className="mt-2 font-mono text-xs text-ink-muted">{(variables.data?.variables ?? []).map((v) => `{{${v}}}`).join("  ")}</p>
+    </details>
+  );
+}
+
 type TriggerKey = (typeof TRIGGERS)[number]["key"];
+/** The trigger switches that are switched; the request types are kept apart. */
 type Triggers = Record<TriggerKey, boolean>;
 
 /** What a control holds while it is edited. */
@@ -403,6 +482,9 @@ function FieldControl({
       </div>
     );
   }
+  if (type === "textArea") {
+    return <TextAreaField label={field.label} help={help} error={error} value={String(value)} placeholder={field.placeholder ?? undefined} onChange={(event) => onChange(event.target.value)} spellCheck={false} />;
+  }
   const secret = type === "password";
   return (
     <TextField
@@ -441,6 +523,7 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
   const defaults = kind.defaults as { settings?: Record<string, unknown> };
   const [name, setName] = useState(notification?.name ?? kind.name);
   const [triggers, setTriggers] = useState<Triggers>(() => triggersOf(notification ?? undefined));
+  const [requestTypes, setRequestTypes] = useState<NotificationType[]>(notification?.requestTypes ?? []);
   const [chosenTags, setChosenTags] = useState<number[]>(notification?.tags ?? []);
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => {
     const given = (notification?.settings as Record<string, unknown> | undefined) ?? defaults.settings ?? {};
@@ -453,7 +536,7 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
   const { settings, errors } = settingsOf(kind.fields, drafts);
   const nameError = name.trim() === "" ? "Required." : undefined;
   const valid = Object.keys(errors).length === 0 && !nameError;
-  const input: NotificationInput = { name: name.trim(), implementation: kind.id, settings, tags: chosenTags, ...triggers };
+  const input: NotificationInput = { name: name.trim(), implementation: kind.id, settings, tags: chosenTags, ...triggers, requestTypes };
 
   const save = useAction(() => (notification ? apiPut<NotificationView>(`/notification/${notification.id}`, input) : apiPost<NotificationView>("/notification", input)), {
     refresh: REFRESH,
@@ -541,6 +624,20 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
             );
           })}
         </fieldset>
+        {supported.has("request") && triggers.onRequest ? (
+          <fieldset className="flex flex-col gap-2">
+            <legend className="mb-1 text-sm font-medium">{t("Request and issue events")}</legend>
+            <p className="text-sm text-ink-muted">{t("With none chosen, every event is sent.")}</p>
+            {PERSONAL[kind.id] ? <p className="text-sm text-ink-muted">{PERSONAL[kind.id]}</p> : null}
+            <div className="grid gap-1 sm:grid-cols-2">
+              {REQUEST_TYPES.map((type) => (
+                <Switch key={type} label={NOTIFICATION_LABEL[type]} checked={requestTypes.includes(type)} onChange={(on) => setRequestTypes(on ? [...requestTypes, type] : requestTypes.filter((one) => one !== type))} />
+              ))}
+            </div>
+          </fieldset>
+        ) : null}
+        {kind.id === "Apprise" ? <AppriseServices /> : null}
+        {kind.id === "Webhook" && triggers.onRequest ? <WebhookHelp /> : null}
         {shown.map((field) => (
           <FieldControl
             key={field.key}

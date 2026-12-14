@@ -55,7 +55,7 @@ function ProfileForm({ profile }: { profile: UserDetail }) {
       </section>
       <QuotaSummary quotas={profile.quotas} />
       <DisplayPreferences value={preferences} onChange={setPreferences} />
-      <NotificationPreferences value={preferences} onChange={setPreferences} />
+      <NotificationPreferences value={preferences} onChange={setPreferences} own />
       <div className="flex justify-end">
         <Button variant="primary" type="submit" busy={save.isPending}>
           {t("Save")}
