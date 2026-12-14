@@ -20,7 +20,7 @@ use mediarr_tv::stats::SeriesStatistics;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
-fn series(core: &Core) -> Result<Arc<SeriesService>, ApiError> {
+pub(crate) fn series(core: &Core) -> Result<Arc<SeriesService>, ApiError> {
     core.service::<SeriesService>()
         .ok_or_else(|| ApiError::not_found("series are not part of this installation"))
 }

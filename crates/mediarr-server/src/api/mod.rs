@@ -31,6 +31,7 @@ pub mod metafiles;
 pub mod migration;
 pub mod movies;
 pub mod notifications;
+pub mod platform;
 pub mod releases;
 pub mod resources;
 pub mod subtitles;
@@ -429,6 +430,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .merge(metafiles::routes())
         .merge(core_extras::routes())
         .merge(notifications::routes())
+        .merge(platform::routes())
         .merge(subtitles::routes())
         .merge(importlists::routes())
         .merge(trash::routes())

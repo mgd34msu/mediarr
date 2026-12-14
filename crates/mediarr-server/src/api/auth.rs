@@ -90,7 +90,7 @@ async fn me_of(users: &Users, identity: &mediarr_users::Identity) -> Result<Auth
 }
 
 /// Answers a sign-in with the user and the session cookie.
-async fn signed_in(
+pub(crate) async fn signed_in(
     core: &Core,
     users: &Users,
     signed: SignedIn,
@@ -112,7 +112,14 @@ async fn signed_in(
     responses((status = 200, description = "How to sign in", body = AuthStatus), answers::Internal)
 )]
 pub async fn status(State(core): State<Core>, MaybeCaller(caller): MaybeCaller) -> ApiResult<AuthStatus> {
-    Ok(Json(users(&core)?.status(caller.is_some()).await?))
+    let mut status = users(&core)?.status(caller.is_some()).await?;
+    if let Some(notifications) = core.service::<mediarr_notifications::Notifications>() {
+        status.email_enabled = notifications.email_enabled().await.unwrap_or(false);
+        status.enable_push_registration = notifications.web_push_enabled().await.unwrap_or(false);
+        status.vapid_public = notifications.ctx().vapid.public_key().to_string();
+    }
+    status.password_reset = status.password_reset && status.email_enabled;
+    Ok(Json(status))
 }
 
 /// The signed-in user.

@@ -353,16 +353,31 @@ impl Users {
             }
         }
         let setup_required = self.user_count().await? == 0;
+        let ui = self.inner.core.settings().get::<mediarr_core::ui::UiSettings>();
+        let requests = self.request_settings();
         Ok(AuthStatus {
             setup_required,
             method: settings.method,
             local_login: settings.local_login || setup_required,
             plex_login: plex || setup_required,
             oidc_login: !setup_required && settings.oidc_enabled() && settings.check_oidc().is_ok(),
+            quick_connect: jellyfin.is_some(),
             jellyfin_server: jellyfin,
             emby_server: emby,
             signed_in,
-            ui_language: self.inner.core.settings().get::<mediarr_core::ui::UiSettings>().ui_language,
+            ui_language: ui.ui_language,
+            application_title: ui.application_title,
+            // The server knows whether mail can be sent; it fills these in.
+            password_reset: settings.password_reset,
+            email_enabled: false,
+            user_email_required: settings.user_email_required,
+            jellyfin_external_host: settings.jellyfin_external_host.clone(),
+            jellyfin_forgot_password_url: settings.jellyfin_forgot_password_url.clone(),
+            enable_push_registration: false,
+            vapid_public: String::new(),
+            hide_requested: requests.hide_requested,
+            streaming_region: requests.streaming_region,
+            youtube_url: requests.youtube_url,
         })
     }
 

@@ -327,6 +327,32 @@ pub struct AuthStatus {
     pub signed_in: bool,
     /// The installation's language of the interface; empty for the browser's.
     pub ui_language: String,
+    /// The application's name; empty for Mediarr.
+    pub application_title: String,
+    /// Jellyfin Quick Connect is offered (Jellyfin sign-in is on and a server is set up).
+    pub quick_connect: bool,
+    /// The sign-in page offers to reset a forgotten password by email: it is on and an email
+    /// notification can send the mail.
+    pub password_reset: bool,
+    /// An email notification can send mail (upstream's `emailEnabled`).
+    pub email_enabled: bool,
+    /// Every user is asked for an email address.
+    pub user_email_required: bool,
+    /// The address of the Jellyfin server that users see; empty for the one set up.
+    pub jellyfin_external_host: String,
+    /// Where someone who forgot their Jellyfin password is sent; empty for the server's own
+    /// page.
+    pub jellyfin_forgot_password_url: String,
+    /// Browsers can subscribe to push messages (upstream's `enablePushRegistration`).
+    pub enable_push_registration: bool,
+    /// The public key browsers subscribe to push messages with (upstream's `vapidPublic`).
+    pub vapid_public: String,
+    /// Titles that are requested are hidden from Discover.
+    pub hide_requested: bool,
+    /// The region whose streaming services are shown; empty for the Discover region.
+    pub streaming_region: String,
+    /// Where YouTube trailers are opened, followed by the video id; empty for YouTube.
+    pub youtube_url: String,
 }
 
 /// The signed-in user with what they may do.

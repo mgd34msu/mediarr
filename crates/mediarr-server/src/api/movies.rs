@@ -14,7 +14,7 @@ use mediarr_movies::service::{DeleteOptions, EditorChange, ImportCandidate, Impo
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
-fn movies(core: &Core) -> Result<Arc<MovieService>, ApiError> {
+pub(crate) fn movies(core: &Core) -> Result<Arc<MovieService>, ApiError> {
     core.service::<MovieService>()
         .ok_or_else(|| ApiError::not_found("movies are not part of this installation"))
 }

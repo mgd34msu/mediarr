@@ -31,6 +31,14 @@ impl Users {
         Ok(AuthQuickConnect { code, secret })
     }
 
+    /// Starts a Quick Connect sign-in for linking a Jellyfin account to someone signed in:
+    /// Jellyfin sign-in need not be on.
+    pub async fn quick_connect_link_start(&self, client: &ClientInfo) -> Result<AuthQuickConnect> {
+        self.throttled(client.address)?;
+        let (code, secret) = self.quick_connect_client().await?.quick_connect_initiate().await?;
+        Ok(AuthQuickConnect { code, secret })
+    }
+
     /// Whether the code of a Quick Connect sign-in was entered on the server yet.
     pub async fn quick_connect_state(&self, secret: &str) -> Result<AuthQuickConnectState> {
         let secret = Self::secret(secret)?;

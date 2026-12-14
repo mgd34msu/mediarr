@@ -22,7 +22,7 @@ use mediarr_music::tags::FileTags;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
-fn artists(core: &Core) -> Result<Arc<ArtistService>, ApiError> {
+pub(crate) fn artists(core: &Core) -> Result<Arc<ArtistService>, ApiError> {
     core.service::<ArtistService>()
         .ok_or_else(|| ApiError::not_found("music is not part of this installation"))
 }
