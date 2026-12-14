@@ -51,7 +51,8 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
         // The words of the interface are those of the web pages, which anyone may load.
         "localization" => Rule::Open,
         "auth" => match second {
-            "status" | "login" | "setup" | "plex" | "oidc" => Rule::Open,
+            // The sign-in page's pictures and a forgotten password are for people not signed in.
+            "status" | "login" | "setup" | "plex" | "oidc" | "backdrops" | "password" => Rule::Open,
             _ => Rule::SignedIn,
         },
         "me" | "discover" | "request" | "issue" | "events" | "avatarproxy" => Rule::SignedIn,

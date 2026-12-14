@@ -11,7 +11,10 @@ import { ToastProvider } from "./ui/toast";
  * whatever was asked next: then who is signed in is asked again, and the sign-in page follows.
  */
 function onFailure(error: Error, key?: readonly unknown[]) {
-  if (error instanceof ApiError && error.status === 401 && key?.[0] !== "authMe") void queryClient.invalidateQueries({ queryKey: ["authMe"] });
+  // Only a session that was there can have ended: before signing in, a 401 is expected.
+  if (error instanceof ApiError && error.status === 401 && key?.[0] !== "authMe" && queryClient.getQueryData(["authMe"]) !== undefined) {
+    void queryClient.invalidateQueries({ queryKey: ["authMe"] });
+  }
 }
 
 const queryClient: QueryClient = new QueryClient({
