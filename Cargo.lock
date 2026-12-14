@@ -2590,6 +2590,7 @@ dependencies = [
  "mediarr-notifications",
  "mediarr-releases",
  "mediarr-subtitles",
+ "mediarr-trash",
  "mediarr-tv",
  "mediarr-users",
  "mime_guess",
@@ -2646,6 +2647,27 @@ dependencies = [
  "url",
  "utoipa",
  "zip",
+]
+
+[[package]]
+name = "mediarr-trash"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "flate2",
+ "hex",
+ "mediarr-core",
+ "mediarr-db",
+ "mediarr-http",
+ "mediarr-releases",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "utoipa",
 ]
 
 [[package]]

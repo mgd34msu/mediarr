@@ -14,7 +14,8 @@ use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilte
 use mediarr_http::HttpClient;
 
 use crate::client::{Http, ServerApi, SyncedItem, base_url};
-use crate::entity::{item, library, server};
+use crate::client::UserWatch;
+use crate::entity::{account, item, library, server, watch};
 use crate::error::{Error, Result};
 use crate::jellyfin::Jellyfin;
 use crate::model::{
@@ -54,6 +55,31 @@ pub struct TitleIds {
     pub tvdb: Option<String>,
     pub imdb: Option<String>,
     pub musicbrainz: Option<String>,
+}
+
+/// What one account of a media server watched of a title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountWatch {
+    pub server_id: i64,
+    pub server_name: String,
+    pub account_id: String,
+    pub account_name: String,
+    pub plays: i32,
+    /// For a series: the different episodes watched.
+    pub watched_children: i32,
+    /// The whole film, or every episode of the series, was watched.
+    pub complete: bool,
+    pub last_played_at: Option<DateTime<Utc>>,
+}
+
+/// What the accounts of the media servers watched of a title.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TitleWatches {
+    /// The servers that have the title.
+    pub on_servers: Vec<String>,
+    /// At least one of them syncs watch status, so `accounts` says something.
+    pub watch_known: bool,
+    pub accounts: Vec<AccountWatch>,
 }
 
 /// What the service is built from.
@@ -421,6 +447,8 @@ impl MediaServers {
             .db
             .write(|txn| async move {
                 item::Entity::delete_many().filter(item::Column::ServerId.eq(id)).exec(&*txn).await?;
+                watch::Entity::delete_many().filter(watch::Column::ServerId.eq(id)).exec(&*txn).await?;
+                account::Entity::delete_many().filter(account::Column::ServerId.eq(id)).exec(&*txn).await?;
                 library::Entity::delete_many().filter(library::Column::ServerId.eq(id)).exec(&*txn).await?;
                 server::Entity::delete_by_id(id).exec(&*txn).await?;
                 Ok::<_, Error>(())
@@ -688,7 +716,177 @@ impl MediaServers {
             result.items += items.len() as u64;
             self.store_items(row.id, &library, &items, since.is_none()).await?;
         }
+        // Who watched what is read whole, so only with a full read.
+        if row.sync_watch_status && since.is_none() {
+            match api.watches().await {
+                Ok((accounts, watches)) => self.store_watches(row.id, &accounts, &watches).await?,
+                Err(error) => result.failures.push(format!("{}: watch status of its users: {error}", row.name)),
+            }
+        }
         Ok(())
+    }
+
+    /// Keeps what each account of a server watched, replacing what was known.
+    async fn store_watches(
+        &self,
+        server_id: i64,
+        accounts: &[MediaServerAccount],
+        watches: &[UserWatch],
+    ) -> Result<()> {
+        let now = mediarr_db::now();
+        self.inner
+            .db
+            .write(|txn| async move {
+                account::Entity::delete_many().filter(account::Column::ServerId.eq(server_id)).exec(&*txn).await?;
+                watch::Entity::delete_many().filter(watch::Column::ServerId.eq(server_id)).exec(&*txn).await?;
+                for chunk in accounts.chunks(CHUNK) {
+                    let rows = chunk.iter().map(|found| account::ActiveModel {
+                        server_id: Set(server_id),
+                        external_id: Set(found.external_id.chars().take(200).collect()),
+                        name: Set(found.name.chars().take(300).collect()),
+                        synced_at: Set(now),
+                        ..Default::default()
+                    });
+                    account::Entity::insert_many(rows).exec(&*txn).await?;
+                }
+                for chunk in watches.chunks(CHUNK) {
+                    let rows = chunk.iter().map(|found| watch::ActiveModel {
+                        server_id: Set(server_id),
+                        account_id: Set(found.account_id.chars().take(200).collect()),
+                        item_external_id: Set(found.item_external_id.chars().take(200).collect()),
+                        plays: Set(found.plays),
+                        watched_children: Set(found.watched_children),
+                        last_played_at: Set(found.last_played_at),
+                        ..Default::default()
+                    });
+                    watch::Entity::insert_many(rows).exec(&*txn).await?;
+                }
+                Ok::<_, Error>(())
+            })
+            .await
+    }
+
+    /// The film or series on each enabled server, as last synced.
+    async fn items_of(&self, ids: &TitleIds, kind: MediaServerLibraryKind) -> Result<Vec<(server::Model, item::Model)>> {
+        let top = match kind {
+            MediaServerLibraryKind::Movie => "movie",
+            MediaServerLibraryKind::Show => "show",
+            MediaServerLibraryKind::Artist => "artist",
+            MediaServerLibraryKind::Other => return Ok(Vec::new()),
+        };
+        let mut condition = mediarr_db::sea_orm::Condition::any();
+        let mut any = false;
+        for (column, value) in [
+            (item::Column::TmdbId, &ids.tmdb),
+            (item::Column::TvdbId, &ids.tvdb),
+            (item::Column::ImdbId, &ids.imdb),
+            (item::Column::MusicbrainzId, &ids.musicbrainz),
+        ] {
+            if let Some(value) = value {
+                condition = condition.add(column.eq(value.clone()));
+                any = true;
+            }
+        }
+        if !any {
+            return Ok(Vec::new());
+        }
+        let found = item::Entity::find()
+            .filter(item::Column::Kind.eq(top))
+            .filter(condition)
+            .all(self.inner.db.conn())
+            .await?;
+        let servers: BTreeMap<i64, server::Model> =
+            self.rows().await?.into_iter().map(|row| (row.id, row)).collect();
+        Ok(found
+            .into_iter()
+            .filter_map(|entry| {
+                let row = servers.get(&entry.server_id).filter(|row| row.enabled)?;
+                Some((row.clone(), entry))
+            })
+            .collect())
+    }
+
+    /// What every account of the servers that have the title watched of it. Only servers set
+    /// to sync watch status count; the rest are left out.
+    pub async fn watched(&self, ids: &TitleIds, kind: MediaServerLibraryKind) -> Result<TitleWatches> {
+        let mut out = TitleWatches::default();
+        for (row, entry) in self.items_of(ids, kind).await? {
+            out.on_servers.push(row.name.clone());
+            if !row.sync_watch_status {
+                continue;
+            }
+            out.watch_known = true;
+            let accounts = account::Entity::find()
+                .filter(account::Column::ServerId.eq(row.id))
+                .all(self.inner.db.conn())
+                .await?;
+            let watches: HashMap<String, watch::Model> = watch::Entity::find()
+                .filter(watch::Column::ServerId.eq(row.id))
+                .filter(watch::Column::ItemExternalId.eq(entry.external_id.clone()))
+                .all(self.inner.db.conn())
+                .await?
+                .into_iter()
+                .map(|w| (w.account_id.clone(), w))
+                .collect();
+            // Episodes of a series: Plex counts them in `leafCount`, Jellyfin with seasons.
+            let episodes = if entry.kind == "show" {
+                item::Entity::find()
+                    .filter(item::Column::ServerId.eq(row.id))
+                    .filter(item::Column::ParentExternalId.eq(entry.external_id.clone()))
+                    .filter(item::Column::Kind.eq("season"))
+                    .all(self.inner.db.conn())
+                    .await?
+                    .iter()
+                    .map(|season| season.child_count)
+                    .sum::<i32>()
+            } else {
+                0
+            };
+            for account in accounts {
+                let seen = watches.get(&account.external_id);
+                let plays = seen.map(|w| w.plays).unwrap_or(0);
+                let children = seen.map(|w| w.watched_children).unwrap_or(0);
+                let complete = if entry.kind == "show" {
+                    let total = if episodes > 0 { episodes } else { entry.child_count };
+                    total > 0 && children >= total
+                } else {
+                    plays > 0
+                };
+                out.accounts.push(AccountWatch {
+                    server_id: row.id,
+                    server_name: row.name.clone(),
+                    account_id: account.external_id,
+                    account_name: account.name,
+                    plays,
+                    watched_children: children,
+                    complete,
+                    last_played_at: seen.and_then(|w| w.last_played_at),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Takes the title out of the collections of every enabled server that has it. Says, per
+    /// server, the collections it was taken out of; a server that refused is named with why.
+    pub async fn remove_from_collections(
+        &self,
+        ids: &TitleIds,
+        kind: MediaServerLibraryKind,
+    ) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        let mut failures = Vec::new();
+        for (row, entry) in self.items_of(ids, kind).await? {
+            let api = self.api(&row)?;
+            match api.remove_from_collections(&entry.library_key, &entry.external_id).await {
+                Ok(names) => out.extend(names.into_iter().map(|name| format!("{}: {name}", row.name))),
+                Err(error) => failures.push(format!("{}: {error}", row.name)),
+            }
+        }
+        if !failures.is_empty() {
+            return Err(Error::Internal(failures.join("; ")));
+        }
+        Ok(out)
     }
 
     /// Keeps what a library has. A full read replaces what was known of the library; a read

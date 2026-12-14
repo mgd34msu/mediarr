@@ -1,0 +1,28 @@
+[package]
+name = "mediarr-trash"
+description = "Mediarr TRaSH guide sync: the guide's custom formats, format groups, quality profiles, quality sizes and naming, read from GitHub or from the bundled copy, previewed as a diff and applied to the release pipeline."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+mediarr-core.workspace = true
+mediarr-db.workspace = true
+mediarr-http.workspace = true
+mediarr-releases.workspace = true
+rust-embed.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+utoipa.workspace = true
+
+[lints]
+workspace = true

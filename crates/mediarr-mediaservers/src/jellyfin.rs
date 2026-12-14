@@ -5,7 +5,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
-use crate::client::{Http, ServerApi, SyncedItem, each, int, request_error, small, text, time};
+use crate::client::{Http, ServerApi, SyncedItem, UserWatch, each, int, request_error, small, text, time};
 use crate::error::{Error, Result};
 use crate::model::{FoundLibrary, MediaServerAccount, MediaServerIdentity, MediaServerLibraryKind};
 
@@ -353,6 +353,66 @@ impl ServerApi for Jellyfin {
         };
         self.http.change("a library scan", request).await?;
         Ok(())
+    }
+
+    async fn watches(&self) -> Result<(Vec<MediaServerAccount>, Vec<UserWatch>)> {
+        let accounts = self.accounts().await?;
+        let mut watches = Vec::new();
+        for account in &accounts {
+            let query: Vec<(&str, String)> = vec![
+                ("Recursive", "true".into()),
+                ("IsPlayed", "true".into()),
+                ("IncludeItemTypes", "Movie,Episode".into()),
+                ("Fields", "SeriesId".into()),
+                ("EnableUserData", "true".into()),
+            ];
+            let played = self.paged(&format!("/Users/{}/Items", account.external_id), &query).await?;
+            let mut by_top: std::collections::BTreeMap<String, UserWatch> = std::collections::BTreeMap::new();
+            for entry in &played {
+                let (top, episode) = match text(entry, "Type").as_deref() {
+                    Some("Movie") => (text(entry, "Id"), false),
+                    Some("Episode") => (text(entry, "SeriesId"), true),
+                    _ => (None, false),
+                };
+                let Some(top) = top else { continue };
+                let data = &entry["UserData"];
+                let slot = by_top.entry(top.clone()).or_insert_with(|| UserWatch {
+                    account_id: account.external_id.clone(),
+                    item_external_id: top,
+                    ..UserWatch::default()
+                });
+                slot.plays += small(data, "PlayCount").unwrap_or(1).max(1);
+                if episode {
+                    slot.watched_children += 1;
+                }
+                let last = time(data, "LastPlayedDate");
+                if last > slot.last_played_at {
+                    slot.last_played_at = last;
+                }
+            }
+            watches.extend(by_top.into_values());
+        }
+        Ok((accounts, watches))
+    }
+
+    async fn remove_from_collections(&self, _key: &str, external_id: &str) -> Result<Vec<String>> {
+        let admin = self.admin().await?;
+        let query: Vec<(&str, String)> = vec![("Recursive", "true".into()), ("IncludeItemTypes", "BoxSet".into())];
+        let collections = self.paged(&format!("/Users/{admin}/Items"), &query).await?;
+        let mut removed = Vec::new();
+        for collection in &collections {
+            let Some(id) = text(collection, "Id") else { continue };
+            let children = self.paged(&format!("/Users/{admin}/Items"), &[("ParentId", id.clone())]).await?;
+            if !children.iter().any(|child| text(child, "Id").as_deref() == Some(external_id)) {
+                continue;
+            }
+            let request = self
+                .with_auth(self.http.request("DELETE", &format!("/Collections/{id}/Items"))?, Some(&self.token))?
+                .query(&[("Ids", external_id)]);
+            self.http.change("taking an item out of a collection", request).await?;
+            removed.push(text(collection, "Name").unwrap_or(id));
+        }
+        Ok(removed)
     }
 
     fn link(&self, external_url: Option<&str>, server_id: Option<&str>, external_id: &str) -> Option<String> {

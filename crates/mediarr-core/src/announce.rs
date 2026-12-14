@@ -45,10 +45,13 @@ pub enum AnnouncementKind {
     ImportComplete,
     /// A subtitle was downloaded, upgraded, uploaded or translated.
     SubtitleDownload,
+    /// Housekeeping of the library or of its settings did something or wants a look: the
+    /// TRaSH guide sync, maintenance rules.
+    Maintenance,
 }
 
 impl AnnouncementKind {
-    pub const ALL: [AnnouncementKind; 14] = [
+    pub const ALL: [AnnouncementKind; 15] = [
         AnnouncementKind::Grab,
         AnnouncementKind::Download,
         AnnouncementKind::Upgrade,
@@ -63,6 +66,7 @@ impl AnnouncementKind {
         AnnouncementKind::ManualInteractionRequired,
         AnnouncementKind::ImportComplete,
         AnnouncementKind::SubtitleDownload,
+        AnnouncementKind::Maintenance,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -81,6 +85,7 @@ impl AnnouncementKind {
             AnnouncementKind::ManualInteractionRequired => "manualInteractionRequired",
             AnnouncementKind::ImportComplete => "importComplete",
             AnnouncementKind::SubtitleDownload => "subtitleDownload",
+            AnnouncementKind::Maintenance => "maintenance",
         }
     }
 }
@@ -343,6 +348,16 @@ pub enum Body {
     },
     #[serde(rename_all = "camelCase")]
     SubtitleDownload { title: TitleInfo, items: Vec<ItemInfo>, subtitle: SubtitleInfo },
+    /// Housekeeping did something or found something to look at.
+    #[serde(rename_all = "camelCase")]
+    Maintenance {
+        /// What did it: `TRaSH Guides`, or the name of a maintenance rule.
+        source: String,
+        /// One line saying what happened.
+        subject: String,
+        /// The details, one thing per line.
+        lines: Vec<String>,
+    },
 }
 
 /// One thing that happened, to be told to whoever listens.
@@ -375,6 +390,7 @@ impl Announcement {
             Body::ManualInteractionRequired { .. } => AnnouncementKind::ManualInteractionRequired,
             Body::ImportComplete { .. } => AnnouncementKind::ImportComplete,
             Body::SubtitleDownload { .. } => AnnouncementKind::SubtitleDownload,
+            Body::Maintenance { .. } => AnnouncementKind::Maintenance,
         }
     }
 
@@ -390,7 +406,10 @@ impl Announcement {
             | Body::SubtitleDownload { title, .. }
             | Body::ImportComplete { title, .. } => Some(title),
             Body::ManualInteractionRequired { title, .. } => title.as_ref(),
-            Body::HealthIssue { .. } | Body::HealthRestored { .. } | Body::ApplicationUpdate { .. } => None,
+            Body::HealthIssue { .. }
+            | Body::HealthRestored { .. }
+            | Body::ApplicationUpdate { .. }
+            | Body::Maintenance { .. } => None,
         }
     }
 }

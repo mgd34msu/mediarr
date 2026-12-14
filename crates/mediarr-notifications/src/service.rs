@@ -67,6 +67,7 @@ pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
         AnnouncementKind::ManualInteractionRequired => t.on_manual_interaction_required,
         AnnouncementKind::ImportComplete => t.on_import_complete,
         AnnouncementKind::SubtitleDownload => t.on_subtitle_download,
+        AnnouncementKind::Maintenance => t.on_maintenance,
     };
     if !on {
         return false;
@@ -81,7 +82,7 @@ pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
             "warning" => t.include_health_warnings,
             _ => false,
         },
-        Body::ApplicationUpdate { .. } => true,
+        Body::ApplicationUpdate { .. } | Body::Maintenance { .. } => true,
         body => {
             let tags = stored.tags();
             if tags.is_empty() {

@@ -48,6 +48,7 @@ impl Stored {
             on_manual_interaction_required: r.on_manual_interaction_required,
             on_import_complete: r.on_import_complete,
             on_subtitle_download: r.on_subtitle_download,
+            on_maintenance: r.on_maintenance,
         }
     }
 
@@ -117,6 +118,7 @@ fn fill(active: &mut notification::ActiveModel, checked: &Checked) {
     active.on_manual_interaction_required = Set(t.on_manual_interaction_required);
     active.on_import_complete = Set(t.on_import_complete);
     active.on_subtitle_download = Set(t.on_subtitle_download);
+    active.on_maintenance = Set(t.on_maintenance);
     active.tags = Set(Value::from(checked.tags.clone()));
 }
 

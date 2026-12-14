@@ -31,6 +31,8 @@ pub struct Triggers {
     pub on_import_complete: bool,
     /// When a subtitle is downloaded, upgraded, uploaded or translated.
     pub on_subtitle_download: bool,
+    /// When the TRaSH guide sync or a maintenance rule did something or wants a look.
+    pub on_maintenance: bool,
 }
 
 impl Triggers {
@@ -50,6 +52,7 @@ impl Triggers {
             || self.on_manual_interaction_required
             || self.on_import_complete
             || self.on_subtitle_download
+            || self.on_maintenance
     }
 }
 

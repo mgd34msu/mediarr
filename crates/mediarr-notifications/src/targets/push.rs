@@ -683,7 +683,7 @@ impl Target for Pushcut {
         let (usage, note) = usage_and_note(ctx, announcement);
         let title = if matches!(
             note.kind,
-            K::HealthIssue | K::HealthRestored | K::ApplicationUpdate | K::ManualInteractionRequired
+            K::HealthIssue | K::HealthRestored | K::ApplicationUpdate | K::ManualInteractionRequired | K::Maintenance
         ) {
             &note.branded
         } else {

@@ -78,6 +78,14 @@ pub struct ClientItem {
     pub can_be_removed: bool,
     /// Mediarr already removed it from the client.
     pub removed: bool,
+    /// Peers with the whole download the client is connected to, when the client says.
+    #[schema(required = true)]
+    pub seeds: Option<i64>,
+    /// Other peers the client is connected to, when the client says.
+    #[schema(required = true)]
+    pub peers: Option<i64>,
+    /// The client is still fetching the torrent's metadata (a magnet link).
+    pub fetching_metadata: bool,
 }
 
 impl ClientItem {
@@ -98,6 +106,9 @@ impl ClientItem {
             can_move_files: false,
             can_be_removed: false,
             removed: false,
+            seeds: None,
+            peers: None,
+            fetching_metadata: false,
         }
     }
 }

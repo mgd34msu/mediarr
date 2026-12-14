@@ -316,6 +316,9 @@ impl Target for Slack {
             Body::SubtitleDownload { .. } => {
                 self.push(ctx, &note.title, vec![attachment(&ctx.app.name, &note.body, Some("good"))]).await
             }
+            Body::Maintenance { source, .. } => {
+                self.push(ctx, &note.title, vec![attachment(source, &note.body, Some("warning"))]).await
+            }
             Body::TitleAdded { .. } => Ok(()),
         }
     }

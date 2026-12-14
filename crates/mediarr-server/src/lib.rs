@@ -80,6 +80,7 @@ pub(crate) async fn gates(overrides: &Overrides) -> Result<(Config, Fs, HttpClie
     // read only from these.
     let mut hosts = mediarr_metadata::hosts()?;
     hosts.merge(&mediarr_importlists::hosts()?);
+    hosts.merge(&mediarr_trash::hosts()?);
     #[allow(clippy::disallowed_methods)] // The one place the HTTP client is built.
     let http = HttpClient::builder().policy(hosts).safe_mode(config.safe_mode).build()?;
     Ok((config, fs, http))
@@ -203,6 +204,7 @@ pub fn extensions() -> Vec<Arc<dyn mediarr_core::extension::Extension>> {
         mediarr_importlists::extension(),
         mediarr_movies::extension(),
         mediarr_tv::extension(),
+        mediarr_trash::extension(),
     ]
 }
 

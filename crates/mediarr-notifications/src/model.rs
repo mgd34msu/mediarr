@@ -133,6 +133,7 @@ pub const COMMON: &[AnnouncementKind] = &[
     AnnouncementKind::ManualInteractionRequired,
     AnnouncementKind::ImportComplete,
     AnnouncementKind::SubtitleDownload,
+    AnnouncementKind::Maintenance,
 ];
 
 /// Everything.
