@@ -201,7 +201,7 @@ pub fn apply(template: &str, vars: &Variables, modifier: Option<Modifier>) -> Re
     let simple: Vec<(String, String)> =
         VARIABLE.captures_iter(&snapshot).map(|c| (c[0].to_string(), c[1].to_string())).collect();
     for (all, variable) in simple {
-        let value = vars.lookup(&variable)?.render().map(|v| modify(v)).unwrap_or_default();
+        let value = vars.lookup(&variable)?.render().map(&modify).unwrap_or_default();
         out = out.replace(&all, &value);
     }
     Ok(out)

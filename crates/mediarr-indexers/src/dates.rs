@@ -139,11 +139,10 @@ pub fn from_unknown(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, Inv
     if let Some(t) = parse_rfc1123z(&s) {
         return Ok(t);
     }
-    if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
-        if let Ok(n) = s.parse::<i64>() {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
+        && let Ok(n) = s.parse::<i64>() {
             return from_unix(n).ok_or_else(|| failed("timestamp out of range".into()));
         }
-    }
     if s.to_lowercase().contains("now") {
         return Ok(now);
     }
@@ -365,7 +364,7 @@ pub fn parse_dotnet_exact(input: &str, format: &str, now: DateTime<Utc>) -> Opti
                 }
             }
             Token::Year(n) => {
-                let v = if n <= 2 { take_digits(&s, &mut pos, if n == 1 { 1 } else { 2 }, 2)? } else { take_digits(&s, &mut pos, n.max(4).min(4), 5)? };
+                let v = if n <= 2 { take_digits(&s, &mut pos, if n == 1 { 1 } else { 2 }, 2)? } else { take_digits(&s, &mut pos, 4, 5)? };
                 year = Some(if n <= 2 { if v < 50 { 2000 + v } else { 1900 + v } } else { v });
                 date_given = true;
             }

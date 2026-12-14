@@ -121,8 +121,8 @@ pub fn translate(pattern: &str) -> String {
         }
         if c == '(' && chars.get(i + 1) == Some(&'?') {
             // (?'name' ... ) and (?<name> ... ) as (?P<name> ... ).
-            if chars.get(i + 2) == Some(&'\'') {
-                if let Some(end) = chars[i + 3..].iter().position(|x| *x == '\'').map(|p| i + 3 + p) {
+            if chars.get(i + 2) == Some(&'\'')
+                && let Some(end) = chars[i + 3..].iter().position(|x| *x == '\'').map(|p| i + 3 + p) {
                     let name: String = chars[i + 3..end].iter().collect();
                     out.push_str("(?P<");
                     out.push_str(&name);
@@ -130,9 +130,8 @@ pub fn translate(pattern: &str) -> String {
                     i = end + 1;
                     continue;
                 }
-            }
-            if chars.get(i + 2) == Some(&'<') && !matches!(chars.get(i + 3), Some('=') | Some('!')) {
-                if let Some(end) = chars[i + 3..].iter().position(|x| *x == '>').map(|p| i + 3 + p) {
+            if chars.get(i + 2) == Some(&'<') && !matches!(chars.get(i + 3), Some('=') | Some('!'))
+                && let Some(end) = chars[i + 3..].iter().position(|x| *x == '>').map(|p| i + 3 + p) {
                     let name: String = chars[i + 3..end].iter().collect();
                     out.push_str("(?P<");
                     out.push_str(&name);
@@ -140,7 +139,6 @@ pub fn translate(pattern: &str) -> String {
                     i = end + 1;
                     continue;
                 }
-            }
         }
         out.push(c);
         i += 1;
@@ -253,7 +251,7 @@ fn parse_replacement(re: &Regex, replacement: &str) -> Vec<Piece> {
                     flush(&mut text, &mut pieces);
                     pieces.push(Piece::Group(n));
                     i = end + 1;
-                } else if names.iter().any(|g| *g == Some(name.as_str())) {
+                } else if names.contains(&Some(name.as_str())) {
                     flush(&mut text, &mut pieces);
                     pieces.push(Piece::Named(name));
                     i = end + 1;

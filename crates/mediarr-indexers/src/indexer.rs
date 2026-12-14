@@ -174,13 +174,13 @@ pub fn cleanup(protocol: Protocol, releases: Vec<Release>) -> Vec<Release> {
         }
         if protocol == Protocol::Torrent {
             match r.download_volume_factor {
-                Some(f) if f == 0.0 => r.add_flag(IndexerFlag::FreeLeech),
-                Some(f) if f == 0.5 => r.add_flag(IndexerFlag::HalfLeech),
+                Some(0.0) => r.add_flag(IndexerFlag::FreeLeech),
+                Some(0.5) => r.add_flag(IndexerFlag::HalfLeech),
                 _ => {}
             }
             match r.upload_volume_factor {
-                Some(f) if f == 0.0 => r.add_flag(IndexerFlag::NeutralLeech),
-                Some(f) if f == 2.0 => r.add_flag(IndexerFlag::DoubleUpload),
+                Some(0.0) => r.add_flag(IndexerFlag::NeutralLeech),
+                Some(2.0) => r.add_flag(IndexerFlag::DoubleUpload),
                 _ => {}
             }
             if r.scene == Some(true) {

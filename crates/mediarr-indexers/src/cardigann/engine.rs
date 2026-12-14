@@ -889,10 +889,10 @@ impl Cardigann {
                 while i < rows.len() {
                     let current = rows[i];
                     let end = (i + 1 + after).min(rows.len());
-                    for merge in rows[i + 1..end].to_vec() {
+                    let merged: Vec<_> = rows.drain(i + 1..end).collect();
+                    for merge in merged {
                         dom.move_children(merge, current);
                     }
-                    rows.drain(i + 1..end);
                     i += 1;
                 }
             }

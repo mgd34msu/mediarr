@@ -607,8 +607,8 @@ impl Newznab {
         let mut kind = query.kind;
         // The id is sent without its "tt", seven digits at least, as the APIs expect it.
         let imdb_short = query.full_imdb_id().map(|i| i.trim_start_matches("tt").to_string());
-        let mode_available;
-        match query.kind {
+        
+        let mode_available = match query.kind {
             SearchType::Movie => {
                 if let Some(id) = query.tmdb_id.filter(|_| has(&c.movie_search, SearchParam::TmdbId)) {
                     set(&mut params, "tmdbid", id.to_string());
@@ -619,7 +619,7 @@ impl Newznab {
                 if let Some(id) = query.trakt_id.filter(|_| has(&c.movie_search, SearchParam::TraktId)) {
                     set(&mut params, "traktid", id.to_string());
                 }
-                mode_available = c.movie_search_available();
+                c.movie_search_available()
             }
             SearchType::Music => {
                 if present(&query.artist) && has(&c.music_search, SearchParam::Artist) {
@@ -628,7 +628,7 @@ impl Newznab {
                 if present(&query.album) && has(&c.music_search, SearchParam::Album) {
                     set(&mut params, "album", query.album.clone().unwrap_or_default());
                 }
-                mode_available = c.music_search_available();
+                c.music_search_available()
             }
             SearchType::Tv => {
                 if let Some(id) = query.tvdb_id.filter(|_| has(&c.tv_search, SearchParam::TvdbId)) {
@@ -652,7 +652,7 @@ impl Newznab {
                 if present(&query.episode) && has(&c.tv_search, SearchParam::Ep) {
                     set(&mut params, "ep", query.episode.clone().unwrap_or_default());
                 }
-                mode_available = c.tv_search_available();
+                c.tv_search_available()
             }
             SearchType::Book => {
                 if present(&query.author) && has(&c.book_search, SearchParam::Author) {
@@ -661,10 +661,10 @@ impl Newznab {
                 if present(&query.title) && has(&c.book_search, SearchParam::Title) {
                     set(&mut params, "title", query.title.clone().unwrap_or_default());
                 }
-                mode_available = c.book_search_available();
+                c.book_search_available()
             }
-            SearchType::Search => mode_available = !c.search.is_empty(),
-        }
+            SearchType::Search => !c.search.is_empty(),
+        };
         let term = query.term().replace('+', " ");
         if params.is_empty() {
             kind = SearchType::Search;

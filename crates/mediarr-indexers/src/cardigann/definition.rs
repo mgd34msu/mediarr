@@ -596,11 +596,10 @@ impl Reader {
             if !SETTING_TYPES.contains(&field.kind.as_str()) {
                 self.problem(&format!("{at}.type"), Some(n), format!("{:?} is not a known setting type", field.kind));
             }
-            if field.kind == "select" {
-                if field.options.is_empty() {
+            if field.kind == "select"
+                && field.options.is_empty() {
                     self.problem(&format!("{at}.options"), Some(n), "a select needs options".into());
                 }
-            }
             if out.iter().any(|f: &SettingsField| f.name == field.name) {
                 self.problem(&format!("{at}.name"), Some(n), format!("{:?} is given twice", field.name));
             }

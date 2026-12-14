@@ -26,6 +26,7 @@ use crate::categories::{self, Category};
 use crate::http::{FlareSolverr, HttpRequest, IndexerHttp};
 use crate::indexer::{self, FetchResult, Indexer, IndexerError, IndexerInfo, Session};
 use crate::model::{Capabilities, Privacy, Protocol, Release, SearchParam};
+use crate::native::{self, NativeSettings};
 use crate::newznab::{self, Newznab, NewznabSettings};
 use crate::search::{SearchQuery, SearchType};
 use crate::store::{BackOff, app_profile, indexer as indexer_row, indexer_history, indexer_proxy, indexer_status};
@@ -33,8 +34,13 @@ use crate::store::{BackOff, app_profile, indexer as indexer_row, indexer_history
 /// The kind of resource indexers are, for tags and events.
 pub const RESOURCE: &str = "indexer";
 
-/// The implementations an indexer can have.
+/// The generic implementations an indexer can have; the native ones are in [`native::all`].
 pub const IMPLEMENTATIONS: &[&str] = &["Cardigann", "Newznab", "Torznab"];
+
+/// Whether an implementation name is one an indexer can have.
+pub fn is_implementation(name: &str) -> bool {
+    IMPLEMENTATIONS.contains(&name) || native::find(name).is_some()
+}
 
 /// Settings of the indexer service.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -98,7 +104,8 @@ pub struct FieldOption {
 pub struct SchemaField {
     pub name: String,
     pub label: String,
-    /// `textbox`, `password`, `number`, `checkbox`, `select` or `info`.
+    /// `textbox`, `password`, `number`, `checkbox`, `select`, `multiselect` (its value a list of
+    /// option values) or `info`.
     #[serde(rename = "type")]
     pub kind: String,
     #[schema(value_type = serde_json::Value)]
@@ -113,26 +120,26 @@ pub struct SchemaField {
 }
 
 impl SchemaField {
-    fn new(name: &str, label: &str, kind: &str, value: Json) -> Self {
+    pub fn new(name: &str, label: &str, kind: &str, value: Json) -> Self {
         Self { name: name.into(), label: label.into(), kind: kind.into(), value, options: Vec::new(), help_text: None, advanced: false, secret: false }
     }
 
-    fn help(mut self, text: &str) -> Self {
+    pub fn help(mut self, text: &str) -> Self {
         self.help_text = Some(text.into());
         self
     }
 
-    fn advanced(mut self) -> Self {
+    pub fn advanced(mut self) -> Self {
         self.advanced = true;
         self
     }
 
-    fn secret(mut self) -> Self {
+    pub fn secret(mut self) -> Self {
         self.secret = true;
         self
     }
 
-    fn options(mut self, options: Vec<FieldOption>) -> Self {
+    pub fn options(mut self, options: Vec<FieldOption>) -> Self {
         self.options = options;
         self
     }
@@ -701,6 +708,9 @@ impl Catalog {
     }
 }
 
+/// A built indexer with the row it was built from.
+type LiveIndexer = (indexer_row::Model, Arc<dyn Indexer>);
+
 #[derive(Clone)]
 pub struct Indexers {
     db: Db,
@@ -711,7 +721,7 @@ pub struct Indexers {
     catalog: Arc<RwLock<Catalog>>,
     started: DateTime<Utc>,
     /// Built indexers, kept for what they learn while running (capabilities, login pages).
-    live: Arc<Mutex<HashMap<i64, (indexer_row::Model, Arc<dyn Indexer>)>>>,
+    live: Arc<Mutex<HashMap<i64, LiveIndexer>>>,
     secret: Arc<Mutex<Option<String>>>,
     /// What each media type declared about its use of the indexers, by media type id.
     uses: Arc<RwLock<Vec<(String, IndexerUse)>>>,
@@ -728,7 +738,29 @@ fn not_found(id: i64) -> Error {
 }
 
 fn protocol_of(implementation: &str) -> Protocol {
-    if implementation == "Newznab" { Protocol::Usenet } else { Protocol::Torrent }
+    match native::find(implementation) {
+        Some(n) => (n.info)().protocol,
+        None if implementation == "Newznab" => Protocol::Usenet,
+        None => Protocol::Torrent,
+    }
+}
+
+/// The fields of a native indexer: the site address chosen from its links, its own settings,
+/// and those every indexer has.
+pub fn native_fields(n: &native::NativeDefinition) -> Vec<SchemaField> {
+    let info = (n.info)();
+    let mut out = Vec::new();
+    if !info.links.is_empty() {
+        let links: Vec<FieldOption> = info.links.iter().map(|l| FieldOption { value: l.clone(), name: l.clone() }).collect();
+        out.push(
+            SchemaField::new("baseUrl", "Base URL", "select", json!(info.links.first().cloned().unwrap_or_default()))
+                .options(links)
+                .help("The address of the site to use"),
+        );
+    }
+    out.extend((n.fields)());
+    out.extend(common_fields(info.protocol));
+    out
 }
 
 fn indexer_error(e: &IndexerError) -> String {
@@ -779,11 +811,35 @@ impl Indexers {
         }
         out.push(self.newznab_schema(Protocol::Usenet, "Generic Newznab", "", "/api", &preset_caps(&[])));
         out.push(self.newznab_schema(Protocol::Torrent, "Generic Torznab", "", "/api", &preset_caps(&[])));
+        for n in native::all() {
+            out.push(Self::native_schema(n));
+        }
         for entry in self.catalog().entries() {
             let Ok(def) = &entry.definition else { continue };
             out.push(Self::cardigann_schema(def, if entry.custom { "custom" } else { "bundled" }));
         }
         out
+    }
+
+    fn native_schema(n: &native::NativeDefinition) -> IndexerSchema {
+        let info = (n.info)();
+        IndexerSchema {
+            implementation: n.implementation.into(),
+            definition: None,
+            name: info.name.clone(),
+            description: info.description.clone(),
+            language: info.language.clone(),
+            protocol: info.protocol,
+            privacy: info.privacy,
+            links: info.links.clone(),
+            supports_rss: info.supports_rss,
+            supports_search: info.supports_search,
+            supports_redirect: info.supports_redirect,
+            supports_pagination: info.supports_pagination,
+            capabilities: CapabilitiesResource::from(&info.capabilities),
+            fields: native_fields(n),
+            source: "native".into(),
+        }
     }
 
     fn newznab_schema(&self, protocol: Protocol, name: &str, url: &str, path: &str, caps: &Capabilities) -> IndexerSchema {
@@ -848,7 +904,13 @@ impl Indexers {
                 let known = row.capabilities.as_ref().and_then(|c| c.get("xml")).and_then(Json::as_str).and_then(|xml| newznab::parse_caps(xml, "").ok());
                 Ok(Arc::new(Newznab::new(protocol, settings, known)))
             }
-            other => Err(Error::invalid(format!("{other:?} is not an indexer implementation"))),
+            other => match native::find(other) {
+                Some(n) => {
+                    let info = (n.info)();
+                    (n.build)(NativeSettings::new(&fields, &info.links)).map_err(|e| Error::invalid(e.to_string()))
+                }
+                None => Err(Error::invalid(format!("{other:?} is not an indexer implementation"))),
+            },
         }
     }
 
@@ -909,10 +971,14 @@ impl Indexers {
                 Some(def) => (Some(self.live(row).map(|i| i.info().clone()).unwrap_or_else(|_| definition_info(&def))), cardigann_fields(&def), false),
                 None => (None, Vec::new(), true),
             },
-            _ => {
+            "Newznab" | "Torznab" => {
                 let s = newznab_settings(&fields);
                 (self.live(row).ok().map(|i| i.info().clone()), newznab_fields(protocol, &s.base_url, &s.api_path), false)
             }
+            other => match native::find(other) {
+                Some(n) => (Some(self.live(row).map(|i| i.info().clone()).unwrap_or_else(|_| (n.info)())), native_fields(n), false),
+                None => (None, Vec::new(), true),
+            },
         };
         let info = info.unwrap_or_else(|| IndexerInfo {
             name: row.name.clone(),
@@ -982,7 +1048,7 @@ impl Indexers {
     /// Checks an input and turns it into the values to store.
     async fn checked(&self, input: &IndexerInput, existing: Option<&indexer_row::Model>) -> Result<(String, Json, i64)> {
         let name = text::required("the name of an indexer", &input.name, 190)?;
-        if !IMPLEMENTATIONS.contains(&input.implementation.as_str()) {
+        if !is_implementation(&input.implementation) {
             return Err(Error::invalid(format!("{:?} is not an indexer implementation", input.implementation)));
         }
         if input.implementation == "Cardigann" {
@@ -1005,6 +1071,9 @@ impl Indexers {
                     map.insert(f.name.clone(), Json::String(value));
                 }
                 Json::Bool(_) | Json::Number(_) | Json::Null => {
+                    map.insert(f.name.clone(), f.value.clone());
+                }
+                Json::Array(items) if items.len() <= 500 && items.iter().all(|v| v.is_number() || v.as_str().is_some_and(|s| s.len() <= 200)) => {
                     map.insert(f.name.clone(), f.value.clone());
                 }
                 _ => return Err(Error::invalid(format!("the field {} must be text, a number or true/false", f.name))),
@@ -1042,6 +1111,22 @@ impl Indexers {
                         {
                             out.push(problem(&s.name, "is not one of the options"));
                         }
+                    }
+                }
+            }
+            other if native::find(other).is_some() => {
+                if let Some(n) = native::find(other) {
+                    let info = (n.info)();
+                    if let Some(url) = field_text(fields, "baseUrl").filter(|u| !u.trim().is_empty())
+                        && !info.links.is_empty()
+                    {
+                        match url::Url::parse(&url) {
+                            Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => {}
+                            _ => out.push(problem("baseUrl", "must be an http or https address")),
+                        }
+                    }
+                    for (field, message) in (n.validate)(&NativeSettings::new(fields, &info.links)) {
+                        out.push(FieldProblem { field, message });
                     }
                 }
             }
@@ -2290,7 +2375,7 @@ pub fn aggregate(rows: &[indexer_history::Model], names: &HashMap<i64, String>) 
         }
     }
     let mut indexers: Vec<IndexerStats> = by_indexer.into_values().collect();
-    indexers.sort_by(|a, b| text::order_key(&a.indexer_name).cmp(&text::order_key(&b.indexer_name)));
+    indexers.sort_by_key(|a| text::order_key(&a.indexer_name));
     Stats { indexers, sources: by_source.into_values().collect() }
 }
 

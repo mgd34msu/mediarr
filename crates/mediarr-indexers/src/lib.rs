@@ -10,6 +10,7 @@ pub mod http;
 pub mod indexer;
 pub mod magnet;
 pub mod model;
+pub mod native;
 pub mod newznab;
 pub mod parse_util;
 pub mod search;
