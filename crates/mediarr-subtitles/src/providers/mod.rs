@@ -26,6 +26,7 @@ mod karagarga;
 mod names;
 mod opensubtitlescom;
 mod prijevodionline;
+mod romanian;
 mod subdl;
 mod subsarr;
 mod subsdump;
@@ -679,6 +680,9 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(karagarga::Karagarga),
         Arc::new(opensubtitlescom::OpenSubtitlesCom),
         Arc::new(prijevodionline::PrijevodiOnline),
+        Arc::new(romanian::RegieLive),
+        Arc::new(romanian::SubtitrariNoi),
+        Arc::new(romanian::Titrari),
         Arc::new(subdl::SubDl),
         Arc::new(subsarr::Subsarr),
         Arc::new(subsdump::SubsDump),
