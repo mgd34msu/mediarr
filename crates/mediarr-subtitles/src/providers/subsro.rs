@@ -50,8 +50,10 @@ impl SubsRo {
                     ));
                 }
                 500.. => {
-                    return Err(cx
-                        .err(ProviderErrorKind::ApiThrottled, format!("server error {}", response.status())));
+                    return Err(cx.err(
+                        ProviderErrorKind::ApiThrottled,
+                        format!("server error {}", response.status()),
+                    ));
                 }
                 _ => return Ok(response),
             }

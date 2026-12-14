@@ -6,7 +6,7 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Servers)]
+    vec![Box::new(Servers), Box::new(Watches)]
 }
 
 #[derive(Debug)]
@@ -114,6 +114,65 @@ impl MigrationTrait for Servers {
                 .table("media_server_item")
                 .col("server_id")
                 .col("library_key")
+                .to_owned(),
+        )
+        .await
+    }
+}
+
+/// What each account of a server watched, for maintenance rules that go by who watched what.
+#[derive(Debug)]
+pub struct Watches;
+
+impl MigrationName for Watches {
+    fn name(&self) -> &str {
+        "mediaservers_0002_watches"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Watches {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.create_table(
+            Table::create()
+                .table("media_server_account")
+                .col(big_pk_auto("id"))
+                .col(big_integer("server_id"))
+                .col(string_len("external_id", 200))
+                .col(string_len("name", 300))
+                .col(timestamp_with_time_zone("synced_at"))
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .name("ux_media_server_account_external")
+                .table("media_server_account")
+                .col("server_id")
+                .col("external_id")
+                .unique()
+                .to_owned(),
+        )
+        .await?;
+        m.create_table(
+            Table::create()
+                .table("media_server_watch")
+                .col(big_pk_auto("id"))
+                .col(big_integer("server_id"))
+                .col(string_len("account_id", 200))
+                .col(string_len("item_external_id", 200))
+                .col(integer("plays"))
+                .col(integer("watched_children"))
+                .col(timestamp_with_time_zone_null("last_played_at"))
+                .to_owned(),
+        )
+        .await?;
+        m.create_index(
+            Index::create()
+                .name("ix_media_server_watch_item")
+                .table("media_server_watch")
+                .col("server_id")
+                .col("item_external_id")
                 .to_owned(),
         )
         .await

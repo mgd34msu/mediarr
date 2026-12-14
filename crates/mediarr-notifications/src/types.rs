@@ -39,6 +39,8 @@ pub struct Triggers {
     pub on_download_failure: bool,
     /// Files of a download could not be imported (upstream Lidarr's `OnImportFailure`).
     pub on_import_failure: bool,
+    /// When the TRaSH guide sync or a maintenance rule did something or wants a look.
+    pub on_maintenance: bool,
 }
 
 impl Triggers {
@@ -62,6 +64,7 @@ impl Triggers {
             || self.on_retag
             || self.on_download_failure
             || self.on_import_failure
+            || self.on_maintenance
     }
 }
 

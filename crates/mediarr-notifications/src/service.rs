@@ -71,6 +71,7 @@ pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
         AnnouncementKind::Retag => t.on_retag,
         AnnouncementKind::DownloadFailure => t.on_download_failure,
         AnnouncementKind::ImportFailure => t.on_import_failure,
+        AnnouncementKind::Maintenance => t.on_maintenance,
     };
     if !on {
         return false;
@@ -85,7 +86,7 @@ pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
             "warning" => t.include_health_warnings,
             _ => false,
         },
-        Body::ApplicationUpdate { .. } => true,
+        Body::ApplicationUpdate { .. } | Body::Maintenance { .. } => true,
         body => {
             let tags = stored.tags();
             if tags.is_empty() {

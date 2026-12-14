@@ -2455,6 +2455,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mediarr-maintenance"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "mediarr-core",
+ "mediarr-db",
+ "mediarr-downloads",
+ "mediarr-import",
+ "mediarr-mediaservers",
+ "mediarr-movies",
+ "mediarr-tv",
+ "mediarr-users",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "utoipa",
+]
+
+[[package]]
 name = "mediarr-mediaservers"
 version = "0.1.0"
 dependencies = [
@@ -2628,6 +2649,7 @@ dependencies = [
  "mediarr-import",
  "mediarr-importlists",
  "mediarr-indexers",
+ "mediarr-maintenance",
  "mediarr-mediaservers",
  "mediarr-metadata",
  "mediarr-metafiles",
@@ -2636,6 +2658,7 @@ dependencies = [
  "mediarr-notifications",
  "mediarr-releases",
  "mediarr-subtitles",
+ "mediarr-trash",
  "mediarr-tv",
  "mediarr-users",
  "mime_guess",
@@ -2694,6 +2717,25 @@ dependencies = [
  "url",
  "utoipa",
  "zip",
+]
+
+[[package]]
+name = "mediarr-trash"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "flate2",
+ "mediarr-core",
+ "mediarr-db",
+ "mediarr-http",
+ "mediarr-releases",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "utoipa",
 ]
 
 [[package]]

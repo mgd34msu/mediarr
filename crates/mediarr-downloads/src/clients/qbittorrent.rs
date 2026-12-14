@@ -194,6 +194,10 @@ struct Torrent {
     seeding_time: Option<i64>,
     #[serde(default)]
     last_activity: i64,
+    #[serde(default)]
+    num_seeds: Option<i64>,
+    #[serde(default)]
+    num_leechs: Option<i64>,
 }
 
 fn minus_two() -> f64 {
@@ -600,6 +604,9 @@ impl DownloadClient for QBittorrent {
                 (torrent.eta >= 0 && torrent.eta <= 365 * 24 * 3600 && torrent.eta != 8_640_000)
                     .then_some(torrent.eta);
             item.seed_ratio = Some(torrent.ratio);
+            item.seeds = torrent.num_seeds;
+            item.peers = torrent.num_leechs;
+            item.fetching_metadata = matches!(torrent.state.as_str(), "metaDL" | "forcedMetaDL");
             // Removal needs the torrent stopped as well: a ratio set on the torrent itself is
             // not always given out by the API.
             let done_seeding = matches!(torrent.state.as_str(), "pausedUP" | "stoppedUP")

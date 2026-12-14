@@ -175,6 +175,9 @@ const TORRENT_FIELDS: &[&str] = &[
     "fileCount",
     "file-count",
     "labels",
+    "peersSendingToUs",
+    "peersGettingFromUs",
+    "metadataPercentComplete",
 ];
 
 #[derive(Debug, Default, Deserialize)]
@@ -200,6 +203,9 @@ struct Torrent {
     #[serde(rename = "file-count")]
     transmission_file_count: Option<i64>,
     labels: Vec<String>,
+    peers_sending_to_us: Option<i64>,
+    peers_getting_from_us: Option<i64>,
+    metadata_percent_complete: Option<f64>,
 }
 
 impl Torrent {
@@ -569,6 +575,9 @@ impl DownloadClient for Transmission {
                 torrent.uploaded_ever as f64 / torrent.downloaded_ever as f64
             };
             item.seed_ratio = Some(ratio);
+            item.seeds = torrent.peers_sending_to_us;
+            item.peers = torrent.peers_getting_from_us;
+            item.fetching_metadata = torrent.metadata_percent_complete.is_some_and(|m| m < 1.0);
             if torrent.eta >= 0 {
                 // Some versions give milliseconds; anything beyond a year cannot be seconds.
                 item.remaining_time =

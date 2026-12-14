@@ -42,6 +42,8 @@ const SETTINGS: SectionTab[] = [
   { to: "/settings/media-servers", label: "Media servers", icon: "server" },
   { to: "/settings/subtitles", label: "Subtitles", icon: "logs" },
   { to: "/settings/users", label: "Users", icon: "users" },
+  { to: "/settings/trash-guides", label: "TRaSH Guides", icon: "star" },
+  { to: "/settings/maintenance", label: "Maintenance rules", icon: "tasks" },
 ];
 
 const ACTIVITY: SectionTab[] = [

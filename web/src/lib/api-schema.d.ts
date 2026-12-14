@@ -2404,6 +2404,115 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/maintenance/rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every rule. */
+        get: operations["listMaintenanceRules"];
+        put?: never;
+        /** Adds a rule. A new rule only does dry runs unless `dryRun` is false. */
+        post: operations["createMaintenanceRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/maintenance/rule/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One rule. */
+        get: operations["getMaintenanceRule"];
+        /** Changes a rule. Its kind stays. */
+        put: operations["updateMaintenanceRule"];
+        post?: never;
+        /** Deletes a rule. Its runs stay in the history. */
+        delete: operations["deleteMaintenanceRule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/maintenance/rule/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Runs a rule now and returns its report. A real run of a rule that deletes is refused in
+         *     safe mode.
+         */
+        post: operations["runMaintenanceRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/maintenance/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Runs newest first: dry-run reports and real runs. */
+        get: operations["listMaintenanceRuns"];
+        put?: never;
+        post?: never;
+        /** Deletes stored runs: of one rule, or all of them. */
+        delete: operations["clearMaintenanceRuns"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/maintenance/run/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One run with everything it found and did. */
+        get: operations["getMaintenanceRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/maintenance/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether rules can act now: safe mode, the recycle bin, watch status from media servers. */
+        get: operations["getMaintenanceStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/manualimport": {
         parameters: {
             query?: never;
@@ -5597,6 +5706,191 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/trash/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Applies the preview: every change, or those named. What a named change needs (the formats
+         *     a profile scores) is applied with it.
+         */
+        post: operations["applyTrashSync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/trash/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What the guide offers, per media type: profiles, format groups, formats, quality sizes and
+         *     naming.
+         */
+        get: operations["getTrashCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/trash/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The syncs that were applied, newest first. */
+        get: operations["listTrashHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/trash/history/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One applied sync with every change it made. */
+        get: operations["getTrashHistoryEntry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/trash/override": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The values of synced profiles that later syncs leave alone. */
+        get: operations["listTrashOverrides"];
+        put?: never;
+        /**
+         * Pins a value of a synced profile, or a custom format's score in it. Without a value, the
+         *     one Mediarr has now is pinned.
+         */
+        post: operations["createTrashOverride"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/trash/override/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Unpins a value: the next sync writes the guide's again. */
+        delete: operations["deleteTrashOverride"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/trash/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The last preview of what a sync would change; one is made when there is none yet. */
+        get: operations["getTrashPreview"];
+        put?: never;
+        /** Compares the picks with what Mediarr has now and keeps that as the preview. */
+        post: operations["previewTrashSync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/trash/selection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What is picked from the guide, per media type. */
+        get: operations["listTrashSelections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/trash/selection/{mediaType}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Changes what is picked from the guide for one media type. Nothing is synced until a
+         *     preview is applied.
+         */
+        put: operations["setTrashSelection"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/trash/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where the guide comes from, how often it is synced, and which guide was read last. */
+        get: operations["getTrashSettings"];
+        /** Changes where the guide comes from and how often it is synced. */
+        put: operations["setTrashSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/user": {
         parameters: {
             query?: never;
@@ -6067,7 +6361,7 @@ export interface components {
          * @description The kinds of announcement, each of which a notification can be set to send.
          * @enum {string}
          */
-        AnnouncementKind: "grab" | "download" | "upgrade" | "rename" | "titleAdded" | "titleDelete" | "fileDelete" | "fileDeleteForUpgrade" | "healthIssue" | "healthRestored" | "applicationUpdate" | "manualInteractionRequired" | "importComplete" | "subtitleDownload" | "itemDelete" | "retag" | "downloadFailure" | "importFailure";
+        AnnouncementKind: "grab" | "download" | "upgrade" | "rename" | "titleAdded" | "titleDelete" | "fileDelete" | "fileDeleteForUpgrade" | "healthIssue" | "healthRestored" | "applicationUpdate" | "manualInteractionRequired" | "importComplete" | "subtitleDownload" | "itemDelete" | "retag" | "downloadFailure" | "importFailure" | "maintenance";
         /** @description One address of the API. */
         ApiRoute: {
             method: string;
@@ -8926,6 +9220,328 @@ export interface components {
              */
             viewIgnoreCase: boolean;
         };
+        /**
+         * @description Something a rule does to what it found.
+         * @enum {string}
+         */
+        MaintenanceAction: "removeFromClient" | "blocklist" | "research" | "removeFromCollections" | "unmonitor" | "deleteFiles" | "deleteTitle" | "notify";
+        /** @description One action done (or that would be done) to one thing. */
+        MaintenanceActionResult: {
+            action: components["schemas"]["MaintenanceAction"];
+            ok: boolean;
+            /** @description What came of it, or why it failed. */
+            message: string | null;
+        };
+        /**
+         * @description When a title of the library is to be cleaned up. Each condition that is set is checked;
+         *     how they combine is the rule's `combine`.
+         */
+        MaintenanceCleanupConditions: {
+            /**
+             * Format: int64
+             * @description Added to the library more than this many days ago.
+             * @default null
+             */
+            addedDays: number | null;
+            /** @default null */
+            watchedBy: components["schemas"]["MaintenanceWatchedBy"] | null;
+            /**
+             * Format: int64
+             * @description Nobody played it for this many days (and it has been in the library that long).
+             * @default null
+             */
+            unwatchedDays: number | null;
+            /**
+             * Format: double
+             * @description Its files take more than this many GiB.
+             * @default null
+             */
+            sizeAboveGib: number | null;
+            /**
+             * Format: double
+             * @description Its files take less than this many GiB.
+             * @default null
+             */
+            sizeBelowGib: number | null;
+            /**
+             * @description One of its files has one of these qualities (by name).
+             * @default []
+             */
+            qualities: string[];
+            /** @default null */
+            rating: components["schemas"]["MaintenanceRating"] | null;
+            /**
+             * @description One of these users requested it.
+             * @default []
+             */
+            requestedBy: number[];
+            /**
+             * @description It, or one of its versions, carries one of these tags.
+             * @default []
+             */
+            tags: number[];
+        };
+        /**
+         * @description How the conditions that are set combine.
+         * @enum {string}
+         */
+        MaintenanceCombine: "all" | "any";
+        /** @description What a rule always leaves alone. */
+        MaintenanceExclusions: {
+            /**
+             * @description These titles.
+             * @default []
+             */
+            titleIds: number[];
+            /**
+             * @description Titles carrying one of these tags.
+             * @default []
+             */
+            tagIds: number[];
+            /**
+             * @description Titles a user has a request open for: pending, approved or partly available.
+             * @default true
+             */
+            activeRequests: boolean;
+            /**
+             * Format: int64
+             * @description Titles a user requested in this many days.
+             * @default null
+             */
+            requestedWithinDays: number | null;
+        };
+        /** @description What a rule looks at at all. */
+        MaintenanceFilters: {
+            /**
+             * @description Only these media types; none means every one.
+             * @default []
+             */
+            mediaTypes: string[];
+            /**
+             * @description Only titles carrying one of these tags; none means any.
+             * @default []
+             */
+            includeTags: number[];
+            /**
+             * @description Never titles carrying one of these tags.
+             * @default []
+             */
+            excludeTags: number[];
+            /**
+             * @description Only titles with a version under one of these root folders.
+             * @default []
+             */
+            rootFolders: number[];
+            /**
+             * @description Only titles with a version using one of these quality profiles.
+             * @default []
+             */
+            profiles: number[];
+            /**
+             * @description Only titles with a monitored version (true) or without one (false).
+             * @default null
+             */
+            monitored: boolean | null;
+            /**
+             * @description Stalled downloads: only those of these download clients.
+             * @default []
+             */
+            downloadClients: number[];
+        };
+        MaintenanceMediaType: {
+            mediaType: string;
+            label: string;
+        };
+        /**
+         * @description What happened to one thing a run found.
+         * @enum {string}
+         */
+        MaintenanceOutcome: "wouldAct" | "acted" | "failed" | "waiting" | "excluded" | "refused";
+        /** @description A rating the title must be under or over. */
+        MaintenanceRating: {
+            /**
+             * @description The source of the rating as the metadata names it: `imdb`, `tmdb`, `trakt`...
+             * @default
+             */
+            source: string;
+            /**
+             * Format: double
+             * @default null
+             */
+            below: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            above: number | null;
+        };
+        /** @description A stored rule. */
+        MaintenanceRule: {
+            /** Format: int64 */
+            id: number;
+            rule: components["schemas"]["MaintenanceRuleInput"];
+            /** Format: date-time */
+            lastRunAt: string | null;
+            /** Format: date-time */
+            nextRunAt: string | null;
+            lastRun: components["schemas"]["MaintenanceRunSummary"] | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        /**
+         * @description A rule as it is created or changed. A new rule only reports what it would do until
+         *     `dryRun` is turned off.
+         */
+        MaintenanceRuleInput: {
+            name: string;
+            kind: components["schemas"]["MaintenanceRuleKind"];
+            enabled?: boolean;
+            dryRun?: boolean;
+            /**
+             * Format: int64
+             * @description How often the rule runs.
+             */
+            intervalMinutes?: number;
+            /**
+             * Format: int64
+             * @description How long something must keep matching before anything is done to it.
+             */
+            graceHours?: number;
+            combine?: components["schemas"]["MaintenanceCombine"];
+            stalled?: components["schemas"]["MaintenanceStalledConditions"];
+            cleanup?: components["schemas"]["MaintenanceCleanupConditions"];
+            filters?: components["schemas"]["MaintenanceFilters"];
+            exclusions?: components["schemas"]["MaintenanceExclusions"];
+            actions?: components["schemas"]["MaintenanceAction"][];
+            /** @description With `deleteTitle`: keep import lists from adding the title again. */
+            addImportExclusion?: boolean;
+        };
+        /**
+         * @description What a rule looks at.
+         * @enum {string}
+         */
+        MaintenanceRuleKind: "stalled" | "cleanup";
+        /** @description A run with everything it found. */
+        MaintenanceRunDetail: {
+            run: components["schemas"]["MaintenanceRunSummary"];
+            items: components["schemas"]["MaintenanceRunItem"][];
+        };
+        /** @description One thing a run found. */
+        MaintenanceRunItem: {
+            /** Format: int64 */
+            id: number;
+            /** @description `title` or `download`. */
+            subject: string;
+            /** Format: int64 */
+            titleId: number | null;
+            name: string;
+            /** @description Why it matched. */
+            reasons: string[];
+            outcome: components["schemas"]["MaintenanceOutcome"];
+            actions: components["schemas"]["MaintenanceActionResult"][];
+            /** @description Why it waits or is excluded. */
+            note: string | null;
+        };
+        /** @description Runs a rule now. */
+        MaintenanceRunRequest: {
+            /**
+             * @description Only report; the rule's own setting when not given.
+             * @default null
+             */
+            dryRun: boolean | null;
+        };
+        /**
+         * @description How a run ended.
+         * @enum {string}
+         */
+        MaintenanceRunStatus: "completed" | "failed" | "refused";
+        /** @description One run of a rule. */
+        MaintenanceRunSummary: {
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            ruleId: number;
+            ruleName: string;
+            kind: components["schemas"]["MaintenanceRuleKind"];
+            dryRun: boolean;
+            /** @description `scheduled` or `manual`. */
+            trigger: string;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            finishedAt: string;
+            status: components["schemas"]["MaintenanceRunStatus"];
+            /** Format: int32 */
+            matched: number;
+            /** Format: int32 */
+            acted: number;
+            /** Format: int32 */
+            failed: number;
+            /** Format: int32 */
+            waiting: number;
+            /** Format: int32 */
+            excluded: number;
+            message: string;
+        };
+        /**
+         * @description When a download counts as stalled. Each condition that is set is checked; how they
+         *     combine is the rule's `combine`.
+         */
+        MaintenanceStalledConditions: {
+            /**
+             * Format: int64
+             * @description Nothing more was downloaded for this many minutes.
+             * @default null
+             */
+            noProgressMinutes: number | null;
+            /**
+             * Format: int64
+             * @description No seeds and no peers for this many minutes (torrents whose client says).
+             * @default null
+             */
+            noPeersMinutes: number | null;
+            /**
+             * Format: int64
+             * @description Still fetching the torrent's metadata after this many minutes.
+             * @default null
+             */
+            metadataMinutes: number | null;
+            /**
+             * Format: int64
+             * @description Slower than this many KiB/s on average over `slowMinutes`.
+             * @default null
+             */
+            slowBelowKib: number | null;
+            /**
+             * Format: int64
+             * @description The window the speed is averaged over.
+             * @default 0
+             */
+            slowMinutes: number;
+            /**
+             * @description Finished, but the import failed or is blocked.
+             * @default false
+             */
+            failedImport: boolean;
+        };
+        /** @description Whether rules can act right now. */
+        MaintenanceStatus: {
+            /** @description Safe mode is on: rules that delete only do dry runs. */
+            safeMode: boolean;
+            /** @description A recycle bin is set, which deleting files needs. */
+            recycleBin: boolean;
+            /** @description At least one media server syncs watch status, which watch conditions need. */
+            watchStatus: boolean;
+            /** @description The media types titles can be cleaned up in. */
+            mediaTypes: components["schemas"]["MaintenanceMediaType"][];
+        };
+        /**
+         * @description Whose watching counts.
+         * @enum {string}
+         */
+        MaintenanceWatchedBy: "all" | "any";
         /** @description What an archive says about itself, stored in it as `backup.json`. */
         Manifest: {
             /**
@@ -10494,6 +11110,11 @@ export interface components {
              * @default false
              */
             onImportFailure: boolean;
+            /**
+             * @description When the TRaSH guide sync or a maintenance rule did something or wants a look.
+             * @default false
+             */
+            onMaintenance: boolean;
         } & {
             name: string;
             /** @description The kind of target: one of the `id`s of the kinds. */
@@ -10603,6 +11224,11 @@ export interface components {
              * @default false
              */
             onImportFailure: boolean;
+            /**
+             * @description When the TRaSH guide sync or a maintenance rule did something or wants a look.
+             * @default false
+             */
+            onMaintenance: boolean;
         } & {
             /** Format: int64 */
             id: number;
@@ -10658,6 +11284,16 @@ export interface components {
             /** Format: int64 */
             total: number;
             records: components["schemas"]["LogRecord"][];
+        };
+        /** @description One page of a longer list. */
+        Page_MaintenanceRunSummary: {
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            pageSize: number;
+            /** Format: int64 */
+            total: number;
+            records: components["schemas"]["MaintenanceRunSummary"][];
         };
         /** @description One page of a longer list. */
         Page_MediaHistoryRecord: {
@@ -10718,6 +11354,16 @@ export interface components {
             /** Format: int64 */
             total: number;
             records: components["schemas"]["Title"][];
+        };
+        /** @description One page of a longer list. */
+        Page_TrashSyncRecord: {
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            pageSize: number;
+            /** Format: int64 */
+            total: number;
+            records: components["schemas"]["TrashSyncRecord"][];
         };
         /** @description One page of a longer list. */
         Page_WantedEntry: {
@@ -11166,6 +11812,18 @@ export interface components {
             /** @description What the client says is wrong. */
             errorMessage: string | null;
             outputPath: string | null;
+            /**
+             * Format: int64
+             * @description Peers with the whole download the client is connected to, when the client says.
+             */
+            seeds: number | null;
+            /**
+             * Format: int64
+             * @description Other peers the client is connected to, when the client says.
+             */
+            peers: number | null;
+            /** @description The client is still fetching the torrent's metadata. */
+            fetchingMetadata: boolean;
         };
         /** @description Counts for the queue's badge. */
         QueueSummary: {
@@ -13452,6 +14110,368 @@ export interface components {
             language: string;
             title: string | null;
             overview: string | null;
+        };
+        /**
+         * @description The half of the guide a kind of release is described in.
+         * @enum {string}
+         */
+        TrashApp: "radarr" | "sonarr";
+        /** @description How applying one item went. */
+        TrashAppliedItem: {
+            key: string;
+            mediaType: string;
+            kind: components["schemas"]["TrashPlanKind"];
+            action: components["schemas"]["TrashPlanAction"];
+            name: string;
+            changes: components["schemas"]["TrashFieldChange"][];
+            /** @description Why it failed; empty when it was applied. */
+            error: string | null;
+        };
+        /** @description What to apply. */
+        TrashApplyRequest: {
+            /** @description Keys of the plan items to apply, with what they require; all of them when empty. */
+            keys?: string[];
+        };
+        /** @description What the guide offers for one media type. */
+        TrashCatalog: {
+            mediaType: string;
+            label: string;
+            app: components["schemas"]["TrashApp"];
+            profileGroups: components["schemas"]["TrashCatalogProfileGroup"][];
+            profiles: components["schemas"]["TrashCatalogProfile"][];
+            groups: components["schemas"]["TrashCatalogGroup"][];
+            formats: components["schemas"]["TrashCatalogFormat"][];
+            qualitySizes: components["schemas"]["TrashCatalogSizes"][];
+            naming: components["schemas"]["TrashCatalogNamingSlot"][];
+            /** @description Formats of which at most one should be scored. */
+            conflicts: string[][];
+            /** @description The score sets the formats have. */
+            scoreSets: string[];
+        };
+        /** @description A custom format of the guide. */
+        TrashCatalogFormat: {
+            trashId: string;
+            name: string;
+            description: string | null;
+            /** @description Scores by score set. */
+            scores: {
+                [key: string]: number;
+            };
+        };
+        /** @description A group of custom formats the guide offers for some of its profiles. */
+        TrashCatalogGroup: {
+            trashId: string;
+            name: string;
+            description: string | null;
+            /** @description Chosen for a profile until the user says otherwise. */
+            default: boolean;
+            formats: components["schemas"]["TrashCatalogGroupFormat"][];
+            /** @description The profiles the group is offered for. */
+            profiles: string[];
+        };
+        /** @description A custom format offered by a group. */
+        TrashCatalogGroupFormat: {
+            trashId: string;
+            name: string;
+            /** @description Comes with the group; not a choice of its own. */
+            required: boolean;
+            /** @description Chosen until the user says otherwise. */
+            default: boolean;
+        };
+        /** @description One place of the naming settings a preset fills. */
+        TrashCatalogNamingSlot: {
+            /**
+             * @description The guide's name of the place: `folder`, `file`, `series`, `season`,
+             *     `episodes.standard`, `episodes.daily`, `episodes.anime`.
+             */
+            slot: string;
+            label: string;
+            /** @description Preset name to format. */
+            options: {
+                [key: string]: string;
+            };
+        };
+        /** @description A quality profile of the guide. */
+        TrashCatalogProfile: {
+            trashId: string;
+            name: string;
+            description: string | null;
+            url: string | null;
+            /** Format: int32 */
+            group: number;
+            scoreSet: string | null;
+            upgradeAllowed: boolean;
+            cutoff: string;
+            /** Format: int32 */
+            minFormatScore: number;
+            /** Format: int32 */
+            cutoffFormatScore: number;
+            /** Format: int32 */
+            minUpgradeFormatScore: number;
+            language: string | null;
+            /** @description Highest first. */
+            qualities: components["schemas"]["TrashQualityItem"][];
+            /** @description The formats every user of the profile gets. */
+            formats: string[];
+            /** @description The groups offered for the profile. */
+            groups: string[];
+            /** @description The size preset the profile suggests. */
+            qualitySizes: string | null;
+        };
+        /** @description A named group of profiles (Standard, Anime, French, German, SQP). */
+        TrashCatalogProfileGroup: {
+            name: string;
+            profiles: string[];
+        };
+        /** @description A quality size preset. */
+        TrashCatalogSizes: {
+            trashId: string;
+            name: string;
+            qualities: components["schemas"]["TrashQualitySize"][];
+        };
+        /** @description One value that would change. */
+        TrashFieldChange: {
+            /** @description Stable name of the value: `name`, `conditions`, `cutoff`, `score:<trash id>`, … */
+            field: string;
+            label: string;
+            before: string | null;
+            after: string | null;
+        };
+        /**
+         * @description Where a guide came from.
+         * @enum {string}
+         */
+        TrashGuideOrigin: "bundled" | "github";
+        /** @description The guide in use. */
+        TrashGuideState: {
+            origin: components["schemas"]["TrashGuideOrigin"];
+            commit: string | null;
+            /**
+             * Format: date-time
+             * @description When the guide was last downloaded from GitHub.
+             */
+            fetchedAt: string | null;
+            /**
+             * Format: date-time
+             * @description When GitHub was last asked whether the guide changed.
+             */
+            checkedAt: string | null;
+            /** @description Why the guide came from somewhere else than the settings say, when it did. */
+            fallbackReason: string | null;
+            /** @description Files of the guide that could not be read. */
+            problems: string[];
+        };
+        /**
+         * @description Why a value the guide would change is kept.
+         * @enum {string}
+         */
+        TrashKeptReason: "pinned" | "editedLocally" | "renamed" | "notApplicable";
+        /** @description A value the guide would change that is kept as it is. */
+        TrashKeptValue: {
+            field: string;
+            label: string;
+            local: string | null;
+            guide: string | null;
+            reason: components["schemas"]["TrashKeptReason"];
+        };
+        /** @description What the user picked from the guide for one media type. */
+        TrashMediaSelection: {
+            profiles?: components["schemas"]["TrashProfileSelection"][];
+            /** @description The quality size preset, by trash id. */
+            qualitySizes?: string | null;
+            /** @description Naming preset per place (`slot` of the catalog to preset name). */
+            naming?: {
+                [key: string]: string;
+            };
+            /** @description Turns renaming on or off with the naming presets. */
+            rename?: boolean | null;
+        };
+        /** @description A selection with the media type it belongs to. */
+        TrashMediaSelectionView: {
+            mediaType: string;
+            selection: components["schemas"]["TrashMediaSelection"];
+            /** Format: date-time */
+            updatedAt: string | null;
+        };
+        /** @description A value of a synced profile that later syncs leave alone. */
+        TrashOverride: {
+            /** Format: int64 */
+            id: number;
+            mediaType: string;
+            /** @description The trash id of the guide profile. */
+            profile: string;
+            /**
+             * @description `score:<trash id of a format>`, `upgradeAllowed`, `cutoff`, `minFormatScore`,
+             *     `cutoffFormatScore`, `minUpgradeFormatScore`, `language` or `qualities`.
+             */
+            field: string;
+            /**
+             * @description The value kept: a number for scores, true or false, a quality or language name, or the
+             *     list of qualities.
+             */
+            value: unknown;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        /** @description What is sent to pin a value. */
+        TrashOverrideInput: {
+            mediaType: string;
+            profile: string;
+            field: string;
+            /** @description The value to keep. Left out, the value Mediarr has now is kept. */
+            value?: unknown;
+        };
+        /**
+         * @description What applying a plan item does.
+         * @enum {string}
+         */
+        TrashPlanAction: "create" | "update" | "delete" | "unchanged";
+        /** @description One thing a sync would create, change or delete. */
+        TrashPlanItem: {
+            /** @description Stable key of the item, which applying names it by. */
+            key: string;
+            mediaType: string;
+            kind: components["schemas"]["TrashPlanKind"];
+            action: components["schemas"]["TrashPlanAction"];
+            name: string;
+            trashId: string | null;
+            /**
+             * Format: int64
+             * @description The custom format or profile in Mediarr, when there is one.
+             */
+            localId: number | null;
+            changes: components["schemas"]["TrashFieldChange"][];
+            kept: components["schemas"]["TrashKeptValue"][];
+            /** @description Items that are applied along with this one: the formats a profile scores. */
+            requires: string[];
+        };
+        /**
+         * @description What a plan item is about.
+         * @enum {string}
+         */
+        TrashPlanKind: "customFormat" | "qualityProfile" | "qualitySizes" | "naming";
+        /** @description A guide profile the user picked, with its groups and optional formats. */
+        TrashProfileSelection: {
+            trashId: string;
+            /** @description The name of the profile in Mediarr; the guide's when left out. */
+            name?: string | null;
+            /**
+             * @description The format groups picked for the profile, by trash id. Their required formats come
+             *     along.
+             */
+            groups?: string[];
+            /**
+             * @description Optional formats picked, by trash id: those of the picked groups that are not
+             *     required, and any other format of the guide.
+             */
+            formats?: string[];
+            /** @description The score set to use instead of the profile's own. */
+            scoreSet?: string | null;
+        };
+        /** @description One entry of a guide profile's quality list: a quality, or a group of qualities by name. */
+        TrashQualityItem: {
+            name: string;
+            allowed: boolean;
+            /** @description The qualities of a group; empty for a single quality. */
+            items: string[];
+        };
+        /** @description One quality of a size preset. */
+        TrashQualitySize: {
+            quality: string;
+            /** Format: double */
+            min?: number | null;
+            /** Format: double */
+            preferred?: number | null;
+            /** Format: double */
+            max?: number | null;
+        };
+        /** @description Settings of the guide sync, kept in the core's settings under `trashGuides`. */
+        TrashSettings: {
+            /** @default github */
+            source: components["schemas"]["TrashSourceKind"];
+            /**
+             * @description The branch, tag or full commit id of the guide's repository to read.
+             * @default master
+             */
+            reference: string;
+            /**
+             * @description The scheduled sync applies what it finds instead of only previewing it.
+             * @default false
+             */
+            autoApply: boolean;
+            /**
+             * @description Values changed in Mediarr since the sync last wrote them are kept as they are.
+             * @default true
+             */
+            keepLocalEdits: boolean;
+            /**
+             * @description Custom formats the sync created and no picked profile uses any more are deleted.
+             * @default true
+             */
+            deleteRemovedFormats: boolean;
+            /**
+             * @description A notification is sent when the scheduled sync finds something to change.
+             * @default true
+             */
+            notify: boolean;
+        };
+        /** @description What is sent to change the settings. */
+        TrashSettingsInput: {
+            settings: components["schemas"]["TrashSettings"];
+            /** Format: int64 */
+            intervalMinutes: number;
+        };
+        /** @description The settings with the schedule and what is known of the guide in use. */
+        TrashSettingsView: {
+            settings: components["schemas"]["TrashSettings"];
+            /**
+             * Format: int64
+             * @description Minutes between scheduled syncs.
+             */
+            intervalMinutes: number;
+            /** Format: int64 */
+            minIntervalMinutes: number;
+            /** Format: int64 */
+            maxIntervalMinutes: number;
+            guide: components["schemas"]["TrashGuideState"];
+        };
+        /**
+         * @description Where the guide is read from.
+         * @enum {string}
+         */
+        TrashSourceKind: "github" | "bundled";
+        /** @description Everything a sync would do. */
+        TrashSyncPlan: {
+            /** Format: date-time */
+            generatedAt: string;
+            guide: components["schemas"]["TrashGuideState"];
+            items: components["schemas"]["TrashPlanItem"][];
+            /** @description What could not be planned, with why. */
+            problems: string[];
+            /**
+             * Format: int32
+             * @description Items that would change something.
+             */
+            pending: number;
+        };
+        /** @description An applied sync. */
+        TrashSyncRecord: {
+            /** Format: int64 */
+            id: number;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            finishedAt: string;
+            /** @description `manual`, `scheduled` or `auto`. */
+            trigger: string;
+            origin: components["schemas"]["TrashGuideOrigin"];
+            commit: string | null;
+            /** Format: int32 */
+            applied: number;
+            /** Format: int32 */
+            failed: number;
+            items: components["schemas"]["TrashAppliedItem"][];
+            summary: string;
         };
         /** @enum {string} */
         Trigger: "manual" | "scheduled" | "system";
@@ -25075,6 +26095,598 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listMaintenanceRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rules */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MaintenanceRule"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createMaintenanceRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaintenanceRuleInput"];
+            };
+        };
+        responses: {
+            /** @description The rule */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MaintenanceRule"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMaintenanceRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the rule */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rule */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MaintenanceRule"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateMaintenanceRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the rule */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaintenanceRuleInput"];
+            };
+        };
+        responses: {
+            /** @description The rule */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MaintenanceRule"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteMaintenanceRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the rule */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The rule is gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    runMaintenanceRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the rule */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaintenanceRunRequest"];
+            };
+        };
+        responses: {
+            /** @description The run */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MaintenanceRunDetail"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listMaintenanceRuns: {
+        parameters: {
+            query?: {
+                /** @description Page to return, counted from 1. */
+                page?: number;
+                /** @description Runs per page, at most 1000. */
+                pageSize?: number;
+                /** @description Only the runs of this rule. */
+                ruleId?: number;
+                /** @description Only dry runs (true) or only real runs (false). */
+                dryRun?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of runs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_MaintenanceRunSummary"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    clearMaintenanceRuns: {
+        parameters: {
+            query?: {
+                /** @description Only the runs of this rule; every run when left out. */
+                ruleId?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The runs are gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMaintenanceRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the run */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MaintenanceRunDetail"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMaintenanceStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What rules can do now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MaintenanceStatus"];
                 };
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
@@ -39723,6 +41335,763 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    applyTrashSync: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrashApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description What was applied */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashSyncRecord"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getTrashCatalog: {
+        parameters: {
+            query?: {
+                /** @description Ask GitHub whether the guide changed (it is only downloaded when it did). */
+                refresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The guide, per media type */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashCatalog"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listTrashHistory: {
+        parameters: {
+            query?: {
+                /** @description Page to return, counted from 1. */
+                page?: number;
+                /** @description Entries per page, at most 1000. */
+                pageSize?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of the history */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_TrashSyncRecord"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getTrashHistoryEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the sync */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The sync */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashSyncRecord"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listTrashOverrides: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The pinned values */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashOverride"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createTrashOverride: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrashOverrideInput"];
+            };
+        };
+        responses: {
+            /** @description The pinned value */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashOverride"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteTrashOverride: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the pinned value */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Unpinned */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getTrashPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The preview */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashSyncPlan"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    previewTrashSync: {
+        parameters: {
+            query?: {
+                /** @description Ask GitHub whether the guide changed (it is only downloaded when it did). */
+                refresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The preview */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashSyncPlan"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listTrashSelections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The picks */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashMediaSelectionView"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    setTrashSelection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The media type */
+                mediaType: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrashMediaSelection"];
+            };
+        };
+        responses: {
+            /** @description The picks */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashMediaSelectionView"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getTrashSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashSettingsView"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    setTrashSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrashSettingsInput"];
+            };
+        };
+        responses: {
+            /** @description The settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrashSettingsView"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

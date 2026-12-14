@@ -325,8 +325,10 @@ impl Provider for Subf2m {
             doc_first(&html, "a[id='downloadButton']").and_then(|a| attr(a, "href"))
         };
         let Some(button) = button else {
-            return Err(cx
-                .err(ProviderErrorKind::ApiThrottled, format!("Couldn't get download url from {page_link}")));
+            return Err(cx.err(
+                ProviderErrorKind::ApiThrottled,
+                format!("Couldn't get download url from {page_link}"),
+            ));
         };
         let bytes = cx.bytes_of(self.req(cx, &format!("{BASE}{button}"))?).await?;
         if crate::archive::kind(&bytes).is_none() {

@@ -136,6 +136,7 @@ pub const COMMON: &[AnnouncementKind] = &[
     AnnouncementKind::ItemDelete,
     AnnouncementKind::DownloadFailure,
     AnnouncementKind::ImportFailure,
+    AnnouncementKind::Maintenance,
 ];
 
 /// Everything.

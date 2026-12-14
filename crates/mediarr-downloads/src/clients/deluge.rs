@@ -163,6 +163,8 @@ const TORRENT_FIELDS: &[&str] = &[
     "stop_at_ratio",
     "remove_at_ratio",
     "stop_ratio",
+    "num_seeds",
+    "num_peers",
 ];
 
 #[derive(Debug, Default, Deserialize)]
@@ -181,6 +183,8 @@ struct Torrent {
     is_auto_managed: bool,
     stop_at_ratio: bool,
     stop_ratio: f64,
+    num_seeds: Option<i64>,
+    num_peers: Option<i64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -440,6 +444,9 @@ impl DownloadClient for Deluge {
             item.total_size = torrent.total_size;
             item.remaining_size = (torrent.total_size - torrent.total_done).max(0);
             item.seed_ratio = Some(torrent.ratio);
+            item.seeds = torrent.num_seeds;
+            item.peers = torrent.num_peers;
+            item.fetching_metadata = torrent.state == "Downloading" && torrent.total_size == 0;
             if torrent.eta.is_finite() && torrent.eta >= 0.0 && torrent.eta < 365.0 * 24.0 * 3600.0 {
                 item.remaining_time = Some(torrent.eta as i64);
             }

@@ -11,6 +11,8 @@ import { IssuePage, IssuesPage } from "./pages/requests/Issues";
 import { RequestsPage } from "./pages/requests/Requests";
 import { MediaServersPage } from "./pages/settings/MediaServers";
 import { UsersSettingsPage } from "./pages/settings/UsersSettings";
+import { TrashGuidesPage } from "./pages/settings/TrashGuides";
+import { MaintenanceRulesPage } from "./pages/settings/MaintenanceRules";
 import { ProfilePage } from "./pages/users/Profile";
 import { UserEditPage } from "./pages/users/UserEdit";
 import { UsersPage } from "./pages/users/Users";
@@ -218,6 +220,8 @@ const quality = createRoute({ getParentRoute: () => settings, path: "quality", c
 const customFormats = createRoute({ getParentRoute: () => settings, path: "custom-formats", component: CustomFormatsPage });
 const mediaServers = createRoute({ getParentRoute: () => settings, path: "media-servers", component: MediaServersPage });
 const usersSettings = createRoute({ getParentRoute: () => settings, path: "users", component: UsersSettingsPage });
+const trashGuides = createRoute({ getParentRoute: () => settings, path: "trash-guides", component: TrashGuidesPage });
+const maintenanceRules = createRoute({ getParentRoute: () => settings, path: "maintenance", component: MaintenanceRulesPage });
 const subtitleSettings = createRoute({
   getParentRoute: () => settings,
   path: "subtitles",
@@ -380,6 +384,8 @@ const routeTree = root.addChildren([
     mediaServers,
     usersSettings,
     subtitleSettings,
+    trashGuides,
+    maintenanceRules,
   ]),
   activity.addChildren([activityIndex, activityQueue, activityHistory, activityBlocklist, activitySubtitles]),
   calendar,
