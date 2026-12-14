@@ -1,0 +1,853 @@
+//! Searching for releases of a title in the library: the indexer query for each kind, the
+//! mapping of what the indexers return to the title's items, the decisions, and grabbing the
+//! best of them. Upstream's `ReleaseSearchService`, `ParsingService.Map` and
+//! `ProcessDownloadDecisions`, shared by every kind. Also the re-search the download service
+//! runs after a failed download.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
+
+use chrono::{DateTime, Duration, NaiveDate, Utc};
+use mediarr_core::media::library::{Item, TitleDetail, Version};
+use mediarr_core::{Core, Error, Result};
+use mediarr_downloads::Downloads;
+use mediarr_downloads::grab::{GrabRequest, GrabResult};
+use mediarr_downloads::model::GrabTarget;
+use mediarr_indexers::search::{SearchQuery, SearchType};
+use mediarr_indexers::service::{IndexerResource, IndexerUse, Indexers, ReleaseResource, SearchMode};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use utoipa::ToSchema;
+
+use crate::decision::lookups::ReleaseParsing;
+use crate::decision::{
+    Candidate, CandidateIndexer, Decision, DecisionContext, DecisionSettings, DecisionSource, DecisionTarget,
+    MinimumAvailability, MovieAvailability, Rejection, RejectionKind, SearchCriteria, SearchScope, SeriesType,
+    TargetItem, downloads, evaluate, prioritize,
+};
+use crate::kind::ReleaseKind;
+use crate::language::Language;
+use crate::parser::model::ParsedRelease;
+use crate::parser::{self, clean_title_for};
+use crate::service::Releases;
+
+/// How long releases found by an interactive search can be grabbed by their key.
+const CACHE_MINUTES: i64 = 30;
+/// Releases of something that came out within this many days go to the client's recent priority.
+const RECENT_DAYS: i64 = 14;
+
+/// The parser, for the releases the engine knows only by title.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TitleParser;
+
+impl ReleaseParsing for TitleParser {
+    fn parse(&self, kind: ReleaseKind, title: &str) -> Option<ParsedRelease> {
+        let parsed = parser::parse(kind, title);
+        let mapped = match kind {
+            ReleaseKind::Movie => parsed.movie.is_some(),
+            ReleaseKind::Episode => parsed.episode.is_some(),
+            ReleaseKind::Music => parsed.album.is_some(),
+        };
+        mapped.then_some(parsed)
+    }
+}
+
+/// What to search for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schema(as = ReleaseSearchRequest)]
+pub struct SearchRequest {
+    pub title_id: i64,
+    /// The version releases are for; the title's first version when left out.
+    #[serde(default)]
+    pub version_id: Option<i64>,
+    /// Episodes or albums of the title; empty searches for the whole title.
+    #[serde(default)]
+    pub item_ids: Vec<i64>,
+}
+
+/// A release an interactive search found, with what the engine decided about it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = SearchedRelease)]
+pub struct SearchedRelease {
+    /// Grabs this release (POST /release/grab) for the next half hour.
+    pub key: String,
+    pub approved: bool,
+    pub temporarily_rejected: bool,
+    pub decision: Decision,
+}
+
+/// What an automatic search did.
+#[derive(Debug, Clone, Default, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = AutomaticSearchResult)]
+pub struct AutomaticSearchResult {
+    /// Releases the indexers returned.
+    pub found: usize,
+    /// Releases the engine approved.
+    pub approved: usize,
+    /// Titles of the releases sent to a download client.
+    pub grabbed: Vec<String>,
+    /// Releases that were approved but could not be sent, with why.
+    pub failed: Vec<String>,
+}
+
+/// A release found by a search, kept so a person can grab it.
+#[derive(Debug, Clone)]
+struct Cached {
+    candidate: Candidate,
+    source: DecisionSource,
+    target: GrabTarget,
+    found_at: DateTime<Utc>,
+}
+
+/// Searches for releases of library titles and grabs them.
+#[derive(Debug, Clone)]
+pub struct ReleaseSearch {
+    core: Core,
+    releases: Arc<Releases>,
+    uses: Arc<HashMap<String, IndexerUse>>,
+    cache: Arc<Mutex<HashMap<String, Cached>>>,
+}
+
+impl ReleaseSearch {
+    pub fn new(core: Core, releases: Arc<Releases>, uses: HashMap<String, IndexerUse>) -> Self {
+        Self { core, releases, uses: Arc::new(uses), cache: Arc::new(Mutex::new(HashMap::new())) }
+    }
+
+    fn indexers(&self) -> Result<Arc<Indexers>> {
+        self.core.service::<Indexers>().ok_or_else(|| Error::Internal("the indexer service is not running".into()))
+    }
+
+    fn downloads(&self) -> Result<Arc<Downloads>> {
+        self.core
+            .service::<Downloads>()
+            .ok_or_else(|| Error::Internal("the download service is not running".into()))
+    }
+
+    /// Searches the indexers and decides on every release; best first.
+    pub async fn interactive(&self, request: &SearchRequest) -> Result<Vec<SearchedRelease>> {
+        let source = DecisionSource::InteractiveSearch;
+        let (ctx, decisions, _) = self.search(request, source, true).await?;
+        let target = grab_target(&ctx);
+        let now = Utc::now();
+        let mut out = Vec::with_capacity(decisions.len());
+        let mut cache = self.cache.lock().map_err(|_| Error::Internal("the release cache is poisoned".into()))?;
+        cache.retain(|_, c| now - c.found_at < Duration::minutes(CACHE_MINUTES));
+        for decision in decisions {
+            let key = cache_key(&decision.candidate);
+            let mut target = target.clone();
+            target.item_ids = decision.candidate.item_ids.clone();
+            cache.insert(
+                key.clone(),
+                Cached { candidate: decision.candidate.clone(), source, target, found_at: now },
+            );
+            out.push(SearchedRelease {
+                key,
+                approved: decision.approved(),
+                temporarily_rejected: decision.temporarily_rejected(),
+                decision,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Sends a release an interactive search found to a download client, whatever the engine
+    /// decided about it: the person chose it.
+    pub async fn grab(&self, key: &str) -> std::result::Result<GrabResult, mediarr_downloads::Error> {
+        let cached = {
+            let cache = self.cache.lock().map_err(|_| Error::Internal("the release cache is poisoned".into()))?;
+            cache.get(key).cloned()
+        };
+        let Some(cached) = cached.filter(|c| Utc::now() - c.found_at < Duration::minutes(CACHE_MINUTES)) else {
+            return Err(mediarr_downloads::Error::NotFound(
+                "that release (search again: found releases can be grabbed for half an hour)".into(),
+            ));
+        };
+        let request = GrabRequest {
+            release: downloads::grab_release(&cached.candidate, cached.source),
+            target: cached.target,
+            download_client_id: None,
+        };
+        self.downloads()?.grab(request).await
+    }
+
+    /// Searches, then grabs the best approved release of each part of what was asked for.
+    pub async fn automatic(&self, request: &SearchRequest, source: DecisionSource) -> Result<AutomaticSearchResult> {
+        let (ctx, decisions, found) = self.search(request, source, false).await?;
+        let downloads = self.downloads()?;
+        let target = grab_target(&ctx);
+        let mut result = AutomaticSearchResult { found, ..Default::default() };
+        // Upstream's ProcessDecisions: the best approved release of each item, once.
+        let mut taken: BTreeSet<i64> = BTreeSet::new();
+        let mut whole_taken = false;
+        for decision in decisions.iter().filter(|d| d.approved()) {
+            result.approved += 1;
+            let items = &decision.candidate.item_ids;
+            if whole_taken || items.iter().any(|i| taken.contains(i)) {
+                continue;
+            }
+            let mut target = target.clone();
+            target.item_ids = items.clone();
+            let request = GrabRequest {
+                release: downloads::grab_release(&decision.candidate, source),
+                target,
+                download_client_id: None,
+            };
+            match downloads.grab(request).await {
+                Ok(_) => {
+                    result.grabbed.push(decision.candidate.title().to_string());
+                    if items.is_empty() {
+                        whole_taken = true;
+                    }
+                    taken.extend(items.iter().copied());
+                }
+                Err(e) => {
+                    tracing::warn!(release = %decision.candidate.title(), error = %e, "a found release could not be grabbed");
+                    result.failed.push(format!("{}: {e}", decision.candidate.title()));
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// The decision context, the prioritised decisions and how many releases were found.
+    async fn search(
+        &self,
+        request: &SearchRequest,
+        source: DecisionSource,
+        interactive: bool,
+    ) -> Result<(DecisionContext, Vec<Decision>, usize)> {
+        let detail = self.core.library().get_title(request.title_id).await?;
+        let media_type = detail.title.media_type.clone();
+        let kind = self.releases.kind_of(&media_type)?;
+        let version = pick_version(&detail, request.version_id)?;
+        for id in &request.item_ids {
+            if !detail.items.iter().any(|i| i.id == *id) {
+                return Err(Error::invalid(format!("item {id} is not of title {}", detail.title.id)));
+            }
+        }
+        let scope = scope_of(kind, &detail, &request.item_ids);
+        let criteria = SearchCriteria {
+            title_id: detail.title.id,
+            scope: scope.clone(),
+            user_invoked: matches!(source, DecisionSource::UserInvokedSearch | DecisionSource::InteractiveSearch),
+            interactive,
+            monitored_only: !interactive,
+            item_ids: request.item_ids.clone(),
+        };
+        let ctx = self.context(kind, &detail, version, source, Some(criteria)).await?;
+        let usage = self
+            .uses
+            .get(&media_type)
+            .cloned()
+            .ok_or_else(|| Error::invalid(format!("{media_type} does not search indexers")))?;
+        let query = query_of(kind, &detail, &scope, &request.item_ids, interactive);
+        let mode = if interactive { SearchMode::Interactive } else { SearchMode::Automatic };
+        let indexers = self.indexers()?;
+        let results = indexers.search_for(&usage, query, mode, "releases").await?;
+        let found = results.releases.len();
+        let known: HashMap<i64, IndexerResource> = indexers.for_use(&usage).await?.into_iter().map(|i| (i.id, i)).collect();
+        let mut candidates = Vec::with_capacity(found);
+        let mut unmapped = Vec::new();
+        for resource in results.releases {
+            match self.candidate(&ctx, &detail, &scope, &request.item_ids, resource, &known) {
+                Ok(candidate) => candidates.push(candidate),
+                Err(rejected) => unmapped.push(*rejected),
+            }
+        }
+        let mut decisions = evaluate(&ctx, candidates).await;
+        decisions = prioritize(decisions, &ctx);
+        decisions.extend(unmapped);
+        Ok((ctx, decisions, found))
+    }
+
+    /// Everything the engine reads about the title.
+    pub async fn context(
+        &self,
+        kind: ReleaseKind,
+        detail: &TitleDetail,
+        version: &Version,
+        source: DecisionSource,
+        search: Option<SearchCriteria>,
+    ) -> Result<DecisionContext> {
+        let media_type = detail.title.media_type.as_str();
+        let profile = match version.profile_id {
+            Some(id) => self.releases.quality_profile(id).await?,
+            None => self
+                .releases
+                .quality_profiles(media_type)
+                .await?
+                .into_iter()
+                .next()
+                .ok_or_else(|| Error::invalid(format!("{media_type} has no quality profile")))?,
+        };
+        let mut tags: Vec<i64> = detail.title.tags.clone();
+        tags.extend(version.tags.iter().copied());
+        tags.sort_unstable();
+        tags.dedup();
+        let release_profiles = self
+            .releases
+            .release_profiles(media_type)
+            .await?
+            .into_iter()
+            .filter(|p| p.tags.is_empty() || p.tags.iter().any(|t| tags.contains(t)))
+            .collect();
+        let handling = self.downloads().map(|d| d.handling().enable_completed_download_handling).unwrap_or(true);
+        Ok(DecisionContext {
+            kind,
+            media_type: media_type.to_string(),
+            profile,
+            definitions: self.releases.definitions(media_type).await?,
+            custom_formats: self.releases.custom_formats(media_type).await?,
+            release_profiles,
+            delay_profiles: self.releases.delay_profiles(media_type).await?,
+            settings: self.core.settings().get::<DecisionSettings>(),
+            completed_download_handling: handling,
+            target: target_of(kind, detail, version, tags),
+            files: Vec::new(),
+            pending: Vec::new(),
+            source,
+            search,
+            now: Utc::now(),
+            lookups: downloads::lookups(&self.core, Arc::new(TitleParser))?,
+        })
+    }
+
+    /// A release mapped to the title, or the decision that it is not of the title.
+    fn candidate(
+        &self,
+        ctx: &DecisionContext,
+        detail: &TitleDetail,
+        scope: &SearchScope,
+        asked: &[i64],
+        resource: ReleaseResource,
+        known: &HashMap<i64, IndexerResource>,
+    ) -> std::result::Result<Candidate, Box<Decision>> {
+        let title = resource.release.title.clone().unwrap_or_default();
+        let parsed = parser::parse(ctx.kind, &title);
+        let indexer = candidate_indexer(&resource, known.get(&resource.indexer_id));
+        let languages = languages_of(&parsed, &resource);
+        let mapped = map_items(ctx.kind, detail, scope, asked, &parsed, &resource);
+        let candidate =
+            Candidate::new(ctx, resource.release, indexer, resource.protocol, parsed, languages, Vec::new());
+        match mapped {
+            Ok(items) => Ok(Candidate { item_ids: items, ..candidate }),
+            Err(reason) => Err(Box::new(Decision {
+                candidate,
+                rejections: vec![Rejection {
+                    reason,
+                    kind: RejectionKind::Permanent,
+                    spec: "ParsingService",
+                    code: match ctx.kind {
+                        ReleaseKind::Movie => "UnknownMovie",
+                        ReleaseKind::Episode => "UnknownSeries",
+                        ReleaseKind::Music => "UnknownArtist",
+                    },
+                }],
+            })),
+        }
+    }
+}
+
+/// The download service's re-search after a failed download.
+#[derive(Debug, Clone)]
+pub struct SearchRedownload(pub ReleaseSearch);
+
+#[async_trait::async_trait]
+impl mediarr_downloads::service::Redownload for SearchRedownload {
+    async fn search(
+        &self,
+        _media_type: &str,
+        title_id: i64,
+        version_id: Option<i64>,
+        item_ids: &[i64],
+    ) -> std::result::Result<(), String> {
+        let request = SearchRequest { title_id, version_id, item_ids: item_ids.to_vec() };
+        let result = self.0.automatic(&request, DecisionSource::Search).await.map_err(|e| e.to_string())?;
+        tracing::info!(
+            title_id,
+            found = result.found,
+            grabbed = result.grabbed.len(),
+            "searched again after a failed download"
+        );
+        Ok(())
+    }
+}
+
+fn cache_key(candidate: &Candidate) -> String {
+    let id = candidate
+        .release
+        .guid
+        .clone()
+        .or_else(|| candidate.release.download_url.clone())
+        .unwrap_or_else(|| candidate.title().to_string());
+    format!("{}:{id}", candidate.indexer.id)
+}
+
+fn pick_version(detail: &TitleDetail, version_id: Option<i64>) -> Result<&Version> {
+    match version_id {
+        Some(id) => detail
+            .title
+            .versions
+            .iter()
+            .find(|v| v.id == id)
+            .ok_or_else(|| Error::invalid(format!("version {id} is not of title {}", detail.title.id))),
+        None => detail
+            .title
+            .versions
+            .iter()
+            .min_by_key(|v| v.position)
+            .ok_or_else(|| Error::invalid("the title has no version")),
+    }
+}
+
+// ----- the title as the engine reads it -------------------------------------------------------
+
+fn text(data: &Value, key: &str) -> Option<String> {
+    data.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+fn number(data: &Value, key: &str) -> Option<i64> {
+    data.get(key).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
+}
+
+fn date(data: &Value, key: &str) -> Option<DateTime<Utc>> {
+    let raw = text(data, key)?;
+    if let Ok(full) = DateTime::parse_from_rfc3339(&raw) {
+        return Some(full.with_timezone(&Utc));
+    }
+    let day = raw.get(..10).unwrap_or(&raw);
+    NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0).map(|d| d.and_utc())
+}
+
+/// The ids a title has at its sources: from its data, else from its foreign id
+/// (`tmdb:603`, `tvdb:81189`, `tt0133093`, or a bare number for the kind's usual source).
+struct ExternalIds {
+    imdb: Option<String>,
+    tmdb: Option<i64>,
+    tvdb: Option<i64>,
+}
+
+fn external_ids(kind: ReleaseKind, detail: &TitleDetail) -> ExternalIds {
+    let data = &detail.title.data;
+    let mut ids = ExternalIds { imdb: text(data, "imdbId"), tmdb: number(data, "tmdbId"), tvdb: number(data, "tvdbId") };
+    let foreign = detail.title.foreign_id.trim();
+    let (source, value) = foreign.split_once(':').map_or(("", foreign), |(s, v)| (s, v));
+    let source = source.to_ascii_lowercase();
+    if value.starts_with("tt") && value.len() > 2 && value[2..].chars().all(|c| c.is_ascii_digit()) {
+        ids.imdb.get_or_insert_with(|| value.to_string());
+    } else if let Ok(n) = value.parse::<i64>() {
+        match (source.as_str(), kind) {
+            ("tmdb", _) | ("", ReleaseKind::Movie) => {
+                ids.tmdb.get_or_insert(n);
+            }
+            ("tvdb", _) | ("", ReleaseKind::Episode) => {
+                ids.tvdb.get_or_insert(n);
+            }
+            _ => {}
+        }
+    }
+    ids
+}
+
+fn season_of(detail: &TitleDetail, item: &Item) -> i32 {
+    item.parent_id
+        .and_then(|p| detail.items.iter().find(|i| i.id == p))
+        .and_then(|season| season.number)
+        .unwrap_or(0)
+}
+
+fn target_of(kind: ReleaseKind, detail: &TitleDetail, version: &Version, tags: Vec<i64>) -> DecisionTarget {
+    let title = &detail.title;
+    let data = &title.data;
+    let item_kind = match kind {
+        ReleaseKind::Movie => None,
+        ReleaseKind::Episode => Some("episode"),
+        ReleaseKind::Music => Some("album"),
+    };
+    let items = detail
+        .items
+        .iter()
+        .filter(|i| Some(i.kind.as_str()) == item_kind)
+        .map(|item| {
+            let monitored = item.monitored_in.contains(&version.id);
+            match kind {
+                ReleaseKind::Episode => TargetItem {
+                    id: item.id,
+                    season_number: season_of(detail, item),
+                    number: item.number.unwrap_or(0),
+                    title: Some(item.name.clone()),
+                    monitored,
+                    air_date: date(&item.data, "airDate"),
+                    runtime: number(&item.data, "runtime").unwrap_or(0) as i32,
+                    ..Default::default()
+                },
+                _ => {
+                    let releases: Vec<&Item> =
+                        detail.items.iter().filter(|r| r.kind == "release" && r.parent_id == Some(item.id)).collect();
+                    let mut release_dates: Vec<DateTime<Utc>> =
+                        releases.iter().filter_map(|r| date(&r.data, "releaseDate")).collect();
+                    release_dates.extend(date(&item.data, "releaseDate"));
+                    let durations: Vec<i64> = releases.iter().filter_map(|r| album_duration(detail, r)).collect();
+                    let secondary_types = item
+                        .data
+                        .get("secondaryTypes")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default();
+                    TargetItem {
+                        id: item.id,
+                        title: Some(item.name.clone()),
+                        monitored,
+                        air_date: date(&item.data, "releaseDate"),
+                        min_duration: durations.iter().copied().min().unwrap_or(0),
+                        max_duration: durations.iter().copied().max().unwrap_or(0),
+                        release_dates,
+                        secondary_types,
+                        has_missing_files: true,
+                        ..Default::default()
+                    }
+                }
+            }
+        })
+        .collect();
+    let availability = (kind == ReleaseKind::Movie).then(|| MovieAvailability {
+        minimum: match text(&version.data, "minimumAvailability").as_deref() {
+            Some("announced") => MinimumAvailability::Announced,
+            Some("inCinemas") => MinimumAvailability::InCinemas,
+            _ => MinimumAvailability::Released,
+        },
+        in_cinemas: date(data, "inCinemas"),
+        physical_release: date(data, "physicalRelease"),
+        digital_release: date(data, "digitalRelease"),
+    });
+    DecisionTarget {
+        title_id: title.id,
+        version_id: Some(version.id),
+        name: title.name.clone(),
+        tags,
+        monitored: version.monitored,
+        year: title.year,
+        original_language: text(data, "originalLanguage").and_then(|l| Language::by_name(&l)),
+        runtime: number(data, "runtime").unwrap_or(0) as i32,
+        series_type: match text(data, "seriesType").as_deref() {
+            Some("daily") => SeriesType::Daily,
+            Some("anime") => SeriesType::Anime,
+            _ => SeriesType::Standard,
+        },
+        path: Some(version.path.clone()).filter(|p| !p.is_empty()),
+        availability,
+        items,
+    }
+}
+
+/// Seconds of an album release: the sum of its tracks.
+fn album_duration(detail: &TitleDetail, release: &Item) -> Option<i64> {
+    let total: i64 = detail
+        .items
+        .iter()
+        .filter(|t| t.kind == "track" && t.parent_id == Some(release.id))
+        .filter_map(|t| number(&t.data, "duration"))
+        .sum();
+    (total > 0).then_some(total)
+}
+
+fn grab_target(ctx: &DecisionContext) -> GrabTarget {
+    let now = ctx.now;
+    let recent_date = |d: &DateTime<Utc>| *d <= now && now - *d <= Duration::days(RECENT_DAYS);
+    let recent = ctx.target.items.iter().filter_map(|i| i.air_date.as_ref()).any(recent_date)
+        || ctx.target.availability.is_some_and(|a| {
+            [a.in_cinemas, a.physical_release, a.digital_release].iter().flatten().any(recent_date)
+        });
+    GrabTarget {
+        media_type: Some(ctx.media_type.clone()),
+        title_id: Some(ctx.target.title_id),
+        version_id: ctx.target.version_id,
+        item_ids: Vec::new(),
+        tags: ctx.target.tags.clone(),
+        recent,
+    }
+}
+
+// ----- the search -----------------------------------------------------------------------------
+
+/// What a set of asked-for items amounts to.
+fn scope_of(kind: ReleaseKind, detail: &TitleDetail, asked: &[i64]) -> SearchScope {
+    let items: Vec<&Item> = detail.items.iter().filter(|i| asked.contains(&i.id)).collect();
+    match kind {
+        ReleaseKind::Movie => SearchScope::Title,
+        ReleaseKind::Episode => {
+            let episodes: Vec<&Item> = items.iter().copied().filter(|i| i.kind == "episode").collect();
+            let seasons: BTreeSet<i32> = items
+                .iter()
+                .map(|i| if i.kind == "season" { i.number.unwrap_or(0) } else { season_of(detail, i) })
+                .collect();
+            let anime = text(&detail.title.data, "seriesType").as_deref() == Some("anime");
+            match (items.len(), episodes.as_slice(), seasons.len()) {
+                (0, _, _) => SearchScope::Title,
+                (1, [_], _) if anime => SearchScope::AnimeEpisode { is_season_search: false },
+                (1, [episode], _) => SearchScope::Episode {
+                    season_number: season_of(detail, episode),
+                    episode_number: episode.number.unwrap_or(0),
+                },
+                (_, _, 1) => {
+                    let season_number = seasons.into_iter().next().unwrap_or(0);
+                    if anime {
+                        SearchScope::AnimeEpisode { is_season_search: true }
+                    } else {
+                        SearchScope::Season { season_number }
+                    }
+                }
+                _ => SearchScope::Title,
+            }
+        }
+        ReleaseKind::Music => match items.as_slice() {
+            [album] if album.kind == "album" => SearchScope::Album { album_title: album.name.clone() },
+            _ => SearchScope::Title,
+        },
+    }
+}
+
+fn query_of(kind: ReleaseKind, detail: &TitleDetail, scope: &SearchScope, asked: &[i64], interactive: bool) -> SearchQuery {
+    let title = &detail.title;
+    let ids = external_ids(kind, detail);
+    let mut query = SearchQuery { interactive, ..Default::default() };
+    match kind {
+        ReleaseKind::Movie => {
+            query.kind = SearchType::Movie;
+            query.term = Some(title.name.clone());
+            query.year = title.year;
+            query.imdb_id = ids.imdb;
+            query.tmdb_id = ids.tmdb;
+        }
+        ReleaseKind::Episode => {
+            query.kind = SearchType::Tv;
+            query.term = Some(title.name.clone());
+            query.tvdb_id = ids.tvdb;
+            query.imdb_id = ids.imdb;
+            query.tmdb_id = ids.tmdb;
+            match scope {
+                SearchScope::Season { season_number } => query.season = Some(*season_number),
+                SearchScope::Episode { season_number, episode_number } => {
+                    query.season = Some(*season_number);
+                    let item = detail.items.iter().find(|i| asked.contains(&i.id));
+                    let daily = text(&title.data, "seriesType").as_deref() == Some("daily");
+                    match item.and_then(|i| text(&i.data, "airDate")).filter(|_| daily) {
+                        // Daily shows are searched by air date: season is the year, episode
+                        // the month and day.
+                        Some(air) if air.len() >= 10 => {
+                            query.season = air[..4].parse().ok();
+                            query.episode = Some(format!("{}/{}", &air[5..7], &air[8..10]));
+                        }
+                        _ => query.episode = Some(episode_number.to_string()),
+                    }
+                }
+                SearchScope::AnimeEpisode { is_season_search: false } => {
+                    // Anime is searched by name and absolute number.
+                    query.tvdb_id = None;
+                    query.imdb_id = None;
+                    query.tmdb_id = None;
+                    if let Some(abs) = detail
+                        .items
+                        .iter()
+                        .find(|i| asked.contains(&i.id))
+                        .and_then(|i| number(&i.data, "absoluteNumber"))
+                    {
+                        query.term = Some(format!("{} {abs:02}", title.name));
+                    }
+                }
+                _ => {}
+            }
+        }
+        ReleaseKind::Music => {
+            query.kind = SearchType::Music;
+            query.artist = Some(title.name.clone());
+            if let SearchScope::Album { album_title } = scope {
+                query.album = Some(album_title.clone());
+                query.term = Some(format!("{} {album_title}", title.name));
+            } else {
+                query.term = Some(title.name.clone());
+            }
+        }
+    }
+    query
+}
+
+fn field_i64(indexer: Option<&IndexerResource>, names: &[&str]) -> Option<i64> {
+    let indexer = indexer?;
+    indexer
+        .fields
+        .iter()
+        .find(|f| names.iter().any(|n| f.name.eq_ignore_ascii_case(n)))
+        .and_then(|f| f.value.as_i64().or_else(|| f.value.as_str().and_then(|s| s.trim().parse().ok())))
+}
+
+fn candidate_indexer(resource: &ReleaseResource, indexer: Option<&IndexerResource>) -> CandidateIndexer {
+    let required_flags = indexer
+        .and_then(|i| i.fields.iter().find(|f| f.name.eq_ignore_ascii_case("requiredFlags")))
+        .and_then(|f| f.value.as_array())
+        .map(|a| a.iter().filter_map(Value::as_i64).filter_map(|v| i32::try_from(v).ok()).collect())
+        .unwrap_or_default();
+    CandidateIndexer {
+        id: resource.indexer_id,
+        name: resource.indexer.clone(),
+        priority: resource.indexer_priority,
+        tags: indexer.map(|i| i.tags.clone()).unwrap_or_default(),
+        minimum_seeders: field_i64(indexer, &["minimumSeeders", "torrentBaseSettings.appMinimumSeeders"])
+            .and_then(|v| i32::try_from(v).ok()),
+        required_flags,
+        early_release_limit: field_i64(indexer, &["earlyReleaseLimit", "earlyReleaseLimitDays"])
+            .and_then(|v| i32::try_from(v).ok()),
+        season_search_maximum_single_episode_age: field_i64(
+            indexer,
+            &["seasonSearchMaximumSingleEpisodeAge", "seasonPackOnlyAge"],
+        )
+        .and_then(|v| i32::try_from(v).ok())
+        .unwrap_or(0),
+        blocked_till: indexer.and_then(|i| i.status.as_ref()).and_then(|s| s.disabled_till),
+    }
+}
+
+/// The parsed languages, with the indexer's word when the title names none.
+fn languages_of(parsed: &ParsedRelease, resource: &ReleaseResource) -> Vec<Language> {
+    if parsed.languages.iter().any(|l| *l != Language::UNKNOWN) {
+        return parsed.languages.clone();
+    }
+    let from_indexer: Vec<Language> =
+        resource.release.languages.iter().filter_map(|name| Language::by_name(name)).collect();
+    if from_indexer.is_empty() { parsed.languages.clone() } else { from_indexer }
+}
+
+fn same_title(kind: ReleaseKind, a: &str, b: &str) -> bool {
+    let a = clean_title_for(kind, a);
+    !a.is_empty() && a == clean_title_for(kind, b)
+}
+
+/// The title's items the release holds; an error saying why it is not of the title.
+fn map_items(
+    kind: ReleaseKind,
+    detail: &TitleDetail,
+    scope: &SearchScope,
+    asked: &[i64],
+    parsed: &ParsedRelease,
+    resource: &ReleaseResource,
+) -> std::result::Result<Vec<i64>, String> {
+    let title = &detail.title;
+    let ids = external_ids(kind, detail);
+    match kind {
+        ReleaseKind::Movie => {
+            let movie = parsed.movie.as_ref().ok_or("Unable to parse release")?;
+            let by_id = ids.tmdb.is_some_and(|t| t != 0 && resource.release.tmdb_id == t)
+                || ids.imdb.as_deref().is_some_and(|i| {
+                    let n: i64 = i.trim_start_matches("tt").parse().unwrap_or(0);
+                    n != 0 && resource.release.imdb_id == n
+                });
+            let by_title = movie.titles.iter().any(|t| same_title(kind, t, &title.name))
+                || text(&title.data, "originalTitle").is_some_and(|o| movie.titles.iter().any(|t| same_title(kind, t, &o)));
+            let year_ok = match (movie.year, title.year) {
+                (Some(y), Some(t)) if y > 0 => (y - t).abs() <= 1,
+                _ => true,
+            };
+            if by_id || (by_title && year_ok) {
+                Ok(Vec::new())
+            } else {
+                Err(format!("Unknown Movie. Unable to identify correct movie using release name: {}", parsed.release_title))
+            }
+        }
+        ReleaseKind::Episode => {
+            let episode = parsed.episode.as_ref().ok_or("Unable to parse release")?;
+            let by_id = ids.tvdb.is_some_and(|t| t != 0 && resource.release.tvdb_id == t);
+            if !by_id && !same_title(kind, &episode.series_title, &title.name) {
+                return Err(format!("Unknown Series: {}", episode.series_title));
+            }
+            let episodes: Vec<&Item> = detail.items.iter().filter(|i| i.kind == "episode").collect();
+            let found: Vec<i64> = if episode.full_season {
+                episodes.iter().filter(|e| season_of(detail, e) == episode.season_number).map(|e| e.id).collect()
+            } else if let Some(air) = episode.air_date.as_deref() {
+                episodes
+                    .iter()
+                    .filter(|e| text(&e.data, "airDate").is_some_and(|d| d.starts_with(air)))
+                    .map(|e| e.id)
+                    .collect()
+            } else if !episode.episode_numbers.is_empty() {
+                episodes
+                    .iter()
+                    .filter(|e| {
+                        season_of(detail, e) == episode.season_number
+                            && e.number.is_some_and(|n| episode.episode_numbers.contains(&n))
+                    })
+                    .map(|e| e.id)
+                    .collect()
+            } else if !episode.absolute_episode_numbers.is_empty() {
+                episodes
+                    .iter()
+                    .filter(|e| {
+                        number(&e.data, "absoluteNumber")
+                            .and_then(|n| i32::try_from(n).ok())
+                            .is_some_and(|n| episode.absolute_episode_numbers.contains(&n))
+                    })
+                    .map(|e| e.id)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if found.is_empty() {
+                return Err(format!("Unable to identify episodes in {}", parsed.release_title));
+            }
+            // A search for some episodes wants releases holding them, not others.
+            if !asked.is_empty() && !matches!(scope, SearchScope::Title) {
+                let wanted: Vec<i64> = asked
+                    .iter()
+                    .flat_map(|id| {
+                        let item = detail.items.iter().find(|i| i.id == *id);
+                        match item {
+                            Some(season) if season.kind == "season" => episodes
+                                .iter()
+                                .filter(|e| e.parent_id == Some(season.id))
+                                .map(|e| e.id)
+                                .collect::<Vec<_>>(),
+                            Some(_) => vec![*id],
+                            None => Vec::new(),
+                        }
+                    })
+                    .collect();
+                if !found.iter().any(|f| wanted.contains(f)) {
+                    return Err("Episode wasn't requested".to_string());
+                }
+            }
+            Ok(found)
+        }
+        ReleaseKind::Music => {
+            let album = parsed.album.as_ref().ok_or("Unable to parse release")?;
+            if !same_title(kind, &album.artist_name, &title.name) {
+                return Err(format!("Unknown Artist: {}", album.artist_name));
+            }
+            let albums: Vec<&Item> = detail.items.iter().filter(|i| i.kind == "album").collect();
+            let found: Vec<i64> = if album.discography {
+                albums
+                    .iter()
+                    .filter(|a| {
+                        let year = date(&a.data, "releaseDate").map(|d| d.format("%Y").to_string());
+                        let year: Option<i32> = year.and_then(|y| y.parse().ok());
+                        match (year, album.discography_start, album.discography_end) {
+                            (Some(y), Some(s), Some(e)) => y >= s && y <= e,
+                            _ => true,
+                        }
+                    })
+                    .map(|a| a.id)
+                    .collect()
+            } else {
+                albums.iter().filter(|a| same_title(kind, &a.name, &album.album_title)).map(|a| a.id).collect()
+            };
+            if found.is_empty() {
+                return Err(format!("Unknown Album: {}", album.album_title));
+            }
+            if !asked.is_empty() && !found.iter().any(|f| asked.contains(f)) {
+                return Err("Album wasn't requested".to_string());
+            }
+            Ok(found)
+        }
+    }
+}

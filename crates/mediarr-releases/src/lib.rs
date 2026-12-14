@@ -22,6 +22,7 @@ pub mod naming;
 pub mod parser;
 pub mod profiles;
 pub mod quality;
+pub mod search;
 pub mod service;
 pub mod store;
 

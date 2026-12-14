@@ -1433,6 +1433,1186 @@
         }
       }
     },
+    "/customformat": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "The custom formats of a media type.",
+        "operationId": "listCustomFormats",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The formats",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CustomFormat"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Adds a custom format.",
+        "operationId": "createCustomFormat",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomFormatInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new format",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomFormat"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/customformat/bulk": {
+      "delete": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Deletes several custom formats: all of them or none.",
+        "operationId": "deleteCustomFormats",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomFormatIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/customformat/import": {
+      "post": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Imports custom formats written as upstream or the TRaSH guides export them: one format or\na list of them, `fields` as an object or as a list of `{name, value}`. All are added, or\nnone.",
+        "operationId": "importCustomFormats",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "A custom format, or a list of them, as exported",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new formats",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CustomFormat"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/customformat/schema": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "The conditions a custom format of the media type can have, with their fields.",
+        "operationId": "customFormatSchema",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The conditions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CustomFormatConditionSchema"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/customformat/{id}": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "One custom format.",
+        "operationId": "getCustomFormat",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the format",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The format",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomFormat"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Changes a custom format.",
+        "operationId": "updateCustomFormat",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the format",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomFormatInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The changed format",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomFormat"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Deletes a custom format; profiles stop scoring it.",
+        "operationId": "deleteCustomFormat",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the format",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/customformat/{id}/export": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "A custom format as upstream and the TRaSH guides write it, to be imported elsewhere.",
+        "operationId": "exportCustomFormat",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the format",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The format as exported",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/delayprofile": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "The delay profiles of a media type in their order, the default last.",
+        "operationId": "listDelayProfiles",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The profiles",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DelayProfile"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Adds a delay profile, before the default one. It needs at least one tag.",
+        "operationId": "createDelayProfile",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DelayProfileInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelayProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/delayprofile/{id}": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "One delay profile.",
+        "operationId": "getDelayProfile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the profile",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelayProfile"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Changes a delay profile. The default one cannot be given tags.",
+        "operationId": "updateDelayProfile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the profile",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DelayProfileInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The changed profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DelayProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Deletes a delay profile other than the default.",
+        "operationId": "deleteDelayProfile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the profile",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/delayprofile/{id}/reorder": {
+      "put": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Moves a delay profile in the order; the default stays last.",
+        "operationId": "reorderDelayProfile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the profile",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The profile it comes right after; left out, it goes first.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The profiles in their new order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DelayProfile"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/diskspace": {
       "get": {
         "tags": [
@@ -6143,6 +7323,305 @@
         }
       }
     },
+    "/naming": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "The naming formats of a media type.",
+        "operationId": "getNaming",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The formats",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NamingConfig"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Changes the naming formats of a media type.",
+        "operationId": "updateNaming",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamingConfig"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The formats",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NamingConfig"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/naming/preview": {
+      "post": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "What names the given formats make of sample titles, before they are saved.",
+        "operationId": "previewNaming",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamingConfig"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Sample names",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NamingExamples"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/naming/tokens": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Every token the media type's formats can use, with an example of each.",
+        "operationId": "namingTokens",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/NamingToken"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/openapi.json": {
       "get": {
         "tags": [
@@ -6182,6 +7661,697 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Pong"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/qualitydefinition": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "The definitions of the media type's qualities.",
+        "operationId": "listQualityDefinitions",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The definitions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QualityDefinition"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Changes the titles and sizes of qualities; those not given stay as they are.",
+        "operationId": "updateQualityDefinitions",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/QualityDefinitionInput"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Every definition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QualityDefinition"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/qualitydefinition/reset": {
+      "post": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Puts every definition of the media type back to upstream's titles and sizes.",
+        "operationId": "resetQualityDefinitions",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every definition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QualityDefinition"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/qualityprofile": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "The quality profiles of a media type.",
+        "operationId": "listQualityProfiles",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The profiles",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QualityProfile"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Adds a quality profile.",
+        "operationId": "createQualityProfile",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QualityProfileInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QualityProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/qualityprofile/schema": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "A new profile of the media type as it starts out: every quality, none allowed.",
+        "operationId": "qualityProfileSchema",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The template",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QualityProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/qualityprofile/{id}": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "One quality profile.",
+        "operationId": "getQualityProfile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the profile",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QualityProfile"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Changes a quality profile.",
+        "operationId": "updateQualityProfile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the profile",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QualityProfileInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The changed profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QualityProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Deletes a quality profile no version uses.",
+        "operationId": "deleteQualityProfile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the profile",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -6549,6 +8719,852 @@
           },
           "503": {
             "description": "`unavailable`: the download client, or the indexer the release is on, could not be\nreached, refused the credentials or answered with an error. The message says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/release/catalog": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "What the media type's releases are described in.",
+        "operationId": "releaseCatalog",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The catalog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseCatalog"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/release/grab": {
+      "post": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Sends a release a search found to a download client, whether or not it was approved.\nRefused in safe mode.",
+        "operationId": "grabFoundRelease",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseGrabInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The grab",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrabResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`safe_mode`: safe mode is on, and this would change something in a download client.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: the download client, or the indexer the release is on, could not be\nreached, refused the credentials or answered with an error. The message says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/release/mediatype": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "The media types that have quality profiles, custom formats and naming, and the kind of\ntheir releases.",
+        "operationId": "releaseMediaTypes",
+        "responses": {
+          "200": {
+            "description": "The media types",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReleaseMediaType"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/release/parse": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Reads a release title as the media type would: quality, languages, group, and what it is of.",
+        "operationId": "parseRelease",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type whose rules read the title, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "title",
+            "in": "query",
+            "description": "The release title, at most 1000 characters.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "profileId",
+            "in": "query",
+            "description": "Score the matching custom formats with this quality profile; the media type's first\nprofile when left out.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What the title says",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParseResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/release/search": {
+      "post": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Searches the indexers for releases of a title, or of some of its episodes or albums, and\nsays of each whether it is wanted and why not; best first. Grabs nothing.",
+        "operationId": "searchReleases",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The releases found, best first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SearchedRelease"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/release/search/automatic": {
+      "post": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Searches for a title, or some of its episodes or albums, and grabs the best approved\nrelease of each. Refused in safe mode when there is something to grab.",
+        "operationId": "searchAndGrab",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What the search did",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomaticSearchResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/releaseprofile": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "The release profiles of a media type.",
+        "operationId": "listReleaseProfiles",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The profiles",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReleaseProfile"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Adds a release profile.",
+        "operationId": "createReleaseProfile",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type, for example `movie`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseProfileInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/releaseprofile/{id}": {
+      "get": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "One release profile.",
+        "operationId": "getReleaseProfile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the profile",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseProfile"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Changes a release profile.",
+        "operationId": "updateReleaseProfile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the profile",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseProfileInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The changed profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Releases"
+        ],
+        "summary": "Deletes a release profile.",
+        "operationId": "deleteReleaseProfile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the profile",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9986,6 +13002,42 @@
           }
         }
       },
+      "AutomaticSearchResult": {
+        "type": "object",
+        "description": "What an automatic search did.",
+        "required": [
+          "found",
+          "approved",
+          "grabbed",
+          "failed"
+        ],
+        "properties": {
+          "found": {
+            "type": "integer",
+            "description": "Releases the indexers returned.",
+            "minimum": 0
+          },
+          "approved": {
+            "type": "integer",
+            "description": "Releases the engine approved.",
+            "minimum": 0
+          },
+          "grabbed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Titles of the releases sent to a download client."
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Releases that were approved but could not be sent, with why."
+          }
+        }
+      },
       "BTreeMap": {
         "type": "object",
         "additionalProperties": {
@@ -10491,6 +13543,23 @@
           "sceneMappings",
           "animeMappings"
         ]
+      },
+      "CatalogOption": {
+        "type": "object",
+        "description": "A source a custom format can name, with the number it is stored as.",
+        "required": [
+          "value",
+          "name"
+        ],
+        "properties": {
+          "value": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
       },
       "Category": {
         "type": "object",
@@ -11134,6 +14203,431 @@
           }
         }
       },
+      "CustomFormat": {
+        "type": "object",
+        "description": "A custom format of one media type.",
+        "required": [
+          "id",
+          "mediaType",
+          "name",
+          "includeCustomFormatWhenRenaming",
+          "specifications"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "includeCustomFormatWhenRenaming": {
+            "type": "boolean",
+            "description": "Whether the `{Custom Formats}` naming token includes this format."
+          },
+          "specifications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomFormatSpecification"
+            }
+          }
+        }
+      },
+      "CustomFormatCondition": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The release title matches a regular expression.",
+            "required": [
+              "fields",
+              "implementation"
+            ],
+            "properties": {
+              "fields": {
+                "$ref": "#/components/schemas/PatternField",
+                "description": "The release title matches a regular expression."
+              },
+              "implementation": {
+                "type": "string",
+                "enum": [
+                  "ReleaseTitleSpecification"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The edition of a film matches a regular expression.",
+            "required": [
+              "fields",
+              "implementation"
+            ],
+            "properties": {
+              "fields": {
+                "$ref": "#/components/schemas/PatternField",
+                "description": "The edition of a film matches a regular expression."
+              },
+              "implementation": {
+                "type": "string",
+                "enum": [
+                  "EditionSpecification"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The release is in a language (or, with `exceptLanguage`, in any other).",
+            "required": [
+              "fields",
+              "implementation"
+            ],
+            "properties": {
+              "fields": {
+                "$ref": "#/components/schemas/LanguageField",
+                "description": "The release is in a language (or, with `exceptLanguage`, in any other)."
+              },
+              "implementation": {
+                "type": "string",
+                "enum": [
+                  "LanguageSpecification"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The indexer put this flag on the release.",
+            "required": [
+              "fields",
+              "implementation"
+            ],
+            "properties": {
+              "fields": {
+                "$ref": "#/components/schemas/NumberField",
+                "description": "The indexer put this flag on the release."
+              },
+              "implementation": {
+                "type": "string",
+                "enum": [
+                  "IndexerFlagSpecification"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The quality's source is this one (the kind's upstream number).",
+            "required": [
+              "fields",
+              "implementation"
+            ],
+            "properties": {
+              "fields": {
+                "$ref": "#/components/schemas/NumberField",
+                "description": "The quality's source is this one (the kind's upstream number)."
+              },
+              "implementation": {
+                "type": "string",
+                "enum": [
+                  "SourceSpecification"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The quality's resolution is this one.",
+            "required": [
+              "fields",
+              "implementation"
+            ],
+            "properties": {
+              "fields": {
+                "$ref": "#/components/schemas/NumberField",
+                "description": "The quality's resolution is this one."
+              },
+              "implementation": {
+                "type": "string",
+                "enum": [
+                  "ResolutionSpecification"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The quality's modifier is this one.",
+            "required": [
+              "fields",
+              "implementation"
+            ],
+            "properties": {
+              "fields": {
+                "$ref": "#/components/schemas/NumberField",
+                "description": "The quality's modifier is this one."
+              },
+              "implementation": {
+                "type": "string",
+                "enum": [
+                  "QualityModifierSpecification"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The size lies between the two, in gigabytes.",
+            "required": [
+              "fields",
+              "implementation"
+            ],
+            "properties": {
+              "fields": {
+                "$ref": "#/components/schemas/RangeField",
+                "description": "The size lies between the two, in gigabytes."
+              },
+              "implementation": {
+                "type": "string",
+                "enum": [
+                  "SizeSpecification"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The release group matches a regular expression.",
+            "required": [
+              "fields",
+              "implementation"
+            ],
+            "properties": {
+              "fields": {
+                "$ref": "#/components/schemas/PatternField",
+                "description": "The release group matches a regular expression."
+              },
+              "implementation": {
+                "type": "string",
+                "enum": [
+                  "ReleaseGroupSpecification"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The film's year lies between the two.",
+            "required": [
+              "fields",
+              "implementation"
+            ],
+            "properties": {
+              "fields": {
+                "$ref": "#/components/schemas/YearField",
+                "description": "The film's year lies between the two."
+              },
+              "implementation": {
+                "type": "string",
+                "enum": [
+                  "YearSpecification"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The release is a single episode, several, or a season pack.",
+            "required": [
+              "fields",
+              "implementation"
+            ],
+            "properties": {
+              "fields": {
+                "$ref": "#/components/schemas/NumberField",
+                "description": "The release is a single episode, several, or a season pack."
+              },
+              "implementation": {
+                "type": "string",
+                "enum": [
+                  "ReleaseTypeSpecification"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What a condition looks at, with its settings. Written as upstream exports formats:\n`\"implementation\": \"ReleaseTitleSpecification\", \"fields\": { \"value\": \"...\" }`."
+      },
+      "CustomFormatConditionField": {
+        "type": "object",
+        "description": "One field of a condition.",
+        "required": [
+          "name",
+          "label",
+          "type",
+          "unit",
+          "helpText",
+          "options"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The key of the field in the condition's `fields`."
+          },
+          "label": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/CustomFormatFieldType"
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "helpText": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomFormatConditionOption"
+            },
+            "description": "The choices of a select field."
+          }
+        }
+      },
+      "CustomFormatConditionOption": {
+        "type": "object",
+        "description": "One choice of a select field.",
+        "required": [
+          "value",
+          "name",
+          "dividerAfter"
+        ],
+        "properties": {
+          "value": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "name": {
+            "type": "string"
+          },
+          "dividerAfter": {
+            "type": "boolean",
+            "description": "A divider follows this choice in the list."
+          }
+        }
+      },
+      "CustomFormatConditionSchema": {
+        "type": "object",
+        "description": "One implementation of a condition, with its fields.",
+        "required": [
+          "implementation",
+          "label",
+          "fields"
+        ],
+        "properties": {
+          "implementation": {
+            "type": "string",
+            "description": "Upstream's name, as conditions are stored and exported with."
+          },
+          "label": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomFormatConditionField"
+            }
+          }
+        }
+      },
+      "CustomFormatFieldType": {
+        "type": "string",
+        "description": "How a field is edited.",
+        "enum": [
+          "text",
+          "regex",
+          "number",
+          "select",
+          "checkbox"
+        ]
+      },
+      "CustomFormatIds": {
+        "type": "object",
+        "description": "Ids of custom formats.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "CustomFormatInput": {
+        "type": "object",
+        "description": "What is sent to create or change a custom format.",
+        "required": [
+          "name",
+          "specifications"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "includeCustomFormatWhenRenaming": {
+            "type": "boolean"
+          },
+          "specifications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomFormatSpecification"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "CustomFormatSpecification": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CustomFormatCondition"
+          },
+          {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "negate": {
+                "type": "boolean",
+                "description": "The condition holds when it does not match."
+              },
+              "required": {
+                "type": "boolean",
+                "description": "The format matches only when this condition holds. Of the conditions that are not\nrequired, at least one of each implementation must hold."
+              }
+            }
+          }
+        ],
+        "description": "One condition of a custom format."
+      },
       "DataField": {
         "type": "object",
         "description": "One field of the data a title or an item carries, as the interface should show it.",
@@ -11176,6 +14670,410 @@
             "description": "Whether lists can be ordered by this field. For a field of a title this makes\n`data.<key>` one of the list's sort keys."
           }
         }
+      },
+      "DecisionCandidate": {
+        "type": "object",
+        "description": "A release to decide on, mapped to the title.",
+        "required": [
+          "release",
+          "indexer",
+          "protocol",
+          "parsed",
+          "languages",
+          "itemIds",
+          "formats",
+          "formatScore"
+        ],
+        "properties": {
+          "release": {
+            "$ref": "#/components/schemas/IndexerRelease"
+          },
+          "indexer": {
+            "$ref": "#/components/schemas/DecisionIndexer"
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "parsed": {
+            "$ref": "#/components/schemas/ParsedRelease"
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleaseLanguage"
+            },
+            "description": "The languages the release is in, after the indexer's word and the title's language."
+          },
+          "itemIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The items of the title the release holds."
+          },
+          "container": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The container the indexer named (`iso`, `m2ts`, ...)."
+          },
+          "sceneMapping": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DecisionSceneMapping"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomFormat"
+            },
+            "description": "The custom formats it matches, by name."
+          },
+          "formatScore": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Their score in the profile."
+          }
+        }
+      },
+      "DecisionIndexer": {
+        "type": "object",
+        "description": "The indexer a release came from, with the settings the rules read.",
+        "required": [
+          "id",
+          "name",
+          "priority",
+          "tags",
+          "requiredFlags",
+          "seasonSearchMaximumSingleEpisodeAge"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Lower is preferred."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "minimumSeeders": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "requiredFlags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "Upstream flag bits of which a release needs at least one."
+          },
+          "earlyReleaseLimit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Days before an album's release date a release may be grabbed."
+          },
+          "seasonSearchMaximumSingleEpisodeAge": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Days after which a season's episodes are only taken as a season pack; 0 turns it off."
+          },
+          "blockedTill": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The indexer is failing and is not used until then."
+          }
+        }
+      },
+      "DecisionOutcome": {
+        "type": "object",
+        "description": "A release with what the engine decided.",
+        "required": [
+          "candidate",
+          "rejections"
+        ],
+        "properties": {
+          "candidate": {
+            "$ref": "#/components/schemas/DecisionCandidate"
+          },
+          "rejections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DecisionRejection"
+            }
+          }
+        }
+      },
+      "DecisionRejection": {
+        "type": "object",
+        "description": "Why a release is not wanted.",
+        "required": [
+          "reason",
+          "kind",
+          "spec",
+          "code"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DecisionRejectionKind"
+          },
+          "spec": {
+            "type": "string",
+            "description": "The rule that rejected it, as upstream names its specification."
+          },
+          "code": {
+            "type": "string",
+            "description": "Upstream's reason code (`DownloadRejectionReason`)."
+          }
+        }
+      },
+      "DecisionRejectionKind": {
+        "type": "string",
+        "description": "Whether a rejected release may be taken later (upstream's `RejectionType`).",
+        "enum": [
+          "permanent",
+          "temporary"
+        ]
+      },
+      "DecisionSceneMapping": {
+        "type": "object",
+        "description": "Where a series' numbering in a release came from.",
+        "required": [
+          "origin"
+        ],
+        "properties": {
+          "origin": {
+            "type": "string",
+            "description": "`scene`, `tvdb`, `mixed` or `unknown`, possibly with `:` and a type."
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DecisionSettings": {
+        "type": "object",
+        "description": "What makes a release acceptable beyond its profile, and how releases are ranked.",
+        "properties": {
+          "minimumAge": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Usenet releases younger than this many minutes are not grabbed yet; 0 turns it off.",
+            "default": 0
+          },
+          "retention": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Usenet releases older than this many days are not grabbed; 0 turns it off.",
+            "default": 0
+          },
+          "maximumSize": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Releases larger than this many megabytes are not grabbed; 0 turns it off.",
+            "default": 0
+          },
+          "downloadPropersAndRepacks": {
+            "$ref": "#/components/schemas/ProperDownloadType",
+            "description": "Whether propers and repacks are preferred and taken as upgrades.",
+            "default": "preferAndUpgrade"
+          },
+          "preferIndexerFlags": {
+            "type": "boolean",
+            "description": "Rank releases with indexer flags such as freeleech or internal higher.",
+            "default": false
+          },
+          "availabilityDelay": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Days after a film's minimum availability before it is searched for and grabbed\nautomatically; may be negative.",
+            "default": 0
+          },
+          "allowHardcodedSubs": {
+            "type": "boolean",
+            "description": "Grab releases with hardcoded subtitles.",
+            "default": false
+          },
+          "whitelistedHardcodedSubs": {
+            "type": "string",
+            "description": "Hardcoded subtitles that are accepted when others are not: tags such as `NLSUB`,\nseparated by commas.",
+            "default": ""
+          },
+          "skipFreeSpaceCheck": {
+            "type": "boolean",
+            "description": "Do not check that the library has room for a release before grabbing it.",
+            "default": false
+          },
+          "minimumFreeSpace": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Megabytes that must stay free on the library's disk after a release is imported.",
+            "default": 100
+          },
+          "autoUnmonitorPreviouslyDownloaded": {
+            "type": "boolean",
+            "description": "Files that went missing from disk unmonitor what they held, so RSS does not grab it again.",
+            "default": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "DelayProfile": {
+        "type": "object",
+        "description": "How long to wait before grabbing, by protocol, for the titles with a tag in common with it.\nThe profile without tags is the default and always exists.",
+        "required": [
+          "id",
+          "mediaType",
+          "enableUsenet",
+          "enableTorrent",
+          "preferredProtocol",
+          "usenetDelay",
+          "torrentDelay",
+          "order",
+          "bypassIfHighestQuality",
+          "bypassIfAboveCustomFormatScore",
+          "minimumCustomFormatScore",
+          "tags"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "enableUsenet": {
+            "type": "boolean"
+          },
+          "enableTorrent": {
+            "type": "boolean"
+          },
+          "preferredProtocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "usenetDelay": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Minutes to wait after a usenet release appears."
+          },
+          "torrentDelay": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Minutes to wait after a torrent release appears."
+          },
+          "order": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its place among the delay profiles: the first that applies to a title is used."
+          },
+          "bypassIfHighestQuality": {
+            "type": "boolean",
+            "description": "No wait when the release is of the profile's best allowed quality."
+          },
+          "bypassIfAboveCustomFormatScore": {
+            "type": "boolean",
+            "description": "No wait when the release's custom format score reaches `minimumCustomFormatScore`."
+          },
+          "minimumCustomFormatScore": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        }
+      },
+      "DelayProfileInput": {
+        "type": "object",
+        "description": "What is sent to create or change a delay profile.",
+        "required": [
+          "preferredProtocol"
+        ],
+        "properties": {
+          "enableUsenet": {
+            "type": "boolean"
+          },
+          "enableTorrent": {
+            "type": "boolean"
+          },
+          "preferredProtocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "usenetDelay": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "torrentDelay": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "bypassIfHighestQuality": {
+            "type": "boolean"
+          },
+          "bypassIfAboveCustomFormatScore": {
+            "type": "boolean"
+          },
+          "minimumCustomFormatScore": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DetectionSource": {
+        "type": "string",
+        "description": "How a part of a quality was found.",
+        "enum": [
+          "unknown",
+          "name",
+          "extension",
+          "mediaInfo"
+        ]
       },
       "DiskSpace": {
         "type": "object",
@@ -11796,6 +15694,46 @@
             "type": "string"
           },
           "value": {}
+        },
+        "additionalProperties": false
+      },
+      "FormatScore": {
+        "type": "object",
+        "description": "The score a profile gives a custom format.",
+        "required": [
+          "format",
+          "score"
+        ],
+        "properties": {
+          "format": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string",
+            "description": "The format's name, filled in when the profile is read."
+          },
+          "score": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "FormatScoreInput": {
+        "type": "object",
+        "required": [
+          "format",
+          "score"
+        ],
+        "properties": {
+          "format": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "score": {
+            "type": "integer",
+            "format": "int32"
+          }
         },
         "additionalProperties": false
       },
@@ -13298,6 +17236,21 @@
           }
         }
       },
+      "LanguageField": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "exceptLanguage": {
+            "type": "boolean"
+          }
+        }
+      },
       "Level": {
         "type": "string",
         "enum": [
@@ -13551,6 +17504,15 @@
           }
         }
       },
+      "MediaReleaseKind": {
+        "type": "string",
+        "description": "What a release holds: a film, episodes of a series, or music.",
+        "enum": [
+          "movie",
+          "episode",
+          "music"
+        ]
+      },
       "MediaSources": {
         "type": "object",
         "description": "A media type that has metadata, and the providers it can take it from.",
@@ -13712,6 +17674,18 @@
             }
           }
         }
+      },
+      "Modifier": {
+        "type": "string",
+        "description": "What was done to a video release besides its source (Radarr's `Modifier`).",
+        "enum": [
+          "none",
+          "regional",
+          "screener",
+          "rawHd",
+          "brDisk",
+          "remux"
+        ]
       },
       "MonitoredInput": {
         "type": "object",
@@ -13957,6 +17931,231 @@
           }
         }
       },
+      "NamingColonReplacement": {
+        "type": "string",
+        "description": "What a colon in a name becomes when illegal characters are replaced.",
+        "enum": [
+          "delete",
+          "dash",
+          "spaceDash",
+          "spaceDashSpace",
+          "smart",
+          "custom"
+        ]
+      },
+      "NamingConfig": {
+        "type": "object",
+        "description": "The naming settings of one media type. Every kind has the switches; each has its own\nformats, and the formats of other kinds are left out.\n\n- films: `standardMovieFormat`, `movieFolderFormat`;\n- episodes: `standardEpisodeFormat`, `dailyEpisodeFormat`, `animeEpisodeFormat`,\n  `seriesFolderFormat`, `seasonFolderFormat`, `specialsFolderFormat`, and\n  `multiEpisodeStyle`;\n- music: `standardTrackFormat`, `multiDiscTrackFormat`, `artistFolderFormat`. A `/` in a\n  track format makes folders below the artist's folder, the album folder among them.",
+        "required": [
+          "rename",
+          "replaceIllegalCharacters"
+        ],
+        "properties": {
+          "rename": {
+            "type": "boolean",
+            "description": "Whether files are renamed; otherwise they keep the name they came with."
+          },
+          "replaceIllegalCharacters": {
+            "type": "boolean",
+            "description": "Whether characters that cannot be in a name are replaced (otherwise removed)."
+          },
+          "colonReplacement": {
+            "$ref": "#/components/schemas/NamingColonReplacement"
+          },
+          "customColonReplacement": {
+            "type": "string",
+            "description": "What a colon becomes with the `custom` colon replacement."
+          },
+          "multiEpisodeStyle": {
+            "$ref": "#/components/schemas/NamingMultiEpisodeStyle"
+          },
+          "standardMovieFormat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "movieFolderFormat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "standardEpisodeFormat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dailyEpisodeFormat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "animeEpisodeFormat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seriesFolderFormat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seasonFolderFormat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "specialsFolderFormat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "standardTrackFormat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "multiDiscTrackFormat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "artistFolderFormat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "NamingExamples": {
+        "type": "object",
+        "description": "What the formats give for the samples; a format the kind does not use, or one that cannot\nbuild a name, has none.",
+        "properties": {
+          "movieExample": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "movieFolderExample": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "singleEpisodeExample": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "multiEpisodeExample": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dailyEpisodeExample": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "animeEpisodeExample": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "animeMultiEpisodeExample": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seriesFolderExample": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seasonFolderExample": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "specialsFolderExample": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "singleTrackExample": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "multiDiscTrackExample": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "artistFolderExample": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "NamingMultiEpisodeStyle": {
+        "type": "string",
+        "description": "How a file holding several episodes is numbered (Sonarr's `MultiEpisodeStyle`), shown for\nepisodes 1 to 3 of season 1.",
+        "enum": [
+          "extend",
+          "duplicate",
+          "repeat",
+          "scene",
+          "range",
+          "prefixedRange"
+        ]
+      },
+      "NamingToken": {
+        "type": "object",
+        "description": "One token of the picker.",
+        "required": [
+          "group",
+          "token",
+          "example"
+        ],
+        "properties": {
+          "group": {
+            "type": "string",
+            "description": "The picker's section: `fileName`, `movie`, `series`, `season`, `quality`..."
+          },
+          "token": {
+            "type": "string",
+            "description": "The token as written in a format, or a whole format for the `fileName` presets."
+          },
+          "example": {
+            "type": "string",
+            "description": "What it gives for upstream's sample."
+          }
+        }
+      },
       "NewCommand": {
         "type": "object",
         "required": [
@@ -14131,8 +18330,12 @@
             "description": "Folder name inside the root folder. Derived from the title when left out."
           },
           "profileId": {
-            "type": "null",
-            "description": "Profiles do not exist yet: leave this out, or give null."
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The quality profile of the version. The media type's first profile when left out."
           },
           "monitored": {
             "type": "boolean"
@@ -14150,6 +18353,18 @@
           }
         },
         "additionalProperties": false
+      },
+      "NumberField": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
       },
       "Outcome": {
         "type": "string",
@@ -14297,6 +18512,335 @@
           }
         }
       },
+      "ParseResult": {
+        "type": "object",
+        "description": "What a release title says, and the custom formats it matches.",
+        "required": [
+          "parsed",
+          "customFormats",
+          "customFormatScore",
+          "profileId"
+        ],
+        "properties": {
+          "parsed": {
+            "$ref": "#/components/schemas/ParsedRelease"
+          },
+          "customFormats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CustomFormat"
+            },
+            "description": "The media type's custom formats the title matches, by name."
+          },
+          "customFormatScore": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Their score in the profile."
+          },
+          "profileId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The profile that scored them."
+          }
+        }
+      },
+      "ParsedAlbum": {
+        "type": "object",
+        "description": "What a music release says about the album in it.",
+        "required": [
+          "artistName",
+          "albumTitle",
+          "discography"
+        ],
+        "properties": {
+          "artistName": {
+            "type": "string"
+          },
+          "albumTitle": {
+            "type": "string"
+          },
+          "releaseDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "releaseYear": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "discography": {
+            "type": "boolean"
+          },
+          "discographyStart": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "discographyEnd": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "releaseVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ParsedEpisode": {
+        "type": "object",
+        "description": "What an episode release says about the episodes in it.",
+        "required": [
+          "seriesTitle",
+          "seriesTitleInfo",
+          "seasonNumber",
+          "episodeNumbers",
+          "absoluteEpisodeNumbers",
+          "specialAbsoluteEpisodeNumbers",
+          "fullSeason",
+          "isPartialSeason",
+          "isMultiSeason",
+          "isSeasonExtra",
+          "isSplitEpisode",
+          "isMiniSeries",
+          "special",
+          "seasonPart"
+        ],
+        "properties": {
+          "seriesTitle": {
+            "type": "string"
+          },
+          "seriesTitleInfo": {
+            "$ref": "#/components/schemas/SeriesTitleInfo"
+          },
+          "seasonNumber": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "episodeNumbers": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "absoluteEpisodeNumbers": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "specialAbsoluteEpisodeNumbers": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "airDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The air date of a daily episode, `YYYY-MM-DD`."
+          },
+          "fullSeason": {
+            "type": "boolean"
+          },
+          "isPartialSeason": {
+            "type": "boolean"
+          },
+          "isMultiSeason": {
+            "type": "boolean"
+          },
+          "isSeasonExtra": {
+            "type": "boolean"
+          },
+          "isSplitEpisode": {
+            "type": "boolean"
+          },
+          "isMiniSeries": {
+            "type": "boolean"
+          },
+          "special": {
+            "type": "boolean"
+          },
+          "seasonPart": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "dailyPart": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "releaseTokens": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The part of the title after the episode numbering."
+          }
+        }
+      },
+      "ParsedMovie": {
+        "type": "object",
+        "description": "What a film release says about the film.",
+        "required": [
+          "titles",
+          "simpleReleaseTitle"
+        ],
+        "properties": {
+          "titles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every title the release names the film by (titles joined by AKA, slashes)."
+          },
+          "originalTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "simpleReleaseTitle": {
+            "type": "string",
+            "description": "The release title without what the parser ignores (sizes, hashes, sites)."
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "edition": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "imdbId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tmdbId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "ParsedRelease": {
+        "type": "object",
+        "description": "Everything read from one release title.",
+        "required": [
+          "kind",
+          "releaseTitle",
+          "quality",
+          "languages",
+          "details"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/MediaReleaseKind"
+          },
+          "releaseTitle": {
+            "type": "string",
+            "description": "The title as given."
+          },
+          "quality": {
+            "$ref": "#/components/schemas/QualityModel"
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleaseLanguage"
+            }
+          },
+          "releaseGroup": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "releaseHash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "details": {
+            "$ref": "#/components/schemas/ReleaseDetails",
+            "description": "What else the title says about the picture and the sound."
+          },
+          "movie": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ParsedMovie",
+                "description": "Set when the release is a film."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "episode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ParsedEpisode",
+                "description": "Set when the release holds episodes of a series."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "album": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ParsedAlbum",
+                "description": "Set when the release is music."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PatternField": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          }
+        }
+      },
       "PendingRestore": {
         "type": "object",
         "description": "A SQLite restore that waits for the next start.",
@@ -14332,6 +18876,24 @@
           }
         }
       },
+      "PreferredTerm": {
+        "type": "object",
+        "description": "A term of a release profile that adds to (or takes from) a release's score.",
+        "required": [
+          "term",
+          "score"
+        ],
+        "properties": {
+          "term": {
+            "type": "string",
+            "description": "A word, or a regular expression written `/.../i`."
+          },
+          "score": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "Priority": {
         "type": "string",
         "enum": [
@@ -14347,6 +18909,57 @@
           "public",
           "semiPrivate",
           "private"
+        ]
+      },
+      "ProfileItem": {
+        "type": "object",
+        "description": "One entry of a quality profile: a quality, or a named group of qualities that count as\nequal.",
+        "required": [
+          "allowed"
+        ],
+        "properties": {
+          "id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The id of a group (1000 and up); absent for a single quality."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of a group."
+          },
+          "quality": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The quality's id within the kind's catalog; absent for a group."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileItem"
+            },
+            "description": "The qualities of a group."
+          },
+          "allowed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProperDownloadType": {
+        "type": "string",
+        "description": "How propers and repacks are treated (upstream's `ProperDownloadTypes`).",
+        "enum": [
+          "preferAndUpgrade",
+          "doNotUpgrade",
+          "doNotPrefer"
         ]
       },
       "Protocol": {
@@ -14563,6 +19176,286 @@
           }
         },
         "additionalProperties": false
+      },
+      "QualityDefinition": {
+        "type": "object",
+        "description": "The definition of one quality: its title in names, its weight, and the sizes a release of\nit may have per minute of runtime (kilobits per second for music).",
+        "required": [
+          "id",
+          "mediaType",
+          "quality",
+          "title",
+          "weight"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "quality": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "qualityName": {
+            "type": "string",
+            "description": "The quality's catalog name."
+          },
+          "title": {
+            "type": "string",
+            "description": "What the quality is called in names (`{Quality Title}`)."
+          },
+          "weight": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "minSize": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "maxSize": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "preferredSize": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
+      },
+      "QualityDefinitionInput": {
+        "type": "object",
+        "description": "A change to the definition of one quality.",
+        "required": [
+          "quality",
+          "title"
+        ],
+        "properties": {
+          "quality": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": {
+            "type": "string"
+          },
+          "minSize": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "maxSize": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "preferredSize": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
+      "QualityModel": {
+        "type": "object",
+        "description": "The quality of a release or a file: its quality and revision, and how each part of it\nwas found.",
+        "required": [
+          "quality",
+          "revision",
+          "sourceDetection",
+          "resolutionDetection",
+          "modifierDetection",
+          "revisionDetection"
+        ],
+        "properties": {
+          "quality": {
+            "$ref": "#/components/schemas/ReleaseQuality"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "sourceDetection": {
+            "$ref": "#/components/schemas/DetectionSource"
+          },
+          "resolutionDetection": {
+            "$ref": "#/components/schemas/DetectionSource"
+          },
+          "modifierDetection": {
+            "$ref": "#/components/schemas/DetectionSource"
+          },
+          "revisionDetection": {
+            "$ref": "#/components/schemas/DetectionSource"
+          }
+        }
+      },
+      "QualityProfile": {
+        "type": "object",
+        "description": "Which qualities are wanted, in which order, until when to upgrade, and how custom formats\ncount.",
+        "required": [
+          "id",
+          "mediaType",
+          "name",
+          "upgradeAllowed",
+          "cutoff",
+          "items",
+          "minFormatScore",
+          "cutoffFormatScore",
+          "minUpgradeFormatScore",
+          "formatItems"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "upgradeAllowed": {
+            "type": "boolean",
+            "description": "Whether a release better than what is there is taken in its place."
+          },
+          "cutoff": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The quality or group id at which upgrading stops."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileItem"
+            },
+            "description": "The qualities, lowest first."
+          },
+          "minFormatScore": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The least score a release needs."
+          },
+          "cutoffFormatScore": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The score at which upgrading for custom formats stops."
+          },
+          "minUpgradeFormatScore": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The least by which a release's score must beat what is there to be an upgrade."
+          },
+          "formatItems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FormatScore"
+            }
+          },
+          "language": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReleaseLanguage",
+                "description": "The language releases must be in (Radarr's profile language): a language, `Any` or\n`Original`. Kinds without a profile language have none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "QualityProfileInput": {
+        "type": "object",
+        "description": "What is sent to create or change a quality profile.",
+        "required": [
+          "name",
+          "cutoff",
+          "items"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "upgradeAllowed": {
+            "type": "boolean"
+          },
+          "cutoff": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileItem"
+            }
+          },
+          "minFormatScore": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "cutoffFormatScore": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "minUpgradeFormatScore": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "formatItems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FormatScoreInput"
+            },
+            "description": "Scores of custom formats; those left out score 0."
+          },
+          "language": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReleaseLanguage",
+                "description": "Film profiles only: a language, `Any` (-1) or `Original` (-2)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "QualitySource": {
+        "type": "string",
+        "description": "Where a video release comes from. Radarr and Sonarr name these differently; both sets are\nhere, and each catalog uses the ones of its application.",
+        "enum": [
+          "unknown",
+          "cam",
+          "telesync",
+          "telecine",
+          "workprint",
+          "dvd",
+          "television",
+          "televisionRaw",
+          "web",
+          "webRip",
+          "bluray",
+          "blurayRaw"
+        ]
       },
       "QueueItem": {
         "type": "object",
@@ -14790,6 +19683,23 @@
           }
         }
       },
+      "RangeField": {
+        "type": "object",
+        "required": [
+          "min",
+          "max"
+        ],
+        "properties": {
+          "min": {
+            "type": "number",
+            "format": "double"
+          },
+          "max": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
       "Rating": {
         "type": "object",
         "description": "A rating on a scale from 0 to 10, with the number of votes when the provider gives it.",
@@ -14939,6 +19849,66 @@
           }
         }
       },
+      "ReleaseCatalog": {
+        "type": "object",
+        "description": "Everything a media type's releases are described in: its qualities, languages, sources,\nresolutions and modifiers, and the unit and limit of definition sizes.",
+        "required": [
+          "mediaType",
+          "kind",
+          "qualities",
+          "languages",
+          "sources",
+          "resolutions",
+          "modifiers",
+          "sizeUnit",
+          "sizeLimit"
+        ],
+        "properties": {
+          "mediaType": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MediaReleaseKind"
+          },
+          "qualities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleaseQuality"
+            }
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleaseLanguage"
+            }
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogOption"
+            }
+          },
+          "resolutions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogOption"
+            }
+          },
+          "modifiers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogOption"
+            }
+          },
+          "sizeUnit": {
+            "type": "string"
+          },
+          "sizeLimit": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
       "ReleaseDate": {
         "type": "object",
         "description": "One release of a film in one country.",
@@ -14975,6 +19945,96 @@
           }
         }
       },
+      "ReleaseDetails": {
+        "type": "object",
+        "description": "Codecs, sound, HDR and other markers of the title, beyond the quality itself.",
+        "required": [
+          "hdr",
+          "audioFeatures",
+          "flags",
+          "sample",
+          "rawDisk",
+          "scene"
+        ],
+        "properties": {
+          "videoCodec": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For example `x265`, `x264`, `AV1`, `XviD`."
+          },
+          "videoBitDepth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "For example `10`."
+          },
+          "hdr": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "HDR formats named in the title: `DV`, `HDR10`, `HDR10Plus`, `HLG`, `HDR`."
+          },
+          "audioCodec": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For example `DTS-HD MA`, `TrueHD`, `EAC3`, `AAC`, `FLAC`."
+          },
+          "audioChannels": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For example `5.1`, `7.1`, `2.0`."
+          },
+          "audioFeatures": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For example `Atmos`."
+          },
+          "streamingService": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The streaming service the release came from, for example `AMZN`, `NF`."
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For example `3D`, `IMAX`, `Remastered`, read for every kind."
+          },
+          "hardcodedSubs": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hardcoded subtitles named in the title (Radarr's `HardcodedSubs`), for example `KORSUB`."
+          },
+          "sample": {
+            "type": "boolean",
+            "description": "Whether the release looks like a sample."
+          },
+          "rawDisk": {
+            "type": "boolean",
+            "description": "Whether it is a full disc (ISO, BDMV, VIDEO_TS) that cannot be imported."
+          },
+          "scene": {
+            "type": "boolean",
+            "description": "Whether the title follows scene naming."
+          }
+        }
+      },
       "ReleaseEvent": {
         "type": "object",
         "description": "Where and when a release came out.",
@@ -14998,6 +20058,19 @@
           }
         }
       },
+      "ReleaseGrabInput": {
+        "type": "object",
+        "description": "The key of a release a search found.",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "ReleaseKind": {
         "type": "string",
         "description": "How a film was released.",
@@ -15009,6 +20082,191 @@
           "physical",
           "television"
         ]
+      },
+      "ReleaseLanguage": {
+        "type": "object",
+        "description": "How a language is written in the API.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ReleaseMediaType": {
+        "type": "object",
+        "description": "A media type that uses the release pipeline, and the kind of its releases.",
+        "required": [
+          "mediaType",
+          "kind",
+          "label"
+        ],
+        "properties": {
+          "mediaType": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MediaReleaseKind"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
+      "ReleaseProfile": {
+        "type": "object",
+        "description": "Words a release must contain, must not contain, or is preferred for, for the titles with a\ntag in common with it (all titles when it has no tags), on one indexer or all.",
+        "required": [
+          "id",
+          "mediaType",
+          "name",
+          "enabled",
+          "required",
+          "ignored",
+          "preferred",
+          "includePreferredWhenRenaming",
+          "tags"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "required": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The release must contain at least one of these. A term written `/.../` is a regular\nexpression; a plain term is matched without regard to case."
+          },
+          "ignored": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The release must contain none of these."
+          },
+          "preferred": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PreferredTerm"
+            }
+          },
+          "includePreferredWhenRenaming": {
+            "type": "boolean",
+            "description": "Whether the `{Preferred Words}` naming token includes the preferred terms that matched."
+          },
+          "indexerId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The indexer the profile is limited to; none for all."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        }
+      },
+      "ReleaseProfileInput": {
+        "type": "object",
+        "description": "What is sent to create or change a release profile.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "required": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ignored": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "preferred": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PreferredTerm"
+            }
+          },
+          "includePreferredWhenRenaming": {
+            "type": "boolean"
+          },
+          "indexerId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReleaseQuality": {
+        "type": "object",
+        "description": "One quality of a catalog.",
+        "required": [
+          "id",
+          "name",
+          "source",
+          "resolution",
+          "modifier"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/QualitySource"
+          },
+          "resolution": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Lines of the picture; 0 when unknown or not video."
+          },
+          "modifier": {
+            "$ref": "#/components/schemas/Modifier"
+          }
+        }
       },
       "ReleaseResource": {
         "allOf": [
@@ -15074,6 +20332,36 @@
           }
         ],
         "description": "A release found by a search, with the indexer that found it."
+      },
+      "ReleaseSearchRequest": {
+        "type": "object",
+        "description": "What to search for.",
+        "required": [
+          "titleId"
+        ],
+        "properties": {
+          "titleId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "versionId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The version releases are for; the title's first version when left out."
+          },
+          "itemIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Episodes or albums of the title; empty searches for the whole title."
+          }
+        },
+        "additionalProperties": false
       },
       "ReleaseSource": {
         "type": "string",
@@ -15184,6 +20472,28 @@
           },
           "message": {
             "type": "string"
+          }
+        }
+      },
+      "Revision": {
+        "type": "object",
+        "description": "Which copy of a release this is: version 2 is a proper or repack, `real` counts REAL tags.",
+        "required": [
+          "version",
+          "real",
+          "isRepack"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "real": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "isRepack": {
+            "type": "boolean"
           }
         }
       },
@@ -15690,6 +21000,31 @@
           "book"
         ]
       },
+      "SearchedRelease": {
+        "type": "object",
+        "description": "A release an interactive search found, with what the engine decided about it.",
+        "required": [
+          "key",
+          "approved",
+          "temporarilyRejected",
+          "decision"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Grabs this release (POST /release/grab) for the next half hour."
+          },
+          "approved": {
+            "type": "boolean"
+          },
+          "temporarilyRejected": {
+            "type": "boolean"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/DecisionOutcome"
+          }
+        }
+      },
       "Season": {
         "type": "object",
         "description": "One season of a series.",
@@ -15957,6 +21292,37 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "SeriesTitleInfo": {
+        "type": "object",
+        "description": "How the series title of an episode release breaks down.",
+        "required": [
+          "title",
+          "titleWithoutYear",
+          "allTitles"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "titleWithoutYear": {
+            "type": "string"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "allTitles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every title the release names the series by."
           }
         }
       },
@@ -16982,8 +22348,12 @@
             "description": "The folder of the version: a name inside the root folder, or a whole path, which must\nlie inside the root folder (the one given, else the one of this media type that\ncontains the path)."
           },
           "profileId": {
-            "type": "null",
-            "description": "Profiles do not exist yet: leave this out, or give null."
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The quality profile the version uses from now on."
           },
           "monitored": {
             "type": [
@@ -17007,6 +22377,23 @@
           }
         },
         "additionalProperties": false
+      },
+      "YearField": {
+        "type": "object",
+        "required": [
+          "min",
+          "max"
+        ],
+        "properties": {
+          "min": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "max": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
       }
     }
   },
@@ -17078,6 +22465,10 @@
     {
       "name": "Search",
       "description": "Searches across indexers, and each indexer as a Newznab or Torznab API"
+    },
+    {
+      "name": "Releases",
+      "description": "Qualities, quality, release and delay profiles, custom formats, naming, parsing and decisions on releases"
     }
   ]
 }

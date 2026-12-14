@@ -18,6 +18,12 @@ use mediarr_releases::service::{
     ReleaseProfileInput, Releases,
 };
 
+use mediarr_downloads::grab::GrabResult;
+use mediarr_releases::decision::DecisionSource;
+use mediarr_releases::parser::model::ParsedRelease;
+use mediarr_releases::search::{AutomaticSearchResult, ReleaseSearch, SearchRequest, SearchedRelease};
+
+use super::downloads::{SafeMode, Unavailable};
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
 fn service(core: &Core) -> Result<Arc<Releases>, ApiError> {
@@ -462,4 +468,133 @@ pub async fn preview_naming(
 pub async fn naming_tokens(State(core): State<Core>, Query(p): Query<MediaTypeParam>) -> ApiResult<Vec<NamingToken>> {
     let kind = service(&core)?.kind_of(&p.media_type)?;
     Ok(Json(naming::tokens(kind)))
+}
+
+// ----- the parse tool -----------------------------------------------------------------------
+
+/// A release title to read.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct ParseParams {
+    /// The media type whose rules read the title, for example `movie`.
+    pub media_type: String,
+    /// The release title, at most 1000 characters.
+    pub title: String,
+    /// Score the matching custom formats with this quality profile; the media type's first
+    /// profile when left out.
+    #[serde(default)]
+    #[param(value_type = i64, required = false)]
+    pub profile_id: Option<i64>,
+}
+
+/// What a release title says, and the custom formats it matches.
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ParseResult {
+    pub parsed: ParsedRelease,
+    /// The media type's custom formats the title matches, by name.
+    pub custom_formats: Vec<CustomFormat>,
+    /// Their score in the profile.
+    pub custom_format_score: i32,
+    /// The profile that scored them.
+    #[schema(required = true)]
+    pub profile_id: Option<i64>,
+}
+
+/// Reads a release title as the media type would: quality, languages, group, and what it is of.
+#[utoipa::path(get, path = "/release/parse", operation_id = "parseRelease", tag = "Releases", params(ParseParams),
+    responses((status = 200, description = "What the title says", body = ParseResult), answers::Invalid,
+        answers::NotFound, answers::Internal))]
+pub async fn parse_release(State(core): State<Core>, Query(p): Query<ParseParams>) -> ApiResult<ParseResult> {
+    let releases = service(&core)?;
+    let kind = releases.kind_of(&p.media_type)?;
+    let title = p.title.trim();
+    if title.is_empty() || title.chars().count() > 1000 {
+        return Err(mediarr_core::Error::invalid("a release title is 1 to 1000 characters").into());
+    }
+    let parsed = mediarr_releases::parser::parse(kind, title);
+    let formats = releases.custom_formats(&p.media_type).await?;
+    let input = custom_formats::FormatInput::from_release(&parsed, 0, 0, &parsed.languages, None, None);
+    let matched: Vec<CustomFormat> = custom_formats::matching(&formats, &input, kind).into_iter().cloned().collect();
+    let profile = match p.profile_id {
+        Some(id) => {
+            let profile = releases.quality_profile(id).await?;
+            if profile.media_type != p.media_type {
+                return Err(mediarr_core::Error::invalid(format!(
+                    "quality profile {id} is not of {}",
+                    p.media_type
+                ))
+                .into());
+            }
+            Some(profile)
+        }
+        None => releases.quality_profiles(&p.media_type).await?.into_iter().next(),
+    };
+    let ids: Vec<i64> = matched.iter().map(|f| f.id).collect();
+    Ok(Json(ParseResult {
+        custom_format_score: profile.as_ref().map_or(0, |pr| pr.format_score(&ids)),
+        profile_id: profile.map(|pr| pr.id),
+        custom_formats: matched,
+        parsed,
+    }))
+}
+
+// ----- searching for a title's releases -------------------------------------------------------
+
+fn search(core: &Core) -> Result<Arc<ReleaseSearch>, ApiError> {
+    core.service::<ReleaseSearch>().ok_or_else(|| ApiError {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        code: "internal",
+        message: "the release search is not running".into(),
+    })
+}
+
+/// Searches the indexers for releases of a title, or of some of its episodes or albums, and
+/// says of each whether it is wanted and why not; best first. Grabs nothing.
+#[utoipa::path(post, path = "/release/search", operation_id = "searchReleases", tag = "Releases",
+    request_body = SearchRequest,
+    responses((status = 200, description = "The releases found, best first", body = [SearchedRelease]),
+        answers::Invalid, answers::NotFound, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape,
+        answers::Internal))]
+pub async fn search_releases(
+    State(core): State<Core>,
+    Body(request): Body<SearchRequest>,
+) -> ApiResult<Vec<SearchedRelease>> {
+    Ok(Json(search(&core)?.interactive(&request).await?))
+}
+
+/// The key of a release a search found.
+#[derive(Debug, Clone, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReleaseGrabInput {
+    pub key: String,
+}
+
+/// Sends a release a search found to a download client, whether or not it was approved.
+/// Refused in safe mode.
+#[utoipa::path(post, path = "/release/grab", operation_id = "grabFoundRelease", tag = "Releases",
+    request_body = ReleaseGrabInput,
+    responses((status = 201, description = "The grab", body = GrabResult), answers::Invalid, SafeMode,
+        answers::NotFound, answers::Conflict, answers::BodyTooLarge, answers::BodyNotJson,
+        answers::BodyOfWrongShape, Unavailable, answers::Internal))]
+pub async fn grab_found_release(
+    State(core): State<Core>,
+    Body(input): Body<ReleaseGrabInput>,
+) -> Result<(StatusCode, Json<GrabResult>), ApiError> {
+    Ok((StatusCode::CREATED, Json(search(&core)?.grab(&input.key).await?)))
+}
+
+/// Searches for a title, or some of its episodes or albums, and grabs the best approved
+/// release of each. Refused in safe mode when there is something to grab.
+#[utoipa::path(post, path = "/release/search/automatic", operation_id = "searchAndGrab", tag = "Releases",
+    request_body = SearchRequest,
+    responses((status = 200, description = "What the search did", body = AutomaticSearchResult),
+        answers::Invalid, answers::NotFound, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape,
+        answers::Internal))]
+pub async fn search_and_grab(
+    State(core): State<Core>,
+    Body(request): Body<SearchRequest>,
+) -> ApiResult<AutomaticSearchResult> {
+    Ok(Json(search(&core)?.automatic(&request, DecisionSource::UserInvokedSearch).await?))
 }
