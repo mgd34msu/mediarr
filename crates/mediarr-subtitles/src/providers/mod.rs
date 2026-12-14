@@ -28,6 +28,7 @@ mod karagarga;
 mod names;
 mod opensubtitlescom;
 mod prijevodionline;
+mod polish;
 mod portuguese;
 mod romanian;
 mod subdl;
@@ -688,6 +689,8 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(hebrew::Wizdom),
         Arc::new(hungarian::Hosszupuska),
         Arc::new(hungarian::SuperSubtitles),
+        Arc::new(polish::NapiProjekt),
+        Arc::new(polish::Napisy24),
         Arc::new(portuguese::LegendasDivx),
         Arc::new(portuguese::LegendasNet),
         Arc::new(portuguese::Pipocas),
