@@ -22,9 +22,9 @@ use tokio::sync::Mutex;
 use utoipa::ToSchema;
 
 use crate::MetadataKind;
-use crate::consumers::{Consumer, FileRole, role_of_extension};
+use crate::consumers::{Consumer, FileRole, ImagePlan, Rendered, is_image, role_of};
 use crate::entity::consumer as row;
-use crate::facts::Facts;
+use crate::facts::{Contents, Facts, ItemFacts};
 use crate::fields::{self, Field};
 
 /// Event resource of the writers.
@@ -107,10 +107,10 @@ fn hash_of(contents: &str) -> String {
     hex::encode(Sha256::digest(contents.as_bytes()))
 }
 
-fn view_of(model: row::Model, consumer: Consumer) -> ConsumerView {
-    let fields = consumer.fields();
+fn view_of(model: row::Model, consumer: Consumer, kinds: &[MetadataKind]) -> ConsumerView {
+    let fields = consumer.fields(kinds);
     let settings =
-        fields::complete(&fields, &model.settings, None).unwrap_or_else(|_| consumer.default_settings());
+        fields::complete(&fields, &model.settings, None).unwrap_or_else(|_| consumer.default_settings(kinds));
     ConsumerView {
         id: model.id,
         implementation: model.implementation,
@@ -164,16 +164,28 @@ impl MetadataFiles {
         self.inner.kinds.values().any(|kind| consumer.kinds().contains(kind))
     }
 
+    /// The kinds of media there are, each once.
+    fn kinds(&self) -> Vec<MetadataKind> {
+        let mut kinds: Vec<MetadataKind> = Vec::new();
+        for kind in self.inner.kinds.values() {
+            if !kinds.contains(kind) {
+                kinds.push(*kind);
+            }
+        }
+        kinds
+    }
+
     // ----- the stored writers ---------------------------------------------------------------
 
     /// The writers that can be used for the media types there are.
     pub async fn consumers(&self) -> Result<Vec<ConsumerView>> {
         let rows = row::Entity::find().order_by_asc(row::Column::Id).all(self.inner.db.conn()).await?;
+        let kinds = self.kinds();
         Ok(rows
             .into_iter()
             .filter_map(|model| {
                 let consumer = Consumer::from_implementation(&model.implementation)?;
-                self.offered(consumer).then(|| view_of(model, consumer))
+                self.offered(consumer).then(|| view_of(model, consumer, &kinds))
             })
             .collect())
     }
@@ -186,11 +198,12 @@ impl MetadataFiles {
         let consumer = Consumer::from_implementation(&model.implementation)
             .filter(|c| self.offered(*c))
             .ok_or_else(|| Error::not_found(format!("metadata consumer {id}")))?;
-        Ok(view_of(model, consumer))
+        Ok(view_of(model, consumer, &self.kinds()))
     }
 
     /// What each writer takes, for a form.
     pub fn schema(&self) -> Vec<ConsumerSchema> {
+        let kinds = self.kinds();
         Consumer::ALL
             .into_iter()
             .filter(|c| self.offered(*c))
@@ -198,8 +211,8 @@ impl MetadataFiles {
                 implementation: consumer.implementation().into(),
                 name: consumer.name().into(),
                 message: consumer.message().map(str::to_string),
-                fields: consumer.fields(),
-                defaults: consumer.default_settings(),
+                fields: consumer.fields(&kinds),
+                defaults: consumer.default_settings(&kinds),
                 kinds: consumer.kinds().to_vec(),
             })
             .collect()
@@ -211,7 +224,8 @@ impl MetadataFiles {
         let current = self.consumer(id).await?;
         let consumer = Consumer::from_implementation(&current.implementation)
             .ok_or_else(|| Error::not_found(format!("metadata consumer {id}")))?;
-        let settings = fields::complete(&consumer.fields(), &input.settings, Some(&current.settings))
+        let kinds = self.kinds();
+        let settings = fields::complete(&consumer.fields(&kinds), &input.settings, Some(&current.settings))
             .map_err(Error::invalid)?;
         let model = row::Entity::find_by_id(id)
             .one(self.inner.db.conn())
@@ -221,7 +235,7 @@ impl MetadataFiles {
         active.enabled = mediarr_db::sea_orm::ActiveValue::Set(input.enabled);
         active.settings = mediarr_db::sea_orm::ActiveValue::Set(settings);
         let saved = mediarr_db::sea_orm::ActiveModelTrait::update(active, self.inner.db.conn()).await?;
-        let view = view_of(saved, consumer);
+        let view = view_of(saved, consumer, &kinds);
         self.inner.events.publish(CONSUMER_RESOURCE, Action::Updated, Some(id), &view);
         if view.enabled {
             let service = self.clone();
@@ -237,6 +251,7 @@ impl MetadataFiles {
             .order_by_asc(row::Column::Id)
             .all(self.inner.db.conn())
             .await?;
+        let kinds = self.kinds();
         Ok(rows
             .into_iter()
             .filter_map(|model| {
@@ -244,8 +259,8 @@ impl MetadataFiles {
                 if !consumer.kinds().contains(&kind) {
                     return None;
                 }
-                let settings = fields::complete(&consumer.fields(), &model.settings, None)
-                    .unwrap_or_else(|_| consumer.default_settings());
+                let settings = fields::complete(&consumer.fields(&kinds), &model.settings, None)
+                    .unwrap_or_else(|_| consumer.default_settings(&kinds));
                 Some(Active { consumer, settings })
             })
             .collect())
@@ -296,6 +311,12 @@ impl MetadataFiles {
             return Ok(());
         }
         let facts = Facts::of(title, self.tag_labels(title).await);
+        // What each media file holds, for a title made of items that files hold.
+        let contents = if kind == MetadataKind::Series {
+            Contents::of(&inner.library.get_title(title.id).await?.items, &media)
+        } else {
+            Contents::default()
+        };
         let mut extras = inner.files.extras_of_version(version.id).await?;
         // Records of files that are no longer there are forgotten, so they are written again.
         let mut kept = Vec::with_capacity(extras.len());
@@ -314,13 +335,30 @@ impl MetadataFiles {
         let mut claimed: HashSet<(Consumer, String)> = HashSet::new();
         for one in &active {
             for file in &media {
-                if let Err(error) =
-                    self.write_metadata(title, version, one, &facts, file, &extras, &mut claimed).await
+                let items = contents.of_file(file.id);
+                if let Err(error) = self
+                    .write_metadata(title, version, one, kind, &facts, file, items, &extras, &mut claimed)
+                    .await
                 {
                     tracing::warn!(%error, file = %file.path, consumer = one.consumer.name(), "a metadata file could not be written");
                 }
+                for plan in one.consumer.file_images(&one.settings, kind, file, items) {
+                    if !claimed.insert((one.consumer, plan.relative_path.clone())) {
+                        continue;
+                    }
+                    if let Err(error) = self.write_file_image(title, version, one.consumer, file, &plan, &extras).await
+                    {
+                        tracing::warn!(%error, picture = %plan.url, consumer = one.consumer.name(), "a picture could not be written");
+                    }
+                }
             }
-            for plan in one.consumer.images(&one.settings, &facts, &folder_name) {
+            if let Some(rendered) = one.consumer.title_metadata(&one.settings, kind, &facts, &media, &contents)
+                && claimed.insert((one.consumer, rendered.relative_path.clone()))
+                && let Err(error) = self.write_title_metadata(title, version, one.consumer, rendered, &extras).await
+            {
+                tracing::warn!(%error, title = title.id, consumer = one.consumer.name(), "a metadata file of the title could not be written");
+            }
+            for plan in one.consumer.images(&one.settings, kind, &facts, &folder_name, &contents) {
                 if !claimed.insert((one.consumer, plan.relative_path.clone())) {
                     continue;
                 }
@@ -340,14 +378,16 @@ impl MetadataFiles {
         title: &Title,
         version: &Version,
         one: &Active,
+        kind: MetadataKind,
         facts: &Facts,
         file: &MediaFile,
+        items: &[ItemFacts],
         extras: &[ExtraFile],
         claimed: &mut HashSet<(Consumer, String)>,
     ) -> Result<()> {
         let inner = &self.inner;
         let implementation = one.consumer.implementation();
-        let Some(wanted) = one.consumer.metadata_path(&one.settings, &file.relative_path) else {
+        let Some(wanted) = one.consumer.metadata_path(&one.settings, kind, &file.relative_path) else {
             return Ok(());
         };
         if !claimed.insert((one.consumer, wanted)) {
@@ -357,14 +397,15 @@ impl MetadataFiles {
             e.kind == ExtraKind::Metadata
                 && e.consumer.as_deref() == Some(implementation)
                 && e.media_file_id == Some(file.id)
-                && role_of_extension(&e.extension) == FileRole::PerMediaFile
+                && role_of(&e.relative_path) == FileRole::PerMediaFile
+                && !is_image(&e.extension)
         });
         let watched = if one.consumer.reads_watched() {
             let candidate = match existing {
                 Some(e) => e.path.clone(),
                 None => join_path(
                     &version.path,
-                    &one.consumer.metadata_path(&one.settings, &file.relative_path).unwrap_or_default(),
+                    &one.consumer.metadata_path(&one.settings, kind, &file.relative_path).unwrap_or_default(),
                 ),
             };
             match inner.fs.read_to_string(Path::new(&candidate)).await {
@@ -374,7 +415,7 @@ impl MetadataFiles {
         } else {
             false
         };
-        let Some(rendered) = one.consumer.metadata(&one.settings, facts, file, watched) else {
+        let Some(rendered) = one.consumer.metadata(&one.settings, kind, facts, file, items, watched) else {
             return Ok(());
         };
         let target = join_path(&version.path, &rendered.relative_path);
@@ -420,6 +461,113 @@ impl MetadataFiles {
                 language: None,
                 language_tags: Vec::new(),
                 hash: Some(hash),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Writes the file that describes the whole title, when what goes into it changed.
+    async fn write_title_metadata(
+        &self,
+        title: &Title,
+        version: &Version,
+        consumer: Consumer,
+        rendered: Rendered,
+        extras: &[ExtraFile],
+    ) -> Result<()> {
+        let inner = &self.inner;
+        let target = join_path(&version.path, &rendered.relative_path);
+        let hash = hash_of(&rendered.contents);
+        let unchanged = extras.iter().any(|e| {
+            e.consumer.as_deref() == Some(consumer.implementation())
+                && e.relative_path == rendered.relative_path
+                && e.hash.as_deref() == Some(hash.as_str())
+        }) && inner.fs.exists(Path::new(&target)).await;
+        if unchanged {
+            return Ok(());
+        }
+        tracing::debug!(path = %target, "writing a metadata file");
+        inner.fs.write_atomic(Path::new(&target), rendered.contents.as_bytes()).await?;
+        inner
+            .files
+            .put_extra(NewExtraFile {
+                title_id: title.id,
+                version_id: version.id,
+                media_file_id: None,
+                kind: ExtraKind::Metadata,
+                consumer: Some(consumer.implementation().to_string()),
+                relative_path: rendered.relative_path,
+                language: None,
+                language_tags: Vec::new(),
+                hash: Some(hash),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Writes the picture of one media file, or moves the one it had when the media file was
+    /// renamed.
+    async fn write_file_image(
+        &self,
+        title: &Title,
+        version: &Version,
+        consumer: Consumer,
+        file: &MediaFile,
+        plan: &ImagePlan,
+        extras: &[ExtraFile],
+    ) -> Result<()> {
+        let inner = &self.inner;
+        let target = join_path(&version.path, &plan.relative_path);
+        let existing = extras.iter().find(|e| {
+            e.kind == ExtraKind::Metadata
+                && e.consumer.as_deref() == Some(consumer.implementation())
+                && e.media_file_id == Some(file.id)
+                && is_image(&e.extension)
+        });
+        if let Some(existing) = existing
+            && existing.relative_path != plan.relative_path
+        {
+            let from = Path::new(&existing.path);
+            if inner.fs.exists(from).await && !inner.fs.exists(Path::new(&target)).await {
+                if let Some(parent) = Path::new(&target).parent() {
+                    inner.fs.create_dir_all(parent).await?;
+                }
+                inner.fs.rename(from, Path::new(&target)).await?;
+            }
+            if let Some(clash) =
+                extras.iter().find(|e| e.relative_path == plan.relative_path && e.id != existing.id)
+            {
+                inner.files.remove_extra(clash.id).await?;
+            }
+            inner.files.move_extra(existing.id, &plan.relative_path).await?;
+            if inner.fs.exists(Path::new(&target)).await {
+                return Ok(());
+            }
+        }
+        if existing.is_some_and(|e| e.relative_path == plan.relative_path) && inner.fs.exists(Path::new(&target)).await
+        {
+            return Ok(());
+        }
+        if !inner.fs.exists(Path::new(&target)).await {
+            let Some(gateway) = &inner.gateway else { return Ok(()) };
+            let picture = gateway.image(&plan.url, None).await.map_err(|e| Error::Internal(e.to_string()))?;
+            if let Some(parent) = Path::new(&target).parent() {
+                inner.fs.create_dir_all(parent).await?;
+            }
+            inner.fs.write_atomic(Path::new(&target), &picture.bytes).await?;
+        }
+        inner
+            .files
+            .put_extra(NewExtraFile {
+                title_id: title.id,
+                version_id: version.id,
+                media_file_id: Some(file.id),
+                kind: ExtraKind::Metadata,
+                consumer: Some(consumer.implementation().to_string()),
+                relative_path: plan.relative_path.clone(),
+                language: None,
+                language_tags: Vec::new(),
+                hash: None,
             })
             .await?;
         Ok(())
@@ -481,7 +629,7 @@ impl MetadataFiles {
             .into_iter()
             .filter(|r| {
                 r.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some())
-                    && role_of_extension(&r.extension) == FileRole::PerMediaFile
+                    && role_of(&r.relative_path) == FileRole::PerMediaFile
             })
             .collect();
         if orphans.is_empty() {
@@ -496,7 +644,7 @@ impl MetadataFiles {
                 let ours = extra.kind == ExtraKind::Metadata
                     && extra.media_file_id.is_none()
                     && extra.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some())
-                    && role_of_extension(&extra.extension) == FileRole::PerMediaFile;
+                    && role_of(&extra.relative_path) == FileRole::PerMediaFile;
                 if !ours {
                     continue;
                 }

@@ -16,6 +16,11 @@ pub static XBMC_FILE_IMAGES: LazyLock<Regex> = LazyLock::new(|| {
         .expect("a valid pattern")
 });
 
+pub static XBMC_SEASON_IMAGES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^season(?:\d{2,}|-all|-specials)-(?:poster|banner|fanart)\.(?:png|jpe?g)")
+        .expect("a valid pattern")
+});
+
 static XBMC_TAGS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"<(movie|tvshow|episodedetails|artist|album|musicvideo)>").expect("a valid pattern")
 });
