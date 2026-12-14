@@ -591,6 +591,18 @@ impl Pipeline {
         if let Some(found) = identified {
             rejections.extend(found.rejections.iter().cloned());
         }
+        // A title whose folder is no longer in a root folder Mediarr manages takes no files
+        // (upstream Lidarr's `ArtistPathInRootFolderSpecification`).
+        let in_root = match version.root_folder_id {
+            Some(id) => self.core.root_folders().get(id).await.is_ok(),
+            None => !version.path.is_empty(),
+        };
+        if !in_root {
+            rejections.push(Rejection::permanent(
+                "notInRootFolder",
+                format!("Destination folder {} is not in a root folder", version.path),
+            ));
+        }
         if !rejections.is_empty() {
             return Ok(ImportResult {
                 path: item.path.clone(),

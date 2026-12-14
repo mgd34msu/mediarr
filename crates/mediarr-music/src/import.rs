@@ -136,8 +136,9 @@ impl MediaImport for MusicImport {
             .min()
     }
 
-    /// Upstream's `ArtistPathInRootFolderSpecification` is the core's; what is left is the
-    /// file's own: a track already held by a file that holds more.
+    /// Upstream's `ArtistPathInRootFolderSpecification` is the pipeline's; what is left is
+    /// the file's own: a track already held by a file that holds more
+    /// (`SameTracksImportSpecification`).
     fn reject(
         &self,
         _detail: &TitleDetail,
@@ -257,17 +258,32 @@ impl GroupImport for MusicImport {
                 })
                 .collect();
         };
-        let album_rejections = self.album_rejections(detail, version, &found, files.len(), context).await;
+        let qualities: Vec<Option<mediarr_releases::quality::QualityModel>> = files
+            .iter()
+            .zip(&locals)
+            .map(|(file, local)| {
+                let description = Some(local.tags.codec.as_str()).filter(|c| !c.is_empty());
+                let quality = parse_audio_quality(
+                    &file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    description,
+                    local.tags.bitrate,
+                    local.tags.bit_depth,
+                );
+                (quality.quality.id != 0).then_some(quality)
+            })
+            .collect();
+        let mut album_rejections = self.album_rejections(detail, version, &found, files.len(), context).await;
+        if context.new_download {
+            let new: Vec<i32> = files
+                .iter()
+                .zip(&qualities)
+                .map(|(file, found)| found.as_ref().map_or(file.quality.quality.id, |q| q.quality.id))
+                .collect();
+            album_rejections.extend(self.album_upgrade(detail, version, &found, &new).await);
+        }
         let mut out = Vec::with_capacity(files.len());
-        for (index, (file, local)) in files.iter().zip(&locals).enumerate() {
-            let description = Some(local.tags.codec.as_str()).filter(|c| !c.is_empty());
-            let quality = parse_audio_quality(
-                &file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                description,
-                local.tags.bitrate,
-                local.tags.bit_depth,
-            );
-            let quality = (quality.quality.id != 0).then_some(quality);
+        for (index, local) in locals.iter().enumerate() {
+            let quality = qualities[index];
             let media_info = (local.tags.duration > 0.0).then(|| local.tags.media_info());
             let mut rejections = album_rejections.clone();
             let items = match found.mapping.mapping.get(&index) {
@@ -334,6 +350,37 @@ impl GroupImport for MusicImport {
 }
 
 impl MusicImport {
+    /// Files of another release than the one the album's files are of must not be worse
+    /// than the worst of those (upstream Lidarr's `AlbumUpgradeSpecification`).
+    async fn album_upgrade(&self, detail: &TitleDetail, version: &Version, found: &Match, new: &[i32]) -> Option<Rejection> {
+        let current = data::monitored_release(detail, found.album_id, version.id)?;
+        if current.id == found.release_id {
+            return None;
+        }
+        let profile_id = version.profile_id?;
+        let releases = self.core.service::<mediarr_releases::service::Releases>()?;
+        let profile = releases.quality_profile(profile_id).await.ok()?;
+        let tracks: HashSet<i64> = data::tracks_of(detail, current.id).iter().map(|t| t.id).collect();
+        let existing: Vec<i32> = self
+            .core
+            .files()
+            .of_version(version.id)
+            .await
+            .ok()?
+            .into_iter()
+            .filter(|f| f.item_ids.iter().any(|i| tracks.contains(i)))
+            .map(|f| {
+                serde_json::from_value::<mediarr_releases::quality::StoredQuality>(f.quality)
+                    .map(|q| q.resolve(ReleaseKind::Music).quality.id)
+                    .unwrap_or(0)
+            })
+            .collect();
+        let worst = |ids: &[i32]| ids.iter().copied().min_by(|a, b| profile.compare_qualities(*a, *b, false));
+        let (old, new) = (worst(&existing)?, worst(new)?);
+        (profile.compare_qualities(old, new, false) == std::cmp::Ordering::Greater)
+            .then(|| Rejection::permanent("notAlbumUpgrade", "Not an upgrade for existing album file(s)"))
+    }
+
     /// Upstream's import specifications that hold for the whole album:
     /// `CloseAlbumMatchSpecification`, `NoMissingOrUnmatchedTracksSpecification`,
     /// `ReleaseWantedSpecification` and `MoreTracksSpecification`.
