@@ -79,6 +79,8 @@ pub struct SubtitleMedia {
     pub episode: Option<i32>,
     pub episodes: Vec<i32>,
     pub absolute_episode: Option<i32>,
+    /// How many episodes the episode's season has in the library.
+    pub season_episodes: Option<i32>,
     pub episode_title: Option<String>,
     pub imdb_id: Option<String>,
     pub series_imdb_id: Option<String>,
@@ -92,6 +94,8 @@ pub struct SubtitleMedia {
     pub is_anime: bool,
     /// The release name the file was downloaded as.
     pub scene_name: Option<String>,
+    /// The indexer's page of the release the file was downloaded as, when the grab kept it.
+    pub info_url: Option<String>,
     pub release_group: Option<String>,
     pub edition: Option<String>,
     /// The languages of the audio tracks, as codes or names.
@@ -296,6 +300,10 @@ impl LibraryFiles {
                         .and_then(|p| detail.items.iter().find(|i| i.id == p))
                         .and_then(|p| p.number)
                         .or_else(|| data_int(&first.data, &["seasonNumber", "season"]).map(|n| n as i32));
+                    media.season_episodes = first
+                        .parent_id
+                        .map(|p| detail.items.iter().filter(|i| i.parent_id == Some(p)).count() as i32)
+                        .filter(|n| *n > 0);
                     media.absolute_episode =
                         data_int(&first.data, &["absoluteEpisodeNumber", "absoluteNumber"]).map(|n| n as i32);
                     media.imdb_id = data_str(&first.data, &["imdbId"]);
@@ -308,6 +316,17 @@ impl LibraryFiles {
             }
         }
         media
+    }
+
+    /// The indexer's page of the release a file was grabbed as: the grab's guid, when it is a
+    /// web address.
+    async fn info_url(&self, title_id: i64, scene_name: Option<&str>) -> Option<String> {
+        let scene = scene_name.filter(|s| !s.trim().is_empty())?;
+        let grabs = self.core.history().of_title(title_id, Some(mediarr_core::history::HistoryEventType::Grabbed)).await.ok()?;
+        grabs
+            .iter()
+            .filter(|g| g.source_title.eq_ignore_ascii_case(scene))
+            .find_map(|g| g.data.get("guid").filter(|u| u.starts_with("http://") || u.starts_with("https://")).cloned())
     }
 
     async fn of_detail(&self, title_id: i64) -> crate::Result<Option<(mediarr_core::media::library::TitleDetail, MediaKind)>> {
@@ -332,7 +351,9 @@ impl MediaFiles for LibraryFiles {
             return Ok(None);
         };
         let labels = self.tag_labels().await;
-        Ok(Some(self.describe(&file, &detail, kind, &labels)))
+        let mut media = self.describe(&file, &detail, kind, &labels);
+        media.info_url = self.info_url(file.title_id, file.scene_name.as_deref()).await;
+        Ok(Some(media))
     }
 
     async fn of_title(&self, title_id: i64) -> crate::Result<Vec<SubtitleMedia>> {
@@ -341,7 +362,13 @@ impl MediaFiles for LibraryFiles {
         };
         let labels = self.tag_labels().await;
         let files = self.core.files().of_title(title_id).await?;
-        Ok(files.iter().map(|f| self.describe(f, &detail, kind, &labels)).collect())
+        let mut out = Vec::new();
+        for file in &files {
+            let mut media = self.describe(file, &detail, kind, &labels);
+            media.info_url = self.info_url(title_id, file.scene_name.as_deref()).await;
+            out.push(media);
+        }
+        Ok(out)
     }
 
     async fn all(&self) -> crate::Result<Vec<SubtitleMedia>> {

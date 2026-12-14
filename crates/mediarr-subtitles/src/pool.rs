@@ -223,6 +223,7 @@ impl Pool {
             tools: tools.clone(),
             state: tokio::sync::Mutex::default(),
             scratch: self.scratch.join(info.key),
+            last_call: tokio::sync::Mutex::default(),
         });
         contexts.insert(info.key, (print, cx.clone()));
         cx

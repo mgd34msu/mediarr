@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use mediarr_releases::ReleaseKind;
 use scraper::{ElementRef, Html, Selector};
 
+use crate::language::{Language, SubLang};
 use crate::score::{Matches, guess_matches};
 use crate::video::{Guess, Video, sanitize, sanitize_release_group};
 
@@ -224,4 +225,99 @@ pub fn name_query(video: &Video) -> String {
             None => video.title.clone(),
         },
     }
+}
+
+/// The language asked for with this two-letter code; the plain one before its forced or
+/// hearing-impaired variants.
+pub fn asked(languages: &[SubLang], code2: &str) -> Option<SubLang> {
+    let mut found: Vec<&SubLang> = languages.iter().filter(|l| l.language.code2 == code2).collect();
+    found.sort_by_key(|l| (l.forced, l.hi));
+    found.first().map(|l| **l)
+}
+
+/// The asked-for language matching this one, with the marks the provider gave it when they
+/// were asked for, else the plain one.
+pub fn asked_as(languages: &[SubLang], language: &Language, forced: bool, hi: bool) -> Option<SubLang> {
+    languages
+        .iter()
+        .find(|l| l.language.code2 == language.code2 && l.forced == forced && l.hi == hi)
+        .copied()
+        .or_else(|| {
+            let plain = asked(languages, language.code2)?;
+            Some(SubLang::new(plain.language, forced, hi))
+        })
+}
+
+/// The languages asked for, each once, whatever their marks.
+pub fn asked_languages(languages: &[SubLang]) -> Vec<Language> {
+    let mut out: Vec<Language> = Vec::new();
+    for l in languages {
+        if !out.iter().any(|o| o.code2 == l.language.code2) {
+            out.push(l.language);
+        }
+    }
+    out
+}
+
+/// The OpenSubtitles three-letter code of a language (`pob` for Brazilian Portuguese).
+pub fn opensubtitles_code(language: &Language) -> &'static str {
+    match language.code2 {
+        "pb" => "pob",
+        "zt" => "zht",
+        "ea" => "spl",
+        _ => language.code3b,
+    }
+}
+
+/// The language an OpenSubtitles three-letter code names.
+pub fn from_opensubtitles_code(code: &str) -> Option<Language> {
+    match code.to_lowercase().as_str() {
+        "pob" | "pb" => Language::from_code2("pb"),
+        "zht" | "zh-tw" => Language::from_code2("zt"),
+        "spl" | "spn" | "ea" => Language::from_code2("ea"),
+        "scc" => Language::from_code2("sr"),
+        other => Language::from_code3(other).or_else(|| Language::parse(other)),
+    }
+}
+
+/// Integers in a text like `1-12` or `PAKET`: the range it covers.
+pub fn episode_range(text: &str) -> Option<(i32, i32)> {
+    let (a, b) = text.split_once('-')?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+/// Line endings made `\n`, as subliminal's `fix_line_ending`.
+pub fn fix_line_ending(bytes: Vec<u8>) -> Vec<u8> {
+    if !bytes.contains(&b'\r') {
+        return bytes;
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' {
+            out.push(b'\n');
+            if bytes.get(i + 1) == Some(&b'\n') {
+                i += 1;
+            }
+        } else {
+            out.push(bytes[i]);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The `Cookie` header value a user pasted, its separators made `; `.
+pub fn cookie_header(text: &str) -> String {
+    text.split(';').map(str::trim).filter(|p| p.contains('=')).collect::<Vec<_>>().join("; ")
+}
+
+/// The first number captured by a regular expression.
+pub fn captured(re: &regex::Regex, text: &str) -> Option<String> {
+    re.captures(text).and_then(|c| c.get(1)).map(|m| m.as_str().to_string())
+}
+
+/// A regular expression known to be valid.
+pub fn re(pattern: &str) -> regex::Regex {
+    regex::Regex::new(pattern).unwrap_or_else(|e| panic!("invalid regex {pattern:?}: {e}"))
 }

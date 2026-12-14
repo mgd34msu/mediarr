@@ -583,7 +583,9 @@ impl Subtitles {
     /// The score of a find for a video, with its matches.
     pub(crate) fn score_of(&self, settings: &SubtitleSettings, video: &Video, found: &Found, hi_wanted: bool) -> (i32, i32, Vec<String>, Vec<String>) {
         let mut matches = found.matches.clone();
-        matches.extend(crate::providers::util::release_matches(video, &found.releases));
+        if !found.own_matches {
+            matches.extend(crate::providers::util::release_matches(video, &found.releases));
+        }
         if video.is_episode() && found.matches.contains("series") {
             matches.insert("series".into());
         }

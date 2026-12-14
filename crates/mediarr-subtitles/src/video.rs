@@ -33,6 +33,8 @@ pub struct Video {
     pub episode: Option<i32>,
     pub episodes: Vec<i32>,
     pub absolute_episode: Option<i32>,
+    /// How many episodes the season has.
+    pub season_episodes: Option<i32>,
     pub episode_title: Option<String>,
     pub is_special: bool,
     /// The film's or the episode's IMDb id (`tt0133093`).
@@ -45,6 +47,9 @@ pub struct Video {
     pub anidb_id: Option<i64>,
     pub anidb_episode_id: Option<i64>,
     pub anilist_id: Option<i64>,
+    /// How far AniDB's episode numbers of a later season are from the library's (from the
+    /// anime mapping): episode 1 of season 2 is AniDB's episode 1 + offset.
+    pub anidb_season_offset: Option<i32>,
     pub release_group: Option<String>,
     /// The generic source class (`Web`, `TV`, `Disk-HD`...).
     pub source: Option<String>,
@@ -63,6 +68,8 @@ pub struct Video {
     pub hashes: BTreeMap<&'static str, String>,
     /// The release name the file was downloaded as.
     pub scene_name: Option<String>,
+    /// The indexer's page of that release.
+    pub info_url: Option<String>,
     pub is_anime: bool,
 }
 
@@ -160,6 +167,7 @@ impl Video {
             anidb_id: media.anidb_id,
             anidb_episode_id: media.anidb_episode_id,
             anilist_id: media.anilist_id,
+            anidb_season_offset: None,
             release_group: media
                 .release_group
                 .clone()
@@ -188,6 +196,8 @@ impl Video {
             audio_languages: media.audio_languages.iter().filter_map(|l| Language::parse(l)).collect(),
             hashes: BTreeMap::new(),
             scene_name: media.scene_name.clone(),
+            info_url: media.info_url.clone(),
+            season_episodes: media.season_episodes,
             is_anime: media.is_anime,
         }
     }

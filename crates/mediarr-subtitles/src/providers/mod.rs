@@ -9,8 +9,26 @@
 
 pub mod util;
 
+mod altyazidb;
+mod assrt;
+mod avistaz;
+mod betaseries;
+mod bsplayer;
 mod embedded;
+mod hdbits;
+mod jimaku;
+mod karagarga;
+mod names;
 mod opensubtitlescom;
+mod prijevodionline;
+mod subdl;
+mod subsarr;
+mod subsdump;
+mod subsource;
+mod subsro;
+mod subtis;
+mod subx;
+mod whisperai;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -240,6 +258,9 @@ pub struct Found {
     /// Made by a machine (AI translation, speech recognition).
     #[serde(default)]
     pub machine: bool,
+    /// The provider worked out all the matches itself: its release names are only shown.
+    #[serde(default)]
+    pub own_matches: bool,
 }
 
 impl Found {
@@ -259,6 +280,7 @@ impl Found {
             fps: None,
             data: Value::Null,
             machine: false,
+            own_matches: false,
         }
     }
 
@@ -348,6 +370,8 @@ pub struct Cx {
     pub state: tokio::sync::Mutex<HashMap<String, String>>,
     /// Where the provider may keep files it extracts.
     pub scratch: std::path::PathBuf,
+    /// When the provider was last called, for the providers that must be called slowly.
+    pub last_call: tokio::sync::Mutex<Option<std::time::Instant>>,
 }
 
 /// The user agent sent to providers that do not need a browser's.
@@ -410,6 +434,37 @@ impl Cx {
 
     pub async fn recall(&self, key: &str) -> Option<String> {
         self.state.lock().await.get(key).cloned()
+    }
+
+    /// Waits until at least `gap` has gone by since the last call that waited here.
+    pub async fn pace(&self, gap: Duration) {
+        let mut last = self.last_call.lock().await;
+        if let Some(at) = *last {
+            let wait = gap.saturating_sub(at.elapsed());
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
+        }
+        *last = Some(std::time::Instant::now());
+    }
+
+    /// A value kept between calls that is younger than `ttl`.
+    pub async fn recall_fresh(&self, key: &str, ttl: Duration) -> Option<String> {
+        let state = self.state.lock().await;
+        let at: u64 = state.get(&format!("{key}@"))?.parse().ok()?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        if now.saturating_sub(at) > ttl.as_secs() {
+            return None;
+        }
+        state.get(key).cloned()
+    }
+
+    /// Keeps a value with the time it was kept, for [`Cx::recall_fresh`].
+    pub async fn remember_fresh(&self, key: &str, value: impl Into<String>) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let mut state = self.state.lock().await;
+        state.insert(key.to_string(), value.into());
+        state.insert(format!("{key}@"), now.to_string());
     }
 
     pub async fn forget(&self, key: &str) {
@@ -556,6 +611,12 @@ impl Req {
         self
     }
 
+    /// The cookies a user pasted, sent as they are.
+    pub fn cookies(self, text: &str) -> Self {
+        let header = util::cookie_header(text);
+        if header.is_empty() { self } else { self.header("Cookie", &header) }
+    }
+
     pub fn browser(self) -> Self {
         self.header("User-Agent", BROWSER_AGENT)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -587,7 +648,28 @@ pub trait Provider: Send + Sync {
 
 /// Every provider.
 pub fn all() -> Vec<Arc<dyn Provider>> {
-    let mut list: Vec<Arc<dyn Provider>> = vec![Arc::new(embedded::Embedded), Arc::new(opensubtitlescom::OpenSubtitlesCom)];
+    let mut list: Vec<Arc<dyn Provider>> = vec![
+        Arc::new(altyazidb::AltyaziDb),
+        Arc::new(assrt::Assrt),
+        Arc::new(avistaz::AVISTAZ),
+        Arc::new(avistaz::CINEMAZ),
+        Arc::new(betaseries::BetaSeries),
+        Arc::new(bsplayer::BsPlayer),
+        Arc::new(embedded::Embedded),
+        Arc::new(hdbits::HdBits),
+        Arc::new(jimaku::Jimaku),
+        Arc::new(karagarga::Karagarga),
+        Arc::new(opensubtitlescom::OpenSubtitlesCom),
+        Arc::new(prijevodionline::PrijevodiOnline),
+        Arc::new(subdl::SubDl),
+        Arc::new(subsarr::Subsarr),
+        Arc::new(subsdump::SubsDump),
+        Arc::new(subsource::SubSource),
+        Arc::new(subsro::SubsRo),
+        Arc::new(subtis::Subtis),
+        Arc::new(subx::Subx),
+        Arc::new(whisperai::WhisperAi),
+    ];
     list.sort_by_key(|p| p.info().key);
     list
 }
