@@ -130,6 +130,28 @@ pub async fn update_definitions(
     Ok(Json(service(&core)?.update_definitions(&p.media_type, changes).await?))
 }
 
+/// One quality definition.
+#[utoipa::path(get, path = "/qualitydefinition/{id}", operation_id = "getQualityDefinition", tag = "Releases",
+    params(("id", description = "Id of the definition")),
+    responses((status = 200, description = "The definition", body = QualityDefinition), answers::NotFound, answers::Internal))]
+pub async fn definition(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<QualityDefinition> {
+    Ok(Json(service(&core)?.definition(id).await?))
+}
+
+/// Changes the title and sizes of one quality definition.
+#[utoipa::path(put, path = "/qualitydefinition/{id}", operation_id = "updateQualityDefinition", tag = "Releases",
+    params(("id", description = "Id of the definition")),
+    request_body = QualityDefinitionInput,
+    responses((status = 200, description = "The definition", body = QualityDefinition), answers::Invalid, answers::OtherSite,
+        answers::NotFound, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+pub async fn update_definition(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+    Body(change): Body<QualityDefinitionInput>,
+) -> ApiResult<QualityDefinition> {
+    Ok(Json(service(&core)?.update_definition(id, change).await?))
+}
+
 /// Puts every definition of the media type back to upstream's titles and sizes.
 #[utoipa::path(post, path = "/qualitydefinition/reset", operation_id = "resetQualityDefinitions", tag = "Releases", params(MediaTypeParam),
     responses((status = 200, description = "Every definition", body = [QualityDefinition]), answers::Invalid, answers::OtherSite, answers::Internal))]
@@ -273,6 +295,27 @@ pub async fn import_custom_formats(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CustomFormatIds {
     pub ids: Vec<i64>,
+}
+
+/// A change to several custom formats; what is left out stays as it is.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CustomFormatBulkChange {
+    pub ids: Vec<i64>,
+    #[serde(default)]
+    pub include_custom_format_when_renaming: Option<bool>,
+}
+
+/// Changes several custom formats: all of them or none.
+#[utoipa::path(put, path = "/customformat/bulk", operation_id = "updateCustomFormats", tag = "Releases",
+    request_body = CustomFormatBulkChange,
+    responses((status = 200, description = "The formats as they are now", body = [CustomFormat]), answers::OtherSite, answers::NotFound,
+        answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+pub async fn update_custom_formats(
+    State(core): State<Core>,
+    Body(change): Body<CustomFormatBulkChange>,
+) -> ApiResult<Vec<CustomFormat>> {
+    Ok(Json(service(&core)?.bulk_update_custom_formats(&change.ids, change.include_custom_format_when_renaming).await?))
 }
 
 /// Deletes several custom formats: all of them or none.

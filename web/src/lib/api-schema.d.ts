@@ -1573,6 +1573,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/filesystem": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The folders, and with `includeFiles` the files, of a folder on the server. Without a path
+         *     the filesystems are listed: the top of the filesystem and every root folder.
+         */
+        get: operations["listFileSystem"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/filesystem/mediafiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The video (or, with `kind=audio`, audio) files below a folder. */
+        get: operations["listFileSystemMediaFiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/filesystem/type": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether a path is a folder, a file or nothing. */
+        get: operations["getFileSystemType"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -5382,6 +5436,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/tls/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether a password is kept for an encrypted HTTPS private key. */
+        get: operations["getTlsKeyPassword"];
+        /**
+         * Keeps the password an encrypted HTTPS private key is opened with (upstream's
+         *     `SslCertPassword`); empty forgets it. Takes effect at the next start.
+         */
+        put: operations["setTlsKeyPassword"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/updates": {
         parameters: {
             query?: never;
@@ -8069,6 +8144,47 @@ export interface components {
          * @enum {string}
          */
         FileDate: "none" | "localAirDate" | "release";
+        FileSystemEntry: {
+            type: components["schemas"]["FileSystemEntryKind"];
+            name: string;
+            path: string;
+            /**
+             * Format: int64
+             * @description Bytes, for a file.
+             */
+            size?: number | null;
+            /** Format: date-time */
+            lastModified?: string | null;
+        };
+        /**
+         * @description What an entry of a listing is (upstream's `FileSystemEntityType`).
+         * @enum {string}
+         */
+        FileSystemEntryKind: "drive" | "parent" | "folder" | "file";
+        /** @description One folder's contents. */
+        FileSystemListing: {
+            /** @description The folder listed; empty for the list of filesystems. */
+            path: string;
+            /** @description The folder above it, when there is one. */
+            parent?: string | null;
+            directories: components["schemas"]["FileSystemEntry"][];
+            files: components["schemas"]["FileSystemEntry"][];
+            /** @description There were more entries than one listing gives. */
+            truncated: boolean;
+        };
+        /** @description A media file found below a folder. */
+        FileSystemMediaFile: {
+            path: string;
+            /** @description The path below the folder searched. */
+            relativePath: string;
+            name: string;
+            /** Format: int64 */
+            size: number;
+        };
+        /** @description What is at a path. */
+        FileSystemType: {
+            type?: components["schemas"]["FileSystemEntryKind"] | null;
+        };
         /** @description What the tags and the audio properties of a file say. */
         FileTags: {
             title: string;
@@ -9041,6 +9157,17 @@ export interface components {
              */
             parentId?: number | null;
             items: components["schemas"]["NewItem"][];
+        };
+        /** @description A new password for the HTTPS key; empty forgets it. */
+        KeyPasswordChange: {
+            password: string;
+        };
+        /**
+         * @description Whether a password is kept for an encrypted HTTPS key. The password itself is never
+         *     given out.
+         */
+        KeyPasswordState: {
+            set: boolean;
         };
         /**
          * @description The kind of thing metadata is about. A provider serves one or more kinds; a media type
@@ -22470,6 +22597,162 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listFileSystem: {
+        parameters: {
+            query?: {
+                /** @description An absolute path; empty lists the filesystems. */
+                path?: string;
+                /** @description Files too, not only folders. */
+                includeFiles?: boolean;
+                /** @description Hidden entries (names starting with a dot) too. */
+                includeHidden?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The folder's contents */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileSystemListing"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listFileSystemMediaFiles: {
+        parameters: {
+            query?: {
+                /** @description An absolute path of a folder. */
+                path?: string;
+                /** @description `audio` for music files; video files otherwise. */
+                kind?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The files found */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileSystemMediaFile"][];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getFileSystemType: {
+        parameters: {
+            query?: {
+                /** @description An absolute path. */
+                path?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What is there */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileSystemType"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -39850,6 +40133,132 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemStatus"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getTlsKeyPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Whether one is set */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeyPasswordState"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    setTlsKeyPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeyPasswordChange"];
+            };
+        };
+        responses: {
+            /** @description Whether one is set */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeyPasswordState"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */

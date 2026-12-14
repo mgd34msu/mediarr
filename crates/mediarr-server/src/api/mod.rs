@@ -17,6 +17,7 @@ pub mod core_extras;
 pub mod discover;
 pub mod downloads;
 pub mod events;
+pub mod filesystem;
 pub mod importlists;
 pub mod indexers;
 pub mod library;
@@ -144,10 +145,14 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(system::updates))
         .routes(routes!(system::routes))
         .routes(routes!(system::duplicate_routes))
+        .routes(routes!(system::tls_password, system::set_tls_password))
         .routes(routes!(system::media_types))
         .routes(routes!(system::health))
         .routes(routes!(system::openapi_document))
         .routes(routes!(resources::disk_space))
+        .routes(routes!(filesystem::list))
+        .routes(routes!(filesystem::kind))
+        .routes(routes!(filesystem::media_files))
         .routes(routes!(events::connect))
         .routes(routes!(resources::list_tags, resources::create_tag))
         .routes(routes!(resources::tag_details))
@@ -181,7 +186,8 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(library::set_monitored))
         .routes(routes!(library_files::add_from_source))
         .routes(routes!(library_files::title_files))
-        .routes(routes!(library_files::get_file, library_files::delete_file))
+        .routes(routes!(library_files::get_file, library_files::update_file, library_files::delete_file))
+        .routes(routes!(library_files::update_files, library_files::delete_files))
         .routes(routes!(library_files::rename_preview, library_files::rename_files))
         .routes(routes!(library_files::rescan))
         .routes(routes!(library_files::stats))
@@ -251,6 +257,9 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(downloads::get_client, downloads::update_client, downloads::delete_client))
         .routes(routes!(downloads::test_new_client))
         .routes(routes!(downloads::test_client))
+        .routes(routes!(downloads::bulk_update_clients, downloads::bulk_delete_clients))
+        .routes(routes!(downloads::test_all_clients))
+        .routes(routes!(downloads::remove_many_from_queue))
         .routes(routes!(downloads::list_mappings, downloads::create_mapping))
         .routes(routes!(downloads::get_mapping, downloads::update_mapping, downloads::delete_mapping))
         .routes(routes!(downloads::queue))
@@ -267,6 +276,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(releases::media_types))
         .routes(routes!(releases::catalog))
         .routes(routes!(releases::definitions, releases::update_definitions))
+        .routes(routes!(releases::definition, releases::update_definition))
         .routes(routes!(releases::reset_definitions))
         .routes(routes!(releases::quality_profiles, releases::create_quality_profile))
         .routes(routes!(releases::quality_profile_schema))
@@ -278,7 +288,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(releases::custom_formats, releases::create_custom_format))
         .routes(routes!(releases::custom_format_schema))
         .routes(routes!(releases::import_custom_formats))
-        .routes(routes!(releases::delete_custom_formats))
+        .routes(routes!(releases::delete_custom_formats, releases::update_custom_formats))
         .routes(routes!(
             releases::custom_format,
             releases::update_custom_format,

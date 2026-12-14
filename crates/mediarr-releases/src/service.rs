@@ -251,6 +251,29 @@ impl Releases {
         Ok(rows.into_iter().filter_map(|r| definition_of(kind, r)).collect())
     }
 
+    /// One quality definition, by its id.
+    pub async fn definition(&self, id: i64) -> Result<QualityDefinition> {
+        let row = quality_definition::Entity::find_by_id(id)
+            .one(self.db.conn())
+            .await?
+            .ok_or_else(|| Error::not_found(format!("quality definition {id}")))?;
+        let kind = self.kind_of(&row.media_type)?;
+        definition_of(kind, row).ok_or_else(|| Error::not_found(format!("quality definition {id}")))
+    }
+
+    /// Changes the title and sizes of one quality definition, by its id.
+    pub async fn update_definition(&self, id: i64, change: QualityDefinitionInput) -> Result<QualityDefinition> {
+        let current = self.definition(id).await?;
+        if change.quality != current.quality {
+            return Err(Error::invalid(format!(
+                "definition {id} is of quality {}, not {}",
+                current.quality, change.quality
+            )));
+        }
+        self.update_definitions(&current.media_type, vec![change]).await?;
+        self.definition(id).await
+    }
+
     /// Changes the titles and sizes of qualities; those not given stay as they are.
     pub async fn update_definitions(
         &self,
@@ -545,6 +568,39 @@ impl Releases {
             .await?;
         let updated = self.custom_format(id).await?;
         self.events.publish("customFormat", Action::Updated, Some(id), &updated);
+        Ok(updated)
+    }
+
+    /// Changes several custom formats at once (upstream's bulk editor): whether they are part
+    /// of names. All of them or none.
+    pub async fn bulk_update_custom_formats(
+        &self,
+        ids: &[i64],
+        include_when_renaming: Option<bool>,
+    ) -> Result<Vec<CustomFormat>> {
+        self.events.allow_change()?;
+        self.db
+            .write(|txn| async move {
+                for id in ids {
+                    let row = custom_format::Entity::find_by_id(*id)
+                        .one(&*txn)
+                        .await?
+                        .ok_or_else(|| Error::not_found(format!("custom format {id}")))?;
+                    if let Some(include) = include_when_renaming {
+                        let mut active: custom_format::ActiveModel = row.into();
+                        active.include_when_renaming = Set(include);
+                        active.update(&*txn).await?;
+                    }
+                }
+                Ok::<_, Error>(())
+            })
+            .await?;
+        let mut updated = Vec::new();
+        for id in ids {
+            let format = self.custom_format(*id).await?;
+            self.events.publish("customFormat", Action::Updated, Some(*id), &format);
+            updated.push(format);
+        }
         Ok(updated)
     }
 

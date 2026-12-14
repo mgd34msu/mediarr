@@ -171,7 +171,10 @@ impl SettingsStore {
             .await?;
         self.cache.write().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), value.clone());
         drop(saving);
-        self.events.publish(&format!("settings/{key}"), Action::Updated, None, &value);
+        // A section of secrets is announced without its value: the event stream reaches more
+        // people than may read them.
+        let announced = if key.ends_with("Secrets") { &serde_json::Value::Null } else { &value };
+        self.events.publish(&format!("settings/{key}"), Action::Updated, None, announced);
         Ok(())
     }
 }

@@ -100,6 +100,37 @@ pub struct DownloadClientView {
     pub updated_at: DateTime<Utc>,
 }
 
+/// How the tags of a bulk change apply to each client's tags.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = DownloadClientTagChange)]
+pub enum TagChange {
+    #[default]
+    Add,
+    Remove,
+    Replace,
+}
+
+/// A change to several download clients: what is left out stays as it is.
+#[derive(Debug, Clone, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientBulkChange {
+    pub ids: Vec<i64>,
+    #[serde(default)]
+    pub enable: Option<bool>,
+    #[serde(default)]
+    #[schema(minimum = 1, maximum = 50)]
+    pub priority: Option<i32>,
+    #[serde(default)]
+    pub remove_completed_downloads: Option<bool>,
+    #[serde(default)]
+    pub remove_failed_downloads: Option<bool>,
+    #[serde(default)]
+    pub tags: Option<Vec<i64>>,
+    #[serde(default)]
+    pub apply_tags: TagChange,
+}
+
 /// A download client as it is added or changed.
 #[derive(Debug, Clone, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -353,24 +384,72 @@ impl Store {
             .await
     }
 
-    pub async fn delete(&self, id: i64) -> Result<()> {
+    /// Changes several clients in one write: each `(id, tags)` gets the switches of `change`
+    /// that are given and these tags. Nothing changes unless every client is there.
+    pub async fn bulk_update(&self, rows: Vec<(i64, Vec<i64>)>, change: &ClientBulkChange) -> Result<()> {
+        let now = mediarr_db::now();
+        let change = change.clone();
         self.db
-            .write(|txn| async move {
-                let gone = client::Entity::delete_by_id(id).exec(&*txn).await?;
-                if gone.rows_affected == 0 {
-                    return Err(Error::not_found(format!("download client {id}")));
+            .write(|txn| {
+                let (rows, change) = (rows.clone(), change.clone());
+                async move {
+                    for (id, tags) in rows {
+                        let row = client::Entity::find_by_id(id)
+                            .one(&*txn)
+                            .await?
+                            .ok_or_else(|| Error::not_found(format!("download client {id}")))?;
+                        let mut active: client::ActiveModel = row.into();
+                        if let Some(enable) = change.enable {
+                            active.enable = Set(enable);
+                        }
+                        if let Some(priority) = change.priority {
+                            active.priority = Set(priority);
+                        }
+                        if let Some(remove) = change.remove_completed_downloads {
+                            active.remove_completed_downloads = Set(remove);
+                        }
+                        if let Some(remove) = change.remove_failed_downloads {
+                            active.remove_failed_downloads = Set(remove);
+                        }
+                        active.updated_at = Set(now);
+                        active.update(&*txn).await?;
+                        replace_links(&txn, TAG_KIND, id, &tags).await?;
+                    }
+                    Ok::<_, Error>(())
                 }
-                client_status::Entity::delete_by_id(id).exec(&*txn).await?;
-                replace_links(&txn, TAG_KIND, id, &[]).await?;
-                crate::entity::grab::Entity::update_many()
-                    .col_expr(
-                        crate::entity::grab::Column::ClientId,
-                        mediarr_db::sea_orm::sea_query::Expr::value(Option::<i64>::None),
-                    )
-                    .filter(crate::entity::grab::Column::ClientId.eq(id))
-                    .exec(&*txn)
-                    .await?;
-                Ok::<_, Error>(())
+            })
+            .await
+    }
+
+    pub async fn delete(&self, id: i64) -> Result<()> {
+        self.delete_many(&[id]).await
+    }
+
+    /// Deletes clients, their standing and tags, and forgets them in grabs: all or none.
+    pub async fn delete_many(&self, ids: &[i64]) -> Result<()> {
+        let ids = ids.to_vec();
+        self.db
+            .write(|txn| {
+                let ids = ids.clone();
+                async move {
+                    for id in ids {
+                        let gone = client::Entity::delete_by_id(id).exec(&*txn).await?;
+                        if gone.rows_affected == 0 {
+                            return Err(Error::not_found(format!("download client {id}")));
+                        }
+                        client_status::Entity::delete_by_id(id).exec(&*txn).await?;
+                        replace_links(&txn, TAG_KIND, id, &[]).await?;
+                        crate::entity::grab::Entity::update_many()
+                            .col_expr(
+                                crate::entity::grab::Column::ClientId,
+                                mediarr_db::sea_orm::sea_query::Expr::value(Option::<i64>::None),
+                            )
+                            .filter(crate::entity::grab::Column::ClientId.eq(id))
+                            .exec(&*txn)
+                            .await?;
+                    }
+                    Ok::<_, Error>(())
+                }
             })
             .await
     }

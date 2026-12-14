@@ -43,6 +43,17 @@ fn monitor_option(options: &Value) -> &str {
     options.get("monitor").and_then(Value::as_str).unwrap_or("movieOnly")
 }
 
+/// Upstream's `AddMovieMethod`: `manual`, `list`, `collection`, or `import` for a folder
+/// that was already on disk.
+fn add_method(options: &Value) -> &'static str {
+    match options.get("addMethod").and_then(Value::as_str) {
+        Some("importList" | "list") => "list",
+        Some("collection") => "collection",
+        Some("import") => "import",
+        _ => "manual",
+    }
+}
+
 fn meta_error(error: mediarr_metadata::Error) -> Error {
     match error {
         mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
@@ -234,6 +245,10 @@ impl MovieService {
         if version_data.get("minimumAvailability").is_none() {
             version_data["minimumAvailability"] = json!("released");
         }
+        let mut title_data = data::title_data(&movie, &self.certification_country());
+        // How the film came to the library (upstream's `AddMovieMethod`): by hand, from a
+        // list, from a collection or from a folder already on disk.
+        title_data["addMethod"] = json!(add_method(&request.options));
         let new = NewTitle {
             media_type: MEDIA_TYPE.into(),
             foreign_id: data::foreign_id(&movie).unwrap_or_else(|| format!("tmdb:{tmdb}")),
@@ -241,7 +256,7 @@ impl MovieService {
             sort_name: None,
             year: movie.year,
             overview: movie.overview.clone(),
-            data: data::title_data(&movie, &self.certification_country()),
+            data: title_data,
             items: Vec::new(),
             versions: vec![NewVersion {
                 name: request.version_name.clone().unwrap_or_else(|| descriptor.default_version_name.clone()),

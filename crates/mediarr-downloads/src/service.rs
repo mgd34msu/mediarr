@@ -266,6 +266,83 @@ impl Downloads {
         Ok(())
     }
 
+    /// Changes several clients at once (upstream's bulk editor): all of them or none.
+    pub async fn bulk_update(&self, change: store::ClientBulkChange) -> Result<Vec<DownloadClientView>> {
+        self.inner.events.allow_change()?;
+        if change.ids.is_empty() {
+            return Err(Error::invalid("name at least one download client"));
+        }
+        if let Some(priority) = change.priority
+            && !(1..=50).contains(&priority)
+        {
+            return Err(Error::invalid("the priority is 1 to 50"));
+        }
+        let mut rows = Vec::new();
+        for id in &change.ids {
+            let mut tags = self.client(*id).await?.tags;
+            if let Some(given) = &change.tags {
+                match change.apply_tags {
+                    store::TagChange::Add => tags.extend(given.iter().filter(|t| !tags.contains(t)).copied().collect::<Vec<_>>()),
+                    store::TagChange::Remove => tags.retain(|t| !given.contains(t)),
+                    store::TagChange::Replace => tags = given.clone(),
+                }
+            }
+            rows.push((*id, tags));
+        }
+        self.inner.store.bulk_update(rows, &change).await?;
+        if let Ok(mut clients) = self.inner.clients.lock() {
+            for id in &change.ids {
+                clients.remove(id);
+            }
+        }
+        let mut views = Vec::new();
+        for id in &change.ids {
+            let view = self.client(*id).await?;
+            self.inner.events.publish("downloadClient", Action::Updated, Some(*id), &view);
+            views.push(view);
+        }
+        self.forget_probe().await;
+        Ok(views)
+    }
+
+    /// Deletes several clients: all of them or none.
+    pub async fn bulk_delete(&self, ids: &[i64]) -> Result<()> {
+        self.inner.events.allow_change()?;
+        for id in ids {
+            self.inner.store.get(*id).await?;
+        }
+        self.inner.store.delete_many(ids).await?;
+        for id in ids {
+            if let Ok(mut clients) = self.inner.clients.lock() {
+                clients.remove(id);
+            }
+            self.inner.tracker.lock().await.forget_client(*id);
+            self.inner.events.deleted("downloadClient", *id);
+        }
+        self.inner.events.publish("queue", Action::Sync, None, &serde_json::Value::Null);
+        self.forget_probe().await;
+        Ok(())
+    }
+
+    /// Tests every enabled client as saved.
+    pub async fn test_all(&self) -> Result<Vec<(i64, DownloadClientTest)>> {
+        let mut out = Vec::new();
+        for view in self.clients().await?.into_iter().filter(|c| c.enable) {
+            let input = DownloadClientInput {
+                name: view.name.clone(),
+                implementation: view.implementation.clone(),
+                enable: view.enable,
+                priority: view.priority,
+                remove_completed_downloads: view.remove_completed_downloads,
+                remove_failed_downloads: view.remove_failed_downloads,
+                settings: view.settings.clone(),
+                tags: view.tags.clone(),
+            };
+            out.push((view.id, self.test_client(input, Some(view.id)).await?));
+        }
+        Ok(out)
+    }
+
     /// Tests settings against the client, without storing them. With `id`, the client being
     /// changed: its stored secrets stand in for those sent as `********`.
     pub async fn test_client(

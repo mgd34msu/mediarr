@@ -1,7 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { QueryView } from "@/app/QueryView";
-import { apiPut } from "@/lib/api";
+import { apiGet, apiPut } from "@/lib/api";
 import { settingsQuery, settingsSectionsQuery, tagsQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
@@ -176,7 +176,7 @@ export const SECTIONS: Record<string, SectionSpec> = {
       enableSsl: { label: "Serve over HTTPS too", help: "On the HTTPS port below, besides the HTTP port. Needs a restart." },
       sslPort: { label: "HTTPS port", whole: true },
       sslCertPath: { label: "Certificate file", help: "PEM, with the full chain." },
-      sslKeyPath: { label: "Key file", help: "The certificate's private key, PEM, not encrypted." },
+      sslKeyPath: { label: "Key file", help: "The certificate's private key, PEM. An encrypted key (ENCRYPTED PRIVATE KEY) is opened with the key password below." },
       corsEnabled: { label: "Allow other sites to call the API", help: "Pages of other sites may call the API with an API key. The sign-in cookie is never accepted from them." },
       allowIframeEmbedding: { label: "Allow other sites to show Mediarr in a frame" },
     },
@@ -346,13 +346,63 @@ function Section({ name, stored }: { name: string; stored: Document }) {
   );
 }
 
+interface KeyPasswordState {
+  set: boolean;
+}
+
+const keyPasswordQuery = () =>
+  queryOptions({ queryKey: ["settings/hostSecrets"], queryFn: ({ signal }) => apiGet<KeyPasswordState>("/system/tls/password", signal) });
+
+/** The password of an encrypted HTTPS key: kept apart from the host settings, never shown. */
+function KeyPassword() {
+  const state = useQuery(keyPasswordQuery());
+  const [password, setPassword] = useState("");
+  const save = useAction((value: string) => apiPut<KeyPasswordState>("/system/tls/password", { password: value }), {
+    refresh: ["settings/hostSecrets"],
+    done: (_, value) => (value === "" ? "The key password was removed" : "The key password was saved"),
+    failed: "The key password was not saved.",
+    onDone: () => setPassword(""),
+  });
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    save.mutate(password);
+  };
+  return (
+    <form onSubmit={submit} className="mt-4 flex max-w-xl flex-col gap-4 rounded-xl border border-line bg-surface p-4" noValidate data-testid="settings-host-key-password">
+      <TextField
+        label="Key password"
+        help={state.data?.set ? "A password is kept. Type a new one to replace it. Takes effect when Mediarr is restarted." : "For an encrypted key file only. Takes effect when Mediarr is restarted."}
+        type="password"
+        autoComplete="new-password"
+        value={password}
+        onChange={(event) => setPassword(event.target.value)}
+      />
+      <div className="flex justify-end gap-2">
+        {state.data?.set ? (
+          <Button busy={save.isPending && save.variables === ""} onClick={() => save.mutate("")}>
+            Remove password
+          </Button>
+        ) : null}
+        <Button variant="primary" type="submit" busy={save.isPending && save.variables !== ""} disabled={password === ""}>
+          Save password
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 /** One section of settings, loaded by itself: for pages that show a section of their own. */
 export function LoadedSection({ name }: { name: string }) {
   const settings = useQuery(settingsQuery<Document>(name));
   const title = SECTIONS[name]?.title ?? wordsOf(name);
   return (
     <QueryView query={settings} loading={`Loading ${title.toLowerCase()} settings`} failure={`${title} settings could not be loaded.`}>
-      {(stored) => <Section name={name} stored={stored} />}
+      {(stored) => (
+        <>
+          <Section name={name} stored={stored} />
+          {name === "host" ? <KeyPassword /> : null}
+        </>
+      )}
     </QueryView>
   );
 }

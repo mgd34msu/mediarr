@@ -459,7 +459,8 @@ async fn serve_https(
     host: &mediarr_core::host::HostSettings,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    let acceptor = match tls::acceptor(core.fs(), host).await {
+    let password = core.settings().get::<mediarr_core::host::HostSecrets>().ssl_key_password;
+    let acceptor = match tls::acceptor(core.fs(), host, &password).await {
         Ok(acceptor) => acceptor,
         Err(error) => {
             tracing::error!(%error, "HTTPS is turned on but cannot be served; serving HTTP only");

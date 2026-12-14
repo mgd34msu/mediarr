@@ -299,3 +299,59 @@ pub async fn duplicate_routes() -> Json<Vec<ApiRoute>> {
             .collect(),
     )
 }
+
+/// Whether a password is kept for an encrypted HTTPS key. The password itself is never
+/// given out.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyPasswordState {
+    pub set: bool,
+}
+
+/// A new password for the HTTPS key; empty forgets it.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeyPasswordChange {
+    pub password: String,
+}
+
+/// Whether a password is kept for an encrypted HTTPS private key.
+#[utoipa::path(
+    get,
+    path = "/system/tls/password",
+    operation_id = "getTlsKeyPassword",
+    tag = "System",
+    responses((status = 200, description = "Whether one is set", body = KeyPasswordState), answers::Internal)
+)]
+pub async fn tls_password(State(core): State<Core>) -> ApiResult<KeyPasswordState> {
+    let secrets = core.settings().get::<mediarr_core::host::HostSecrets>();
+    Ok(Json(KeyPasswordState { set: !secrets.ssl_key_password.is_empty() }))
+}
+
+/// Keeps the password an encrypted HTTPS private key is opened with (upstream's
+/// `SslCertPassword`); empty forgets it. Takes effect at the next start.
+#[utoipa::path(
+    put,
+    path = "/system/tls/password",
+    operation_id = "setTlsKeyPassword",
+    tag = "System",
+    request_body = KeyPasswordChange,
+    responses(
+        (status = 200, description = "Whether one is set", body = KeyPasswordState),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::Conflict,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn set_tls_password(
+    State(core): State<Core>,
+    super::Body(change): super::Body<KeyPasswordChange>,
+) -> ApiResult<KeyPasswordState> {
+    let secrets = mediarr_core::host::HostSecrets { ssl_key_password: change.password };
+    core.settings().set(&secrets).await?;
+    Ok(Json(KeyPasswordState { set: !secrets.ssl_key_password.is_empty() }))
+}

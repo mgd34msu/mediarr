@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
+import { PathField } from "@/app/components/PathField";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
@@ -53,14 +54,11 @@ function AddForm({ types, initialType, onClose }: { types: MediaTypeDescriptor[]
             </option>
           ))}
         </SelectField>
-        <TextField
+        <PathField
           label="Path"
           value={path}
           onChange={(event) => setPath(event.target.value)}
-          help="The full path of a folder that exists on the machine Mediarr runs on, for example /data/media/movies."
-          autoComplete="off"
-          autoCapitalize="none"
-          spellCheck={false}
+          help="The full path of a folder that exists on the machine Mediarr runs on, for example /data/media/movies. Folders on the server are offered as you type."
           required
         />
         <TextField label="Name" value={name} onChange={(event) => setName(event.target.value)} help="What to call it in lists. The last part of the path when left empty." autoComplete="off" />

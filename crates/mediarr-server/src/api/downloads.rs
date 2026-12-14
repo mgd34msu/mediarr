@@ -816,3 +816,115 @@ pub async fn grab_found_bulk(
     }
     Ok(Json(outcomes))
 }
+
+/// Changes several download clients at once: all of them or none.
+#[utoipa::path(
+    put,
+    path = "/downloadclient/bulk",
+    operation_id = "bulkUpdateDownloadClients",
+    tag = "Download clients",
+    request_body = mediarr_downloads::store::ClientBulkChange,
+    responses(
+        (status = 200, description = "The clients as they are now", body = [DownloadClientView]),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn bulk_update_clients(
+    State(core): State<Core>,
+    Body(change): Body<mediarr_downloads::store::ClientBulkChange>,
+) -> ApiResult<Vec<DownloadClientView>> {
+    Ok(Json(downloads(&core)?.bulk_update(change).await?))
+}
+
+/// The ids of several entries.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schema(as = DownloadIds)]
+pub struct Ids {
+    pub ids: Vec<i64>,
+}
+
+/// Deletes several download clients: all of them or none.
+#[utoipa::path(
+    delete,
+    path = "/downloadclient/bulk",
+    operation_id = "bulkDeleteDownloadClients",
+    tag = "Download clients",
+    request_body = Ids,
+    responses(
+        (status = 204, description = "They are gone"),
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn bulk_delete_clients(State(core): State<Core>, Body(ids): Body<Ids>) -> Result<StatusCode, ApiError> {
+    downloads(&core)?.bulk_delete(&ids.ids).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// How the test of one saved client went.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadClientTestOutcome {
+    pub id: i64,
+    #[serde(flatten)]
+    pub result: DownloadClientTest,
+}
+
+/// Tests every enabled download client as it is saved.
+#[utoipa::path(
+    post,
+    path = "/downloadclient/testall",
+    operation_id = "testAllDownloadClients",
+    tag = "Download clients",
+    responses(
+        (status = 200, description = "How each test went", body = [DownloadClientTestOutcome]),
+        answers::OtherSite,
+        answers::Internal
+    )
+)]
+pub async fn test_all_clients(State(core): State<Core>) -> ApiResult<Vec<DownloadClientTestOutcome>> {
+    let results = downloads(&core)?.test_all().await?;
+    Ok(Json(results.into_iter().map(|(id, result)| DownloadClientTestOutcome { id, result }).collect()))
+}
+
+/// Removes several entries from the queue, each as `DELETE /queue/{id}` would.
+#[utoipa::path(
+    delete,
+    path = "/queue/bulk",
+    operation_id = "removeManyFromQueue",
+    tag = "Queue",
+    params(QueueRemoval),
+    request_body = Ids,
+    responses(
+        (status = 204, description = "The entries are gone"),
+        answers::Invalid,
+        SafeMode,
+        answers::NotFound,
+        answers::Conflict,
+        Unavailable,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn remove_many_from_queue(
+    State(core): State<Core>,
+    Query(removal): Query<QueueRemoval>,
+    Body(ids): Body<Ids>,
+) -> Result<StatusCode, ApiError> {
+    let downloads = downloads(&core)?;
+    for id in ids.ids {
+        downloads.remove_from_queue(id, removal).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}

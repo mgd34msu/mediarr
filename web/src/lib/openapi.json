@@ -8687,6 +8687,212 @@
         }
       }
     },
+    "/filesystem": {
+      "get": {
+        "tags": [
+          "Root folders"
+        ],
+        "summary": "The folders, and with `includeFiles` the files, of a folder on the server. Without a path\nthe filesystems are listed: the top of the filesystem and every root folder.",
+        "operationId": "listFileSystem",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "An absolute path; empty lists the filesystems.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "includeFiles",
+            "in": "query",
+            "description": "Files too, not only folders.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "includeHidden",
+            "in": "query",
+            "description": "Hidden entries (names starting with a dot) too.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The folder's contents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileSystemListing"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/filesystem/mediafiles": {
+      "get": {
+        "tags": [
+          "Root folders"
+        ],
+        "summary": "The video (or, with `kind=audio`, audio) files below a folder.",
+        "operationId": "listFileSystemMediaFiles",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "An absolute path of a folder.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "`audio` for music files; video files otherwise.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The files found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FileSystemMediaFile"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/filesystem/type": {
+      "get": {
+        "tags": [
+          "Root folders"
+        ],
+        "summary": "Whether a path is a folder, a file or nothing.",
+        "operationId": "getFileSystemType",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "An absolute path.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What is there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileSystemType"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -28907,6 +29113,136 @@
         }
       }
     },
+    "/system/tls/password": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Whether a password is kept for an encrypted HTTPS private key.",
+        "operationId": "getTlsKeyPassword",
+        "responses": {
+          "200": {
+            "description": "Whether one is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyPasswordState"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Keeps the password an encrypted HTTPS private key is opened with (upstream's\n`SslCertPassword`); empty forgets it. Takes effect at the next start.",
+        "operationId": "setTlsKeyPassword",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeyPasswordChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Whether one is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyPasswordState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/system/updates": {
       "get": {
         "tags": [
@@ -38389,6 +38725,134 @@
           "release"
         ]
       },
+      "FileSystemEntry": {
+        "type": "object",
+        "required": [
+          "type",
+          "name",
+          "path"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/FileSystemEntryKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes, for a file.",
+            "minimum": 0
+          },
+          "lastModified": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "FileSystemEntryKind": {
+        "type": "string",
+        "description": "What an entry of a listing is (upstream's `FileSystemEntityType`).",
+        "enum": [
+          "drive",
+          "parent",
+          "folder",
+          "file"
+        ]
+      },
+      "FileSystemListing": {
+        "type": "object",
+        "description": "One folder's contents.",
+        "required": [
+          "path",
+          "directories",
+          "files",
+          "truncated"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The folder listed; empty for the list of filesystems."
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder above it, when there is one."
+          },
+          "directories": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileSystemEntry"
+            }
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileSystemEntry"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "There were more entries than one listing gives."
+          }
+        }
+      },
+      "FileSystemMediaFile": {
+        "type": "object",
+        "description": "A media file found below a folder.",
+        "required": [
+          "path",
+          "relativePath",
+          "name",
+          "size"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "relativePath": {
+            "type": "string",
+            "description": "The path below the folder searched."
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "FileSystemType": {
+        "type": "object",
+        "description": "What is at a path.",
+        "properties": {
+          "type": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FileSystemEntryKind",
+                "description": "`folder`, `file`, or null when nothing is there."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "FileTags": {
         "type": "object",
         "description": "What the tags and the audio properties of a file say.",
@@ -41361,6 +41825,31 @@
           }
         },
         "additionalProperties": false
+      },
+      "KeyPasswordChange": {
+        "type": "object",
+        "description": "A new password for the HTTPS key; empty forgets it.",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "KeyPasswordState": {
+        "type": "object",
+        "description": "Whether a password is kept for an encrypted HTTPS key. The password itself is never\ngiven out.",
+        "required": [
+          "set"
+        ],
+        "properties": {
+          "set": {
+            "type": "boolean"
+          }
+        }
       },
       "Kind": {
         "type": "string",

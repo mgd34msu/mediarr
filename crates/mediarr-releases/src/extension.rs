@@ -66,6 +66,7 @@ impl Extension for ReleasesExtension {
         core.library().set_profiles(Arc::new(releases.version_profile_rules()));
         let releases = Arc::new(releases);
         core.provide(releases.clone());
+        core.health().register(Arc::new(NamingConfigCheck(releases.clone())));
         let search = ReleaseSearch::new(core.clone(), releases, uses);
         // A failed download is searched for again through here.
         if let Some(downloads) = core.service::<Downloads>() {
@@ -137,6 +138,45 @@ impl mediarr_core::health::HealthCheck for IndexerDownloadClientCheck {
                 names.join(", ")
             ),
         )]
+    }
+}
+
+/// A movie folder format with tokens taken from a file's properties, which a folder that
+/// holds several files cannot be named by (upstream's `NamingConfigCheck`). Saving refuses
+/// such a format; one kept from before, or restored from a backup, is reported here.
+struct NamingConfigCheck(Arc<Releases>);
+
+#[async_trait::async_trait]
+impl mediarr_core::health::HealthCheck for NamingConfigCheck {
+    fn name(&self) -> &'static str {
+        "NamingConfigCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["naming"]
+    }
+
+    async fn check(&self) -> Vec<mediarr_core::health::HealthIssue> {
+        let mut issues = Vec::new();
+        for media in self.0.media_types().iter().filter(|m| m.kind == crate::ReleaseKind::Movie) {
+            let Ok(config) = self.0.naming(&media.media_type).await else { continue };
+            let Some(format) = config.movie_folder_format.as_deref() else { continue };
+            let tokens: Vec<&str> = crate::naming::engine::patterns::DEPRECATED_MOVIE_FOLDER_TOKENS
+                .find_iter(format)
+                .map(|m| m.as_str())
+                .collect();
+            if !tokens.is_empty() {
+                issues.push(mediarr_core::health::HealthIssue::new(
+                    mediarr_core::health::Level::Error,
+                    format!(
+                        "The {} folder format contains tokens that only a file has, which folders are no longer named by: {}",
+                        media.label,
+                        tokens.join(", ")
+                    ),
+                ));
+            }
+        }
+        issues
     }
 }
 

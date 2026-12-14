@@ -49,7 +49,8 @@ pub struct HostSettings {
     pub ssl_port: u16,
     /// The certificate (PEM, the full chain) HTTPS is served with.
     pub ssl_cert_path: String,
-    /// The private key of the certificate (PEM).
+    /// The private key of the certificate (PEM). An encrypted key (`ENCRYPTED PRIVATE KEY`)
+    /// is opened with the password kept in [`HostSecrets`].
     pub ssl_key_path: String,
     /// Whether other sites' pages may call the API with an API key (cross-origin requests).
     /// Requests that rely on the sign-in cookie are never accepted from them.
@@ -86,6 +87,25 @@ impl HostSettings {
     pub fn instance_name(&self) -> &str {
         let name = self.instance_name.trim();
         if name.is_empty() { "Mediarr" } else { name }
+    }
+}
+
+/// The password of an encrypted private key (upstream's `SslCertPassword`). Kept apart from
+/// [`HostSettings`] and never given out: the API only says whether one is set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HostSecrets {
+    pub ssl_key_password: String,
+}
+
+impl Section for HostSecrets {
+    const KEY: &'static str = "hostSecrets";
+
+    fn validate(&self) -> std::result::Result<(), String> {
+        if self.ssl_key_password.chars().count() > 1024 {
+            return Err("the key password must be at most 1024 characters".into());
+        }
+        Ok(())
     }
 }
 
