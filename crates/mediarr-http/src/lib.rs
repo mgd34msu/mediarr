@@ -331,6 +331,20 @@ impl OutboundProxy {
     }
 }
 
+static GENERAL_PROXY: std::sync::RwLock<Option<OutboundProxy>> = std::sync::RwLock::new(None);
+
+/// Sets the proxy every client sends through from the next request on, unless it was made
+/// with one of its own ([`HttpClient::via_proxy`]) or is in safe mode: the application's
+/// proxy setting, as upstream applies it to all of its outbound requests. `None` sends directly.
+pub fn set_general_proxy(proxy: Option<OutboundProxy>) {
+    *GENERAL_PROXY.write().unwrap_or_else(|e| e.into_inner()) = proxy;
+}
+
+/// The proxy set with [`set_general_proxy`], if any.
+pub fn general_proxy() -> Option<OutboundProxy> {
+    GENERAL_PROXY.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// What the transport of a client was built with, kept to build it again with a proxy.
 #[derive(Debug, Clone)]
 struct Transport {
@@ -447,6 +461,7 @@ impl HttpClientBuilder {
             transport,
             proxy: None,
             lenient: Arc::default(),
+            general: Arc::default(),
         })
     }
 }
@@ -516,6 +531,16 @@ pub struct HttpClient {
     /// The same transport accepting certificates it cannot verify, made the first time the
     /// application's certificate validation setting asks for it. Shared by clones.
     lenient: Arc<std::sync::OnceLock<reqwest::Client>>,
+    /// Transports through the general proxy, made when it is first used and again when it
+    /// changes: the strict one and the one accepting any certificate. Shared by clones.
+    general: Arc<std::sync::Mutex<Option<GeneralTransports>>>,
+}
+
+#[derive(Debug)]
+struct GeneralTransports {
+    proxy: OutboundProxy,
+    strict: reqwest::Client,
+    lenient: Option<reqwest::Client>,
 }
 
 impl HttpClient {
@@ -553,6 +578,7 @@ impl HttpClient {
             transport: self.transport.clone(),
             proxy: Some(proxy.clone()),
             lenient: Arc::default(),
+            general: Arc::default(),
         })
     }
 
@@ -580,6 +606,7 @@ impl HttpClient {
             transport: self.transport.clone(),
             proxy: self.proxy.clone(),
             lenient: Arc::default(),
+            general: Arc::default(),
         })
     }
 
@@ -623,16 +650,56 @@ impl HttpClient {
             transport,
             proxy: self.proxy.clone(),
             lenient: Arc::default(),
+            general: Arc::default(),
         })
     }
 
     /// The transport for a hop to `url`: the strict one, unless the application's
     /// certificate validation setting waives the check for this destination.
-    async fn transport_for(&self, url: &Url) -> Result<&reqwest::Client> {
-        if self.transport.accept_invalid_certs || url.scheme() != "https" {
-            return Ok(&self.inner);
+    async fn transport_for(&self, url: &Url) -> Result<reqwest::Client> {
+        let waived = self.waives_certificate(url).await;
+        if self.proxy.is_none()
+            && !self.policy.safe_mode()
+            && let Some(proxy) = general_proxy()
+        {
+            return self.general_transport(proxy, waived);
         }
-        let waived = match certificate_validation() {
+        if !waived {
+            return Ok(self.inner.clone());
+        }
+        if let Some(client) = self.lenient.get() {
+            return Ok(client.clone());
+        }
+        let transport = Transport { accept_invalid_certs: true, ..self.transport.clone() };
+        let client = transport_client(&transport, &self.policy, self.proxy.as_ref())?;
+        Ok(self.lenient.get_or_init(|| client).clone())
+    }
+
+    /// The transport through the general proxy, made again when the proxy changed.
+    fn general_transport(&self, proxy: OutboundProxy, waived: bool) -> Result<reqwest::Client> {
+        let mut slot = self.general.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_none_or(|made| made.proxy != proxy) {
+            let strict = transport_client(&self.transport, &self.policy, Some(&proxy))?;
+            *slot = Some(GeneralTransports { proxy, strict, lenient: None });
+        }
+        let Some(made) = slot.as_mut() else { unreachable!("filled above") };
+        if !waived || self.transport.accept_invalid_certs {
+            return Ok(made.strict.clone());
+        }
+        if made.lenient.is_none() {
+            let transport = Transport { accept_invalid_certs: true, ..self.transport.clone() };
+            made.lenient = Some(transport_client(&transport, &self.policy, Some(&made.proxy))?);
+        }
+        Ok(made.lenient.clone().unwrap_or_else(|| made.strict.clone()))
+    }
+
+    /// Whether the application's certificate validation setting waives the check for a hop
+    /// to `url` on a transport that otherwise checks it.
+    async fn waives_certificate(&self, url: &Url) -> bool {
+        if self.transport.accept_invalid_certs || url.scheme() != "https" {
+            return false;
+        }
+        match certificate_validation() {
             CertificateValidation::Enabled => false,
             CertificateValidation::Disabled => true,
             CertificateValidation::DisabledForLocalAddresses => match url.host() {
@@ -649,16 +716,7 @@ impl HttpClient {
                 }
                 None => false,
             },
-        };
-        if !waived {
-            return Ok(&self.inner);
         }
-        if let Some(client) = self.lenient.get() {
-            return Ok(client);
-        }
-        let transport = Transport { accept_invalid_certs: true, ..self.transport.clone() };
-        let client = transport_client(&transport, &self.policy, self.proxy.as_ref())?;
-        Ok(self.lenient.get_or_init(|| client))
     }
 
     /// The proxy this client sends through, if any.

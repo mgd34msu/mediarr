@@ -275,6 +275,7 @@ impl Core {
         settings.register::<crate::host::UiSettings>();
         settings.register::<crate::tokens::TokenEncryptionSettings>();
         crate::host::apply_host_settings(&settings.get());
+        mediarr_http::set_general_proxy(settings.get::<crate::proxy::ProxySettings>().outbound());
         let backups = {
             let (registry, extensions) = (registry.clone(), extensions.clone());
             Backups::new(db.clone(), fs.clone(), settings.clone(), events.clone(), move || {
@@ -473,14 +474,18 @@ impl Core {
         let settings = self.inner.settings.clone();
         let mut events = self.inner.events.subscribe();
         let watched = format!("settings/{}", <crate::host::HostSettings as crate::settings::Section>::KEY);
+        let proxy = format!("settings/{}", <crate::proxy::ProxySettings as crate::settings::Section>::KEY);
         let follower = tokio::spawn(async move {
             loop {
                 match events.recv().await {
-                    Received::Event(event) if event.resource != watched => continue,
+                    Received::Event(event) if event.resource != watched && event.resource != proxy => {
+                        continue;
+                    }
                     Received::Event(_) | Received::Skipped(_) => {}
                     Received::Closed => return,
                 }
                 crate::host::apply_host_settings(&settings.get());
+                mediarr_http::set_general_proxy(settings.get::<crate::proxy::ProxySettings>().outbound());
             }
         });
         self.inner.followers.lock().unwrap_or_else(|e| e.into_inner()).push(follower.abort_handle());
