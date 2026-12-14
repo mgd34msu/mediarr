@@ -1,0 +1,338 @@
+//! What is inside a media file: its streams, as `ffprobe` reports them (upstream's
+//! `VideoFileInfoReader` and `MediaInfoFormatter`).
+//!
+//! The program is found where the media management settings say, or else on the `PATH`; when
+//! there is none, files simply have no media information. It is started through the
+//! filesystem gate, which lets it run in safe mode too: it only reads.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use mediarr_fs::{Fs, Program};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use utoipa::ToSchema;
+
+/// The version of the analysis; files analysed by an older one are analysed again.
+pub const SCHEMA_REVISION: i32 = 3;
+
+/// What is in a media file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MediaInfo {
+    pub schema_revision: i32,
+    /// `matroska,webm`, `mov,mp4,m4a,3gp,3g2,mj2`...
+    pub container: Option<String>,
+    /// The codec as ffprobe names it: `h264`, `hevc`, `av1`.
+    pub video_format: Option<String>,
+    /// As names show it: `x264`, `x265`, `AV1`.
+    pub video_codec: Option<String>,
+    pub video_codec_id: Option<String>,
+    pub video_profile: Option<String>,
+    pub video_bitrate: Option<i64>,
+    pub video_bit_depth: Option<i32>,
+    pub video_multi_view_count: i32,
+    pub video_color_primaries: Option<String>,
+    pub video_transfer_characteristics: Option<String>,
+    /// `HDR` or none.
+    pub video_dynamic_range: Option<String>,
+    /// `DV`, `HDR10`, `HDR10Plus`, `HLG`, `DV HDR10`...
+    pub video_dynamic_range_type: Option<String>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub video_fps: Option<f64>,
+    /// `Progressive`, `Interlaced`.
+    pub scan_type: Option<String>,
+    pub audio_format: Option<String>,
+    /// As names show it: `DTS-HD MA`, `TrueHD Atmos`, `EAC3`.
+    pub audio_codec: Option<String>,
+    pub audio_profile: Option<String>,
+    pub audio_bitrate: Option<i64>,
+    pub audio_channels: Option<f64>,
+    pub audio_stream_count: i32,
+    pub audio_sample_rate: Option<i32>,
+    pub audio_bits_per_sample: Option<i32>,
+    /// ISO 639-2 codes, one per audio stream.
+    pub audio_languages: Vec<String>,
+    /// ISO 639-2 codes, one per subtitle stream.
+    pub subtitles: Vec<String>,
+    /// Seconds.
+    pub run_time: Option<f64>,
+    pub title: Option<String>,
+}
+
+impl MediaInfo {
+    /// The summary announcements carry.
+    pub fn summary(&self) -> crate::announce::MediaInfoSummary {
+        crate::announce::MediaInfoSummary {
+            video_codec: self.video_codec.clone(),
+            video_dynamic_range: self.video_dynamic_range_type.clone().or_else(|| self.video_dynamic_range.clone()),
+            audio_codec: self.audio_codec.clone(),
+            audio_channels: self.audio_channels,
+            audio_languages: self.audio_languages.clone(),
+            subtitles: self.subtitles.clone(),
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    /// The resolution class of the picture, for naming: `2160p`, `1080p`...
+    pub fn resolution(&self) -> Option<String> {
+        let (w, h) = (self.width?, self.height?);
+        let name = if w >= 3200 || h >= 2100 {
+            "2160p"
+        } else if w >= 1800 || h >= 1000 {
+            "1080p"
+        } else if w >= 1200 || h >= 700 {
+            "720p"
+        } else if h >= 560 {
+            "576p"
+        } else if h >= 400 {
+            "480p"
+        } else {
+            return None;
+        };
+        Some(name.to_string())
+    }
+}
+
+/// Finds ffprobe and reads media files with it.
+#[derive(Debug, Clone)]
+pub struct MediaAnalyzer {
+    fs: Fs,
+}
+
+fn on_path(name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths).map(|dir| dir.join(name)).find(|candidate| candidate.is_file())
+}
+
+impl MediaAnalyzer {
+    pub fn new(fs: Fs) -> Self {
+        Self { fs }
+    }
+
+    /// Where ffprobe is: the configured path (a file, or a folder holding it), else on the
+    /// `PATH`.
+    pub fn locate(configured: &str) -> Option<PathBuf> {
+        let exe = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+        let configured = configured.trim();
+        if !configured.is_empty() {
+            let path = PathBuf::from(configured);
+            if path.is_dir() {
+                let inside = path.join(exe);
+                return inside.is_file().then_some(inside);
+            }
+            return path.is_file().then_some(path);
+        }
+        on_path(exe)
+    }
+
+    /// Analyses a file; `None` when ffprobe is not there or cannot read the file.
+    pub async fn analyze(&self, configured: &str, file: &Path) -> Option<MediaInfo> {
+        let program = Self::locate(configured)?;
+        let spec = Program::new()
+            .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
+            .arg(file.as_os_str())
+            .timeout(Duration::from_secs(60));
+        let output = match self.fs.run_reader(&program, spec).await {
+            Ok(output) if output.success() => output,
+            Ok(output) => {
+                tracing::debug!(file = %file.display(), error = %output.stderr_text(), "ffprobe could not read a file");
+                return None;
+            }
+            Err(error) => {
+                tracing::debug!(file = %file.display(), %error, "ffprobe could not be run");
+                return None;
+            }
+        };
+        let probe: Value = serde_json::from_slice(&output.stdout).ok()?;
+        Some(from_probe(&probe))
+    }
+}
+
+fn text(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+fn number(value: &Value, key: &str) -> Option<f64> {
+    match value.get(key)? {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn rate(value: &str) -> Option<f64> {
+    let (num, den) = value.split_once('/')?;
+    let (num, den): (f64, f64) = (num.parse().ok()?, den.parse().ok()?);
+    (den > 0.0).then(|| (num / den * 1000.0).round() / 1000.0)
+}
+
+fn language(stream: &Value) -> Option<String> {
+    let tags = stream.get("tags")?;
+    text(tags, "language").or_else(|| text(tags, "LANGUAGE")).filter(|l| l != "und")
+}
+
+/// Upstream's `MediaInfoFormatter.FormatVideoCodec`.
+fn video_codec(format: &str, profile: Option<&str>, codec_tag: Option<&str>) -> String {
+    match format.to_ascii_lowercase().as_str() {
+        "h264" | "avc" => "x264".into(),
+        "hevc" | "h265" => "x265".into(),
+        "av1" => "AV1".into(),
+        "vp9" => "VP9".into(),
+        "vp8" => "VP8".into(),
+        "mpeg2video" => "MPEG2".into(),
+        "mpeg1video" => "MPEG".into(),
+        "vc1" => "VC1".into(),
+        "wmv3" | "wmv2" | "wmv1" => "WMV".into(),
+        "mpeg4" => match codec_tag.map(str::to_ascii_lowercase).as_deref() {
+            Some("xvid") => "XviD".into(),
+            Some("divx" | "dx50" | "div3") => "DivX".into(),
+            _ => match profile {
+                Some(p) if p.to_ascii_lowercase().contains("advanced simple") => "XviD".into(),
+                _ => "MPEG4".into(),
+            },
+        },
+        "msmpeg4v3" | "msmpeg4v2" => "DivX".into(),
+        "theora" => "Theora".into(),
+        "prores" => "ProRes".into(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+/// Upstream's `MediaInfoFormatter.FormatAudioCodec`.
+fn audio_codec(format: &str, profile: Option<&str>) -> String {
+    let profile = profile.unwrap_or("").to_ascii_lowercase();
+    match format.to_ascii_lowercase().as_str() {
+        "dts" if profile.contains("ma") => "DTS-HD MA".into(),
+        "dts" if profile.contains("hra") || profile.contains("hd hra") => "DTS-HD HRA".into(),
+        "dts" if profile.contains("x") => "DTS-X".into(),
+        "dts" if profile.contains("es") => "DTS-ES".into(),
+        "dts" => "DTS".into(),
+        "truehd" if profile.contains("atmos") => "TrueHD Atmos".into(),
+        "truehd" => "TrueHD".into(),
+        "eac3" if profile.contains("atmos") => "EAC3 Atmos".into(),
+        "eac3" => "EAC3".into(),
+        "ac3" => "AC3".into(),
+        "aac" if profile.contains("he") => "HE-AAC".into(),
+        "aac" => "AAC".into(),
+        "mp3" => "MP3".into(),
+        "mp2" => "MP2".into(),
+        "flac" => "FLAC".into(),
+        "opus" => "Opus".into(),
+        "vorbis" => "Vorbis".into(),
+        "alac" => "ALAC".into(),
+        "wmav2" | "wmav1" | "wmapro" => "WMA".into(),
+        f if f.starts_with("pcm") => "PCM".into(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+fn channels(stream: &Value) -> Option<f64> {
+    if let Some(layout) = text(stream, "channel_layout") {
+        let layout = layout.split('(').next().unwrap_or("").trim().to_string();
+        let parsed = match layout.as_str() {
+            "mono" => Some(1.0),
+            "stereo" => Some(2.0),
+            "2.1" => Some(2.1),
+            "quad" | "4.0" => Some(4.0),
+            "5.0" => Some(5.0),
+            "5.1" => Some(5.1),
+            "6.1" => Some(6.1),
+            "7.1" => Some(7.1),
+            _ => None,
+        };
+        if parsed.is_some() {
+            return parsed;
+        }
+    }
+    let n = number(stream, "channels")?;
+    Some(match n as i64 {
+        6 => 5.1,
+        7 => 6.1,
+        8 => 7.1,
+        other => other as f64,
+    })
+}
+
+fn dynamic_range(stream: &Value) -> (Option<String>, Option<String>) {
+    let transfer = text(stream, "color_transfer").unwrap_or_default();
+    let primaries = text(stream, "color_primaries").unwrap_or_default();
+    let side: Vec<String> = stream
+        .get("side_data_list")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(|s| text(s, "side_data_type")).collect())
+        .unwrap_or_default();
+    let dolby = side.iter().any(|s| s.contains("DOVI"));
+    let hdr10_plus = side.iter().any(|s| s.contains("HDR Dynamic Metadata") || s.contains("2094-40"));
+    let pq = transfer == "smpte2084";
+    let hlg = transfer == "arib-std-b67";
+    let wide = primaries == "bt2020";
+    let kind = match (dolby, hdr10_plus, pq, hlg) {
+        (true, true, _, _) => Some("DV HDR10Plus"),
+        (true, false, true, _) => Some("DV HDR10"),
+        (true, false, false, true) => Some("DV HLG"),
+        (true, false, false, false) => Some("DV"),
+        (false, true, _, _) => Some("HDR10Plus"),
+        (false, false, true, _) if wide => Some("HDR10"),
+        (false, false, true, _) => Some("PQ"),
+        (false, false, false, true) => Some("HLG"),
+        _ => None,
+    };
+    (kind.map(|_| "HDR".to_string()), kind.map(str::to_string))
+}
+
+/// Media information from ffprobe's JSON.
+pub fn from_probe(probe: &Value) -> MediaInfo {
+    let streams: Vec<&Value> = probe.get("streams").and_then(Value::as_array).map(|s| s.iter().collect()).unwrap_or_default();
+    let of = |kind: &str| -> Vec<&Value> {
+        streams.iter().copied().filter(|s| text(s, "codec_type").as_deref() == Some(kind)).collect()
+    };
+    // Cover pictures come as video streams; the first real one is the picture.
+    let video = of("video").into_iter().find(|s| {
+        s.get("disposition").and_then(|d| d.get("attached_pic")).and_then(Value::as_i64) != Some(1)
+    });
+    let audio = of("audio");
+    let subtitles = of("subtitle");
+    let format = probe.get("format").cloned().unwrap_or(Value::Null);
+    let mut info = MediaInfo { schema_revision: SCHEMA_REVISION, ..MediaInfo::default() };
+    info.container = text(&format, "format_name");
+    info.run_time = number(&format, "duration");
+    info.title = format.get("tags").and_then(|t| text(t, "title"));
+    if let Some(video) = video {
+        let codec = text(video, "codec_name").unwrap_or_default();
+        info.video_profile = text(video, "profile");
+        info.video_codec_id = text(video, "codec_tag_string");
+        info.video_codec = Some(video_codec(&codec, info.video_profile.as_deref(), info.video_codec_id.as_deref()));
+        info.video_format = Some(codec);
+        info.width = number(video, "width").map(|w| w as i32);
+        info.height = number(video, "height").map(|h| h as i32);
+        info.video_bitrate = number(video, "bit_rate").map(|b| b as i64);
+        info.video_bit_depth = number(video, "bits_per_raw_sample").map(|b| b as i32).or_else(|| {
+            text(video, "pix_fmt").map(|p| if p.contains("10") { 10 } else if p.contains("12") { 12 } else { 8 })
+        });
+        info.video_fps = text(video, "avg_frame_rate").and_then(|r| rate(&r)).or_else(|| text(video, "r_frame_rate").and_then(|r| rate(&r)));
+        info.scan_type = text(video, "field_order").map(|f| if f == "progressive" { "Progressive".into() } else { "Interlaced".into() });
+        info.video_color_primaries = text(video, "color_primaries");
+        info.video_transfer_characteristics = text(video, "color_transfer");
+        let (range, kind) = dynamic_range(video);
+        info.video_dynamic_range = range;
+        info.video_dynamic_range_type = kind;
+        info.video_multi_view_count = if text(video, "stereo_mode").is_some() { 2 } else { 1 };
+    }
+    info.audio_stream_count = audio.len() as i32;
+    if let Some(first) = audio.first() {
+        let format_name = text(first, "codec_name").unwrap_or_default();
+        info.audio_profile = text(first, "profile");
+        info.audio_codec = Some(audio_codec(&format_name, info.audio_profile.as_deref()));
+        info.audio_format = Some(format_name);
+        info.audio_bitrate = number(first, "bit_rate").map(|b| b as i64);
+        info.audio_channels = channels(first);
+        info.audio_sample_rate = number(first, "sample_rate").map(|r| r as i32);
+        info.audio_bits_per_sample = number(first, "bits_per_raw_sample").or_else(|| number(first, "bits_per_sample")).map(|b| b as i32).filter(|b| *b > 0);
+    }
+    info.audio_languages = audio.iter().filter_map(|s| language(s)).collect();
+    info.subtitles = subtitles.iter().filter_map(|s| language(s)).collect();
+    info
+}

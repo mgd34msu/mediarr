@@ -32,7 +32,7 @@ use mediarr_db::sea_orm::{
 };
 
 use super::{MediaModule, MediaRegistry, MediaTypeDescriptor, fields};
-use crate::entity::{item, root_folder, title, title_sort, title_version, version_item};
+use crate::entity::{item, root_folder, title, title_link, title_sort, title_version, version_item};
 use crate::error::{Error, Result, unique_as_conflict};
 use crate::events::{Action, EventBus};
 pub use crate::paging::Page;
@@ -67,6 +67,48 @@ pub trait VersionProfiles: std::fmt::Debug + Send + Sync + 'static {
 }
 
 type ProfileHook = std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<dyn VersionProfiles>>>>;
+
+/// A title to add from what a metadata provider knows of it: the "add" of every media type,
+/// which import lists, collections, requests and people use alike.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AddFromSource {
+    pub media_type: String,
+    /// The provider the identifier is of: `tmdb`, `imdb`, `tvdb`, `musicbrainz`.
+    pub source: String,
+    pub id: String,
+    pub root_folder_id: i64,
+    /// The quality profile of the first version; the media type's first when left out.
+    #[serde(default)]
+    pub profile_id: Option<i64>,
+    #[serde(default = "yes")]
+    pub monitored: bool,
+    /// Settings of the first version (`versionFields` of the media type).
+    #[serde(default)]
+    pub version_data: serde_json::Value,
+    /// The name of the first version; the media type's usual one when left out.
+    #[serde(default)]
+    pub version_name: Option<String>,
+    /// The folder inside the root folder; built from the naming settings when left out.
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<i64>,
+    /// Look for releases right after adding.
+    #[serde(default)]
+    pub search: bool,
+    /// What else the media type takes when adding, such as what to monitor.
+    #[serde(default)]
+    pub options: serde_json::Value,
+}
+
+/// Adds titles of one media type from what its metadata providers know.
+#[async_trait::async_trait]
+pub trait TitleAdder: std::fmt::Debug + Send + Sync + 'static {
+    async fn add(&self, request: AddFromSource) -> Result<TitleDetail>;
+}
+
+type AdderHook = std::sync::Arc<std::sync::RwLock<HashMap<String, std::sync::Arc<dyn TitleAdder>>>>;
 
 /// The profile a version is stored with: the one given, checked, or else the default.
 async fn resolve_profile(
@@ -114,6 +156,48 @@ pub struct NewTitle {
     pub versions: Vec<NewVersion>,
     #[serde(default)]
     pub tags: Vec<i64>,
+    /// The title's identifiers at metadata providers, by provider (`tmdb`, `imdb`, `tvdb`).
+    #[serde(default)]
+    pub links: BTreeMap<String, String>,
+}
+
+/// What can change of a title itself when its metadata is refreshed.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TitleChange {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub sort_name: Option<String>,
+    /// Given as null, the year is taken away.
+    #[serde(default, with = "crate::media::library::present")]
+    #[schema(value_type = Option<i32>)]
+    pub year: Option<Option<i32>>,
+    #[serde(default, with = "crate::media::library::present")]
+    #[schema(value_type = Option<String>)]
+    pub overview: Option<Option<String>>,
+    /// The whole data of the title, replacing what was stored.
+    #[serde(default)]
+    pub data: Option<serde_json::Value>,
+    /// Identifiers to add or replace, by provider.
+    #[serde(default)]
+    pub links: Option<BTreeMap<String, String>>,
+}
+
+/// A field that may be left out, given as null, or given a value.
+pub mod present {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<T: Serialize, S: Serializer>(value: &Option<Option<T>>, s: S) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(inner) => inner.serialize(s),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+        Option::<T>::deserialize(d).map(Some)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
@@ -234,6 +318,8 @@ pub struct Title {
     pub added_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub tags: Vec<i64>,
+    /// The title's identifiers at metadata providers, by provider.
+    pub links: BTreeMap<String, String>,
     pub versions: Vec<Version>,
 }
 
@@ -391,6 +477,7 @@ struct CheckedTitle {
     items: Vec<CheckedItem>,
     versions: Vec<CheckedVersion>,
     tags: Vec<i64>,
+    links: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -400,11 +487,34 @@ pub struct Library {
     tags: Tags,
     registry: MediaRegistry,
     profiles: ProfileHook,
+    adders: AdderHook,
 }
 
 impl Library {
     pub fn new(db: Db, events: EventBus, tags: Tags, registry: MediaRegistry) -> Self {
-        Self { db, events, tags, registry, profiles: ProfileHook::default() }
+        Self { db, events, tags, registry, profiles: ProfileHook::default(), adders: AdderHook::default() }
+    }
+
+    /// Sets what adds titles of a media type from their metadata.
+    pub fn set_adder(&self, media_type: &str, adder: std::sync::Arc<dyn TitleAdder>) {
+        self.adders.write().unwrap_or_else(|e| e.into_inner()).insert(media_type.to_string(), adder);
+    }
+
+    /// Whether titles of a media type can be added from their metadata.
+    pub fn can_add_from_source(&self, media_type: &str) -> bool {
+        self.adders.read().unwrap_or_else(|e| e.into_inner()).contains_key(media_type)
+    }
+
+    /// Adds a title from what its metadata providers know of it.
+    pub async fn add_from_source(&self, request: AddFromSource) -> Result<TitleDetail> {
+        let adder = self
+            .adders
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&request.media_type)
+            .cloned()
+            .ok_or_else(|| Error::invalid(format!("{} cannot be added from their metadata", request.media_type)))?;
+        adder.add(request).await
     }
 
     /// Sets what decides the quality profiles of versions.
@@ -461,6 +571,7 @@ impl Library {
                 .map(|version| check_version(&descriptor, module, version))
                 .collect::<Result<_>>()?,
             tags: new.tags.clone(),
+            links: check_links(&new.links)?,
             name,
             foreign_id,
         };
@@ -793,6 +904,148 @@ impl Library {
         Ok(written)
     }
 
+    /// Changes what is known of a title itself: its name, year, overview, data and
+    /// identifiers. Its versions and items stay as they are.
+    pub async fn update_title(&self, title_id: i64, change: TitleChange) -> Result<Title> {
+        let name = match change.name.as_deref() {
+            Some(name) => Some(named("the name of a title", name, NAME_MAX, "a title needs a name")?),
+            None => None,
+        };
+        let sort_name = text::optional("the sort name of a title", change.sort_name.as_deref(), NAME_MAX)?;
+        if let Some(Some(year)) = change.year.filter(|y| y.is_some_and(|y| !(1..=9999).contains(&y))) {
+            return Err(Error::invalid(format!("{year} is not a year: years go from 1 to 9999")));
+        }
+        let overview = match &change.overview {
+            Some(overview) => Some(text::block("the overview of a title", overview.as_deref())?),
+            None => None,
+        };
+        let links = match &change.links {
+            Some(links) => Some(check_links(links)?),
+            None => None,
+        };
+        let (name, sort_name, overview, links, change) = (&name, &sort_name, &overview, &links, &change);
+        self.db
+            .write(|txn| async move {
+                let existing = find_title(&*txn, title_id).await?;
+                let descriptor = self.registry.require(&existing.media_type)?;
+                let mut active: title::ActiveModel = existing.clone().into();
+                if let Some(name) = name {
+                    active.name = Set(name.clone());
+                    active.search_key = Set(text::search_key(name));
+                    if sort_name.is_none() {
+                        let sort = text::sort_name(name);
+                        active.sort_key = Set(text::sort_key(&sort));
+                        active.sort_name = Set(sort);
+                    }
+                }
+                if let Some(sort) = sort_name {
+                    let sort = sort.to_lowercase();
+                    active.sort_key = Set(text::sort_key(&sort));
+                    active.sort_name = Set(sort);
+                }
+                if let Some(year) = change.year {
+                    active.year = Set(year);
+                }
+                if let Some(overview) = overview {
+                    active.overview = Set(overview.clone());
+                }
+                if let Some(data) = &change.data {
+                    let data = object_or_empty(data);
+                    text::json("the data of a title", &data)?;
+                    fields::check_data(&descriptor.title_fields, &data).map_err(Error::invalid)?;
+                    self.module(descriptor)?.check_title_data(&data).map_err(Error::invalid)?;
+                    for field in descriptor.title_fields.iter().filter(|f| f.sortable) {
+                        title_sort::Entity::delete_many()
+                            .filter(title_sort::Column::TitleId.eq(title_id))
+                            .filter(title_sort::Column::Field.eq(field.key.clone()))
+                            .exec(&*txn)
+                            .await?;
+                        sort_row(title_id, field, &data).insert(&*txn).await?;
+                    }
+                    active.data = Set(data);
+                }
+                active.updated_at = Set(mediarr_db::now());
+                active.update(&*txn).await?;
+                if let Some(links) = links {
+                    store_links(&txn, title_id, &existing.media_type, links).await?;
+                }
+                Ok::<_, Error>(())
+            })
+            .await?;
+        self.announce(title_id).await
+    }
+
+    /// The title of a media type that has this identifier at a provider, if one has.
+    pub async fn find_by_link(&self, media_type: &str, source: &str, value: &str) -> Result<Option<i64>> {
+        let found = title_link::Entity::find()
+            .filter(title_link::Column::MediaType.eq(media_type))
+            .filter(title_link::Column::Source.eq(source.trim().to_ascii_lowercase()))
+            .filter(title_link::Column::Value.eq(value.trim()))
+            .one(self.db.conn())
+            .await?;
+        Ok(found.map(|link| link.title_id))
+    }
+
+    /// Every identifier of one provider the titles of a media type have, with their titles.
+    pub async fn links_of(&self, media_type: &str, source: &str) -> Result<HashMap<String, i64>> {
+        Ok(title_link::Entity::find()
+            .filter(title_link::Column::MediaType.eq(media_type))
+            .filter(title_link::Column::Source.eq(source))
+            .all(self.db.conn())
+            .await?
+            .into_iter()
+            .map(|link| (link.value, link.title_id))
+            .collect())
+    }
+
+    /// The ids of every title of a media type, oldest first.
+    pub async fn title_ids(&self, media_type: &str) -> Result<Vec<i64>> {
+        Ok(title::Entity::find()
+            .filter(title::Column::MediaType.eq(media_type))
+            .order_by_asc(title::Column::Id)
+            .all(self.db.conn())
+            .await?
+            .into_iter()
+            .map(|t| t.id)
+            .collect())
+    }
+
+    /// Several titles, without their items, in the order asked for; those that are gone are
+    /// left out.
+    pub async fn titles(&self, ids: &[i64]) -> Result<Vec<Title>> {
+        let mut rows = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(500) {
+            rows.extend(
+                title::Entity::find().filter(title::Column::Id.is_in(chunk.iter().copied())).all(self.db.conn()).await?,
+            );
+        }
+        let mut found: HashMap<i64, Title> = self.hydrate(rows).await?.into_iter().map(|t| (t.id, t)).collect();
+        Ok(ids.iter().filter_map(|id| found.remove(id)).collect())
+    }
+
+    /// Every title of a media type, without their items.
+    pub async fn all_titles(&self, media_type: &str) -> Result<Vec<Title>> {
+        let rows = title::Entity::find()
+            .filter(title::Column::MediaType.eq(media_type))
+            .order_by_asc(title::Column::SortKey)
+            .all(self.db.conn())
+            .await?;
+        self.hydrate(rows).await
+    }
+
+    /// The title a version belongs to, and the version.
+    pub async fn version(&self, version_id: i64) -> Result<(Title, Version)> {
+        let row = find_version(self.db.conn(), version_id).await?;
+        let title = self.titles(&[row.title_id]).await?.pop().ok_or_else(|| Error::not_found(format!("title {}", row.title_id)))?;
+        let version = title
+            .versions
+            .iter()
+            .find(|v| v.id == version_id)
+            .cloned()
+            .ok_or_else(|| Error::not_found(format!("version {version_id}")))?;
+        Ok((title, version))
+    }
+
     pub async fn get_title(&self, title_id: i64) -> Result<TitleDetail> {
         let conn = self.db.conn();
         let row = find_title(conn, title_id).await?;
@@ -936,6 +1189,16 @@ impl Library {
         let version_ids: Vec<i64> = found.iter().map(|v| v.id).collect();
         let mut version_tags = self.tags.of_many(VERSION_TAG_KIND, &version_ids).await?;
         let mut tags = self.tags.of_many(TAG_KIND, &ids).await?;
+        let mut links: HashMap<i64, BTreeMap<String, String>> = HashMap::new();
+        for chunk in ids.chunks(500) {
+            for link in title_link::Entity::find()
+                .filter(title_link::Column::TitleId.is_in(chunk.iter().copied()))
+                .all(self.db.conn())
+                .await?
+            {
+                links.entry(link.title_id).or_default().insert(link.source, link.value);
+            }
+        }
         let mut versions: HashMap<i64, Vec<title_version::Model>> = HashMap::new();
         for version in found {
             versions.entry(version.title_id).or_default().push(version);
@@ -968,6 +1231,7 @@ impl Library {
                 .collect();
             out.push(Title {
                 tags: tags.remove(&row.id).unwrap_or_default(),
+                links: links.remove(&row.id).unwrap_or_default(),
                 versions,
                 id: row.id,
                 media_type: row.media_type,
@@ -1156,7 +1420,51 @@ async fn store_title(
     }
     settle_exclusive(txn, descriptor, row.id).await?;
     crate::tags::replace_links(txn, TAG_KIND, row.id, &new.tags).await?;
+    store_links(txn, row.id, &row.media_type, &new.links).await?;
     Ok(row.id)
+}
+
+/// Identifiers as they are stored: provider names in lower case, values trimmed, none empty.
+fn check_links(links: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    for (source, value) in links {
+        let source = source.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if source.is_empty() || value.is_empty() {
+            continue;
+        }
+        if source.len() > 60 || !source.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(Error::invalid(format!("{source:?} is not the name of a metadata provider")));
+        }
+        text::check("an identifier", value, FOREIGN_ID_MAX)?;
+        out.insert(source, value.to_string());
+    }
+    Ok(out)
+}
+
+/// Adds or replaces the given identifiers of a title.
+async fn store_links(
+    txn: &DatabaseTransaction,
+    title_id: i64,
+    media_type: &str,
+    links: &BTreeMap<String, String>,
+) -> Result<()> {
+    for (source, value) in links {
+        title_link::Entity::delete_many()
+            .filter(title_link::Column::TitleId.eq(title_id))
+            .filter(title_link::Column::Source.eq(source.clone()))
+            .exec(txn)
+            .await?;
+        title_link::ActiveModel {
+            title_id: Set(title_id),
+            source: Set(source.clone()),
+            value: Set(value.clone()),
+            media_type: Set(media_type.to_string()),
+        }
+        .insert(txn)
+        .await?;
+    }
+    Ok(())
 }
 
 async fn insert_version(

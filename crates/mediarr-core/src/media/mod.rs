@@ -56,6 +56,31 @@ impl ItemKind {
     }
 }
 
+/// A date of a title or of its items that the calendar shows, and that decides when a
+/// monitored title or item is wanted.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarDate {
+    /// The key of a date field: of the title's data, or of the data of items of `itemKind`.
+    pub key: String,
+    /// What the date is called on the calendar, for example `In cinemas`.
+    pub label: String,
+    /// The kind of item whose data holds the date; none for the title's own data.
+    // Written as null when there is none, never left out.
+    #[schema(required = true)]
+    pub item_kind: Option<String>,
+}
+
+impl CalendarDate {
+    pub fn of_title(key: &str, label: &str) -> Self {
+        Self { key: key.into(), label: label.into(), item_kind: None }
+    }
+
+    pub fn of_item(kind: &str, key: &str, label: &str) -> Self {
+        Self { key: key.into(), label: label.into(), item_kind: Some(kind.into()) }
+    }
+}
+
 /// How a media type presents itself. Everything the interface needs to give the type its own
 /// area comes from here: nothing about a media type is written into the interface.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
@@ -88,6 +113,9 @@ pub struct MediaTypeDescriptor {
     pub settings: Vec<SettingsSection>,
     /// What the list of titles can be ordered by; the first is the usual order.
     pub sort_keys: Vec<SortKey>,
+    /// The dates the calendar shows for titles of this type.
+    #[serde(default)]
+    pub calendar: Vec<CalendarDate>,
 }
 
 fn is_slug(s: &str) -> bool {

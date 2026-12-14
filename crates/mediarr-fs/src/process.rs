@@ -1,0 +1,150 @@
+//! External programs, through the gate.
+//!
+//! A child process can change files and talk to the network without passing either gate, so
+//! programs are started here and nowhere else. There are two ways in:
+//!
+//! - [`Fs::run_reader`] starts a program that only reads what it is given: media analysis
+//!   (`ffprobe`). It runs in safe mode too, but only when the program is one the gate knows to
+//!   be a reader, by its file name.
+//! - [`Fs::run_program`] starts anything else the user configured, such as a custom script for
+//!   notifications or for importing. In safe mode it is refused before anything is started.
+//!
+//! Every program is given a time limit and is killed when it runs over it or when the caller
+//! gives up waiting.
+
+use std::ffi::OsString;
+use std::path::Path;
+use std::time::Duration;
+
+use crate::{Fs, FsError, Mutation, Result};
+
+/// Names of programs that only read the files they are pointed at.
+const READERS: &[&str] = &["ffprobe", "ffprobe.exe", "mediainfo", "mediainfo.exe"];
+
+/// What a program printed and how it ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramOutput {
+    /// The exit code; `None` when the program was ended by a signal.
+    pub status: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl ProgramOutput {
+    pub fn success(&self) -> bool {
+        self.status == Some(0)
+    }
+
+    pub fn stdout_text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into_owned()
+    }
+
+    pub fn stderr_text(&self) -> String {
+        String::from_utf8_lossy(&self.stderr).into_owned()
+    }
+}
+
+/// A program to run: the program, its arguments and the environment it gets on top of the
+/// application's own.
+#[derive(Debug, Clone, Default)]
+pub struct Program {
+    pub args: Vec<OsString>,
+    /// Variables added to the environment.
+    pub env: Vec<(String, String)>,
+    /// The folder the program starts in.
+    pub working_dir: Option<std::path::PathBuf>,
+    pub timeout: Option<Duration>,
+}
+
+impl Program {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn arg(mut self, arg: impl Into<OsString>) -> Self {
+        self.args.push(arg.into());
+        self
+    }
+
+    pub fn args<I, S>(mut self, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<OsString>,
+    {
+        self.args.extend(args.into_iter().map(Into::into));
+        self
+    }
+
+    pub fn env(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.push((name.into(), value.into()));
+        self
+    }
+
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    pub fn working_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.working_dir = Some(dir.into());
+        self
+    }
+}
+
+/// How long a program may run when the caller did not say.
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
+
+fn is_reader(program: &Path) -> bool {
+    program
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| READERS.iter().any(|r| r.eq_ignore_ascii_case(name)))
+}
+
+impl Fs {
+    /// Runs a program that only reads, such as `ffprobe`. Allowed in safe mode only for the
+    /// programs the gate knows to be readers.
+    pub async fn run_reader(&self, program: &Path, spec: Program) -> Result<ProgramOutput> {
+        if self.safe_mode() && !is_reader(program) {
+            return Err(self.refuse(Mutation::Execute, program));
+        }
+        spawn(program, spec).await
+    }
+
+    /// Runs a program the user configured. Refused in safe mode.
+    pub async fn run_program(&self, program: &Path, spec: Program) -> Result<ProgramOutput> {
+        if self.safe_mode() {
+            return Err(self.refuse(Mutation::Execute, program));
+        }
+        spawn(program, spec).await
+    }
+}
+
+async fn spawn(program: &Path, spec: Program) -> Result<ProgramOutput> {
+    let fail = |source: std::io::Error| FsError::Io { op: "run", path: program.to_path_buf(), source };
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(&spec.args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    for (name, value) in &spec.env {
+        command.env(name, value);
+    }
+    if let Some(dir) = &spec.working_dir {
+        command.current_dir(dir);
+    }
+    let child = command.spawn().map_err(fail)?;
+    let timeout = spec.timeout.unwrap_or(DEFAULT_TIMEOUT);
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(Ok(output)) => {
+            Ok(ProgramOutput { status: output.status.code(), stdout: output.stdout, stderr: output.stderr })
+        }
+        Ok(Err(e)) => Err(fail(e)),
+        Err(_) => Err(fail(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("the program did not finish within {} seconds", timeout.as_secs()),
+        ))),
+    }
+}

@@ -76,6 +76,8 @@ pub const SYSTEM_RESOURCE: &str = "system";
 #[derive(Debug, Clone)]
 pub struct EventBus {
     tx: broadcast::Sender<Arc<Event>>,
+    /// What happened to the library, for those who tell people about it.
+    announcements: broadcast::Sender<Arc<crate::announce::Announcement>>,
     seq: Arc<AtomicU64>,
     standing: Arc<watch::Sender<Standing>>,
     /// Milliseconds between the signs of life a listener is sent; see [`EventBus::heartbeat`].
@@ -128,9 +130,11 @@ impl EventBus {
     /// `capacity` is how many events a slow subscriber may fall behind before it skips some.
     pub fn new(capacity: usize) -> Self {
         let (tx, _) = broadcast::channel(capacity.max(1));
+        let (announcements, _) = broadcast::channel(capacity.max(1));
         let (standing, _) = watch::channel(Standing::Open);
         Self {
             tx,
+            announcements,
             seq: Arc::new(AtomicU64::new(0)),
             standing: Arc::new(standing),
             heartbeat_ms: Arc::new(AtomicU64::new(HEARTBEAT.as_millis() as u64)),
@@ -257,6 +261,19 @@ impl EventBus {
 
     pub fn subscribe(&self) -> Subscription {
         Subscription { rx: self.tx.subscribe() }
+    }
+
+    /// Tells everyone who listens for announcements what happened. No listener is not an
+    /// error.
+    pub fn announce(&self, body: crate::announce::Body) {
+        let announcement = Arc::new(crate::announce::Announcement::new(body));
+        tracing::debug!(kind = announcement.kind().as_str(), "announced");
+        let _ = self.announcements.send(announcement);
+    }
+
+    /// Listens for announcements from now on.
+    pub fn subscribe_announcements(&self) -> broadcast::Receiver<Arc<crate::announce::Announcement>> {
+        self.announcements.subscribe()
     }
 
     pub fn subscriber_count(&self) -> usize {

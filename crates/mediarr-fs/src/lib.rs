@@ -41,6 +41,7 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This crate is the gate the lints point everyone else to.
 
 mod file;
+mod process;
 mod resolve;
 mod sandbox;
 
@@ -50,6 +51,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 pub use file::{ReadFile, WriteFile};
+pub use process::{Program, ProgramOutput};
 pub use resolve::{Last, resolve, resolve_with};
 use sandbox::{Open, Outcome, Stop};
 
@@ -79,11 +81,13 @@ pub enum Mutation {
     SetPermissions,
     SetModified,
     Chown,
+    /// Starting an external program, which could change anything.
+    Execute,
 }
 
 impl Mutation {
     /// Every mutation the gate knows about. Used by tests to prove the gate is exhaustive.
-    pub const ALL: [Mutation; 14] = [
+    pub const ALL: [Mutation; 15] = [
         Mutation::Write,
         Mutation::Append,
         Mutation::CreateFile,
@@ -98,6 +102,7 @@ impl Mutation {
         Mutation::SetPermissions,
         Mutation::SetModified,
         Mutation::Chown,
+        Mutation::Execute,
     ];
 }
 

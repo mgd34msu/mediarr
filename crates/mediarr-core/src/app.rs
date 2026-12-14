@@ -60,6 +60,12 @@ struct Inner {
     logs: Logs,
     log_layer: LogLayer,
     backups: Backups,
+    files: crate::files::MediaFiles,
+    history: crate::history::History,
+    recycle: crate::recycle::RecycleBin,
+    filters: crate::filters::CustomFilters,
+    auto_tags: crate::auto_tags::AutoTagging,
+    analyzer: crate::media_info::MediaAnalyzer,
     /// What extensions offer to the rest of the process, by type.
     provided: std::sync::Mutex<Declarations>,
     /// Tasks that follow events for as long as the core runs; ended at shutdown.
@@ -262,6 +268,7 @@ impl Core {
         let (log_layer, logs) = Logs::start(db.clone(), fs.clone(), events.clone(), settings.clone());
         settings.register::<BackupSettings>();
         settings.register::<crate::proxy::ProxySettings>();
+        settings.register::<crate::media_settings::MediaManagementSettings>();
         let backups = {
             let (registry, extensions) = (registry.clone(), extensions.clone());
             Backups::new(db.clone(), fs.clone(), settings.clone(), events.clone(), move || {
@@ -282,6 +289,12 @@ impl Core {
         let scheduler = Scheduler::new(db.clone(), events.clone(), commands.clone());
         let health = Health::new(events.clone());
         let housekeeping = Housekeeping::default();
+        let files = crate::files::MediaFiles::new(db.clone(), events.clone());
+        let history = crate::history::History::new(db.clone(), events.clone());
+        let recycle = crate::recycle::RecycleBin::new(fs.clone(), settings.clone());
+        let filters = crate::filters::CustomFilters::new(db.clone(), events.clone());
+        let auto_tags = crate::auto_tags::AutoTagging::new(db.clone(), events.clone());
+        let analyzer = crate::media_info::MediaAnalyzer::new(fs.clone());
 
         health.register(Arc::new(SafeModeCheck { fs: fs.clone() }));
         health.register(Arc::new(AppDataCheck { fs: fs.clone(), low_space: LOW_SPACE }));
@@ -292,6 +305,13 @@ impl Core {
         commands.register(Arc::new(housekeeping.clone()))?;
         commands.register(Arc::new(TrimLogsCommand(logs.clone())))?;
         commands.register(backups.command())?;
+        commands.register(Arc::new(crate::recycle::CleanUpRecycleBinCommand(recycle.clone())))?;
+        commands.register(Arc::new(crate::recycle::EmptyRecycleBinCommand(recycle.clone())))?;
+        housekeeping.register(Arc::new(HistoryOrphansJob { history: history.clone(), library: library.clone() }));
+        scheduler.register(
+            TaskDefinition::every(crate::recycle::CLEAN_UP_RECYCLE_BIN, Duration::from_secs(24 * 3600))
+                .min(Duration::from_secs(3600)),
+        )?;
         scheduler.register(
             TaskDefinition::every(CHECK_HEALTH, Duration::from_secs(6 * 3600))
                 .min(Duration::from_secs(300))
@@ -325,6 +345,12 @@ impl Core {
                 logs,
                 log_layer,
                 backups,
+                files,
+                history,
+                recycle,
+                filters,
+                auto_tags,
+                analyzer,
                 provided: std::sync::Mutex::new(Declarations::new()),
                 followers: std::sync::Mutex::new(Vec::new()),
                 instance: tokio::sync::Mutex::new(Some(instance)),
@@ -529,6 +555,43 @@ impl Core {
         &self.inner.backups
     }
 
+    /// The record of the library's files.
+    pub fn files(&self) -> &crate::files::MediaFiles {
+        &self.inner.files
+    }
+
+    /// What happened to the titles of the library.
+    pub fn history(&self) -> &crate::history::History {
+        &self.inner.history
+    }
+
+    /// Where deleted files go.
+    pub fn recycle_bin(&self) -> &crate::recycle::RecycleBin {
+        &self.inner.recycle
+    }
+
+    /// The filters people saved for lists.
+    pub fn custom_filters(&self) -> &crate::filters::CustomFilters {
+        &self.inner.filters
+    }
+
+    /// The rules that tag titles by themselves.
+    pub fn auto_tags(&self) -> &crate::auto_tags::AutoTagging {
+        &self.inner.auto_tags
+    }
+
+    /// What reads media files with ffprobe.
+    pub fn media_analyzer(&self) -> &crate::media_info::MediaAnalyzer {
+        &self.inner.analyzer
+    }
+
+    /// Applies the auto tagging rules to some titles; says how many changed.
+    pub async fn apply_auto_tags(&self, title_ids: &[i64]) -> Result<usize> {
+        let roots: Vec<(i64, String)> =
+            self.inner.root_folders.list(None).await?.into_iter().map(|r| (r.id, r.path)).collect();
+        self.inner.auto_tags.apply(&self.inner.library, &roots, title_ids).await
+    }
+
     /// The stored log: records in the database and the log files.
     pub fn logs(&self) -> &Logs {
         &self.inner.logs
@@ -543,5 +606,27 @@ impl Core {
 
     pub fn started_at(&self) -> DateTime<Utc> {
         self.inner.started_at
+    }
+}
+
+/// Removes the history of titles that are no longer in the library.
+struct HistoryOrphansJob {
+    history: crate::history::History,
+    library: Library,
+}
+
+#[async_trait::async_trait]
+impl crate::housekeeping::HousekeepingJob for HistoryOrphansJob {
+    fn name(&self) -> &'static str {
+        "history of removed titles"
+    }
+
+    async fn run(&self) -> std::result::Result<String, String> {
+        let mut known = Vec::new();
+        for descriptor in self.library.registry().descriptors() {
+            known.extend(self.library.title_ids(&descriptor.id).await.map_err(|e| e.to_string())?);
+        }
+        let removed = self.history.remove_orphans(&known).await.map_err(|e| e.to_string())?;
+        Ok(format!("removed {removed} records"))
     }
 }

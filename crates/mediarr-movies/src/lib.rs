@@ -68,6 +68,11 @@ impl MediaModule for Movies {
                 SortKey::new("data.runtime", "Runtime"),
                 SortKey::new("data.inCinemas", "In cinemas"),
             ],
+            calendar: vec![
+                mediarr_core::media::CalendarDate::of_title("inCinemas", "In cinemas"),
+                mediarr_core::media::CalendarDate::of_title("digitalRelease", "Digital release"),
+                mediarr_core::media::CalendarDate::of_title("physicalRelease", "Physical release"),
+            ],
         }
     }
 
