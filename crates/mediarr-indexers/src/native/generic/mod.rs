@@ -4,6 +4,7 @@
 mod anidex;
 mod binsearch;
 mod common;
+mod fanzub;
 mod headphones;
 mod knaben;
 mod nzbindex;
@@ -18,6 +19,7 @@ pub(super) fn definitions() -> Vec<NativeDefinition> {
     vec![
         anidex::definition(),
         binsearch::definition(),
+        fanzub::definition(),
         headphones::definition(),
         knaben::definition(),
         nzbindex::definition(),
