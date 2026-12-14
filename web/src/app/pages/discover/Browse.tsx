@@ -2,9 +2,11 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
 import { QueryView } from "@/app/QueryView";
-import { apiGet } from "@/lib/api";
+import { apiDelete, apiGet, apiPost } from "@/lib/api";
+import { useCan } from "@/lib/auth";
+import { useAction } from "@/lib/useAction";
 import { collectionQuery, type DiscoverListParams, discoverMusicQuery, personQuery, pictureOf } from "@/lib/requests";
-import type { DiscoverEntry, DiscoverMedia, DiscoverResults, PersonCredit } from "@/lib/shapes";
+import type { DiscoverEntry, DiscoverMedia, DiscoverResults, MediaRequestBlockBatch, PersonCredit } from "@/lib/shapes";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button } from "@/ui/Button";
 import { Banner, EmptyState, ErrorState, Loading } from "@/ui/feedback";
@@ -228,8 +230,33 @@ export function PersonPage() {
 }
 
 /** A collection of films, each with its marks. */
+/** Puts every film of a collection on the blocklist, or takes them all off. */
+function CollectionBlocklist({ id }: { id: string }) {
+  const block = useAction(() => apiPost<MediaRequestBlockBatch>(`/request/blocklist/collection/${encodeURIComponent(id)}`), {
+    refresh: ["discover", "mediaRequestBlock"],
+    done: (batch) => t("{added} of {total} films were put on the blocklist", { added: batch.added, total: batch.total }),
+    failed: t("The collection was not put on the blocklist."),
+  });
+  const unblock = useAction(() => apiDelete<MediaRequestBlockBatch>(`/request/blocklist/collection/${encodeURIComponent(id)}`), {
+    refresh: ["discover", "mediaRequestBlock"],
+    done: (batch) => t("{added} of {total} films were taken off the blocklist", { added: batch.added, total: batch.total }),
+    failed: t("The collection was not taken off the blocklist."),
+  });
+  return (
+    <div className="mt-4 flex flex-wrap gap-2">
+      <Button icon="shield" busy={block.isPending} onClick={() => block.mutate(undefined)}>
+        {t("Blocklist the collection")}
+      </Button>
+      <Button busy={unblock.isPending} onClick={() => unblock.mutate(undefined)}>
+        {t("Take the collection off the blocklist")}
+      </Button>
+    </div>
+  );
+}
+
 export function CollectionPage() {
   const { id } = useParams({ from: "/discover/collection/$id" });
+  const can = useCan();
   const collection = useQuery(collectionQuery(id));
   usePageTitle(collection.data?.name, t("Discover"));
   return (
@@ -245,6 +272,7 @@ export function CollectionPage() {
                 <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{detail.name}</h1>
                 <p className="mt-1 text-ink-muted">{t("{length} films", { length: detail.parts.length })}</p>
                 {detail.overview ? <p className="mt-3 max-w-3xl text-sm">{detail.overview}</p> : null}
+                {can("MANAGE_BLOCKLIST") ? <CollectionBlocklist id={id} /> : null}
               </div>
             </header>
             <PosterGrid entries={detail.parts} />

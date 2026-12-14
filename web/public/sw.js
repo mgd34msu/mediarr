@@ -1,5 +1,6 @@
 // The service worker of Mediarr: it shows the push messages of request and issue notices, and
 // opens the page a notice is about when it is clicked.
+/* global self */
 self.addEventListener("install", () => {
   self.skipWaiting();
 });
@@ -9,7 +10,7 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("push", (event) => {
-  let data = {};
+  let data;
   try {
     data = event.data ? event.data.json() : {};
   } catch {

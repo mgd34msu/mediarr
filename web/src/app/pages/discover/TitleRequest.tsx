@@ -3,7 +3,7 @@ import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost } from "@/lib/api";
-import { useCan, useMe } from "@/lib/auth";
+import { authStatusQuery, useCan, useMe } from "@/lib/auth";
 import { mediaTypesQuery } from "@/lib/queries";
 import {
   AVAILABILITY_LABEL,
@@ -19,7 +19,7 @@ import type { Album, Credit, DiscoverPartStatus, DiscoverTitle, Image, MediaAvai
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button } from "@/ui/Button";
-import { Dialog } from "@/ui/Dialog";
+import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, Banner } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
@@ -326,9 +326,97 @@ function Watchlist({ title, name }: { title: DiscoverTitle; name: string }) {
   );
 }
 
+/** Where a trailer opens: the YouTube address of the settings, followed by the video id. */
+function trailerUrl(trailer: string, youtube: string): string {
+  const id = /^https?:\/\//.test(trailer) ? (/(?:v=|youtu\.be\/|embed\/)([\w-]{6,})/.exec(trailer)?.[1] ?? null) : trailer;
+  if (id === null) return trailer;
+  return `${youtube || "https://www.youtube.com/watch?v="}${id}`;
+}
+
+const MARKS: MediaAvailability[] = ["available", "partiallyAvailable", "processing", "pending", "deleted"];
+
+/** For those who manage requests: the status set by hand, clearing what is known, deleting the files. */
+function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: string; inLibrary: boolean }) {
+  const [status, setStatus] = useState<MediaAvailability>("available");
+  const [fourK, setFourK] = useState(false);
+  const [confirm, setConfirm] = useState<"clear" | "files" | null>(null);
+  const target = { mediaType: title.mediaType, source: title.source, foreignId: title.foreignId };
+  const query = new URLSearchParams({ ...target, is4k: String(fourK) }).toString();
+  const mark = useAction((to: MediaAvailability) => apiPost("/media/status", { ...target, status: to, is4k: fourK }), {
+    refresh: ["discover", "mediaStatusMark"],
+    done: (_, to) => (to === "unknown" ? t("The status set by hand was cleared") : t("{name} is marked {status}", { name, status: AVAILABILITY_LABEL[to] })),
+    failed: t("The status was not set."),
+  });
+  const clear = useAction(() => apiDelete(`/media?${query}`), {
+    refresh: ["discover", "mediaRequest", "mediaStatusMark"],
+    done: () => t("What was known of {name} was cleared", { name }),
+    failed: t("It was not cleared."),
+  });
+  const files = useAction(() => apiDelete(`/media/file?${query}`), {
+    refresh: ["discover", "mediaStatusMark"],
+    done: () => t("The files of {name} were deleted", { name }),
+    failed: t("The files were not deleted."),
+  });
+  return (
+    <section className="rounded-xl border border-line bg-surface p-4">
+      <h2 className="mb-2 font-medium">{t("Manage")}</h2>
+      <div className="flex flex-col gap-3">
+        <SelectField label={t("Mark as")} value={status} onChange={(event) => setStatus(event.target.value as MediaAvailability)}>
+          {MARKS.map((one) => (
+            <option key={one} value={one}>
+              {AVAILABILITY_LABEL[one]}
+            </option>
+          ))}
+        </SelectField>
+        {title.fourKVersionName !== null ? (
+          <label className="flex min-h-11 items-center gap-3">
+            <input type="checkbox" className="size-5 accent-(--color-accent)" checked={fourK} onChange={(event) => setFourK(event.target.checked)} />
+            {t("The 4K version")}
+          </label>
+        ) : null}
+        <div className="flex flex-wrap gap-2">
+          <Button busy={mark.isPending} onClick={() => mark.mutate(status)}>
+            {t("Mark")}
+          </Button>
+          <Button variant="quiet" onClick={() => mark.mutate("unknown")}>
+            {t("Clear the mark")}
+          </Button>
+        </div>
+        <Button variant="quiet" icon="trash" busy={clear.isPending} onClick={() => setConfirm("clear")}>
+          {t("Clear requests and marks")}
+        </Button>
+        {inLibrary ? (
+          <Button variant="danger" icon="trash" busy={files.isPending} onClick={() => setConfirm("files")}>
+            {t("Delete the files")}
+          </Button>
+        ) : null}
+      </div>
+      <ConfirmDialog
+        open={confirm !== null}
+        title={confirm === "files" ? t("Delete the files?") : t("Clear requests and marks?")}
+        confirmLabel={confirm === "files" ? t("Delete") : t("Clear")}
+        destructive
+        onConfirm={() => {
+          if (confirm === "files") files.mutate(undefined);
+          else clear.mutate(undefined);
+          setConfirm(null);
+        }}
+        onClose={() => setConfirm(null)}
+      >
+        <p>
+          {confirm === "files"
+            ? t("The files of {name} are deleted from the library and it is no longer tracked.", { name })
+            : t("Every request for {name} and every status set by hand are removed. The library and the blocklist stay.", { name })}
+        </p>
+      </ConfirmDialog>
+    </section>
+  );
+}
+
 function TitleView({ title }: { title: DiscoverTitle }) {
   const me = useMe();
   const can = useCan();
+  const status = useQuery(authStatusQuery());
   const shown = shownOf(title);
   usePageTitle(shown.name, t("Discover"));
   const [dialog, setDialog] = useState<"request" | "request4k" | "issue" | null>(null);
@@ -447,7 +535,7 @@ function TitleView({ title }: { title: DiscoverTitle }) {
             </Link>
           ) : null}
           {shown.trailer ? (
-            <a href={shown.trailer} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-2 text-accent hover:underline">
+            <a href={trailerUrl(shown.trailer, status.data?.youtubeUrl ?? "")} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-2 text-accent hover:underline">
               <Icon name="play" className="size-4" />
               {t("Trailer")}
             </a>
@@ -467,6 +555,7 @@ function TitleView({ title }: { title: DiscoverTitle }) {
             </div>
           ) : null}
           {me.user.permissions === 0 ? <p className="text-ink-muted">{t("Your account may not request anything yet.")}</p> : null}
+          {can("MANAGE_REQUESTS") ? <ManageTitle title={title} name={shown.name} inLibrary={title.status.titleId !== null} /> : null}
         </aside>
       </div>
 

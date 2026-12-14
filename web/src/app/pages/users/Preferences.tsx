@@ -167,10 +167,8 @@ export function NotificationPreferences({ value, onChange, own = false }: { valu
   const agentTypes = notifications.agentTypes ?? {};
   const typesOf = (agent: string): NotificationType[] | undefined => agentTypes[agent];
   const setAgent = (agent: string, types: NotificationType[] | undefined) => {
-    const next = { ...agentTypes };
-    if (types === undefined) delete next[agent];
-    else next[agent] = types;
-    set({ agentTypes: next });
+    const next = Object.fromEntries(Object.entries(agentTypes).filter(([key]) => key !== agent));
+    set({ agentTypes: types === undefined ? next : { ...next, [agent]: types } });
   };
   return (
     <Card title={t("Notifications")} about={t("Which events to be told about. What reaches you also depends on the notification services this installation has.")}>

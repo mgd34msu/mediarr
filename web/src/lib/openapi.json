@@ -1671,6 +1671,40 @@
         }
       }
     },
+    "/auth/backdrops": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Pictures for the sign-in page: backdrops of what is popular this week.",
+        "operationId": "listBackdrops",
+        "responses": {
+          "200": {
+            "description": "Addresses of the pictures",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/auth/login/emby": {
       "post": {
         "tags": [
@@ -1958,6 +1992,220 @@
         }
       }
     },
+    "/auth/login/quickconnect": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Signs in with a Quick Connect sign-in that was accepted.",
+        "operationId": "loginQuickConnect",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthQuickConnectLogin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in; the session cookie is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthMe"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/login/quickconnect/check": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Whether the code of a Quick Connect sign-in was entered in Jellyfin yet.",
+        "operationId": "checkQuickConnect",
+        "parameters": [
+          {
+            "name": "secret",
+            "in": "query",
+            "description": "The secret of the Quick Connect sign-in.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether it was accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthQuickConnectState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/login/quickconnect/initiate": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Starts a Jellyfin Quick Connect sign-in: the code to enter in Jellyfin, and the secret to\nask about it with.",
+        "operationId": "startQuickConnect",
+        "responses": {
+          "200": {
+            "description": "The code and secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthQuickConnect"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/auth/logout": {
       "post": {
         "tags": [
@@ -2130,6 +2378,155 @@
         "responses": {
           "302": {
             "description": "To the provider, or back to the sign-in page with why not"
+          }
+        }
+      }
+    },
+    "/auth/password/reset": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Mails a link that sets a new password to the user with this email, when there is one and\nan email notification can send it. The answer is the same either way.",
+        "operationId": "requestPasswordReset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthPasswordResetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "If the address belongs to a user, a mail is on its way"
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/password/reset/{token}": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Sets a new password with the secret of a reset link. Every session of the user ends.",
+        "operationId": "finishPasswordReset",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "The secret of the link",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthPasswordResetFinish"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The password is set"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -2762,6 +3159,74 @@
           },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/avatarproxy/{externalId}": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "The picture of a Jellyfin or Emby account of a user here, read from the server (upstream's\navatar proxy), for browsers that cannot reach the server.",
+        "operationId": "getMediaServerAvatar",
+        "parameters": [
+          {
+            "name": "externalId",
+            "in": "path",
+            "description": "The account's id at the server",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The picture",
+            "content": {
+              "image/*": {}
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15332,6 +15797,412 @@
         }
       }
     },
+    "/me/linked/jellyfin/quickconnect": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Links the Jellyfin account of a Quick Connect sign-in that was accepted to oneself.",
+        "operationId": "linkMyQuickConnect",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserLinkQuickConnect"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/me/linked/jellyfin/quickconnect/check": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Whether the code of a Quick Connect sign-in for linking was entered in Jellyfin yet.",
+        "operationId": "checkLinkQuickConnect",
+        "parameters": [
+          {
+            "name": "secret",
+            "in": "query",
+            "description": "The secret of the Quick Connect sign-in.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether it was accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthQuickConnectState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/me/linked/jellyfin/quickconnect/initiate": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Starts a Quick Connect sign-in for linking a Jellyfin account (sign-in with Jellyfin need\nnot be on).",
+        "operationId": "startLinkQuickConnect",
+        "responses": {
+          "200": {
+            "description": "The code and secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthQuickConnect"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/me/linked/{kind}": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Links an account of the Jellyfin or Emby server to oneself, checked with its password.",
+        "operationId": "linkMyMediaServerAccount",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "`jellyfin` or `emby`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserLinkMediaServer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Unlinks one's Jellyfin or Emby account.",
+        "operationId": "unlinkMyMediaServerAccount",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "`jellyfin`, `emby` or `plex`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/me/password": {
       "put": {
         "tags": [
@@ -15385,6 +16256,87 @@
           },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/me/plex/link": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Links the Plex account that claimed a PIN (from `POST /auth/plex/pin`) to oneself.\n`linked` is false while the PIN is not claimed yet: ask again.",
+        "operationId": "linkMyPlexAccount",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserLinkPlex"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Linked, or not yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserLinkPlexResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15516,6 +16468,213 @@
         }
       }
     },
+    "/me/push": {
+      "get": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "The public key browsers subscribe with, and whether Web Push is set up.",
+        "operationId": "getWebPushInfo",
+        "responses": {
+          "200": {
+            "description": "Web Push",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebPushInfo"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/me/push-subscription": {
+      "get": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "The browsers that take one's own push messages.",
+        "operationId": "listMyPushSubscriptions",
+        "responses": {
+          "200": {
+            "description": "The browsers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PushSubscriptionView"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "Keeps this browser for one's own push messages (upstream's `registerPushSubscription`).",
+        "operationId": "registerPushSubscription",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushSubscriptionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The browser",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushSubscriptionView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "Forgets one of one's own browsers.",
+        "operationId": "deleteMyPushSubscription",
+        "parameters": [
+          {
+            "name": "endpoint",
+            "in": "query",
+            "description": "The address of the browser's push service.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Forgotten"
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/me/session": {
       "get": {
         "tags": [
@@ -15614,6 +16773,77 @@
           },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/me/watch-data": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "What one watched, from Tautulli.",
+        "operationId": "getMyWatchData",
+        "responses": {
+          "200": {
+            "description": "Plays and the last titles watched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserWatchData"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15783,6 +17013,95 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/media": {
+      "delete": {
+        "tags": [
+          "Requests"
+        ],
+        "summary": "Clears what the request platform knows of a title: its requests and the statuses set by\nhand. The library and the blocklist stay.",
+        "operationId": "clearMedia",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "foreignId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "is4k",
+            "in": "query",
+            "description": "The 4K version, for the deletion of files.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Cleared"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16154,6 +17473,242 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/media/file": {
+      "delete": {
+        "tags": [
+          "Requests"
+        ],
+        "summary": "Deletes the files of a title from the library and stops tracking it, then marks it\ndeleted. Refused in safe mode.",
+        "operationId": "deleteRequestedTitleFiles",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "foreignId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "is4k",
+            "in": "query",
+            "description": "The 4K version, for the deletion of files.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/media/status": {
+      "get": {
+        "tags": [
+          "Requests"
+        ],
+        "summary": "The titles whose status was set by hand.",
+        "operationId": "listMediaStatusMarks",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Only titles with this status.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/MediaAvailability"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The titles",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MediaStatusMark"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Requests"
+        ],
+        "summary": "Sets the status of a title by hand (available, partly available, processing, pending,\ndeleted), or clears it with `unknown`. `204` when it was cleared.",
+        "operationId": "setMediaStatus",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MediaStatusInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The status set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaStatusMark"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "The status set by hand was cleared"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21362,6 +22917,30 @@
         }
       }
     },
+    "/notification/apprise/service": {
+      "get": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "Every service the Apprise notification delivers to, with its URL schemes and the shapes\nits URLs take.",
+        "operationId": "listAppriseServices",
+        "responses": {
+          "200": {
+            "description": "The services",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AppriseServiceView"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/notification/kind": {
       "get": {
         "tags": [
@@ -21524,6 +23103,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/notification/webhook/variables": {
+      "get": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "The variables a webhook's JSON template and address can hold, and the template a new one\nstarts with.",
+        "operationId": "listWebhookVariables",
+        "responses": {
+          "200": {
+            "description": "The variables",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookVariables"
                 }
               }
             }
@@ -25166,6 +26766,178 @@
         }
       }
     },
+    "/request/blocklist/collection/{id}": {
+      "post": {
+        "tags": [
+          "Requests"
+        ],
+        "summary": "Puts every film of a collection on the request blocklist.",
+        "operationId": "blockCollection",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The collection's id at the metadata provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "How many were added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaRequestBlockBatch"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Requests"
+        ],
+        "summary": "Takes every film of a collection off the request blocklist.",
+        "operationId": "unblockCollection",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The collection's id at the metadata provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "How many were removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaRequestBlockBatch"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/request/blocklist/{id}": {
       "delete": {
         "tags": [
@@ -28308,6 +30080,227 @@
                   "items": {
                     "type": "string"
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/settings/tautulli": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Where Tautulli is; the API key is masked.",
+        "operationId": "getTautulliSettings",
+        "responses": {
+          "200": {
+            "description": "The settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TautulliSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Saves where Tautulli is, after asking it for its version. Sending the mask back keeps the\nstored API key; an empty host turns Tautulli off.",
+        "operationId": "saveTautulliSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TautulliSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TautulliSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/settings/tautulli/test": {
+      "post": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Asks Tautulli, as set up or as given, for its version.",
+        "operationId": "testTautulli",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TautulliSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Tautulli answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TautulliTest"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -35503,6 +37496,78 @@
         }
       }
     },
+    "/user/mediaserver/{externalId}": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "A user by the id of their Jellyfin or Emby account.",
+        "operationId": "getUserByMediaServerId",
+        "parameters": [
+          {
+            "name": "externalId",
+            "in": "path",
+            "description": "The account's id at the server",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/user/permissions": {
       "get": {
         "tags": [
@@ -35819,6 +37884,379 @@
         }
       }
     },
+    "/user/{id}/linked/{kind}": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Links an account of the Jellyfin or Emby server to a user.",
+        "operationId": "linkMediaServerAccount",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the user",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "`jellyfin` or `emby`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserLinkMediaServer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Unlinks the Jellyfin, Emby or Plex account of a user.",
+        "operationId": "unlinkMediaServerAccount",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the user",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "`jellyfin`, `emby` or `plex`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/user/{id}/push-subscription": {
+      "get": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "The browsers that take a user's push messages.",
+        "operationId": "listPushSubscriptions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the user",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The browsers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PushSubscriptionView"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "Forgets a browser of a user.",
+        "operationId": "deletePushSubscription",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the user",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "endpoint",
+            "in": "query",
+            "description": "The address of the browser's push service.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Forgotten"
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/user/{id}/push-subscription/one": {
+      "get": {
+        "tags": [
+          "Notifications"
+        ],
+        "summary": "One browser of a user, by the address of its push service.",
+        "operationId": "getPushSubscription",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the user",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "endpoint",
+            "in": "query",
+            "description": "The address of the browser's push service.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The browser",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushSubscriptionView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/user/{id}/session": {
       "delete": {
         "tags": [
@@ -35873,6 +38311,99 @@
           },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/user/{id}/watch-data": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "What a user watched, from Tautulli.",
+        "operationId": "getUserWatchData",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the user",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Plays and the last titles watched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserWatchData"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could\nnot be reached or answered with an error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -37168,7 +39699,8 @@
           "retag",
           "downloadFailure",
           "importFailure",
-          "maintenance"
+          "maintenance",
+          "request"
         ]
       },
       "ApiRoute": {
@@ -37280,6 +39812,43 @@
           }
         },
         "additionalProperties": false
+      },
+      "AppriseServiceView": {
+        "type": "object",
+        "description": "A service Apprise delivers to, and how its URLs are written.",
+        "required": [
+          "id",
+          "name",
+          "schemes",
+          "templates",
+          "setupUrl"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The plugin's name: `discord`, `matrix`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "schemes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The URL schemes, the secure one first where there are two."
+          },
+          "templates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "How URLs for it are written, `{schema}` standing for one of the schemes."
+          },
+          "setupUrl": {
+            "type": "string"
+          }
+        }
       },
       "Archive": {
         "type": "string",
@@ -37894,6 +40463,32 @@
           "oidc"
         ]
       },
+      "AuthPasswordResetFinish": {
+        "type": "object",
+        "description": "Sets a new password with the secret of a reset link.",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AuthPasswordResetRequest": {
+        "type": "object",
+        "description": "Asks for a mail with a link that sets a new password.",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "AuthPlexLogin": {
         "type": "object",
         "required": [
@@ -37929,6 +40524,50 @@
           "authUrl": {
             "type": "string",
             "description": "Where the visitor signs in to Plex."
+          }
+        }
+      },
+      "AuthQuickConnect": {
+        "type": "object",
+        "description": "A Quick Connect sign-in that was started: the code to enter on the Jellyfin server, and\nthe secret to ask about it with.",
+        "required": [
+          "code",
+          "secret"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "string"
+          }
+        }
+      },
+      "AuthQuickConnectLogin": {
+        "type": "object",
+        "description": "Finishes a Quick Connect sign-in.",
+        "required": [
+          "secret"
+        ],
+        "properties": {
+          "secret": {
+            "type": "string"
+          },
+          "remember": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AuthQuickConnectState": {
+        "type": "object",
+        "description": "Whether the code of a Quick Connect sign-in was accepted on the server.",
+        "required": [
+          "authenticated"
+        ],
+        "properties": {
+          "authenticated": {
+            "type": "boolean"
           }
         }
       },
@@ -38114,6 +40753,26 @@
             "format": "int64",
             "description": "The permissions a new user starts with.",
             "default": 6291488
+          },
+          "jellyfinExternalHost": {
+            "type": "string",
+            "description": "The address of the Jellyfin server that users see (in links to it), when it differs\nfrom the one Mediarr reaches it at.",
+            "default": ""
+          },
+          "jellyfinForgotPasswordUrl": {
+            "type": "string",
+            "description": "Where the sign-in page sends someone who forgot their Jellyfin password; empty for the\nJellyfin server's own page.",
+            "default": ""
+          },
+          "userEmailRequired": {
+            "type": "boolean",
+            "description": "Whether every user is asked for an email address before they can go on.",
+            "default": false
+          },
+          "passwordReset": {
+            "type": "boolean",
+            "description": "Whether the sign-in page offers to reset a forgotten password by email (when an email\nnotification can send it).",
+            "default": true
           }
         }
       },
@@ -38152,7 +40811,19 @@
           "jellyfinServer",
           "embyServer",
           "signedIn",
-          "uiLanguage"
+          "uiLanguage",
+          "applicationTitle",
+          "quickConnect",
+          "passwordReset",
+          "emailEnabled",
+          "userEmailRequired",
+          "jellyfinExternalHost",
+          "jellyfinForgotPasswordUrl",
+          "enablePushRegistration",
+          "vapidPublic",
+          "hideRequested",
+          "streamingRegion",
+          "youtubeUrl"
         ],
         "properties": {
           "setupRequired": {
@@ -38193,6 +40864,54 @@
           "uiLanguage": {
             "type": "string",
             "description": "The installation's language of the interface; empty for the browser's."
+          },
+          "applicationTitle": {
+            "type": "string",
+            "description": "The application's name; empty for Mediarr."
+          },
+          "quickConnect": {
+            "type": "boolean",
+            "description": "Jellyfin Quick Connect is offered (Jellyfin sign-in is on and a server is set up)."
+          },
+          "passwordReset": {
+            "type": "boolean",
+            "description": "The sign-in page offers to reset a forgotten password by email: it is on and an email\nnotification can send the mail."
+          },
+          "emailEnabled": {
+            "type": "boolean",
+            "description": "An email notification can send mail (upstream's `emailEnabled`)."
+          },
+          "userEmailRequired": {
+            "type": "boolean",
+            "description": "Every user is asked for an email address."
+          },
+          "jellyfinExternalHost": {
+            "type": "string",
+            "description": "The address of the Jellyfin server that users see; empty for the one set up."
+          },
+          "jellyfinForgotPasswordUrl": {
+            "type": "string",
+            "description": "Where someone who forgot their Jellyfin password is sent; empty for the server's own\npage."
+          },
+          "enablePushRegistration": {
+            "type": "boolean",
+            "description": "Browsers can subscribe to push messages (upstream's `enablePushRegistration`)."
+          },
+          "vapidPublic": {
+            "type": "string",
+            "description": "The public key browsers subscribe to push messages with (upstream's `vapidPublic`)."
+          },
+          "hideRequested": {
+            "type": "boolean",
+            "description": "Titles that are requested are hidden from Discover."
+          },
+          "streamingRegion": {
+            "type": "string",
+            "description": "The region whose streaming services are shown; empty for the Discover region."
+          },
+          "youtubeUrl": {
+            "type": "string",
+            "description": "Where YouTube trailers are opened, followed by the video id; empty for YouTube."
           }
         }
       },
@@ -47077,7 +49796,8 @@
           "processing",
           "partiallyAvailable",
           "available",
-          "blocklisted"
+          "blocklisted",
+          "deleted"
         ]
       },
       "MediaFile": {
@@ -47854,6 +50574,28 @@
           }
         }
       },
+      "MediaRequestBlockBatch": {
+        "type": "object",
+        "description": "What putting a collection on the blocklist (or taking it off) did.",
+        "required": [
+          "added",
+          "total"
+        ],
+        "properties": {
+          "added": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The entries added (or removed).",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The films of the collection.",
+            "minimum": 0
+          }
+        }
+      },
       "MediaRequestBlockInput": {
         "type": "object",
         "required": [
@@ -48548,6 +51290,47 @@
             "description": "Days after which a request that is available, declined or failed is removed; 0 keeps\nthem.",
             "default": 0,
             "minimum": 0
+          },
+          "hideRequested": {
+            "type": "boolean",
+            "description": "Whether titles that are requested (pending or processing) are hidden from Discover.",
+            "default": false
+          },
+          "streamingRegion": {
+            "type": "string",
+            "description": "The region whose streaming services are shown and listed (ISO 3166), empty for the\nDiscover region.",
+            "default": ""
+          },
+          "youtubeUrl": {
+            "type": "string",
+            "description": "Where trailers on YouTube are opened, followed by the video id (for a privacy\nfront end such as `https://www.youtube-nocookie.com/embed/`); empty for YouTube.",
+            "default": ""
+          },
+          "blocklistRegion": {
+            "type": "string",
+            "description": "The region the blocklisted keywords task asks for (ISO 3166), independent of Discover.",
+            "default": ""
+          },
+          "blocklistLanguage": {
+            "type": "string",
+            "description": "The original language the blocklisted keywords task asks for (ISO 639), independent of\nDiscover.",
+            "default": ""
+          },
+          "blocklistedKeywords": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Keywords (ids at the metadata provider) whose films and series the blocklisted\nkeywords task puts on the blocklist.",
+            "default": []
+          },
+          "blocklistedKeywordPages": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many pages of each list of a keyword the task reads.",
+            "default": 50,
+            "minimum": 0
           }
         }
       },
@@ -49198,6 +51981,91 @@
           "choices": {
             "$ref": "#/components/schemas/SourceOrder",
             "description": "Every provider each list may hold, in no particular order."
+          }
+        }
+      },
+      "MediaStatusInput": {
+        "type": "object",
+        "description": "Sets the status of a title by hand, or clears it with `unknown`.",
+        "required": [
+          "mediaType",
+          "foreignId",
+          "status"
+        ],
+        "properties": {
+          "mediaType": {
+            "type": "string"
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "foreignId": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MediaAvailability",
+            "description": "`available`, `partiallyAvailable`, `processing`, `pending`, `deleted`, or `unknown` to\nclear the status set by hand."
+          },
+          "is4k": {
+            "type": "boolean",
+            "description": "The 4K version rather than the standard one."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MediaStatusMark": {
+        "type": "object",
+        "description": "A title whose status was set by hand.",
+        "required": [
+          "id",
+          "mediaType",
+          "source",
+          "foreignId",
+          "is4k",
+          "status",
+          "title",
+          "user",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "foreignId": {
+            "type": "string"
+          },
+          "is4k": {
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MediaAvailability"
+          },
+          "title": {
+            "type": "string"
+          },
+          "user": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UserBrief"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -51669,6 +54537,21 @@
               },
               {
                 "type": "object",
+                "description": "Text of several lines: a template.",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "textArea"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
                 "description": "One line that is an address of a web page.",
                 "required": [
                   "type"
@@ -52005,6 +54888,19 @@
                 "type": "boolean",
                 "description": "When the TRaSH guide sync or a maintenance rule did something or wants a look.",
                 "default": false
+              },
+              "onRequest": {
+                "type": "boolean",
+                "description": "When something happens to a request or an issue (upstream Seerr's notification agents).",
+                "default": false
+              },
+              "requestTypes": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/NotificationType"
+                },
+                "description": "The request and issue events sent; empty for every event (upstream Seerr's `types`).",
+                "default": []
               }
             }
           },
@@ -52149,7 +55045,7 @@
       },
       "NotificationType": {
         "type": "string",
-        "description": "The events users can be told about. They are raised on the event bus as the resource\n`notification`; the notification agents deliver them.",
+        "description": "The events users of the request platform can be told about (upstream Seerr's\n`Notification`).",
         "enum": [
           "requestPending",
           "requestAutoRequested",
@@ -52161,7 +55057,8 @@
           "issueCreated",
           "issueComment",
           "issueResolved",
-          "issueReopened"
+          "issueReopened",
+          "testNotification"
         ]
       },
       "NotificationView": {
@@ -52257,6 +55154,19 @@
                 "type": "boolean",
                 "description": "When the TRaSH guide sync or a maintenance rule did something or wants a look.",
                 "default": false
+              },
+              "onRequest": {
+                "type": "boolean",
+                "description": "When something happens to a request or an issue (upstream Seerr's notification agents).",
+                "default": false
+              },
+              "requestTypes": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/NotificationType"
+                },
+                "description": "The request and issue events sent; empty for every event (upstream Seerr's `types`).",
+                "default": []
               }
             }
           },
@@ -53784,6 +56694,74 @@
               "type": "string"
             },
             "description": "Why it was not taken."
+          }
+        }
+      },
+      "PushSubscriptionInput": {
+        "type": "object",
+        "description": "What a browser gives when it subscribes.",
+        "required": [
+          "endpoint",
+          "p256dh",
+          "auth"
+        ],
+        "properties": {
+          "endpoint": {
+            "type": "string"
+          },
+          "p256dh": {
+            "type": "string"
+          },
+          "auth": {
+            "type": "string"
+          },
+          "userAgent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "PushSubscriptionView": {
+        "type": "object",
+        "description": "A browser that takes a user's push messages.",
+        "required": [
+          "id",
+          "userId",
+          "endpoint",
+          "p256dh",
+          "auth",
+          "userAgent",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "userId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "p256dh": {
+            "type": "string"
+          },
+          "auth": {
+            "type": "string"
+          },
+          "userAgent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -60023,6 +63001,54 @@
         },
         "additionalProperties": false
       },
+      "TautulliSettings": {
+        "type": "object",
+        "description": "Where Tautulli is.",
+        "properties": {
+          "hostname": {
+            "type": "string",
+            "description": "Empty when Tautulli is not set up.",
+            "default": ""
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "default": 8181,
+            "minimum": 0
+          },
+          "useSsl": {
+            "type": "boolean",
+            "default": false
+          },
+          "urlBase": {
+            "type": "string",
+            "description": "The path Tautulli is served under, such as `/tautulli`.",
+            "default": ""
+          },
+          "apiKey": {
+            "type": "string",
+            "description": "Shown as a mask; sending the mask back keeps the stored key.",
+            "default": ""
+          },
+          "externalUrl": {
+            "type": "string",
+            "description": "The address users open Tautulli at, for links to it.",
+            "default": ""
+          }
+        }
+      },
+      "TautulliTest": {
+        "type": "object",
+        "description": "What Tautulli said it is.",
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "version": {
+            "type": "string"
+          }
+        }
+      },
       "TestFailure": {
         "type": "object",
         "description": "One thing a test of a client found wrong.",
@@ -61787,6 +64813,72 @@
           }
         }
       },
+      "UserLinkMediaServer": {
+        "type": "object",
+        "description": "Links an account of the Jellyfin or Emby server to a user, by its user name and password.",
+        "required": [
+          "username"
+        ],
+        "properties": {
+          "username": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UserLinkPlex": {
+        "type": "object",
+        "description": "Links the Plex account that claimed a PIN (from `POST /auth/plex/pin`).",
+        "required": [
+          "pinId"
+        ],
+        "properties": {
+          "pinId": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UserLinkPlexResult": {
+        "type": "object",
+        "description": "The outcome of linking a Plex account: the user, or nothing yet while the PIN is not\nclaimed.",
+        "required": [
+          "linked",
+          "user"
+        ],
+        "properties": {
+          "linked": {
+            "type": "boolean"
+          },
+          "user": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UserDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "UserLinkQuickConnect": {
+        "type": "object",
+        "description": "Links the Jellyfin account of a Quick Connect sign-in that was accepted.",
+        "required": [
+          "secret"
+        ],
+        "properties": {
+          "secret": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "UserMediaDefaults": {
         "type": "object",
         "description": "What a user's requests of one media type get unless they say otherwise.",
@@ -61846,7 +64938,12 @@
           "email",
           "discordId",
           "telegramChatId",
-          "pushoverUserKey"
+          "pushoverUserKey",
+          "telegramThreadId",
+          "pushoverApplicationToken",
+          "pushoverSound",
+          "pushbulletAccessToken",
+          "pgpKey"
         ],
         "properties": {
           "types": {
@@ -61897,6 +64994,68 @@
             "type": "boolean",
             "description": "Whether the browser's push notifications are wanted.",
             "default": false
+          },
+          "agentTypes": {
+            "type": "object",
+            "description": "The events wanted by each way of delivery (`email`, `discord`, `telegram`, `pushover`,\n`pushbullet`, `webpush`). A way left out takes `types`.",
+            "default": {},
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/NotificationType"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "discordIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "More Discord user ids to mention, besides `discord_id`.",
+            "default": []
+          },
+          "telegramThreadId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The thread (topic) of the Telegram chat to write in.",
+            "default": null
+          },
+          "pushoverApplicationToken": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Pushover application the user's own messages are sent through; the installation's\nwhen left empty.",
+            "default": null
+          },
+          "pushoverSound": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Pushover sound; the device's own when left empty.",
+            "default": null
+          },
+          "pushbulletAccessToken": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Pushbullet access token messages to the user are sent with.",
+            "default": null
+          },
+          "pgpKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user's public PGP key, which email to them is encrypted with.",
+            "default": null
           }
         }
       },
@@ -61975,11 +65134,18 @@
           "notifications": {
             "$ref": "#/components/schemas/UserNotificationSettings",
             "default": {
+              "agentTypes": {},
               "discordId": null,
+              "discordIds": [],
               "email": null,
+              "pgpKey": null,
+              "pushbulletAccessToken": null,
+              "pushoverApplicationToken": null,
+              "pushoverSound": null,
               "pushoverUserKey": null,
               "telegramChatId": null,
               "telegramSilent": false,
+              "telegramThreadId": null,
               "types": [],
               "webPush": false
             }
@@ -62231,6 +65397,76 @@
             "format": "date-time"
           },
           "lastLoginAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "UserWatchData": {
+        "type": "object",
+        "description": "What Tautulli knows of a user's watching.",
+        "required": [
+          "playCount",
+          "recentlyWatched"
+        ],
+        "properties": {
+          "playCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Everything played, all time."
+          },
+          "recentlyWatched": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UserWatchedTitle"
+            },
+            "description": "The last titles watched, newest first, at most 20."
+          }
+        }
+      },
+      "UserWatchedTitle": {
+        "type": "object",
+        "description": "A film or series a user watched.",
+        "required": [
+          "mediaType",
+          "title",
+          "year",
+          "tmdbId",
+          "tvdbId",
+          "watchedAt"
+        ],
+        "properties": {
+          "mediaType": {
+            "type": "string",
+            "description": "`movie` or `series`."
+          },
+          "title": {
+            "type": "string"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "tmdbId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ids of the title, when the media server's library knows it."
+          },
+          "tvdbId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "watchedAt": {
             "type": [
               "string",
               "null"
@@ -62497,6 +65733,41 @@
               "null"
             ],
             "description": "The date it came out or comes out, `yyyy-MM-dd`."
+          }
+        }
+      },
+      "WebPushInfo": {
+        "type": "object",
+        "description": "Where Web Push stands: the public key browsers subscribe with, and whether the Web Push\nnotification is set up.",
+        "required": [
+          "vapidPublic",
+          "enabled"
+        ],
+        "properties": {
+          "vapidPublic": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether there is a Web Push notification that sends request notices."
+          }
+        }
+      },
+      "WebhookVariables": {
+        "type": "object",
+        "required": [
+          "variables",
+          "template"
+        ],
+        "properties": {
+          "variables": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "template": {
+            "type": "string"
           }
         }
       },

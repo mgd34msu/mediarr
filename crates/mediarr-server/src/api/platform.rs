@@ -634,7 +634,7 @@ pub async fn clear_media(State(core): State<Core>, Query(target): Query<MediaTit
 #[utoipa::path(
     delete,
     path = "/media/file",
-    operation_id = "deleteMediaFiles",
+    operation_id = "deleteRequestedTitleFiles",
     tag = "Requests",
     params(MediaTitleRef),
     responses(
