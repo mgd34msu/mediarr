@@ -99,7 +99,7 @@ export const HISTORY_PAGE_SIZE = 50;
 
 export interface HistoryView {
   page: number;
-  eventType: "" | "query" | "rss" | "grab" | "auth";
+  eventType: "" | "query" | "rss" | "grab" | "auth" | "info";
 }
 
 /** The identifiers and details a search can narrow to, as typed: empty where not given. */

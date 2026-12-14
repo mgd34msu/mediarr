@@ -388,7 +388,8 @@ pub struct HistoryRecord {
     pub id: i64,
     pub indexer_id: i64,
     pub date: DateTime<Utc>,
-    /// `query`, `rss`, `grab` or `auth`.
+    /// `query`, `rss`, `grab`, `auth`, or `info` when the indexer's capabilities were read.
+    /// Another value comes from a newer version and is an unknown event.
     pub event_type: String,
     pub successful: bool,
     pub source: String,
@@ -1845,15 +1846,36 @@ impl Indexers {
         self.save_status(status).await
     }
 
+    /// Keeps what the indexer said it can do. When that is new or changed, the history gets an
+    /// information event (upstream's `IndexerInfo`), so a change of an indexer's categories or
+    /// search modes can be traced.
     async fn store_caps(&self, row: &indexer_row::Model, xml: &str) -> Result<()> {
         let value = json!({ "xml": xml });
         if row.capabilities.as_ref() == Some(&value) {
             return Ok(());
         }
+        let first = row.capabilities.is_none();
         let mut active: indexer_row::ActiveModel = row.clone().into();
         active.capabilities = Set(Some(value));
         active.update(self.db.conn()).await?;
-        Ok(())
+        self.add_history(indexer_history::ActiveModel {
+            indexer_id: Set(row.id),
+            date: Set(mediarr_db::now()),
+            event_type: Set("info".into()),
+            successful: Set(true),
+            source: Set("Mediarr".into()),
+            query: Set(None),
+            query_type: Set(None),
+            categories: Set(None),
+            results: Set(None),
+            elapsed_ms: Set(None),
+            title: Set(None),
+            message: Set(Some(
+                if first { "The indexer's capabilities were read" } else { "The indexer's capabilities changed" }.into(),
+            )),
+            ..Default::default()
+        })
+        .await
     }
 
     pub async fn statuses(&self) -> Result<Vec<IndexerStatus>> {

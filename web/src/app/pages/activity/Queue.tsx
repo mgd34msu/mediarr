@@ -33,14 +33,15 @@ function isWaiting(item: QueueItem): boolean {
 }
 
 function stateOf(item: QueueItem): [string, Tone] {
-  if (item.status === "delay") return ["Delayed", "neutral"];
+  if (item.status === "delay") return [t("Delayed"), "neutral"];
+  if (item.status === "unknown") return [t("In a state the client did not explain"), "warn"];
   if (item.status === "downloadClientUnavailable") return [t("Waiting for a download client"), "warn"];
   if (item.status === "fallback") return [t("Kept in reserve"), "neutral"];
   if (item.trackedState === "downloading") {
     if (item.status === "paused") return [t("Paused"), "neutral"];
     if (item.status === "queued") return [t("Queued"), "neutral"];
     if (item.status === "completed") return [t("Finished"), "ok"];
-    if (item.status === "warning") return ["Downloading, with a warning", "warn"];
+    if (item.status === "warning") return [t("Downloading, with a warning"), "warn"];
   }
   return STATES[item.trackedState];
 }

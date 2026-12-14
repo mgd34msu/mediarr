@@ -9792,7 +9792,7 @@
           {
             "name": "eventType",
             "in": "query",
-            "description": "`query`, `rss`, `grab` or `auth`.",
+            "description": "`query`, `rss`, `grab`, `auth` or `info`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -17518,6 +17518,118 @@
                   "items": {
                     "$ref": "#/components/schemas/MetadataConsumer"
                   }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/consumer/action/{name}": {
+      "post": {
+        "tags": [
+          "Metadata files"
+        ],
+        "summary": "Runs an action of a writer's form. `preview` names the files the writer would write with the\nsettings given, for a title of the library; nothing is written.",
+        "operationId": "runMetadataConsumerAction",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Name of the action: preview",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsumerAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What the action found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsumerPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -39380,6 +39492,69 @@
           "leftOut"
         ]
       },
+      "ConsumerAction": {
+        "type": "object",
+        "description": "The settings an action of a writer's form works with.",
+        "required": [
+          "implementation"
+        ],
+        "properties": {
+          "implementation": {
+            "type": "string",
+            "description": "Which writer: `XbmcMetadata`, `MediaBrowserMetadata`, `RoksboxMetadata`, `WdtvMetadata`\nor `PlexMetadata`."
+          },
+          "settings": {
+            "description": "The settings as the form has them; those left out take their defaults."
+          },
+          "titleId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The title to show the files of; the first of the library with files when left out."
+          }
+        }
+      },
+      "ConsumerPreview": {
+        "type": "object",
+        "description": "The files a writer would write for one title with the settings given.",
+        "required": [
+          "titleId",
+          "title",
+          "folder",
+          "files"
+        ],
+        "properties": {
+          "titleId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The title the files are of; none when the library has no title with files the writer\nserves."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder the files would be in."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PreviewFile"
+            }
+          }
+        }
+      },
       "ConsumerTest": {
         "type": "object",
         "description": "How checking a writer's settings went.",
@@ -41560,7 +41735,8 @@
           "warning",
           "delay",
           "downloadClientUnavailable",
-          "fallback"
+          "fallback",
+          "unknown"
         ]
       },
       "DownloadProtocol": {
@@ -42749,7 +42925,7 @@
           },
           "eventType": {
             "type": "string",
-            "description": "`query`, `rss`, `grab` or `auth`."
+            "description": "`query`, `rss`, `grab`, `auth`, or `info` when the indexer's capabilities were read.\nAnother value comes from a newer version and is an unknown event."
           },
           "successful": {
             "type": "boolean"
@@ -52936,6 +53112,24 @@
           }
         }
       },
+      "PreviewFile": {
+        "type": "object",
+        "description": "A file a writer would write.",
+        "required": [
+          "relativePath",
+          "picture"
+        ],
+        "properties": {
+          "relativePath": {
+            "type": "string",
+            "description": "The path below the folder of the title."
+          },
+          "picture": {
+            "type": "boolean",
+            "description": "A picture, not a metadata file."
+          }
+        }
+      },
       "Priority": {
         "type": "string",
         "enum": [
@@ -53330,7 +53524,7 @@
               "string",
               "null"
             ],
-            "description": "`torrent` or `usenet`; a torrent when left out."
+            "description": "`torrent` or `usenet`. Left out or `unknown`, the links tell it (a magnet link, an info\nhash or a `.torrent` file is a torrent, an `.nzb` file usenet); when they do not, the\nrelease is refused."
           },
           "guid": {
             "type": [

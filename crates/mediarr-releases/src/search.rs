@@ -155,7 +155,9 @@ pub struct PushedRelease {
     pub download_url: Option<String>,
     #[serde(default)]
     pub magnet_url: Option<String>,
-    /// `torrent` or `usenet`; a torrent when left out.
+    /// `torrent` or `usenet`. Left out or `unknown`, the links tell it (a magnet link, an info
+    /// hash or a `.torrent` file is a torrent, an `.nzb` file usenet); when they do not, the
+    /// release is refused.
     #[serde(default)]
     pub protocol: Option<String>,
     #[serde(default)]
@@ -743,9 +745,17 @@ impl ReleaseSearch {
         if download_url.is_none() && magnet_url.is_none() {
             return Err(Error::invalid("a pushed release needs a download URL or a magnet link"));
         }
-        let protocol = match pushed.protocol.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        let protocol = match pushed.protocol.as_deref().map(|p| p.trim().to_ascii_lowercase()).as_deref() {
             Some("usenet") => mediarr_indexers::model::Protocol::Usenet,
-            Some("torrent") | None => mediarr_indexers::model::Protocol::Torrent,
+            Some("torrent") => mediarr_indexers::model::Protocol::Torrent,
+            // Unknown (upstream's `DownloadProtocol.Unknown`): told by the links when they
+            // tell it, refused when they do not.
+            None | Some("" | "unknown") => pushed_protocol(&pushed, download_url.as_deref(), magnet_url.is_some())
+                .ok_or_else(|| {
+                    Error::invalid(
+                        "the protocol of the pushed release is unknown and its links do not tell it: give torrent or usenet",
+                    )
+                })?,
             Some(other) => return Err(Error::invalid(format!("{other} is not a protocol (torrent or usenet)"))),
         };
         let indexers = self.indexers()?;
@@ -1688,5 +1698,31 @@ impl mediarr_core::commands::CommandHandler for RssSyncCommand {
             result.mapped,
             result.grabbed.len()
         )))
+    }
+}
+
+/// The protocol of a pushed release that did not give one, as its links tell it: a magnet link
+/// or an info hash is a torrent, and so is a link to a `.torrent` file; a link to an `.nzb` file
+/// is usenet. None when they do not tell.
+fn pushed_protocol(
+    pushed: &PushedRelease,
+    download_url: Option<&str>,
+    magnet: bool,
+) -> Option<mediarr_indexers::model::Protocol> {
+    use mediarr_indexers::model::Protocol;
+    if magnet || pushed.info_hash.as_deref().is_some_and(|h| !h.trim().is_empty()) {
+        return Some(Protocol::Torrent);
+    }
+    let url = download_url?.trim();
+    if url.to_ascii_lowercase().starts_with("magnet:") {
+        return Some(Protocol::Torrent);
+    }
+    let path = url.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+    if path.ends_with(".torrent") {
+        Some(Protocol::Torrent)
+    } else if path.ends_with(".nzb") {
+        Some(Protocol::Usenet)
+    } else {
+        None
     }
 }

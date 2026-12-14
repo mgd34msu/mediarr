@@ -273,7 +273,7 @@ pub struct HistoryParams {
     pub page_size: Option<u64>,
     /// Indexer ids, separated by commas.
     pub indexer_ids: Option<String>,
-    /// `query`, `rss`, `grab` or `auth`.
+    /// `query`, `rss`, `grab`, `auth` or `info`.
     pub event_type: Option<String>,
     pub successful: Option<bool>,
 }
@@ -281,9 +281,9 @@ pub struct HistoryParams {
 fn event_type(t: Option<&str>) -> Result<Option<&str>, ApiError> {
     match t {
         None | Some("") => Ok(None),
-        Some(t @ ("query" | "rss" | "grab" | "auth")) => Ok(Some(t)),
+        Some(t @ ("query" | "rss" | "grab" | "auth" | "info")) => Ok(Some(t)),
         Some(other) => {
-            Err(ApiError::invalid(format!("{other:?} is not an event type; use query, rss, grab or auth")))
+            Err(ApiError::invalid(format!("{other:?} is not an event type; use query, rss, grab, auth or info")))
         }
     }
 }

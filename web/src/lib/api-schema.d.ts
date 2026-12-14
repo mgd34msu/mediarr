@@ -3305,6 +3305,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/metadata/consumer/action/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Runs an action of a writer's form. `preview` names the files the writer would write with the
+         *     settings given, for a title of the library; nothing is written.
+         */
+        post: operations["runMetadataConsumerAction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/metadata/consumer/schema": {
         parameters: {
             query?: never;
@@ -8010,6 +8030,34 @@ export interface components {
          * @enum {string}
          */
         ConfigCopy: "unstated" | "absent" | "secretsRemoved" | "leftOut";
+        /** @description The settings an action of a writer's form works with. */
+        ConsumerAction: {
+            /**
+             * @description Which writer: `XbmcMetadata`, `MediaBrowserMetadata`, `RoksboxMetadata`, `WdtvMetadata`
+             *     or `PlexMetadata`.
+             */
+            implementation: string;
+            /** @description The settings as the form has them; those left out take their defaults. */
+            settings?: unknown;
+            /**
+             * Format: int64
+             * @description The title to show the files of; the first of the library with files when left out.
+             */
+            titleId?: number | null;
+        };
+        /** @description The files a writer would write for one title with the settings given. */
+        ConsumerPreview: {
+            /**
+             * Format: int64
+             * @description The title the files are of; none when the library has no title with files the writer
+             *     serves.
+             */
+            titleId: number | null;
+            title: string | null;
+            /** @description The folder the files would be in. */
+            folder: string | null;
+            files: components["schemas"]["PreviewFile"][];
+        };
         /** @description How checking a writer's settings went. */
         ConsumerTest: {
             /** Format: int64 */
@@ -8760,7 +8808,7 @@ export interface components {
          * @description Where a download is, as its client tells it.
          * @enum {string}
          */
-        DownloadItemStatus: "queued" | "paused" | "downloading" | "completed" | "failed" | "warning" | "delay" | "downloadClientUnavailable" | "fallback";
+        DownloadItemStatus: "queued" | "paused" | "downloading" | "completed" | "failed" | "warning" | "delay" | "downloadClientUnavailable" | "fallback" | "unknown";
         /**
          * @description How a release is downloaded.
          * @enum {string}
@@ -9175,7 +9223,10 @@ export interface components {
             indexerId: number;
             /** Format: date-time */
             date: string;
-            /** @description `query`, `rss`, `grab` or `auth`. */
+            /**
+             * @description `query`, `rss`, `grab`, `auth`, or `info` when the indexer's capabilities were read.
+             *     Another value comes from a newer version and is an unknown event.
+             */
             eventType: string;
             successful: boolean;
             source: string;
@@ -12787,6 +12838,13 @@ export interface components {
             /** Format: int32 */
             score: number;
         };
+        /** @description A file a writer would write. */
+        PreviewFile: {
+            /** @description The path below the folder of the title. */
+            relativePath: string;
+            /** @description A picture, not a metadata file. */
+            picture: boolean;
+        };
         /** @enum {string} */
         Priority: "high" | "normal" | "low";
         /**
@@ -12913,7 +12971,11 @@ export interface components {
             title: string;
             downloadUrl?: string | null;
             magnetUrl?: string | null;
-            /** @description `torrent` or `usenet`; a torrent when left out. */
+            /**
+             * @description `torrent` or `usenet`. Left out or `unknown`, the links tell it (a magnet link, an info
+             *     hash or a `.torrent` file is a torrent, an `.nzb` file usenet); when they do not, the
+             *     release is refused.
+             */
             protocol?: string | null;
             guid?: string | null;
             infoHash?: string | null;
@@ -24706,7 +24768,7 @@ export interface operations {
                 pageSize?: number;
                 /** @description Indexer ids, separated by commas. */
                 indexerIds?: string;
-                /** @description `query`, `rss`, `grab` or `auth`. */
+                /** @description `query`, `rss`, `grab`, `auth` or `info`. */
                 eventType?: string;
                 successful?: boolean;
             };
@@ -31282,6 +31344,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MetadataConsumer"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    runMetadataConsumerAction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Name of the action: preview */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConsumerAction"];
+            };
+        };
+        responses: {
+            /** @description What the action found */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsumerPreview"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */

@@ -97,6 +97,48 @@ pub struct MetadataFiles {
     inner: Arc<Inner>,
 }
 
+/// The settings an action of a writer's form works with.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsumerAction {
+    /// Which writer: `XbmcMetadata`, `MediaBrowserMetadata`, `RoksboxMetadata`, `WdtvMetadata`
+    /// or `PlexMetadata`.
+    pub implementation: String,
+    /// The settings as the form has them; those left out take their defaults.
+    #[serde(default)]
+    #[schema(value_type = serde_json::Value)]
+    pub settings: Value,
+    /// The title to show the files of; the first of the library with files when left out.
+    #[serde(default)]
+    pub title_id: Option<i64>,
+}
+
+/// A file a writer would write.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewFile {
+    /// The path below the folder of the title.
+    pub relative_path: String,
+    /// A picture, not a metadata file.
+    pub picture: bool,
+}
+
+/// The files a writer would write for one title with the settings given.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsumerPreview {
+    /// The title the files are of; none when the library has no title with files the writer
+    /// serves.
+    #[schema(required = true)]
+    pub title_id: Option<i64>,
+    #[schema(required = true)]
+    pub title: Option<String>,
+    /// The folder the files would be in.
+    #[schema(required = true)]
+    pub folder: Option<String>,
+    pub files: Vec<PreviewFile>,
+}
+
 /// What `sync_version` found a writer to be set to.
 struct Active {
     consumer: Consumer,
@@ -235,6 +277,100 @@ impl MetadataFiles {
             out.push((view.id, fields::complete(&consumer.fields(&kinds), &view.settings, None).err()));
         }
         Ok(out)
+    }
+
+    /// Runs an action of a writer's form (upstream's provider actions). The one there is,
+    /// `preview`, names the files the writer would write with the settings given, for a title
+    /// of the library (the one given, else the first with files of a kind the writer serves).
+    /// Nothing is written.
+    pub async fn action(&self, name: &str, input: &ConsumerAction) -> Result<ConsumerPreview> {
+        if name != "preview" {
+            return Err(Error::invalid(format!(
+                "{name:?} is not an action of a metadata writer; the one there is is preview"
+            )));
+        }
+        let consumer = Consumer::from_implementation(&input.implementation)
+            .ok_or_else(|| Error::invalid(format!("{} is not a metadata writer", input.implementation)))?;
+        let kinds = self.kinds();
+        let settings = fields::complete(&consumer.fields(&kinds), &input.settings, None).map_err(Error::invalid)?;
+        let inner = &self.inner;
+        let served: Vec<String> = inner
+            .kinds
+            .iter()
+            .filter(|(_, kind)| consumer.kinds().contains(kind))
+            .map(|(media_type, _)| media_type.clone())
+            .collect();
+        let mut found: Option<(Title, Version, Vec<MediaFile>)> = None;
+        if let Some(id) = input.title_id {
+            let title = inner.library.get_title(id).await?.title;
+            if !served.contains(&title.media_type) {
+                return Err(Error::invalid(format!("{} does not write files for {}", consumer.name(), title.name)));
+            }
+            for version in &title.versions {
+                let media = inner.files.of_version(version.id).await?;
+                if !media.is_empty() {
+                    found = Some((title.clone(), version.clone(), media));
+                    break;
+                }
+            }
+        } else {
+            'types: for media_type in &served {
+                for title in inner.library.all_titles(media_type).await? {
+                    for version in &title.versions {
+                        let media = inner.files.of_version(version.id).await?;
+                        if !media.is_empty() {
+                            found = Some((title.clone(), version.clone(), media));
+                            break 'types;
+                        }
+                    }
+                }
+            }
+        }
+        let Some((title, version, media)) = found else {
+            return Ok(ConsumerPreview { title_id: None, title: None, folder: None, files: Vec::new() });
+        };
+        let Some(kind) = self.kind_of(&title.media_type) else {
+            return Ok(ConsumerPreview {
+                title_id: Some(title.id),
+                title: Some(title.name),
+                folder: Some(version.path),
+                files: Vec::new(),
+            });
+        };
+        let facts = Facts::of(&title, self.tag_labels(&title).await);
+        let contents = if matches!(kind, MetadataKind::Series | MetadataKind::Music) {
+            Contents::of(&inner.library.get_title(title.id).await?.items, &media)
+        } else {
+            Contents::default()
+        };
+        let folder_name =
+            Path::new(&version.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut files: Vec<PreviewFile> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut add = |path: String, picture: bool| {
+            if seen.insert(path.clone()) {
+                files.push(PreviewFile { relative_path: path, picture });
+            }
+        };
+        for file in &media {
+            let items = contents.of_file(file.id);
+            if let Some(rendered) = consumer.metadata(&settings, kind, &facts, file, items, false) {
+                add(rendered.relative_path, false);
+            }
+            for plan in consumer.file_images(&settings, kind, file, items) {
+                add(plan.relative_path, true);
+            }
+        }
+        if let Some(rendered) = consumer.title_metadata(&settings, kind, &facts, &media, &contents) {
+            add(rendered.relative_path, false);
+        }
+        for rendered in consumer.group_metadata(&settings, kind, &facts, &contents) {
+            add(rendered.relative_path, false);
+        }
+        for plan in consumer.images(&settings, kind, &facts, &folder_name, &contents) {
+            add(plan.relative_path, true);
+        }
+        Ok(ConsumerPreview { title_id: Some(title.id), title: Some(title.name), folder: Some(version.path), files })
     }
 
     /// Turns a writer on or off and changes its settings. The files of every title are

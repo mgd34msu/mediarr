@@ -51,6 +51,9 @@ pub enum ItemStatus {
     DownloadClientUnavailable,
     /// A release kept in reserve in case the one grabbed for the same thing fails.
     Fallback,
+    /// The client reports a state this version does not know. Nothing is done with the
+    /// download (no import, no failed-download handling) until the state is one it knows.
+    Unknown,
 }
 
 /// One download as its client reports it.
