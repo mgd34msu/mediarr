@@ -257,6 +257,26 @@ impl Downloads {
 
     /// Fetches a release's file from its indexer.
     async fn fetch(&self, release: &Release, url: &str) -> Result<Fetched> {
+        if let (Some(indexer_id), Some(through)) = (release.indexer_id, self.indexer_fetch()) {
+            let fetched = through.fetch(indexer_id, url).await.map_err(|e| {
+                Error::ReleaseUnavailable(format!("the file of {} could not be fetched: {e}", release.title))
+            })?;
+            if let Fetched::File(bytes) = &fetched {
+                if bytes.is_empty() {
+                    return Err(Error::ReleaseUnavailable(format!(
+                        "the indexer gave an empty file for {}",
+                        release.title
+                    )));
+                }
+                if bytes.len() > MAX_FILE {
+                    return Err(Error::ReleaseUnavailable(format!(
+                        "the file of {} is larger than any release file should be",
+                        release.title
+                    )));
+                }
+            }
+            return Ok(fetched);
+        }
         let mut request = Request::get(url)
             .map_err(|e| Error::ReleaseUnavailable(format!("{url} is not a usable address: {e}")))?;
         for (name, value) in &release.download_headers {
@@ -313,7 +333,19 @@ impl Downloads {
     }
 }
 
-enum Fetched {
+/// A release's file as its indexer gave it.
+#[derive(Debug, Clone)]
+pub enum Fetched {
+    /// The torrent or NZB file.
     File(bytes::Bytes),
+    /// The indexer answered with a magnet link instead.
     Magnet(String),
+}
+
+/// Fetches a release's file through the indexer it was found on, with that indexer's sign-in,
+/// limits and history. Set with [`Downloads::set_indexer_fetch`]; without it, or for a
+/// release that does not name its indexer, the file is fetched from its address directly.
+#[async_trait::async_trait]
+pub trait IndexerFetch: Send + Sync + 'static {
+    async fn fetch(&self, indexer_id: i64, link: &str) -> std::result::Result<Fetched, String>;
 }

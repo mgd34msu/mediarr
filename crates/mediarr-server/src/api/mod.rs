@@ -168,6 +168,8 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(downloads::delete_blocked))
         .routes(routes!(downloads::clear_blocklist))
         .routes(routes!(downloads::grab))
+        .routes(routes!(downloads::grab_found))
+        .routes(routes!(downloads::grab_found_bulk))
         .routes(routes!(indexers::list, indexers::create))
         .routes(routes!(indexers::schema))
         .routes(routes!(indexers::categories))

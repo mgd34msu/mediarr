@@ -16,6 +16,7 @@ export type {
   DownloadHandling,
   DownloadItemStatus,
   DownloadProtocol,
+  GrabResult,
   QueueItem,
   QueueSummary,
   RemotePathMapping,

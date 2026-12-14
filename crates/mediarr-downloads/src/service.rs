@@ -90,6 +90,7 @@ pub(crate) struct Inner {
     importers: RwLock<HashMap<String, Arc<dyn Importer>>>,
     default_importer: Arc<dyn Importer>,
     redownload: RwLock<Option<Arc<dyn Redownload>>>,
+    indexer_fetch: RwLock<Option<Arc<dyn crate::grab::IndexerFetch>>>,
     pub(crate) started_at: DateTime<Utc>,
     pub(crate) probe: tokio::sync::Mutex<Option<(std::time::Instant, Vec<crate::health::Probe>)>>,
 }
@@ -131,6 +132,7 @@ impl Downloads {
                 importers: RwLock::default(),
                 default_importer,
                 redownload: RwLock::default(),
+                indexer_fetch: RwLock::default(),
                 started_at: mediarr_db::now(),
                 probe: tokio::sync::Mutex::default(),
             }),
@@ -149,6 +151,17 @@ impl Downloads {
         if let Ok(mut slot) = self.inner.redownload.write() {
             *slot = Some(redownload);
         }
+    }
+
+    /// Fetches releases' files through the indexers they were found on.
+    pub fn set_indexer_fetch(&self, fetch: Arc<dyn crate::grab::IndexerFetch>) {
+        if let Ok(mut slot) = self.inner.indexer_fetch.write() {
+            *slot = Some(fetch);
+        }
+    }
+
+    pub(crate) fn indexer_fetch(&self) -> Option<Arc<dyn crate::grab::IndexerFetch>> {
+        self.inner.indexer_fetch.read().ok().and_then(|f| f.clone())
     }
 
     pub(crate) fn importer(&self, media_type: Option<&str>) -> Arc<dyn Importer> {

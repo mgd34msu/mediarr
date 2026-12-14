@@ -13,6 +13,7 @@ name = "mediarr"
 path = "src/main.rs"
 
 [dependencies]
+async-trait.workspace = true
 axum.workspace = true
 chrono.workspace = true
 clap.workspace = true

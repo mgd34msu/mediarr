@@ -10,13 +10,15 @@ use mediarr_core::Core;
 use mediarr_core::commands::{Command, Priority, Trigger};
 use mediarr_core::paging::{Page, Paging};
 use mediarr_downloads::blocklist::BlocklistItem;
-use mediarr_downloads::grab::{GrabRequest, GrabResult};
+use mediarr_downloads::grab::{Fetched, GrabRequest, GrabResult, IndexerFetch};
 use mediarr_downloads::mappings::RemotePathMappingInput;
+use mediarr_downloads::model::{GrabTarget, Protocol, Release, ReleaseSource, SeedConfig};
 use mediarr_downloads::paths::RemotePathMapping;
 use mediarr_downloads::service::DownloadClientTest;
 use mediarr_downloads::store::{DownloadClientInput, DownloadClientKind, DownloadClientView};
 use mediarr_downloads::tracking::{QueueItem, QueueRemoval, QueueSummary};
 use mediarr_downloads::{Downloads, Error};
+use mediarr_indexers::service::{Download, Indexers, ReleaseResource};
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
@@ -630,4 +632,182 @@ pub async fn grab(
     Body(request): Body<GrabRequest>,
 ) -> Result<(StatusCode, Json<GrabResult>), ApiError> {
     Ok((StatusCode::CREATED, Json(downloads(&core)?.grab(request).await?)))
+}
+
+// ----- grabbing from a search of the indexers ---------------------------------------------
+
+/// Fetches releases' files through the indexer service, so that the indexer's sign-in, grab
+/// limit and history apply.
+#[derive(Debug)]
+pub struct IndexerFiles(pub Arc<Indexers>);
+
+#[async_trait::async_trait]
+impl IndexerFetch for IndexerFiles {
+    async fn fetch(&self, indexer_id: i64, link: &str) -> Result<Fetched, String> {
+        match self.0.download(indexer_id, link, "Mediarr").await {
+            Ok(Download::Magnet(magnet)) => Ok(Fetched::Magnet(magnet)),
+            Ok(Download::File { data, .. }) => Ok(Fetched::File(data.into())),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
+/// A release from search results, as the download clients take it.
+fn release_of(found: &ReleaseResource) -> Result<Release, ApiError> {
+    let release = &found.release;
+    let title = release
+        .title
+        .clone()
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| ApiError::invalid("the release has no title"))?;
+    let download_url = release
+        .download_url
+        .clone()
+        .or_else(|| release.magnet_url.clone())
+        .ok_or_else(|| ApiError::invalid(format!("{title} has no download address")))?;
+    let protocol = match found.protocol {
+        mediarr_indexers::model::Protocol::Torrent => Protocol::Torrent,
+        mediarr_indexers::model::Protocol::Usenet => Protocol::Usenet,
+    };
+    let flags = release
+        .indexer_flags
+        .iter()
+        .filter_map(|flag| serde_json::to_value(flag).ok().and_then(|v| v.as_str().map(str::to_string)))
+        .collect();
+    Ok(Release {
+        title,
+        protocol,
+        download_url,
+        guid: release.guid.clone(),
+        magnet_url: release.magnet_url.clone(),
+        info_hash: release.info_hash.clone(),
+        indexer: Some(found.indexer.clone()),
+        indexer_id: Some(found.indexer_id),
+        download_client_id: None,
+        size: release.size,
+        published_at: release.publish_date,
+        seed: SeedConfig {
+            ratio: release.minimum_ratio,
+            seed_time: release.minimum_seed_time.map(|s| s / 60),
+        },
+        download_headers: Default::default(),
+        quality: None,
+        languages: release.languages.clone(),
+        indexer_flags: flags,
+        source: ReleaseSource::InteractiveSearch,
+    })
+}
+
+/// A release from search results to send to a download client.
+#[derive(Debug, Clone, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchGrab {
+    /// The release as the search gave it.
+    pub release: ReleaseResource,
+    /// Use this download client instead of choosing one by protocol and priority.
+    #[serde(default)]
+    #[schema(required = false)]
+    pub download_client_id: Option<i64>,
+}
+
+/// Several releases from search results to send to download clients.
+#[derive(Debug, Clone, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchGrabBulk {
+    pub releases: Vec<ReleaseResource>,
+    #[serde(default)]
+    #[schema(required = false)]
+    pub download_client_id: Option<i64>,
+}
+
+/// What became of one release of a bulk grab.
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchGrabOutcome {
+    pub title: String,
+    #[schema(required = true)]
+    pub grab: Option<GrabResult>,
+    /// Why it was not sent.
+    #[schema(required = true)]
+    pub error: Option<String>,
+}
+
+/// Sends a release found by a search to a download client. The file is fetched through its
+/// indexer. Refused in safe mode.
+#[utoipa::path(
+    post,
+    path = "/search/grab",
+    operation_id = "grabSearchRelease",
+    tag = "Search",
+    request_body = SearchGrab,
+    responses(
+        (status = 201, description = "The grab", body = GrabResult),
+        answers::Invalid,
+        SafeMode,
+        answers::NotFound,
+        answers::Conflict,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        Unavailable,
+        answers::Internal
+    )
+)]
+pub async fn grab_found(
+    State(core): State<Core>,
+    Body(request): Body<SearchGrab>,
+) -> Result<(StatusCode, Json<GrabResult>), ApiError> {
+    let release = release_of(&request.release)?;
+    let grab = GrabRequest {
+        release,
+        target: GrabTarget::default(),
+        download_client_id: request.download_client_id,
+    };
+    Ok((StatusCode::CREATED, Json(downloads(&core)?.grab(grab).await?)))
+}
+
+/// Sends several releases found by a search to download clients, one after the other. Each
+/// is answered on its own: one that fails does not stop the others.
+#[utoipa::path(
+    post,
+    path = "/search/grab/bulk",
+    operation_id = "grabSearchReleases",
+    tag = "Search",
+    request_body = SearchGrabBulk,
+    responses(
+        (status = 200, description = "What became of each", body = Vec<SearchGrabOutcome>),
+        answers::OtherSite,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn grab_found_bulk(
+    State(core): State<Core>,
+    Body(request): Body<SearchGrabBulk>,
+) -> ApiResult<Vec<SearchGrabOutcome>> {
+    let service = downloads(&core)?;
+    let mut outcomes = Vec::with_capacity(request.releases.len());
+    for found in &request.releases {
+        let title = found.release.title.clone().unwrap_or_default();
+        let outcome = match release_of(found) {
+            Err(error) => SearchGrabOutcome { title, grab: None, error: Some(error.message) },
+            Ok(release) => {
+                let grab = GrabRequest {
+                    release,
+                    target: GrabTarget::default(),
+                    download_client_id: request.download_client_id,
+                };
+                match service.grab(grab).await {
+                    Ok(result) => SearchGrabOutcome { title, grab: Some(result), error: None },
+                    Err(error) => {
+                        SearchGrabOutcome { title, grab: None, error: Some(ApiError::from(error).message) }
+                    }
+                }
+            }
+        };
+        outcomes.push(outcome);
+    }
+    Ok(Json(outcomes))
 }

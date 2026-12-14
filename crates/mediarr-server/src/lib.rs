@@ -99,6 +99,7 @@ pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> 
         }
     })?;
     let core = Core::open_with(config, fs, http, modules, extensions()).await?;
+    connect_services(&core);
     use_config_file(&core, overrides);
     Ok(core)
 }
@@ -191,6 +192,17 @@ pub fn extensions() -> Vec<Arc<dyn mediarr_core::extension::Extension>> {
         Arc::new(mediarr_indexers::extension::IndexersExtension),
         mediarr_downloads::extension(),
     ]
+}
+
+/// Lets the extensions use one another where one needs what another offers: the download
+/// clients fetch releases' files through the indexers they were found on.
+fn connect_services(core: &Core) {
+    if let (Some(downloads), Some(indexers)) = (
+        core.service::<mediarr_downloads::Downloads>(),
+        core.service::<mediarr_indexers::service::Indexers>(),
+    ) {
+        downloads.set_indexer_fetch(Arc::new(api::downloads::IndexerFiles(indexers)));
+    }
 }
 
 /// The OpenAPI description of the HTTP API: what `GET /api/v1/openapi.json` serves.
@@ -311,6 +323,7 @@ pub async fn serve(
     // Opening takes the data directory and the database for this process alone, and refuses
     // data that carries the safe-mode mark unless safe mode is on.
     let core = Core::open_with(config, fs, http, modules, extensions()).await?;
+    connect_services(&core);
     use_config_file(&core, &cli.overrides());
     store_log_of(&core);
     let config = core.config().clone();
