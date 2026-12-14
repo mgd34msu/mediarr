@@ -1219,6 +1219,65 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/metadata/consumer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The writers there are for the media types in use, each with its settings and the fields
+         *     they are edited with.
+         */
+        get: operations["listMetadataConsumers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/consumer/schema": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What each writer takes: its name, its fields and what they start as. */
+        get: operations["getMetadataConsumerSchema"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/consumer/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One writer. */
+        get: operations["getMetadataConsumer"];
+        /**
+         * Turns a writer on or off and changes its settings. Settings that are left out keep their
+         *     values. Once the writer is on, the files of every title are brought up to date in the
+         *     background.
+         */
+        put: operations["updateMetadataConsumer"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/metadata/image": {
         parameters: {
             query?: never;
@@ -2717,6 +2776,18 @@ export interface components {
             imageBytes: number;
             limits: components["schemas"]["CacheLimits"];
         };
+        /**
+         * @description A date of a title or of its items that the calendar shows, and that decides when a
+         *     monitored title or item is wanted.
+         */
+        CalendarDate: {
+            /** @description The key of a date field: of the title's data, or of the data of items of `itemKind`. */
+            key: string;
+            /** @description What the date is called on the calendar, for example `In cinemas`. */
+            label: string;
+            /** @description The kind of item whose data holds the date; none for the title's own data. */
+            itemKind: string | null;
+        };
         Cancelled: {
             /** @description Whether a restore was waiting. */
             cancelled: boolean;
@@ -4191,6 +4262,8 @@ export interface components {
             settings: components["schemas"]["SettingsSection"][];
             /** @description What the list of titles can be ordered by; the first is the usual order. */
             sortKeys: components["schemas"]["SortKey"][];
+            /** @description The dates the calendar shows for titles of this type. */
+            calendar?: components["schemas"]["CalendarDate"][];
         };
         /** @description One disc, record or other medium of a release. */
         Medium: {
@@ -4202,6 +4275,73 @@ export interface components {
             trackCount: number;
             tracks: components["schemas"]["Track"][];
         };
+        /** @description A metadata writer as the API gives it. */
+        MetadataConsumer: {
+            /** Format: int64 */
+            id: number;
+            /** @description Which writer it is: `XbmcMetadata`, `MediaBrowserMetadata`, `RoksboxMetadata` or `WdtvMetadata`. */
+            implementation: string;
+            name: string;
+            /** @description A word of warning about the writer. */
+            message: string | null;
+            enabled: boolean;
+            /** @description The settings, every one of the writer's fields. */
+            settings: unknown;
+            fields: components["schemas"]["MetadataConsumerField"][];
+            /** @description The kinds of media it writes files for. */
+            kinds: components["schemas"]["MetadataFilesKind"][];
+        };
+        /** @description One setting of a metadata writer, as the interface should offer it. */
+        MetadataConsumerField: {
+            /** @description Name of the property in the settings object. */
+            key: string;
+            label: string;
+            /** @description A sentence for whoever fills it in. */
+            help: string;
+            /** @description What kind of value a field takes. */
+            kind: {
+                /** @enum {string} */
+                type: "checkbox";
+            } | {
+                options: components["schemas"]["MetadataFieldOption"][];
+                /** @enum {string} */
+                type: "select";
+            };
+            default: unknown;
+            section: components["schemas"]["MetadataFieldSection"];
+            /** @description Shown only to those who ask for every setting. */
+            advanced: boolean;
+        };
+        /** @description What of a writer can be changed. */
+        MetadataConsumerInput: {
+            enabled: boolean;
+            /** @description Settings left out keep what is stored. */
+            settings?: unknown;
+        };
+        /** @description What the interface needs to offer a writer: its fields and what they start as. */
+        MetadataConsumerSchema: {
+            implementation: string;
+            name: string;
+            message: string | null;
+            fields: components["schemas"]["MetadataConsumerField"][];
+            defaults: unknown;
+            kinds: components["schemas"]["MetadataFilesKind"][];
+        };
+        /** @description One choice of a field that takes one of a fixed set of values. */
+        MetadataFieldOption: {
+            value: string;
+            label: string;
+        };
+        /**
+         * @description What a setting is about, as upstream groups them.
+         * @enum {string}
+         */
+        MetadataFieldSection: "metadata" | "image";
+        /**
+         * @description What a title is, as far as the files that describe it go.
+         * @enum {string}
+         */
+        MetadataFilesKind: "movie" | "series" | "music";
         /**
          * @description What was done to a video release besides its source (Radarr's `Modifier`).
          * @enum {string}
@@ -4398,6 +4538,10 @@ export interface components {
             items?: components["schemas"]["NewItem"][];
             versions: components["schemas"]["NewVersion"][];
             tags?: number[];
+            /** @description The title's identifiers at metadata providers, by provider (`tmdb`, `imdb`, `tvdb`). */
+            links?: {
+                [key: string]: string;
+            };
         };
         NewVersion: {
             /** @description At most 100 characters; unique within the title, without regard to case. */
@@ -5612,6 +5756,10 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
             tags: number[];
+            /** @description The title's identifiers at metadata providers, by provider. */
+            links: {
+                [key: string]: string;
+            };
             versions: components["schemas"]["Version"][];
         };
         /**
@@ -10906,6 +11054,202 @@ export interface operations {
              *     because the name is taken.
              */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listMetadataConsumers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The writers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataConsumer"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMetadataConsumerSchema: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The writers' fields */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataConsumerSchema"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMetadataConsumer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the writer */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The writer */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataConsumer"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateMetadataConsumer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the writer */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MetadataConsumerInput"];
+            };
+        };
+        responses: {
+            /** @description The writer */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataConsumer"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

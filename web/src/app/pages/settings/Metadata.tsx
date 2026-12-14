@@ -10,6 +10,7 @@ import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
 import { Badge, Banner, EmptyState, type Tone } from "@/ui/feedback";
 import { SelectField, TextField } from "@/ui/form";
+import { MetadataWriters } from "./MetadataWriters";
 
 const card = "rounded-xl border border-line bg-surface p-4";
 const PROVIDER_KEYS = ["metadataProvider", "metadataSettings", "health"];
@@ -563,6 +564,9 @@ export function MetadataSettingsPage() {
       <Order />
       <General />
       <Cache />
+      <div className="border-t border-line pt-10">
+        <MetadataWriters />
+      </div>
     </div>
   );
 }

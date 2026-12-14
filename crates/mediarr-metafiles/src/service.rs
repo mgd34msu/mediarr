@@ -1,0 +1,590 @@
+//! The stored writers and the work they do: writing the files of every version that has
+//! media files, keeping them beside the media files that are renamed, and taking them away
+//! with the media files that are removed.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+
+use mediarr_core::events::{Action, Received, Subscription};
+use mediarr_core::files::{ExtraFile, ExtraKind, MediaFile, MediaFiles, NewExtraFile, join_path};
+use mediarr_core::media::library::{Library, Title, Version};
+use mediarr_core::tags::Tags;
+use mediarr_core::{Error, EventBus, Result};
+use mediarr_db::Db;
+use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use mediarr_fs::Fs;
+use mediarr_metadata::Gateway;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tokio::sync::Mutex;
+use utoipa::ToSchema;
+
+use crate::MetadataKind;
+use crate::consumers::{Consumer, FileRole, role_of_extension};
+use crate::entity::consumer as row;
+use crate::facts::Facts;
+use crate::fields::{self, Field};
+
+/// Event resource of the writers.
+pub const CONSUMER_RESOURCE: &str = "metadataConsumer";
+
+/// A metadata writer as the API gives it.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = MetadataConsumer)]
+pub struct ConsumerView {
+    pub id: i64,
+    /// Which writer it is: `XbmcMetadata`, `MediaBrowserMetadata`, `RoksboxMetadata` or `WdtvMetadata`.
+    pub implementation: String,
+    pub name: String,
+    /// A word of warning about the writer.
+    #[schema(required = true)]
+    pub message: Option<String>,
+    pub enabled: bool,
+    /// The settings, every one of the writer's fields.
+    pub settings: Value,
+    pub fields: Vec<Field>,
+    /// The kinds of media it writes files for.
+    pub kinds: Vec<MetadataKind>,
+}
+
+/// What the interface needs to offer a writer: its fields and what they start as.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = MetadataConsumerSchema)]
+pub struct ConsumerSchema {
+    pub implementation: String,
+    pub name: String,
+    #[schema(required = true)]
+    pub message: Option<String>,
+    pub fields: Vec<Field>,
+    pub defaults: Value,
+    pub kinds: Vec<MetadataKind>,
+}
+
+/// What of a writer can be changed.
+#[derive(Debug, Clone, PartialEq, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schema(as = MetadataConsumerInput)]
+pub struct ConsumerInput {
+    pub enabled: bool,
+    /// Settings left out keep what is stored.
+    #[serde(default)]
+    #[schema(value_type = serde_json::Value)]
+    pub settings: Value,
+}
+
+#[derive(Debug)]
+struct Inner {
+    db: Db,
+    fs: Fs,
+    files: MediaFiles,
+    library: Library,
+    tags: Tags,
+    events: EventBus,
+    gateway: Option<Arc<Gateway>>,
+    /// What each media type that uses writers declared.
+    kinds: HashMap<String, MetadataKind>,
+    /// Only one pass over the files at a time.
+    working: Mutex<()>,
+}
+
+/// The metadata writers.
+#[derive(Debug, Clone)]
+pub struct MetadataFiles {
+    inner: Arc<Inner>,
+}
+
+/// What `sync_version` found a writer to be set to.
+struct Active {
+    consumer: Consumer,
+    settings: Value,
+}
+
+fn hash_of(contents: &str) -> String {
+    hex::encode(Sha256::digest(contents.as_bytes()))
+}
+
+fn view_of(model: row::Model, consumer: Consumer) -> ConsumerView {
+    let fields = consumer.fields();
+    let settings = fields::complete(&fields, &model.settings, None).unwrap_or_else(|_| consumer.default_settings());
+    ConsumerView {
+        id: model.id,
+        implementation: model.implementation,
+        name: consumer.name().into(),
+        message: consumer.message().map(str::to_string),
+        enabled: model.enabled,
+        settings,
+        fields,
+        kinds: consumer.kinds().to_vec(),
+    }
+}
+
+impl MetadataFiles {
+    pub(crate) fn new(
+        db: Db,
+        fs: Fs,
+        files: MediaFiles,
+        library: Library,
+        tags: Tags,
+        events: EventBus,
+        gateway: Option<Arc<Gateway>>,
+        kinds: HashMap<String, MetadataKind>,
+    ) -> Self {
+        Self { inner: Arc::new(Inner { db, fs, files, library, tags, events, gateway, kinds, working: Mutex::new(()) }) }
+    }
+
+    pub(crate) fn kind_of(&self, media_type: &str) -> Option<MetadataKind> {
+        self.inner.kinds.get(media_type).copied()
+    }
+
+    /// Starts following the changes to media files and titles.
+    pub(crate) fn follow(&self, events: Subscription) {
+        let service = self.clone();
+        tokio::spawn(async move { service.run(events).await });
+    }
+
+    fn offered(&self, consumer: Consumer) -> bool {
+        self.inner.kinds.values().any(|kind| consumer.kinds().contains(kind))
+    }
+
+    // ----- the stored writers ---------------------------------------------------------------
+
+    /// The writers that can be used for the media types there are.
+    pub async fn consumers(&self) -> Result<Vec<ConsumerView>> {
+        let rows = row::Entity::find().order_by_asc(row::Column::Id).all(self.inner.db.conn()).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|model| {
+                let consumer = Consumer::from_implementation(&model.implementation)?;
+                self.offered(consumer).then(|| view_of(model, consumer))
+            })
+            .collect())
+    }
+
+    pub async fn consumer(&self, id: i64) -> Result<ConsumerView> {
+        let model = row::Entity::find_by_id(id)
+            .one(self.inner.db.conn())
+            .await?
+            .ok_or_else(|| Error::not_found(format!("metadata consumer {id}")))?;
+        let consumer = Consumer::from_implementation(&model.implementation)
+            .filter(|c| self.offered(*c))
+            .ok_or_else(|| Error::not_found(format!("metadata consumer {id}")))?;
+        Ok(view_of(model, consumer))
+    }
+
+    /// What each writer takes, for a form.
+    pub fn schema(&self) -> Vec<ConsumerSchema> {
+        Consumer::ALL
+            .into_iter()
+            .filter(|c| self.offered(*c))
+            .map(|consumer| ConsumerSchema {
+                implementation: consumer.implementation().into(),
+                name: consumer.name().into(),
+                message: consumer.message().map(str::to_string),
+                fields: consumer.fields(),
+                defaults: consumer.default_settings(),
+                kinds: consumer.kinds().to_vec(),
+            })
+            .collect()
+    }
+
+    /// Turns a writer on or off and changes its settings. The files of every title are
+    /// brought up to date afterwards, in the background.
+    pub async fn update(&self, id: i64, input: ConsumerInput) -> Result<ConsumerView> {
+        let current = self.consumer(id).await?;
+        let consumer = Consumer::from_implementation(&current.implementation)
+            .ok_or_else(|| Error::not_found(format!("metadata consumer {id}")))?;
+        let settings = fields::complete(&consumer.fields(), &input.settings, Some(&current.settings))
+            .map_err(Error::invalid)?;
+        let model = row::Entity::find_by_id(id)
+            .one(self.inner.db.conn())
+            .await?
+            .ok_or_else(|| Error::not_found(format!("metadata consumer {id}")))?;
+        let mut active: row::ActiveModel = model.into();
+        active.enabled = mediarr_db::sea_orm::ActiveValue::Set(input.enabled);
+        active.settings = mediarr_db::sea_orm::ActiveValue::Set(settings);
+        let saved = mediarr_db::sea_orm::ActiveModelTrait::update(active, self.inner.db.conn()).await?;
+        let view = view_of(saved, consumer);
+        self.inner.events.publish(CONSUMER_RESOURCE, Action::Updated, Some(id), &view);
+        if view.enabled {
+            let service = self.clone();
+            tokio::spawn(async move { service.sync_all().await });
+        }
+        Ok(view)
+    }
+
+    /// The writers that are on, for a kind of media.
+    async fn active(&self, kind: MetadataKind) -> Result<Vec<Active>> {
+        let rows = row::Entity::find()
+            .filter(row::Column::Enabled.eq(true))
+            .order_by_asc(row::Column::Id)
+            .all(self.inner.db.conn())
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|model| {
+                let consumer = Consumer::from_implementation(&model.implementation)?;
+                if !consumer.kinds().contains(&kind) {
+                    return None;
+                }
+                let settings = fields::complete(&consumer.fields(), &model.settings, None)
+                    .unwrap_or_else(|_| consumer.default_settings());
+                Some(Active { consumer, settings })
+            })
+            .collect())
+    }
+
+    // ----- the files ------------------------------------------------------------------------
+
+    async fn tag_labels(&self, title: &Title) -> Vec<String> {
+        if title.tags.is_empty() {
+            return Vec::new();
+        }
+        match self.inner.tags.list().await {
+            Ok(all) => title
+                .tags
+                .iter()
+                .filter_map(|id| all.iter().find(|t| t.id == *id).map(|t| t.label.clone()))
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, "the tags of a title could not be read for its metadata files");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Brings the metadata files of one version up to date: what is missing is written, what
+    /// changed is written again, and what belongs to a media file that was renamed is
+    /// renamed with it. A file is written only when what goes into it is not what its record
+    /// says went into it.
+    pub async fn sync_version(&self, title: &Title, version: &Version) -> Result<()> {
+        let Some(kind) = self.kind_of(&title.media_type) else { return Ok(()) };
+        let inner = &self.inner;
+        if inner.fs.safe_mode() {
+            tracing::debug!(title = title.id, "safe mode is on, so no metadata files are written");
+            return Ok(());
+        }
+        let _working = inner.working.lock().await;
+        let active = self.active(kind).await?;
+        if active.is_empty() {
+            return Ok(());
+        }
+        let media = inner.files.of_version(version.id).await?;
+        if media.is_empty() {
+            return Ok(());
+        }
+        let folder = Path::new(&version.path);
+        if !inner.fs.exists(folder).await {
+            tracing::info!(title = title.id, folder = %version.path, "the folder of the version is not there, so no metadata files are written");
+            return Ok(());
+        }
+        let facts = Facts::of(title, self.tag_labels(title).await);
+        let mut extras = inner.files.extras_of_version(version.id).await?;
+        // Records of files that are no longer there are forgotten, so they are written again.
+        let mut kept = Vec::with_capacity(extras.len());
+        for extra in extras {
+            let ours = extra.kind == ExtraKind::Metadata
+                && extra.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some());
+            if ours && !inner.fs.exists(Path::new(&extra.path)).await {
+                inner.files.remove_extra(extra.id).await?;
+            } else {
+                kept.push(extra);
+            }
+        }
+        extras = kept;
+
+        let folder_name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut claimed: HashSet<(Consumer, String)> = HashSet::new();
+        for one in &active {
+            for file in &media {
+                if let Err(error) = self.write_metadata(title, version, one, &facts, file, &extras, &mut claimed).await {
+                    tracing::warn!(%error, file = %file.path, consumer = one.consumer.name(), "a metadata file could not be written");
+                }
+            }
+            for plan in one.consumer.images(&one.settings, &facts, &folder_name) {
+                if !claimed.insert((one.consumer, plan.relative_path.clone())) {
+                    continue;
+                }
+                if let Err(error) = self.write_image(title, version, one.consumer, &plan.relative_path, &plan.url).await {
+                    tracing::warn!(%error, picture = %plan.url, consumer = one.consumer.name(), "a picture could not be written");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn write_metadata(
+        &self,
+        title: &Title,
+        version: &Version,
+        one: &Active,
+        facts: &Facts,
+        file: &MediaFile,
+        extras: &[ExtraFile],
+        claimed: &mut HashSet<(Consumer, String)>,
+    ) -> Result<()> {
+        let inner = &self.inner;
+        let implementation = one.consumer.implementation();
+        let Some(wanted) = one.consumer.metadata_path(&one.settings, &file.relative_path) else { return Ok(()) };
+        if !claimed.insert((one.consumer, wanted)) {
+            return Ok(());
+        }
+        let existing = extras.iter().find(|e| {
+            e.kind == ExtraKind::Metadata
+                && e.consumer.as_deref() == Some(implementation)
+                && e.media_file_id == Some(file.id)
+                && role_of_extension(&e.extension) == FileRole::PerMediaFile
+        });
+        let watched = if one.consumer.reads_watched() {
+            let candidate = match existing {
+                Some(e) => e.path.clone(),
+                None => join_path(&version.path, &one.consumer.metadata_path(&one.settings, &file.relative_path).unwrap_or_default()),
+            };
+            match inner.fs.read_to_string(Path::new(&candidate)).await {
+                Ok(text) => text.contains("<watched>true</watched>"),
+                Err(_) => false,
+            }
+        } else {
+            false
+        };
+        let Some(rendered) = one.consumer.metadata(&one.settings, facts, file, watched) else { return Ok(()) };
+        let target = join_path(&version.path, &rendered.relative_path);
+        let hash = hash_of(&rendered.contents);
+
+        if let Some(existing) = existing
+            && existing.relative_path != rendered.relative_path
+        {
+            // The media file was renamed, or the writer was set to name its file another way.
+            let from = Path::new(&existing.path);
+            if inner.fs.exists(from).await {
+                if let Some(parent) = Path::new(&target).parent() {
+                    inner.fs.create_dir_all(parent).await?;
+                }
+                inner.fs.rename(from, Path::new(&target)).await?;
+            }
+            if let Some(clash) = extras.iter().find(|e| e.relative_path == rendered.relative_path && e.id != existing.id) {
+                inner.files.remove_extra(clash.id).await?;
+            }
+            inner.files.move_extra(existing.id, &rendered.relative_path).await?;
+        }
+        let unchanged = existing.is_some_and(|e| e.hash.as_deref() == Some(hash.as_str()))
+            && inner.fs.exists(Path::new(&target)).await;
+        if unchanged {
+            return Ok(());
+        }
+        if let Some(parent) = Path::new(&target).parent() {
+            inner.fs.create_dir_all(parent).await?;
+        }
+        tracing::debug!(path = %target, "writing a metadata file");
+        inner.fs.write_atomic(Path::new(&target), rendered.contents.as_bytes()).await?;
+        inner
+            .files
+            .put_extra(NewExtraFile {
+                title_id: title.id,
+                version_id: version.id,
+                media_file_id: Some(file.id),
+                kind: ExtraKind::Metadata,
+                consumer: Some(implementation.to_string()),
+                relative_path: rendered.relative_path,
+                language: None,
+                language_tags: Vec::new(),
+                hash: Some(hash),
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn write_image(
+        &self,
+        title: &Title,
+        version: &Version,
+        consumer: Consumer,
+        relative: &str,
+        url: &str,
+    ) -> Result<()> {
+        let inner = &self.inner;
+        let target = join_path(&version.path, relative);
+        if inner.fs.exists(Path::new(&target)).await {
+            tracing::debug!(path = %target, "the picture is already there");
+            return Ok(());
+        }
+        let Some(gateway) = &inner.gateway else { return Ok(()) };
+        let picture = gateway.image(url, None).await.map_err(|e| Error::Internal(e.to_string()))?;
+        if let Some(parent) = Path::new(&target).parent() {
+            inner.fs.create_dir_all(parent).await?;
+        }
+        inner.fs.write_atomic(Path::new(&target), &picture.bytes).await?;
+        inner
+            .files
+            .put_extra(NewExtraFile {
+                title_id: title.id,
+                version_id: version.id,
+                media_file_id: None,
+                kind: ExtraKind::Metadata,
+                consumer: Some(consumer.implementation().to_string()),
+                relative_path: relative.to_string(),
+                language: None,
+                language_tags: Vec::new(),
+                hash: None,
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Takes away the files of media files that were removed: a metadata file named after a
+    /// media file has no use without it. Returns the versions they were of.
+    async fn remove_orphans(&self) -> Result<BTreeSet<i64>> {
+        use mediarr_core::entity::extra_file;
+        let inner = &self.inner;
+        let mut versions = BTreeSet::new();
+        if inner.fs.safe_mode() {
+            return Ok(versions);
+        }
+        let rows = extra_file::Entity::find()
+            .filter(extra_file::Column::Kind.eq(ExtraKind::Metadata.as_str()))
+            .filter(extra_file::Column::MediaFileId.is_null())
+            .filter(extra_file::Column::Consumer.is_not_null())
+            .all(inner.db.conn())
+            .await?;
+        let orphans: Vec<_> = rows
+            .into_iter()
+            .filter(|r| {
+                r.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some())
+                    && role_of_extension(&r.extension) == FileRole::PerMediaFile
+            })
+            .collect();
+        if orphans.is_empty() {
+            return Ok(versions);
+        }
+        let mut seen = HashSet::new();
+        for orphan in orphans {
+            if !seen.insert(orphan.version_id) {
+                continue;
+            }
+            for extra in inner.files.extras_of_version(orphan.version_id).await? {
+                let ours = extra.kind == ExtraKind::Metadata
+                    && extra.media_file_id.is_none()
+                    && extra.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some())
+                    && role_of_extension(&extra.extension) == FileRole::PerMediaFile;
+                if !ours {
+                    continue;
+                }
+                let path = Path::new(&extra.path);
+                if inner.fs.exists(path).await
+                    && let Err(error) = inner.fs.remove_file(path).await
+                {
+                    tracing::warn!(%error, path = %extra.path, "a metadata file of a removed media file could not be removed");
+                    continue;
+                }
+                inner.files.remove_extra(extra.id).await?;
+            }
+            versions.insert(orphan.version_id);
+        }
+        Ok(versions)
+    }
+
+    pub async fn sync_version_by_id(&self, version_id: i64) -> Result<()> {
+        let (title, version) = self.inner.library.version(version_id).await?;
+        self.sync_version(&title, &version).await
+    }
+
+    pub async fn sync_title(&self, title: &Title) -> Result<()> {
+        for version in &title.versions {
+            self.sync_version(title, version).await?;
+        }
+        Ok(())
+    }
+
+    /// Brings the files of every title that uses writers up to date.
+    pub async fn sync_all(&self) {
+        let media_types: Vec<String> = self.inner.kinds.keys().cloned().collect();
+        for media_type in media_types {
+            let titles = match self.inner.library.all_titles(&media_type).await {
+                Ok(titles) => titles,
+                Err(error) => {
+                    tracing::warn!(%error, media_type, "the titles could not be listed for their metadata files");
+                    continue;
+                }
+            };
+            for title in titles {
+                if let Err(error) = self.sync_title(&title).await {
+                    tracing::warn!(%error, title = title.id, "the metadata files of a title could not be brought up to date");
+                }
+            }
+        }
+    }
+
+    // ----- following the library ------------------------------------------------------------
+
+    async fn run(self, mut events: Subscription) {
+        loop {
+            let mut everything = false;
+            let mut removed = false;
+            let mut versions = BTreeSet::new();
+            let mut titles = BTreeSet::new();
+            let mut take = |received: Received| -> bool {
+                match received {
+                    Received::Closed => return false,
+                    Received::Skipped(_) => everything = true,
+                    Received::Event(event) => match (event.resource.as_str(), event.action) {
+                        ("mediaFile", Action::Created | Action::Updated) => {
+                            if let Some(id) = event.body.get("versionId").and_then(Value::as_i64) {
+                                versions.insert(id);
+                            }
+                        }
+                        ("mediaFile", Action::Deleted) => removed = true,
+                        ("title", Action::Updated) => {
+                            if let Some(id) = event.id {
+                                titles.insert(id);
+                            }
+                        }
+                        _ => {}
+                    },
+                }
+                true
+            };
+            if !take(events.recv().await) {
+                return;
+            }
+            while let Some(next) = events.try_recv() {
+                if !take(next) {
+                    break;
+                }
+            }
+            if everything {
+                self.sync_all().await;
+                continue;
+            }
+            if removed {
+                match self.remove_orphans().await {
+                    Ok(found) => versions.extend(found),
+                    Err(error) => tracing::warn!(%error, "the metadata files of removed media files could not be removed"),
+                }
+            }
+            for id in versions {
+                match self.sync_version_by_id(id).await {
+                    Ok(()) => {}
+                    Err(Error::NotFound(_)) => {}
+                    Err(error) => tracing::warn!(%error, version = id, "the metadata files of a version could not be brought up to date"),
+                }
+            }
+            if !titles.is_empty() {
+                let ids: Vec<i64> = titles.into_iter().collect();
+                match self.inner.library.titles(&ids).await {
+                    Ok(found) => {
+                        for title in found {
+                            if let Err(error) = self.sync_title(&title).await {
+                                tracing::warn!(%error, title = title.id, "the metadata files of a title could not be brought up to date");
+                            }
+                        }
+                    }
+                    Err(error) => tracing::warn!(%error, "the titles could not be read for their metadata files"),
+                }
+            }
+        }
+    }
+}

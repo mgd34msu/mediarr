@@ -1,0 +1,153 @@
+import { useQuery } from "@tanstack/react-query";
+import { type FormEvent, useState } from "react";
+import { QueryView } from "@/app/QueryView";
+import { apiPut } from "@/lib/api";
+import type { MetadataConsumer, MetadataConsumerField, MetadataConsumerInput } from "@/lib/api-types";
+import { metadataConsumersQuery } from "@/lib/metadata";
+import { useAction } from "@/lib/useAction";
+import { Button, IconButton } from "@/ui/Button";
+import { Dialog } from "@/ui/Dialog";
+import { Badge, Banner, EmptyState } from "@/ui/feedback";
+import { SelectField, Switch } from "@/ui/form";
+
+const REFRESH = ["metadataConsumer"];
+
+/** What the writer is set to write, in a few words, for its card. */
+function summary(consumer: MetadataConsumer): string {
+  const settings = consumer.settings as Record<string, unknown>;
+  const on = consumer.fields.filter((field) => field.kind.type === "checkbox" && settings[field.key] === true).map((field) => field.label.toLowerCase());
+  return on.length > 0 ? `Writes: ${on.join(", ")}` : "Nothing is set to be written";
+}
+
+function Control({ field, value, onChange }: { field: MetadataConsumerField; value: unknown; onChange: (value: boolean | string) => void }) {
+  const kind = field.kind;
+  if (kind.type === "select") {
+    return (
+      <SelectField label={field.label} help={field.help} value={typeof value === "string" ? value : String(field.default)} onChange={(event) => onChange(event.target.value)}>
+        {kind.options.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </SelectField>
+    );
+  }
+  return <Switch label={field.label} help={field.help} checked={value === true} onChange={onChange} />;
+}
+
+function WriterForm({ consumer, onClose }: { consumer: MetadataConsumer; onClose: () => void }) {
+  const [enabled, setEnabled] = useState(consumer.enabled);
+  const [settings, setSettings] = useState<Record<string, unknown>>(consumer.settings as Record<string, unknown>);
+  const [advanced, setAdvanced] = useState(false);
+  const save = useAction(
+    () => {
+      const input: MetadataConsumerInput = { enabled, settings };
+      return apiPut<MetadataConsumer>(`/metadata/consumer/${consumer.id}`, input);
+    },
+    {
+      refresh: REFRESH,
+      done: (saved) => `${saved.name} was saved`,
+      failed: `${consumer.name} was not saved.`,
+      onDone: onClose,
+    },
+  );
+  const formId = `metadata-writer-${consumer.id}`;
+  const hasAdvanced = consumer.fields.some((field) => field.advanced);
+  const shown = consumer.fields.filter((field) => advanced || !field.advanced);
+  const sections: [string, MetadataConsumerField[]][] = [
+    ["Metadata", shown.filter((field) => field.section === "metadata")],
+    ["Images", shown.filter((field) => field.section === "image")],
+  ];
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    save.mutate(undefined);
+  };
+
+  return (
+    <Dialog
+      open
+      title={`Edit ${consumer.name}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" form={formId} busy={save.isPending}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="flex flex-col gap-4" noValidate>
+        {consumer.message ? (
+          <Banner tone="warn" title={consumer.name}>
+            {consumer.message}
+          </Banner>
+        ) : null}
+        <Switch label="Enabled" help="Files are written when movies are imported or refreshed, and kept in step with the media files." checked={enabled} onChange={setEnabled} />
+        {sections.map(([label, fields]) =>
+          fields.length > 0 ? (
+            <fieldset key={label} className="flex flex-col gap-3 rounded-lg border border-line p-3">
+              <legend className="px-1 text-sm font-medium">{label}</legend>
+              {fields.map((field) => (
+                <Control key={field.key} field={field} value={settings[field.key]} onChange={(value) => setSettings({ ...settings, [field.key]: value })} />
+              ))}
+            </fieldset>
+          ) : null,
+        )}
+        {hasAdvanced ? <Switch label="Show advanced settings" checked={advanced} onChange={setAdvanced} /> : null}
+      </form>
+    </Dialog>
+  );
+}
+
+function WriterCard({ consumer, onEdit }: { consumer: MetadataConsumer; onEdit: () => void }) {
+  return (
+    <li className="flex items-start justify-between gap-3 rounded-xl border border-line bg-surface p-4" data-testid={`metadata-writer-${consumer.implementation}`}>
+      <div className="min-w-0 flex-1">
+        <h3 className="font-semibold">{consumer.name}</h3>
+        <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ink-muted">
+          {consumer.enabled ? <Badge tone="ok">Enabled</Badge> : <Badge>Disabled</Badge>}
+          <span>{summary(consumer)}</span>
+        </p>
+        {consumer.message ? <p className="mt-1 text-sm text-warn">{consumer.message}</p> : null}
+      </div>
+      <IconButton icon="edit" label={`Edit ${consumer.name}`} onClick={onEdit} />
+    </li>
+  );
+}
+
+/** The writers of the files that media players read beside the media files. */
+export function MetadataWriters() {
+  const writers = useQuery(metadataConsumersQuery());
+  const [editing, setEditing] = useState<number | null>(null);
+  return (
+    <section aria-labelledby="metadata-writers" className="flex flex-col gap-3">
+      <div>
+        <h2 id="metadata-writers" className="text-lg font-semibold">
+          Metadata files
+        </h2>
+        <p className="mt-1 max-w-3xl text-sm text-ink-muted">
+          Create the files media players read beside your media files, when movies are imported or refreshed. Files are renamed with the media files and removed with them.
+        </p>
+      </div>
+      <QueryView query={writers} loading="Loading the metadata file writers" failure="The metadata file writers could not be loaded.">
+        {(list) =>
+          list.length === 0 ? (
+            <EmptyState icon="library" title="No writers">
+              None of the media types in use has metadata files.
+            </EmptyState>
+          ) : (
+            <>
+              <ul className="grid gap-3 md:grid-cols-2">
+                {list.map((consumer) => (
+                  <WriterCard key={consumer.id} consumer={consumer} onEdit={() => setEditing(consumer.id)} />
+                ))}
+              </ul>
+              {list.map((consumer) => (editing === consumer.id ? <WriterForm key={consumer.id} consumer={consumer} onClose={() => setEditing(null)} /> : null))}
+            </>
+          )
+        }
+      </QueryView>
+    </section>
+  );
+}

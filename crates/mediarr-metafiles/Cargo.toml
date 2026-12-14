@@ -1,0 +1,27 @@
+[package]
+name = "mediarr-metafiles"
+description = "Mediarr metadata file writers: the files media players read beside a title's media files (Kodi nfo, Emby, Roksbox and WDTV), written, renamed and removed with the media files."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+hex.workspace = true
+mediarr-core.workspace = true
+mediarr-db.workspace = true
+mediarr-fs.workspace = true
+mediarr-metadata.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+utoipa.workspace = true
+
+[lints]
+workspace = true

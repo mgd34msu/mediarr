@@ -17,6 +17,7 @@ pub mod indexers;
 pub mod library;
 pub mod logs;
 pub mod metadata;
+pub mod metafiles;
 pub mod releases;
 pub mod resources;
 pub mod system;
@@ -81,6 +82,7 @@ application's own pages and from programs; a page of another site gets `403`, co
         (name = "Blocklist", description = "Releases that are not grabbed again"),
         (name = "Indexers", description = "The indexers releases are searched on, their history and statistics"),
         (name = "Search", description = "Searches across indexers, and each indexer as a Newznab or Torznab API"),
+        (name = "Metadata files", description = "The writers of the files that media players read beside the media files: Kodi, Emby, Roksbox and WDTV"),
         (name = "Releases", description = "Qualities, quality, release and delay profiles, custom formats, naming, parsing and decisions on releases"),
     ),
     components(schemas(
@@ -225,6 +227,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(indexers::action))
         .routes(routes!(indexers::proxy_action))
         .routes(routes!(indexers::get_proxy, indexers::update_proxy, indexers::delete_proxy))
+        .merge(metafiles::routes())
 }
 
 pub fn router() -> Router<Core> {

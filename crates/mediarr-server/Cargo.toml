@@ -24,6 +24,7 @@ mediarr-fs.workspace = true
 mediarr-http.workspace = true
 mediarr-metadata.workspace = true
 mediarr-downloads.workspace = true
+mediarr-metafiles.workspace = true
 mediarr-indexers.workspace = true
 mediarr-releases.workspace = true
 mediarr-movies.workspace = true
