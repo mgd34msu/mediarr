@@ -24,6 +24,7 @@ pub const OTHER: &str = "other";
 /// One media type, or [`OTHER`], as a per-media-type field knows it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = ClientScope)]
 pub struct Scope {
     /// The media type's id, or `other`.
     pub id: String,
@@ -42,6 +43,7 @@ impl Scope {
 /// One choice of a field that takes one of a fixed set of values.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = ClientFieldOption)]
 pub struct FieldOption {
     pub value: String,
     pub label: String,
@@ -79,6 +81,7 @@ pub enum FieldKind {
 /// One setting of a download client, as the interface should offer it.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = ClientField)]
 pub struct Field {
     /// Name of the property in the settings object.
     pub key: String,

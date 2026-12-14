@@ -174,6 +174,7 @@ impl ReleaseSource {
 /// A release, as an indexer described it, that is to be downloaded.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = GrabRelease)]
 pub struct Release {
     pub title: String,
     pub protocol: Protocol,

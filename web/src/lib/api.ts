@@ -96,8 +96,8 @@ export async function apiPut<T = void>(path: string, body: unknown): Promise<T> 
   return parsed<T>(await send(path, { method: "PUT", json: body, accept: JSON_TYPE }));
 }
 
-export async function apiDelete<T = void>(path: string): Promise<T> {
-  return parsed<T>(await send(path, { method: "DELETE", accept: JSON_TYPE }));
+export async function apiDelete<T = void>(path: string, body?: unknown): Promise<T> {
+  return parsed<T>(await send(path, { method: "DELETE", json: body, accept: JSON_TYPE }));
 }
 
 /** A resource the server sends as text, such as a log file. */

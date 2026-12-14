@@ -6,6 +6,12 @@ import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 import { apiGet } from "./api";
 import type {
   BackupInfo,
+  BlocklistItem,
+  DownloadClientKind,
+  DownloadClientView,
+  QueueItem,
+  QueueSummary,
+  RemotePathMapping,
   Command,
   DiskSpace,
   HealthIssue,
@@ -104,10 +110,44 @@ export const logFilesQuery = () => queryOptions({ queryKey: ["log", "files"], qu
 export const settingsQuery = <T>(section: string) =>
   queryOptions({ queryKey: [`settings/${section}`], queryFn: ({ signal }) => apiGet<T>(`/settings/${encodeURIComponent(section)}`, signal) });
 
+export const downloadClientKindsQuery = () =>
+  queryOptions({
+    queryKey: ["downloadClient", "kinds"],
+    queryFn: ({ signal }) => apiGet<DownloadClientKind[]>("/downloadclient/kind", signal),
+    // The kinds are fixed for as long as the server runs.
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+
+export const downloadClientsQuery = () =>
+  queryOptions({ queryKey: ["downloadClient", "list"], queryFn: ({ signal }) => apiGet<DownloadClientView[]>("/downloadclient", signal) });
+
+export const remotePathMappingsQuery = () =>
+  queryOptions({ queryKey: ["remotePathMapping"], queryFn: ({ signal }) => apiGet<RemotePathMapping[]>("/remotepathmapping", signal) });
+
+export interface QueueView {
+  page: number;
+}
+
+export const queueQuery = (view: QueueView) =>
+  queryOptions({
+    queryKey: ["queue", "list", view],
+    queryFn: ({ signal }) => apiGet<Page<QueueItem>>(withQuery("/queue", { page: view.page, pageSize: PAGE_SIZE }), signal),
+    placeholderData: keepPreviousData,
+  });
+
+export const queueStatusQuery = () => queryOptions({ queryKey: ["queue", "status"], queryFn: ({ signal }) => apiGet<QueueSummary>("/queue/status", signal) });
+
+export const blocklistQuery = (view: QueueView) =>
+  queryOptions({
+    queryKey: ["blocklist", view],
+    queryFn: ({ signal }) => apiGet<Page<BlocklistItem>>(withQuery("/blocklist", { page: view.page, pageSize: PAGE_SIZE }), signal),
+    placeholderData: keepPreviousData,
+  });
+
 // Resources whose change also changes what another resource's reads return.
 const ALSO: Record<string, string[]> = {
   // A finished command is how tasks, backups and health checks get done.
-  command: ["task", "backup", "metadataCache"],
+  command: ["task", "backup", "metadataCache", "queue"],
   // Titles carry tags and live in root folders; their counts are part of both.
   title: ["tag", "rootFolder"],
   tag: ["title"],
@@ -117,6 +157,14 @@ const ALSO: Record<string, string[]> = {
   metadataSource: ["health"],
   // A purged or refreshed cache changes what the providers' answers are.
   metadataCache: ["metadataSearch", "metadataTitle", "metadataAlbum", "metadataCredits", "metadataMappings"],
+  // A client's state and the mappings are part of the health, and of what the queue shows.
+  downloadClient: ["health", "queue"],
+  remotePathMapping: ["health", "queue"],
+  // A grab adds to the queue; a failed download adds to the blocklist.
+  grab: ["queue"],
+  downloadFailed: ["queue", "blocklist"],
+  downloadImported: ["queue", "title"],
+  queue: ["blocklist"],
 };
 
 /** The first parts of the keys to refresh when the server announces a change to `resource`. */

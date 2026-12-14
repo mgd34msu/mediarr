@@ -15,8 +15,15 @@ const SYSTEM: SectionTab[] = [
 const SETTINGS: SectionTab[] = [
   { to: "/settings/general", label: "General", icon: "settings" },
   { to: "/settings/root-folders", label: "Root folders", icon: "folder" },
+  { to: "/settings/download-clients", label: "Download clients", icon: "download" },
+  { to: "/settings/remote-path-mappings", label: "Remote path mappings", icon: "folder" },
   { to: "/settings/tags", label: "Tags", icon: "tag" },
   { to: "/settings/metadata", label: "Metadata", icon: "library" },
+];
+
+const ACTIVITY: SectionTab[] = [
+  { to: "/activity/queue", label: "Queue", icon: "download" },
+  { to: "/activity/blocklist", label: "Blocklist", icon: "shield" },
 ];
 
 function Section({ title, tabs }: { title: string; tabs: SectionTab[] }) {
@@ -34,3 +41,4 @@ function Section({ title, tabs }: { title: string; tabs: SectionTab[] }) {
 
 export const SystemSection = () => <Section title="System" tabs={SYSTEM} />;
 export const SettingsSection = () => <Section title="Settings" tabs={SETTINGS} />;
+export const ActivitySection = () => <Section title="Activity" tabs={ACTIVITY} />;

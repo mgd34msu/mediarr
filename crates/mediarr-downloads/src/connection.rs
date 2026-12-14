@@ -1,16 +1,19 @@
 //! How a download client is talked to: through the outbound HTTP gate, and never with a
 //! request that changes anything while safe mode is on.
 //!
-//! Every request goes through the application's one HTTP client (`mediarr-http`), with its
-//! guards: in safe mode it contacts only the services it was started with, and of the user's
-//! real services only reads. On top of that, every request that changes something in a
-//! client goes through [`Connection::change`], which refuses it in safe mode before anything
-//! is sent. The two do not depend on each other: either alone keeps the client unchanged.
+//! Every client gets an HTTP client of its own, made from the application's one
+//! (`mediarr-http`): it guards and refuses everything that one does, and keeps its session
+//! cookies to itself. In safe mode the download client is registered with it as a guarded
+//! service under its kind's read allowlist ([`crate::clients::ClientKind::allowlist`]): only
+//! the requests listed there leave the process, whatever the code asks for. On top of that,
+//! every request that changes something in the client goes through [`Connection::change`],
+//! which refuses it in safe mode before anything is sent. The two do not depend on each
+//! other: either alone keeps the client unchanged.
 
 use std::time::Duration;
 
 use mediarr_fs::Fs;
-use mediarr_http::{HttpClient, Request, Response, StatusCode};
+use mediarr_http::{HttpClient, ReadAllowlist, Request, Response, StatusCode};
 
 use crate::error::{Error, Result};
 
@@ -51,9 +54,23 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// The way to the download client called `name`.
-    pub fn open(name: &str, http: &HttpClient, fs: &Fs) -> Self {
-        Self { http: http.clone(), fs: fs.clone(), name: name.to_string() }
+    /// The way to the download client called `name` at `service_url` (none for one that is
+    /// not reached over the network). In safe mode only `allow` is let through to it.
+    pub fn open(
+        name: &str,
+        kind: &'static str,
+        service_url: Option<&str>,
+        allow: ReadAllowlist,
+        http: &HttpClient,
+        fs: &Fs,
+    ) -> Result<Self> {
+        let http = match service_url {
+            Some(url) => http
+                .for_service(&format!("download client {kind}"), url, allow)
+                .map_err(|error| Error::invalid(format!("the address of {name} cannot be used: {error}")))?,
+            None => http.clone(),
+        };
+        Ok(Self { http, fs: fs.clone(), name: name.to_string() })
     }
 
     pub fn name(&self) -> &str {

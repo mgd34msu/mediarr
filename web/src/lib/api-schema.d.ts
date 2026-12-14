@@ -128,6 +128,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/blocklist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The blocked releases, newest first. */
+        get: operations["listBlocklist"];
+        put?: never;
+        post?: never;
+        /** Removes several entries from the blocklist; their releases may be grabbed again. */
+        delete: operations["removeFromBlocklist"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/blocklist/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Empties the blocklist. */
+        post: operations["clearBlocklist"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/blocklist/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Removes one entry from the blocklist. */
+        delete: operations["deleteBlocklistEntry"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/command": {
         parameters: {
             query?: never;
@@ -212,6 +264,124 @@ export interface paths {
         get: operations["listDiskSpace"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/download/grab": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sends a release to a download client: the one given, or the one chosen by protocol,
+         *     tags and priority. Refused in safe mode.
+         */
+        post: operations["grabRelease"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/downloadclient": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every download client, secrets masked. */
+        get: operations["listDownloadClients"];
+        put?: never;
+        /**
+         * Adds a download client. Its settings are checked, the client is not contacted; test it
+         *     for that.
+         */
+        post: operations["createDownloadClient"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/downloadclient/kind": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every kind of download client, with the settings its form is built from. */
+        get: operations["listDownloadClientKinds"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/downloadclient/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tests settings for a new client against the client, without storing them. Only reading
+         *     requests and the sign-in are sent, apart from creating a missing category, which is not
+         *     done in safe mode.
+         */
+        post: operations["testDownloadClient"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/downloadclient/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One download client, secrets masked. */
+        get: operations["getDownloadClient"];
+        /**
+         * Changes a download client. A secret sent as `********` keeps the stored one; the kind
+         *     cannot change.
+         */
+        put: operations["updateDownloadClient"];
+        post?: never;
+        /** Removes a download client. Its downloads stay in the client. */
+        delete: operations["deleteDownloadClient"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/downloadclient/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Tests changed settings of a stored client; secrets sent as `********` are the stored ones. */
+        post: operations["testStoredDownloadClient"];
         delete?: never;
         options?: never;
         head?: never;
@@ -721,6 +891,134 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The downloads Mediarr follows that are not dealt with yet, oldest first. */
+        get: operations["listQueue"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/queue/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Asks the clients about the downloads now instead of at the next scheduled time. */
+        post: operations["refreshQueue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/queue/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How many entries the queue has, and how many have warnings or errors. */
+        get: operations["getQueueStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/queue/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Removes an entry from the queue: from the client too unless `removeFromClient=false`,
+         *     and blocklisted with `blocklist=true`.
+         */
+        delete: operations["removeFromQueue"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/queue/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tries an entry again: a blocked import is checked and imported again; for a failed
+         *     download another release is searched for.
+         */
+        post: operations["retryQueueItem"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/remotepathmapping": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every remote path mapping. */
+        get: operations["listRemotePathMappings"];
+        put?: never;
+        /** Adds a remote path mapping. The local path must exist. */
+        post: operations["createRemotePathMapping"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/remotepathmapping/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One remote path mapping. */
+        get: operations["getRemotePathMapping"];
+        /** Changes a remote path mapping. */
+        put: operations["updateRemotePathMapping"];
+        post?: never;
+        /** Removes a remote path mapping. */
+        delete: operations["deleteRemotePathMapping"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1322,6 +1620,44 @@ export interface components {
              */
             retentionDays: number;
         };
+        /** @description One blocked release. */
+        BlocklistItem: {
+            /** Format: int64 */
+            id: number;
+            mediaType: string | null;
+            /** Format: int64 */
+            titleId: number | null;
+            /** @description The name of the title, when it is still in the library. */
+            titleName: string | null;
+            /** Format: int64 */
+            versionId: number | null;
+            itemIds: number[];
+            sourceTitle: string;
+            quality: string | null;
+            languages: string[];
+            /** Format: int64 */
+            size: number | null;
+            protocol: components["schemas"]["DownloadProtocol"];
+            indexer: string | null;
+            indexerFlags: string[];
+            /** Format: date-time */
+            publishedAt: string | null;
+            /** Format: date-time */
+            blockedAt: string;
+            /** @description Why it was blocked. */
+            message: string | null;
+            torrentInfoHash: string | null;
+            downloadClient: string | null;
+        };
+        /** @description Which entries to remove. */
+        BlocklistRemoval: {
+            ids: number[];
+        };
+        /** @description How many entries were removed. */
+        BlocklistRemoved: {
+            /** Format: int64 */
+            removed: number;
+        };
         /** @description How much the cache may hold. */
         CacheLimits: {
             /**
@@ -1420,6 +1756,78 @@ export interface components {
              * @description How many records were deleted.
              */
             removed: number;
+        };
+        /** @description One setting of a download client, as the interface should offer it. */
+        ClientField: {
+            /** @description Name of the property in the settings object. */
+            key: string;
+            label: string;
+            /** @description A sentence or two for whoever fills it in. */
+            help: string;
+            /** @description What kind of value a field takes. */
+            kind: {
+                /** @enum {string} */
+                type: "text";
+            } | {
+                /** @enum {string} */
+                type: "password";
+            } | {
+                /** Format: int64 */
+                min: number;
+                /** Format: int64 */
+                max: number;
+                /** @enum {string} */
+                type: "number";
+            } | {
+                /** Format: double */
+                min: number;
+                /** Format: double */
+                max: number;
+                /** @enum {string} */
+                type: "decimal";
+            } | {
+                /** @enum {string} */
+                type: "checkbox";
+            } | {
+                options: components["schemas"]["ClientFieldOption"][];
+                /** @enum {string} */
+                type: "select";
+            } | {
+                /** @enum {string} */
+                type: "path";
+            } | {
+                /** @enum {string} */
+                type: "textList";
+            };
+            /**
+             * @description The value until it is changed. For a per-media-type field, an object with a value
+             *     for each scope.
+             */
+            default: unknown;
+            /** @description Shown only to those who ask for every setting. */
+            advanced: boolean;
+            /** @description Holds one value per scope (see the module documentation). */
+            perMedia: boolean;
+            /** @description Must not be left empty. */
+            required: boolean;
+            /** @description Shown in the empty control as an example. */
+            placeholder: string | null;
+            /** @description What the number counts, for example `minutes`. */
+            unit: string | null;
+        };
+        /** @description One choice of a field that takes one of a fixed set of values. */
+        ClientFieldOption: {
+            value: string;
+            label: string;
+        };
+        /** @description One media type, or [`OTHER`], as a per-media-type field knows it. */
+        ClientScope: {
+            /** @description The media type's id, or `other`. */
+            id: string;
+            /** @description What the interface calls it. */
+            label: string;
+            /** @description The category a client files this media type's downloads under unless told otherwise. */
+            defaultCategory: string;
         };
         /** @description The collection a film belongs to. */
         CollectionRef: {
@@ -1537,6 +1945,133 @@ export interface components {
             /** Format: int64 */
             totalSpace: number;
         };
+        /** @description How a client has been doing. */
+        DownloadClientHealth: {
+            /**
+             * Format: date-time
+             * @description When it started failing, when it is failing.
+             */
+            failingSince: string | null;
+            /** Format: date-time */
+            lastFailure: string | null;
+            /**
+             * Format: date-time
+             * @description Until when it is left alone.
+             */
+            disabledTill: string | null;
+            lastError: string | null;
+        };
+        /** @description A download client as it is added or changed. */
+        DownloadClientInput: {
+            name: string;
+            /** @description The kind's id, for example `qbittorrent`. Cannot be changed later. */
+            implementation: string;
+            enable?: boolean;
+            /** Format: int32 */
+            priority?: number;
+            removeCompletedDownloads?: boolean;
+            removeFailedDownloads?: boolean;
+            /**
+             * @description Settings by field key; left-out fields get their default, and a secret sent as
+             *     `********` keeps the stored one.
+             */
+            settings?: unknown;
+            tags?: number[];
+        };
+        /** @description A kind of download client, as the interface offers it. */
+        DownloadClientKind: {
+            /** @description Stored with every client of this kind. */
+            id: string;
+            name: string;
+            protocol: components["schemas"]["DownloadProtocol"];
+            description: string;
+            /** @description The client's own site. */
+            infoUrl: string;
+            fields: components["schemas"]["ClientField"][];
+            /** @description The media types per-media-type fields have a value for, and other grabs. */
+            scopes: components["schemas"]["ClientScope"][];
+        };
+        /** @description The result of testing a client's settings. */
+        DownloadClientTest: {
+            /** @description Nothing but warnings, if anything, was found. */
+            ok: boolean;
+            failures: components["schemas"]["TestFailure"][];
+        };
+        /** @description A download client, as the API gives it out: secrets masked. */
+        DownloadClientView: {
+            /** Format: int64 */
+            id: number;
+            name: string;
+            /** @description The kind's id. */
+            implementation: string;
+            /** @description The kind's name. */
+            implementationName: string;
+            protocol: components["schemas"]["DownloadProtocol"];
+            enable: boolean;
+            /**
+             * Format: int32
+             * @description 1 to 50; clients with a lower number are used first, those with the same take turns.
+             */
+            priority: number;
+            /** @description Remove downloads from the client once they are imported and done seeding. */
+            removeCompletedDownloads: boolean;
+            /** @description Remove failed downloads from the client. */
+            removeFailedDownloads: boolean;
+            /** @description The settings, with every secret that is set shown as `********`. */
+            settings: unknown;
+            tags: number[];
+            health: components["schemas"]["DownloadClientHealth"];
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        /** @description How finished and failed downloads are handled. */
+        DownloadHandling: {
+            /**
+             * @description Import finished downloads from the clients by themselves. Off, they wait for a person.
+             * @default true
+             */
+            enableCompletedDownloadHandling: boolean;
+            /**
+             * @description When a download fails, search for another release of the same thing.
+             * @default true
+             */
+            autoRedownloadFailed: boolean;
+            /**
+             * @description Also when the failed release was picked by a person from search results.
+             * @default true
+             */
+            autoRedownloadFailedFromInteractiveSearch: boolean;
+            /**
+             * @description Import torrents by hard link instead of copying, where the folders are on one file
+             *     system, so that the download can keep seeding without taking space twice.
+             * @default true
+             */
+            useHardlinks: boolean;
+            /**
+             * @description Names of folders that blackhole clients and others leave while they are still working
+             *     on a download (unpacking, verifying). Downloads in such a folder are not imported yet.
+             * @default _UNPACK_|_FAILED_
+             */
+            downloadClientWorkingFolders: string;
+            /**
+             * Format: int32
+             * @description How many entries of a client's history are read.
+             * @default 60
+             */
+            downloadClientHistoryLimit: number;
+        };
+        /**
+         * @description Where a download is, as its client tells it.
+         * @enum {string}
+         */
+        DownloadItemStatus: "queued" | "paused" | "downloading" | "completed" | "failed" | "warning";
+        /**
+         * @description How a release is downloaded.
+         * @enum {string}
+         */
+        DownloadProtocol: "torrent" | "usenet";
         /** @description One episode of a series. */
         Episode: {
             ids: components["schemas"]["BTreeMap"];
@@ -1643,6 +2178,91 @@ export interface components {
             fetchedAt: string | null;
             /** @description Every provider that was considered, in the order of the settings. */
             sources: components["schemas"]["SourceReport"][];
+        };
+        /** @description A release, as an indexer described it, that is to be downloaded. */
+        GrabRelease: {
+            title: string;
+            protocol: components["schemas"]["DownloadProtocol"];
+            /** @description Where the NZB or torrent file is, or a magnet link. */
+            downloadUrl: string;
+            /** @description The indexer's id for the release. */
+            guid?: string | null;
+            /** @description A magnet link the indexer gave besides the download address. */
+            magnetUrl?: string | null;
+            /** @description The info hash of a torrent, when the indexer said it. */
+            infoHash?: string | null;
+            /** @description Name of the indexer it came from. */
+            indexer?: string | null;
+            /** Format: int64 */
+            indexerId?: number | null;
+            /**
+             * Format: int64
+             * @description The download client the indexer is set to send its releases to.
+             */
+            downloadClientId?: number | null;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            size?: number | null;
+            /** Format: date-time */
+            publishedAt?: string | null;
+            /** @description How long the indexer wants it seeded. */
+            seed?: components["schemas"]["SeedGoals"];
+            /** @description Headers the indexer needs on the request for the file, such as its key. */
+            downloadHeaders?: {
+                [key: string]: string;
+            };
+            /** @description The name of the release's quality, as the decision engine saw it. */
+            quality?: string | null;
+            languages?: string[];
+            /** @description Flags the indexer set: freeleech, internal, scene and the like. */
+            indexerFlags?: string[];
+            source?: components["schemas"]["ReleaseSource"];
+        };
+        /** @description What is asked for when a release is grabbed. */
+        GrabRequest: {
+            release: components["schemas"]["GrabRelease"];
+            target?: components["schemas"]["GrabTarget"];
+            /**
+             * Format: int64
+             * @description Use this download client instead of choosing one.
+             */
+            downloadClientId?: number | null;
+        };
+        /** @description What became of a grab. */
+        GrabResult: {
+            /**
+             * Format: int64
+             * @description The grab's id in Mediarr.
+             */
+            id: number;
+            /** Format: int64 */
+            downloadClientId: number;
+            downloadClient: string;
+            /** @description The client's id for the download. */
+            downloadId: string;
+        };
+        /** @description What a grabbed release is for. */
+        GrabTarget: {
+            /** @description The media type of the title; none for a release that is not for the library. */
+            mediaType?: string | null;
+            /** Format: int64 */
+            titleId?: number | null;
+            /**
+             * Format: int64
+             * @description The tracked version the release is for.
+             */
+            versionId?: number | null;
+            /** @description The items of the title it holds: episodes, tracks. */
+            itemIds?: number[];
+            /** @description The title's tags: a client with tags only takes releases for titles with one of them. */
+            tags?: number[];
+            /**
+             * @description The release is of something that came out within the last 14 days; clients give
+             *     those their recent priority.
+             */
+            recent?: boolean;
         };
         HealthIssue: {
             /** @description Name of the check that reported it. */
@@ -2088,6 +2708,16 @@ export interface components {
          */
         Outcome: "used" | "missing" | "noKey" | "keyRejected" | "rateLimited" | "unreachable" | "noIdentifier" | "notAsked";
         /** @description One page of a longer list. */
+        Page_BlocklistItem: {
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            pageSize: number;
+            /** Format: int64 */
+            total: number;
+            records: components["schemas"]["BlocklistItem"][];
+        };
+        /** @description One page of a longer list. */
         Page_LogRecord: {
             /** Format: int64 */
             page: number;
@@ -2096,6 +2726,16 @@ export interface components {
             /** Format: int64 */
             total: number;
             records: components["schemas"]["LogRecord"][];
+        };
+        /** @description One page of a longer list. */
+        Page_QueueItem: {
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            pageSize: number;
+            /** Format: int64 */
+            total: number;
+            records: components["schemas"]["QueueItem"][];
         };
         /** @description One page of a longer list. */
         Page_Title: {
@@ -2164,6 +2804,80 @@ export interface components {
             /** @description Also the pictures kept in the data directory. */
             images?: boolean;
         };
+        /** @description One entry of the Activity queue. */
+        QueueItem: {
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            downloadClientId: number;
+            downloadClient: string;
+            /** @description The client's id for the download. */
+            downloadId: string;
+            protocol: components["schemas"]["DownloadProtocol"];
+            /** @description The name the client shows. */
+            title: string;
+            /** @description Mediarr grabbed it; otherwise it was found in Mediarr's category in the client. */
+            grabbed: boolean;
+            /** Format: int64 */
+            grabId: number | null;
+            mediaType: string | null;
+            /** Format: int64 */
+            titleId: number | null;
+            titleName: string | null;
+            /** Format: int64 */
+            versionId: number | null;
+            itemIds: number[];
+            quality: string | null;
+            languages: string[];
+            indexer: string | null;
+            category: string | null;
+            /**
+             * Format: int64
+             * @description Bytes in all.
+             */
+            size: number;
+            /**
+             * Format: int64
+             * @description Bytes still to come.
+             */
+            sizeLeft: number;
+            /**
+             * Format: int64
+             * @description Seconds until it is done, when the client says.
+             */
+            timeLeft: number | null;
+            /** Format: date-time */
+            estimatedCompletion: string | null;
+            /** Format: double */
+            seedRatio: number | null;
+            /**
+             * Format: date-time
+             * @description When it was grabbed, or first seen.
+             */
+            added: string;
+            /** @description The client's state of the download. */
+            status: components["schemas"]["DownloadItemStatus"];
+            trackedState: components["schemas"]["TrackedState"];
+            trackedStatus: components["schemas"]["TrackedStatus"];
+            statusMessages: components["schemas"]["StatusMessage"][];
+            /** @description What the client says is wrong. */
+            errorMessage: string | null;
+            outputPath: string | null;
+        };
+        /** @description Counts for the queue's badge. */
+        QueueSummary: {
+            /** Format: int64 */
+            total: number;
+            /** Format: int64 */
+            warnings: number;
+            /** Format: int64 */
+            errors: number;
+            /**
+             * Format: int64
+             * @description Downloads in Mediarr's categories that Mediarr did not grab.
+             */
+            unknown: number;
+        };
         /** @description A rating on a scale from 0 to 10, with the number of votes when the provider gives it. */
         Rating: {
             source: string;
@@ -2220,6 +2934,31 @@ export interface components {
          * @enum {string}
          */
         ReleaseKind: "premiere" | "limitedTheatrical" | "theatrical" | "digital" | "physical" | "television";
+        /**
+         * @description Where a release that is grabbed was found.
+         * @enum {string}
+         */
+        ReleaseSource: "unknown" | "rss" | "search" | "userInvokedSearch" | "interactiveSearch" | "releasePush";
+        /** @description One remote path mapping. */
+        RemotePathMapping: {
+            /** Format: int64 */
+            id: number;
+            /** @description The host of a download client, as it is given in the client's settings. */
+            host: string;
+            /** @description The folder as the client names it. */
+            remotePath: string;
+            /** @description The same folder as this machine names it. */
+            localPath: string;
+        };
+        /** @description A mapping as it is added or changed. */
+        RemotePathMappingInput: {
+            /** @description The host exactly as it is given in the download client's settings. */
+            host: string;
+            /** @description The folder as the download client names it. */
+            remotePath: string;
+            /** @description The same folder as this machine names it. It must exist. */
+            localPath: string;
+        };
         /** @description Why the application has to be restarted before it changes anything again. */
         RestartRequired: {
             /** @description What happened, in a sentence for people. */
@@ -2298,6 +3037,19 @@ export interface components {
             episodeCount: number | null;
             ids: components["schemas"]["BTreeMap"];
             images: components["schemas"]["Image"][];
+        };
+        /** @description How long a torrent is to be seeded. */
+        SeedGoals: {
+            /**
+             * Format: double
+             * @description Upload this many times the size of the torrent.
+             */
+            ratio?: number | null;
+            /**
+             * Format: int64
+             * @description Seed for this many minutes.
+             */
+            seedTime?: number | null;
         };
         /** @description A series with its seasons and episodes. */
         Series: {
@@ -2460,6 +3212,11 @@ export interface components {
          * @enum {string}
          */
         Status: "queued" | "started" | "completed" | "failed" | "cancelled" | "stopped" | "orphaned";
+        /** @description Something said about a tracked download, with details. */
+        StatusMessage: {
+            title: string;
+            messages: string[];
+        };
         SystemStatus: {
             appName: string;
             version: string;
@@ -2546,6 +3303,16 @@ export interface components {
              */
             intervalSecs: number;
         };
+        /** @description One thing a test of a client found wrong. */
+        TestFailure: {
+            /** @description The setting it is about, when it is about one. */
+            field: string | null;
+            message: string;
+            /** @description It works, but not as well as it could. */
+            warning: boolean;
+            /** @description More on what to do about it. */
+            detail: string | null;
+        };
         /** @description What became of testing a provider. */
         TestResult: {
             /** @description The provider answered and accepted the credentials. */
@@ -2601,6 +3368,16 @@ export interface components {
             durationMs: number | null;
             artists: components["schemas"]["ArtistCredit"][];
         };
+        /**
+         * @description Where a download is in Mediarr's handling.
+         * @enum {string}
+         */
+        TrackedState: "downloading" | "importBlocked" | "importPending" | "importing" | "imported" | "failedPending" | "failed" | "ignored";
+        /**
+         * @description How a tracked download is doing.
+         * @enum {string}
+         */
+        TrackedStatus: "ok" | "warning" | "error";
         /** @description Title and overview in one language. */
         Translation: {
             language: string;
@@ -3078,6 +3855,213 @@ export interface operations {
             };
         };
     };
+    listBlocklist: {
+        parameters: {
+            query?: {
+                /** @description Page to return, counted from 1. */
+                page?: number;
+                /** @description Entries per page, at most 1000. */
+                pageSize?: number;
+                /** @description Only releases of titles of this media type. */
+                mediaType?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of the blocklist */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_BlocklistItem"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    removeFromBlocklist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BlocklistRemoval"];
+            };
+        };
+        responses: {
+            /** @description How many were removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlocklistRemoved"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    clearBlocklist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description How many were removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlocklistRemoved"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteBlocklistEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the entry */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The entry is gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listCommands: {
         parameters: {
             query?: {
@@ -3361,6 +4345,659 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiskSpace"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    grabRelease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GrabRequest"];
+            };
+        };
+        responses: {
+            /** @description The grab */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrabResult"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `safe_mode`: safe mode is on, and this would change something in a download client. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: the download client, or the indexer the release is on, could not be
+             *     reached, refused the credentials or answered with an error. The message says which.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listDownloadClients: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The clients */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadClientView"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createDownloadClient: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DownloadClientInput"];
+            };
+        };
+        responses: {
+            /** @description The client */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadClientView"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listDownloadClientKinds: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The kinds */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadClientKind"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    testDownloadClient: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DownloadClientInput"];
+            };
+        };
+        responses: {
+            /** @description What the test found */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadClientTest"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getDownloadClient: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the client */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The client */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadClientView"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateDownloadClient: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the client */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DownloadClientInput"];
+            };
+        };
+        responses: {
+            /** @description The client */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadClientView"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteDownloadClient: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the client */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The client is gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    testStoredDownloadClient: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the client */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DownloadClientInput"];
+            };
+        };
+        responses: {
+            /** @description What the test found */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadClientTest"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
@@ -4920,6 +6557,629 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Pong"];
+                };
+            };
+        };
+    };
+    listQueue: {
+        parameters: {
+            query?: {
+                /** @description Page to return, counted from 1. */
+                page?: number;
+                /** @description Entries per page, at most 1000. */
+                pageSize?: number;
+                /** @description Only downloads for titles of this media type. */
+                mediaType?: string;
+                /** @description Also downloads in Mediarr's categories that Mediarr did not grab. */
+                includeUnknown?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of the queue */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_QueueItem"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    refreshQueue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The command that does it */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Command"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getQueueStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The counts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueSummary"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    removeFromQueue: {
+        parameters: {
+            query?: {
+                /** @description Remove the download and its files from the client. */
+                removeFromClient?: boolean;
+                /** @description Do not grab this release again; search for another one unless `skipRedownload`. */
+                blocklist?: boolean;
+                /** @description When blocklisting: do not search for another release. */
+                skipRedownload?: boolean;
+                /**
+                 * @description When not removing from the client: move it to the post-import category instead, so
+                 *     that it is no longer in Mediarr's.
+                 */
+                changeCategory?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Id of the entry */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The entry is gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `safe_mode`: safe mode is on, and this would change something in a download client. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: the download client, or the indexer the release is on, could not be
+             *     reached, refused the credentials or answered with an error. The message says which.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    retryQueueItem: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the entry */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The entry as it is now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueItem"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: the download client, or the indexer the release is on, could not be
+             *     reached, refused the credentials or answered with an error. The message says which.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listRemotePathMappings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The mappings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemotePathMapping"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createRemotePathMapping: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemotePathMappingInput"];
+            };
+        };
+        responses: {
+            /** @description The mapping */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemotePathMapping"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getRemotePathMapping: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the mapping */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The mapping */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemotePathMapping"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateRemotePathMapping: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the mapping */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemotePathMappingInput"];
+            };
+        };
+        responses: {
+            /** @description The mapping */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemotePathMapping"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteRemotePathMapping: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the mapping */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The mapping is gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

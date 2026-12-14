@@ -313,8 +313,35 @@ impl HttpClientBuilder {
             }
         }
         let policy = Arc::new(self.policy);
-        let inner = reqwest::Client::builder()
-            .user_agent(self.user_agent)
+        let settings = Transport {
+            user_agent: self.user_agent,
+            timeout: self.timeout,
+            accept_invalid_certs: self.accept_invalid_certs,
+        };
+        let inner = settings.client(&policy)?;
+        Ok(HttpClient {
+            inner,
+            policy,
+            audit: self.audit,
+            max_redirects: self.max_redirects,
+            transport: settings,
+        })
+    }
+}
+
+/// How the transport of a client is set up; kept so that a client made from another one is set
+/// up the same way.
+#[derive(Debug, Clone)]
+struct Transport {
+    user_agent: String,
+    timeout: Duration,
+    accept_invalid_certs: bool,
+}
+
+impl Transport {
+    fn client(&self, policy: &Arc<Policy>) -> Result<reqwest::Client> {
+        Ok(reqwest::Client::builder()
+            .user_agent(self.user_agent.clone())
             .timeout(self.timeout)
             // Redirects are followed by `HttpClient::execute` so each hop passes the guard.
             .redirect(reqwest::redirect::Policy::none())
@@ -325,8 +352,7 @@ impl HttpClientBuilder {
             .dns_resolver(Arc::new(CheckedResolver { policy: policy.clone() }))
             .cookie_store(true)
             .danger_accept_invalid_certs(self.accept_invalid_certs)
-            .build()?;
-        Ok(HttpClient { inner, policy, audit: self.audit, max_redirects: self.max_redirects })
+            .build()?)
     }
 }
 
@@ -361,6 +387,7 @@ pub struct HttpClient {
     policy: Arc<Policy>,
     audit: Vec<Arc<dyn AuditSink>>,
     max_redirects: usize,
+    transport: Transport,
 }
 
 impl HttpClient {
@@ -377,6 +404,31 @@ impl HttpClient {
 
     pub fn policy(&self) -> &Policy {
         &self.policy
+    }
+
+    /// A client for one service the user set up, such as a download client. It guards and
+    /// refuses everything this client does, in the same safe mode, and records to the same
+    /// places. In safe mode the service at `service_url` is also registered as a guarded host
+    /// under `label` with `allow`, its read allowlist: only the requests listed there are sent
+    /// to it. Outside safe mode nothing more is restricted. The new client has connections and
+    /// cookies of its own, so that a session with the service is kept apart from all others.
+    pub fn for_service(&self, label: &str, service_url: &str, allow: ReadAllowlist) -> Result<HttpClient> {
+        let mut policy = Policy::new().with_default(self.policy.default_access());
+        policy.merge(&self.policy);
+        if policy.safe_mode() {
+            policy.guard_service(label, service_url, allow).map_err(|_| {
+                Error::InvalidUrl(Url::parse(service_url).map(|url| audit::redact(&url)).unwrap_or_default())
+            })?;
+        }
+        let policy = Arc::new(policy);
+        let inner = self.transport.client(&policy)?;
+        Ok(HttpClient {
+            inner,
+            policy,
+            audit: self.audit.clone(),
+            max_redirects: self.max_redirects,
+            transport: self.transport.clone(),
+        })
     }
 
     /// Writes the record of one hop. `sent` says whether the hop is about to be handed to the

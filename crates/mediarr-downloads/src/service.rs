@@ -327,7 +327,14 @@ impl Downloads {
         }
         let context = Context {
             definition: definition.clone(),
-            connection: Connection::open(&definition.name, &self.inner.http, &self.inner.fs),
+            connection: Connection::open(
+                &definition.name,
+                kind.id,
+                (kind.service_url)(&settings).as_deref(),
+                (kind.allowlist)(),
+                &self.inner.http,
+                &self.inner.fs,
+            )?,
             fs: self.inner.fs.clone(),
             remap: remap.clone(),
             scopes: self.inner.scopes.clone(),

@@ -6,11 +6,11 @@
 
 use std::sync::Arc;
 
-use mediarr_http::Request;
+use mediarr_http::{ReadAllowlist, Request};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{ClientKind, Context, DownloadClient, priority_for, usual_host};
+use super::{ClientKind, Context, DownloadClient, priority_for, usual_host, usual_service_url};
 use crate::connection::{Multipart, base_url, is_localhost, request_error};
 use crate::error::{Error, Result};
 use crate::fields::{self, Field, PerMedia, Scope};
@@ -34,9 +34,15 @@ pub fn kind() -> ClientKind {
         description: "A free usenet downloader with a web interface.",
         info_url: "https://sabnzbd.org/",
         fields: settings_fields,
+        allowlist,
+        service_url: usual_service_url,
         host: usual_host,
         build,
     }
+}
+
+fn allowlist() -> ReadAllowlist {
+    mediarr_http::allowlist::services::sabnzbd()
 }
 
 fn settings_fields(scopes: &[Scope]) -> Vec<Field> {

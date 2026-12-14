@@ -48,6 +48,18 @@ export const SECTIONS: Record<string, SectionSpec> = {
       retentionDays: { label: "Days scheduled backups are kept", help: "Backups made by hand are kept until you delete them.", whole: true },
     },
   },
+  downloadHandling: {
+    title: "Download handling",
+    about: "What happens to downloads once a client has finished or given up on them.",
+    fields: {
+      enableCompletedDownloadHandling: { label: "Import finished downloads", help: "Off, finished downloads wait in the queue until they are imported by hand." },
+      autoRedownloadFailed: { label: "Search again when a download fails", help: "The failed release is blocklisted either way." },
+      autoRedownloadFailedFromInteractiveSearch: { label: "Also for releases picked by hand", help: "When a release chosen from search results fails." },
+      useHardlinks: { label: "Hard link torrents instead of copying", help: "Where the download and the library are on one file system, so that torrents keep seeding without taking space twice." },
+      downloadClientWorkingFolders: { label: "Working folders", help: "Names of folders, separated by |, that clients use while they still unpack or check a download." },
+      downloadClientHistoryLimit: { label: "History entries read from each client", whole: true },
+    },
+  },
   history: {
     title: "History",
     fields: { commandHistoryDays: { label: "Days finished commands are kept", whole: true } },
@@ -179,7 +191,7 @@ function Section({ name, stored }: { name: string; stored: Document }) {
   );
 }
 
-function LoadedSection({ name }: { name: string }) {
+export function LoadedSection({ name }: { name: string }) {
   const settings = useQuery(settingsQuery<Document>(name));
   const title = SECTIONS[name]?.title ?? wordsOf(name);
   return (
@@ -189,6 +201,9 @@ function LoadedSection({ name }: { name: string }) {
   );
 }
 
+/** Sections shown on a page of their own instead. */
+const ELSEWHERE = new Set(["downloadHandling"]);
+
 /** Every section of settings the server has, the ones media types bring included. */
 export function GeneralSettingsPage() {
   const sections = useQuery(settingsSectionsQuery());
@@ -196,7 +211,8 @@ export function GeneralSettingsPage() {
     <QueryView query={sections} loading="Loading settings" failure="The settings could not be loaded.">
       {(names) => (
         <div className="flex flex-col gap-10">
-          {[...names]
+          {names
+            .filter((name) => !ELSEWHERE.has(name))
             .sort((a, b) => (SECTIONS[a]?.title ?? wordsOf(a)).localeCompare(SECTIONS[b]?.title ?? wordsOf(b)))
             .map((name) => (
               <LoadedSection key={name} name={name} />

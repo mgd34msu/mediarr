@@ -5,9 +5,13 @@ import { Dashboard } from "./pages/Dashboard";
 import { LibraryPage } from "./pages/Library";
 import { MetadataAlbumPage, MetadataTitlePage } from "./pages/MetadataDetail";
 import { MetadataSearchPage } from "./pages/MetadataSearch";
+import { ActivityBlocklistPage } from "./pages/activity/Blocklist";
+import { ActivityQueuePage } from "./pages/activity/Queue";
 import { NotFound } from "./pages/NotFound";
+import { DownloadClientsPage } from "./pages/settings/DownloadClients";
 import { GeneralSettingsPage } from "./pages/settings/General";
 import { MetadataSettingsPage } from "./pages/settings/Metadata";
+import { RemotePathMappingsPage } from "./pages/settings/RemotePathMappings";
 import { RootFoldersPage } from "./pages/settings/RootFolders";
 import { TagsPage } from "./pages/settings/Tags";
 import { BackupsPage } from "./pages/system/Backups";
@@ -17,7 +21,7 @@ import { QueuePage } from "./pages/system/Queue";
 import { StatusPage } from "./pages/system/Status";
 import { TasksPage } from "./pages/system/Tasks";
 import { TitleDetailPage } from "./pages/TitleDetail";
-import { SettingsSection, SystemSection } from "./sections";
+import { ActivitySection, SettingsSection, SystemSection } from "./sections";
 import { Shell } from "./Shell";
 
 /** A page number from an address: whole and at least one, whatever was typed there. */
@@ -78,6 +82,31 @@ const general = createRoute({ getParentRoute: () => settings, path: "general", c
 const rootFolders = createRoute({ getParentRoute: () => settings, path: "root-folders", component: RootFoldersPage });
 const tags = createRoute({ getParentRoute: () => settings, path: "tags", component: TagsPage });
 const metadata = createRoute({ getParentRoute: () => settings, path: "metadata", component: MetadataSettingsPage });
+const downloadClients = createRoute({ getParentRoute: () => settings, path: "download-clients", component: DownloadClientsPage });
+const remotePathMappings = createRoute({ getParentRoute: () => settings, path: "remote-path-mappings", component: RemotePathMappingsPage });
+
+const activity = createRoute({ getParentRoute: () => root, path: "activity", component: ActivitySection });
+const activityIndex = createRoute({
+  getParentRoute: () => activity,
+  path: "/",
+  beforeLoad: () => {
+    throw redirect({ to: "/activity/queue", replace: true });
+  },
+});
+const activityQueue = createRoute({
+  getParentRoute: () => activity,
+  path: "queue",
+  component: ActivityQueuePage,
+  validateSearch: (search: { page?: number } & SearchSchemaInput) => ({ page: pageFrom(search.page) }),
+  search: { middlewares: [stripSearchParams({ page: 1 })] },
+});
+const activityBlocklist = createRoute({
+  getParentRoute: () => activity,
+  path: "blocklist",
+  component: ActivityBlocklistPage,
+  validateSearch: (search: { page?: number } & SearchSchemaInput) => ({ page: pageFrom(search.page) }),
+  search: { middlewares: [stripSearchParams({ page: 1 })] },
+});
 
 // Every media type gets these two, whatever it is: the area's name is looked up among the
 // media types the server reports.
@@ -106,7 +135,8 @@ const album = createRoute({ getParentRoute: () => root, path: "$area/album/$sour
 const routeTree = root.addChildren([
   home,
   system.addChildren([systemIndex, status, health, tasks, queue, logs, backups]),
-  settings.addChildren([settingsIndex, general, rootFolders, tags, metadata]),
+  settings.addChildren([settingsIndex, general, rootFolders, downloadClients, remotePathMappings, tags, metadata]),
+  activity.addChildren([activityIndex, activityQueue, activityBlocklist]),
   area,
   title,
   find,
