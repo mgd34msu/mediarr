@@ -86,6 +86,7 @@ export function CalendarPage() {
     <>
       <PageHeader
         title={t("Calendar")}
+        icon="history"
         description={heading}
         actions={
           <Button

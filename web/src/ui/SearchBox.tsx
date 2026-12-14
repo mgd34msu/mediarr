@@ -51,7 +51,7 @@ export function SearchBox({
         aria-keyshortcuts={shortcut ? "/" : undefined}
         data-search-shortcut={shortcut ? "" : undefined}
         className={cn(
-          "w-full rounded-lg border border-line bg-canvas/80 ps-10 text-base text-ink backdrop-blur placeholder:text-ink-muted",
+          "w-full rounded-lg border border-edge bg-canvas/80 ps-10 text-base text-ink backdrop-blur placeholder:text-ink-muted",
           large ? "min-h-12 pe-12 sm:text-base" : "min-h-11 pe-3 sm:text-sm",
         )}
       />

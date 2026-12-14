@@ -60,21 +60,21 @@ const WANTED: SectionTab[] = [
   { to: "/wanted/manual-import", label: t("Manual import"), icon: "folder" },
 ];
 
-function Section({ title, tabs }: { title: string; tabs: SectionTab[] }) {
+function Section({ title, tabs, icon }: { title: string; tabs: SectionTab[]; icon: string }) {
   const { pathname } = useLocation();
   const current = tabs.find((tab) => pathname === tab.to || pathname.startsWith(`${tab.to}/`));
   usePageTitle(current?.label, title);
   return (
     <>
-      <PageHeader title={title} />
+      <PageHeader title={title} icon={icon} />
       <SectionTabs label={t("{title} pages", { title })} tabs={tabs} />
       <Outlet />
     </>
   );
 }
 
-export const SystemSection = () => <Section title={t("System")} tabs={SYSTEM} />;
-export const IndexersSection = () => <Section title={t("Indexers")} tabs={INDEXERS} />;
-export const SettingsSection = () => <Section title={t("Settings")} tabs={SETTINGS} />;
-export const ActivitySection = () => <Section title={t("Activity")} tabs={ACTIVITY} />;
-export const WantedSection = () => <Section title={t("Wanted")} tabs={WANTED} />;
+export const SystemSection = () => <Section title={t("System")} icon="system" tabs={SYSTEM} />;
+export const IndexersSection = () => <Section title={t("Indexers")} icon="indexer" tabs={INDEXERS} />;
+export const SettingsSection = () => <Section title={t("Settings")} icon="settings" tabs={SETTINGS} />;
+export const ActivitySection = () => <Section title={t("Activity")} icon="download" tabs={ACTIVITY} />;
+export const WantedSection = () => <Section title={t("Wanted")} icon="search" tabs={WANTED} />;

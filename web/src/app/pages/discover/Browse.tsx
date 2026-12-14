@@ -138,7 +138,7 @@ export function DiscoverSearchPage() {
           aria-keyshortcuts="/"
           value={textValue}
           onChange={(event) => setTextValue(event.target.value)}
-          className="min-h-11 w-full min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 text-base sm:text-sm"
+          className="min-h-11 w-full min-w-0 flex-1 rounded-lg border border-edge bg-canvas px-3 text-base sm:text-sm"
         />
         <Button variant="primary" type="submit" icon="search">
           {t("Search")}

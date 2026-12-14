@@ -136,7 +136,7 @@ function Chips({ label, help, values, onChange, placeholder }: { label: string; 
               add();
             }
           }}
-          className="min-h-11 w-full rounded-lg border border-line bg-canvas px-3 text-base text-ink sm:text-sm"
+          className="min-h-11 w-full rounded-lg border border-edge bg-canvas px-3 text-base text-ink sm:text-sm"
         />
         <Button onClick={add} disabled={!text.trim()}>
           {t("Add")}

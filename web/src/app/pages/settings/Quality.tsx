@@ -83,7 +83,7 @@ function SizeInput({ label, value, unit, limit, placeholder, onChange }: { label
         placeholder={placeholder}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="min-h-11 w-full rounded-lg border border-line bg-canvas px-3 text-base text-ink placeholder:text-ink-muted sm:text-sm"
+        className="min-h-11 w-full rounded-lg border border-edge bg-canvas px-3 text-base text-ink placeholder:text-ink-muted sm:text-sm"
       />
       <span className="h-4 text-xs text-ink-muted">{hour ?? ""}</span>
     </div>
@@ -188,7 +188,7 @@ function Definitions({ media, catalog, definitions }: { media: ReleaseMediaType;
                       aria-label={t("Title of {name}", { name: row.name })}
                       value={row.title}
                       onChange={(event) => change(row.quality, { title: event.target.value })}
-                      className="min-h-11 w-full rounded-lg border border-line bg-canvas px-3 text-base sm:text-sm"
+                      className="min-h-11 w-full rounded-lg border border-edge bg-canvas px-3 text-base sm:text-sm"
                     />
                   </td>
                   <td className="px-3 py-2">

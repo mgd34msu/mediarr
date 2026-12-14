@@ -109,7 +109,7 @@ export function Dashboard() {
 
   return (
     <>
-      <PageHeader title={t("Home")} />
+      <PageHeader title={t("Home")} icon="home" />
 
       <section aria-label={t("Health")} className="mb-6">
         <QueryView query={health} loading={t("Checking health")} failure={t("The health of the system could not be loaded.")}>

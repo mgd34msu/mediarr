@@ -122,7 +122,7 @@ export function ReportIssueDialog({
                 placeholder={t("All")}
                 value={episode}
                 onChange={(event) => setEpisode(event.target.value)}
-                className="min-h-11 w-full rounded-lg border border-line bg-canvas px-3 text-base disabled:opacity-50 sm:text-sm"
+                className="min-h-11 w-full rounded-lg border border-edge bg-canvas px-3 text-base disabled:opacity-50 sm:text-sm"
               />
             </div>
           </div>
@@ -178,7 +178,7 @@ export function IssuesPage() {
   const go = (change: Partial<IssuesSearch>) => void navigate({ search: (previous) => ({ ...previous, page: 1, ...change }) });
   return (
     <>
-      <PageHeader title={t("Issues")} />
+      <PageHeader title={t("Issues")} icon="flag" />
       {counts.data ? (
         <p className="mb-4 text-sm text-ink-muted">
           {t("{open} open · {resolved} resolved", { open: counts.data.open, resolved: counts.data.resolved })}

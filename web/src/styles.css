@@ -10,6 +10,8 @@
   --surface: #141821;
   --surface-raised: #1c2230;
   --line: #2a3142;
+  /* The edge of what can be typed in or switched: 3:1 against every background, as fields need. */
+  --edge: #646e87;
   --ink: #eef1f7;
   --ink-muted: #9aa4b8;
   --accent: #7c9cff;
@@ -29,6 +31,7 @@
     --surface: #ffffff;
     --surface-raised: #e9edf5;
     --line: #cfd6e4;
+    --edge: #7d869a;
     --ink: #121722;
     --ink-muted: #4a5468;
     --accent: #2c4fcf;
@@ -48,6 +51,7 @@
   --surface: #ffffff;
   --surface-raised: #e9edf5;
   --line: #cfd6e4;
+  --edge: #7d869a;
   --ink: #121722;
   --ink-muted: #4a5468;
   --accent: #2c4fcf;
@@ -65,6 +69,7 @@
   --color-surface: var(--surface);
   --color-surface-raised: var(--surface-raised);
   --color-line: var(--line);
+  --color-edge: var(--edge);
   --color-ink: var(--ink);
   --color-ink-muted: var(--ink-muted);
   --color-accent: var(--accent);

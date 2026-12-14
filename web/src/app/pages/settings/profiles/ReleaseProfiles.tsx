@@ -41,7 +41,7 @@ function PreferredTerms({ rows, onChange }: { rows: PreferredRow[]; onChange: (r
                 spellCheck={false}
                 autoCapitalize="none"
                 onChange={(event) => change(row.key, { term: event.target.value })}
-                className="min-h-11 min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 font-mono text-base sm:text-sm"
+                className="min-h-11 min-w-0 flex-1 rounded-lg border border-edge bg-canvas px-3 font-mono text-base sm:text-sm"
               />
               <input
                 type="number"
@@ -53,7 +53,7 @@ function PreferredTerms({ rows, onChange }: { rows: PreferredRow[]; onChange: (r
                   const score = Number.parseInt(event.target.value, 10);
                   change(row.key, { score: Number.isFinite(score) ? score : 0 });
                 }}
-                className="min-h-11 w-28 rounded-lg border border-line bg-canvas px-3 text-base sm:text-sm"
+                className="min-h-11 w-28 rounded-lg border border-edge bg-canvas px-3 text-base sm:text-sm"
               />
               <IconButton icon="trash" label={t("Remove {value}", { value: row.term || "the term" })} onClick={() => onChange(rows.filter((other) => other.key !== row.key))} />
             </li>

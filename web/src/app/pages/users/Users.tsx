@@ -250,6 +250,7 @@ export function UsersPage() {
     <>
       <PageHeader
         title={t("Users")}
+        icon="users"
         actions={
           <>
             {selected.size > 0 ? (

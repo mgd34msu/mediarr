@@ -35,7 +35,7 @@ export function RequestsPage() {
 
   return (
     <>
-      <PageHeader title={t("Requests")} description={seeAll ? undefined : t("What you asked for and where it stands.")} />
+      <PageHeader title={t("Requests")} icon="inbox" description={seeAll ? undefined : t("What you asked for and where it stands.")} />
       {counts.data ? (
         <dl className="mb-6 grid grid-cols-3 gap-3 sm:grid-cols-6">
           {(
