@@ -248,9 +248,8 @@ pub async fn catalog(
     if region.is_none() && catalog == DiscoverCatalog::WatchProviders {
         region = Some(users(&core)?.streaming_region(&me));
     }
-    let (options, _) = gateway(&core)?
-        .discover_catalog(catalog, query.media.unwrap_or_default(), region.as_deref())
-        .await?;
+    let (options, _) =
+        gateway(&core)?.discover_catalog(catalog, query.media.unwrap_or_default(), region.as_deref()).await?;
     Ok(Json(options))
 }
 

@@ -11,8 +11,8 @@ use mediarr_core::settings::{Section, SettingsStore};
 use mediarr_core::tokens::TokenCipher;
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_db::sea_orm::sea_query::Expr;
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_http::HttpClient;
 
 use crate::client::UserWatch;

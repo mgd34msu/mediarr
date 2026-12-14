@@ -117,7 +117,10 @@ pub fn test_notice(ctx: &Ctx, recipient: Option<NoticeRecipient>) -> RequestNoti
     RequestNotice {
         event: NotificationType::TestNotification,
         subject: "Test Notification".into(),
-        message: format!("Check check, 1, 2, 3. Are we coming in clear? This is a test from {}.", ctx.app_title()),
+        message: format!(
+            "Check check, 1, 2, 3. Are we coming in clear? This is a test from {}.",
+            ctx.app_title()
+        ),
         link: Some("/".into()),
         recipients: recipient.into_iter().collect(),
         ..RequestNotice::default()
@@ -198,7 +201,9 @@ pub fn discord_payload(ctx: &Ctx, cfg: &crate::fields::Cfg, notice: &RequestNoti
         } else {
             extra.value.clone()
         };
-        fields.push(json!({ "name": extra.name, "value": crate::targets::cut_text(&value, 1024), "inline": true }));
+        fields.push(
+            json!({ "name": extra.name, "value": crate::targets::cut_text(&value, 1024), "inline": true }),
+        );
     }
     let color = match cfg.str("embedColor") {
         "" | "AUTO" => EmbedColor::of(notice.event),
@@ -287,7 +292,11 @@ pub fn slack_payload(ctx: &Ctx, cfg: &crate::fields::Cfg, notice: &RequestNotice
     }
     if !cfg.text("icon").is_empty() {
         let icon = cfg.text("icon");
-        if icon.starts_with(':') { payload["icon_emoji"] = icon.into() } else { payload["icon_url"] = icon.into() }
+        if icon.starts_with(':') {
+            payload["icon_emoji"] = icon.into()
+        } else {
+            payload["icon_url"] = icon.into()
+        }
     }
     if !cfg.text("channel").is_empty() {
         payload["channel"] = cfg.text("channel").into();
@@ -395,12 +404,11 @@ fn upper_status(status: &str) -> String {
 pub fn variable(ctx: &Ctx, notice: &RequestNotice, name: &str) -> String {
     let person = |user: Option<&NoticeUser>| user.cloned().unwrap_or_default();
     let reached = |user: &NoticeUser| notice.recipients.iter().find(|r| r.user.id == user.id && user.id != 0);
-    let discord = |user: &NoticeUser| reached(user).and_then(|r| r.discord_ids.first().cloned()).unwrap_or_default();
+    let discord =
+        |user: &NoticeUser| reached(user).and_then(|r| r.discord_ids.first().cloned()).unwrap_or_default();
     let telegram =
         |user: &NoticeUser| reached(user).and_then(|r| r.telegram_chat_id.clone()).unwrap_or_default();
-    let notify = person(
-        notice.recipients.iter().find(|r| r.role == RecipientRole::User).map(|r| &r.user),
-    );
+    let notify = person(notice.recipients.iter().find(|r| r.role == RecipientRole::User).map(|r| &r.user));
     let requested = person(notice.request.as_ref().map(|r| &r.requested_by));
     let reporter = person(notice.issue.as_ref().map(|i| &i.reported_by));
     let commenter = person(notice.comment.as_ref().map(|c| &c.user));
@@ -417,12 +425,30 @@ pub fn variable(ctx: &Ctx, notice: &RequestNotice, name: &str) -> String {
         "notifyuser_avatar" => avatar(&notify),
         "notifyuser_settings_discordId" | "notifyuser_settings_discordIds" => discord(&notify),
         "notifyuser_settings_telegramChatId" => telegram(&notify),
-        "media_type" => if media.media_type == "series" { "tv".into() } else { media.media_type.clone() },
+        "media_type" => {
+            if media.media_type == "series" {
+                "tv".into()
+            } else {
+                media.media_type.clone()
+            }
+        }
         "media_tmdbid" => media.tmdb_id.map(|i| i.to_string()).unwrap_or_default(),
         "media_tvdbid" => media.tvdb_id.map(|i| i.to_string()).unwrap_or_default(),
         "media_imdbid" => media.imdb_id.clone().unwrap_or_default(),
-        "media_status" => if notice.media.is_some() { upper_status(&media.status) } else { String::new() },
-        "media_status4k" => if notice.media.is_some() { upper_status(&media.status_4k) } else { String::new() },
+        "media_status" => {
+            if notice.media.is_some() {
+                upper_status(&media.status)
+            } else {
+                String::new()
+            }
+        }
+        "media_status4k" => {
+            if notice.media.is_some() {
+                upper_status(&media.status_4k)
+            } else {
+                String::new()
+            }
+        }
         "request_id" => notice.request.as_ref().map(|r| r.id.to_string()).unwrap_or_default(),
         "requestedBy_username" => requested.display_name.clone(),
         "requestedBy_email" => requested.email.clone().unwrap_or_default(),
@@ -489,7 +515,10 @@ fn fill_object(ctx: &Ctx, notice: &RequestNotice, map: Map<String, Value>) -> Ma
     for (key, value) in map {
         match key.as_str() {
             "{{extra}}" => {
-                out.insert("extra".into(), serde_json::to_value(&notice.extra).unwrap_or(Value::Array(vec![])));
+                out.insert(
+                    "extra".into(),
+                    serde_json::to_value(&notice.extra).unwrap_or(Value::Array(vec![])),
+                );
             }
             "{{media}}" | "{{request}}" | "{{issue}}" | "{{comment}}" => {
                 let name = key.trim_matches(|c| c == '{' || c == '}').to_string();
@@ -537,7 +566,12 @@ fn escape(text: &str) -> String {
 
 /// An email for a notice: its subject, its text and its HTML (upstream Seerr's templates:
 /// one for requests, one for issues and their comments, one for the test).
-pub fn email(ctx: &Ctx, cfg: &crate::fields::Cfg, notice: &RequestNotice, to: Option<&NoticeRecipient>) -> (String, String, String) {
+pub fn email(
+    ctx: &Ctx,
+    cfg: &crate::fields::Cfg,
+    notice: &RequestNotice,
+    to: Option<&NoticeRecipient>,
+) -> (String, String, String) {
     let app = ctx.app_title();
     let subject = format!("{} - {}", notice.subject, app);
     let greeting = to.map(|r| format!("Hi, {}.", r.user.display_name)).unwrap_or_else(|| "Hello.".into());
@@ -576,9 +610,16 @@ pub fn email(ctx: &Ctx, cfg: &crate::fields::Cfg, notice: &RequestNotice, to: Op
         String::new()
     };
     let logo = if cfg.flag("usePublicLogo") {
-        format!("<img src=\"{}\" alt=\"{}\" height=\"32\" style=\"display:block;margin-bottom:16px\">", escape(&absolute(ctx, "/logo.svg")), escape(&app))
+        format!(
+            "<img src=\"{}\" alt=\"{}\" height=\"32\" style=\"display:block;margin-bottom:16px\">",
+            escape(&absolute(ctx, "/logo.svg")),
+            escape(&app)
+        )
     } else {
-        format!("<p style=\"margin:0 0 16px;font-size:20px;font-weight:700;color:#f9fafb\">{}</p>", escape(&app))
+        format!(
+            "<p style=\"margin:0 0 16px;font-size:20px;font-weight:700;color:#f9fafb\">{}</p>",
+            escape(&app)
+        )
     };
     let html = format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title></head>\
@@ -643,7 +684,8 @@ pub fn personal_settings(kind: &str, settings: &Value, recipient: &NoticeRecipie
                 return None;
             }
             set(&mut out, "chatId", json!(chat));
-            let topic = recipient.telegram_thread_id.as_deref().and_then(|t| t.parse::<i64>().ok()).unwrap_or(0);
+            let topic =
+                recipient.telegram_thread_id.as_deref().and_then(|t| t.parse::<i64>().ok()).unwrap_or(0);
             set(&mut out, "topicId", json!(topic));
             set(&mut out, "sendSilently", json!(recipient.telegram_silent));
         }

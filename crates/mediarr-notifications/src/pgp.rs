@@ -62,7 +62,14 @@ pub async fn protect(ctx: &Ctx, cfg: &Cfg, text: &str) -> Result<Option<String>>
     outcome.map(Some)
 }
 
-async fn sealed(ctx: &Ctx, home: &Path, public: &str, private: &str, password: &str, text: &str) -> Result<String> {
+async fn sealed(
+    ctx: &Ctx,
+    home: &Path,
+    public: &str,
+    private: &str,
+    password: &str,
+    text: &str,
+) -> Result<String> {
     let message = home.join("message.txt");
     let out = home.join("message.asc");
     ctx.fs.write(&message, text).await?;
@@ -83,8 +90,19 @@ async fn sealed(ctx: &Ctx, home: &Path, public: &str, private: &str, password: &
         let pass = home.join("pass.txt");
         ctx.fs.write(&pass, password).await?;
         let pass_text = pass.to_string_lossy().to_string();
-        gpg(ctx, home, &["--pinentry-mode", "loopback", "--passphrase-file", &pass_text, "--import", &key.to_string_lossy()])
-            .await?;
+        gpg(
+            ctx,
+            home,
+            &[
+                "--pinentry-mode",
+                "loopback",
+                "--passphrase-file",
+                &pass_text,
+                "--import",
+                &key.to_string_lossy(),
+            ],
+        )
+        .await?;
         args.extend(["--pinentry-mode".into(), "loopback".into(), "--passphrase-file".into(), pass_text]);
         args.push(if public.is_empty() { "--clearsign".into() } else { "--sign".into() });
     }

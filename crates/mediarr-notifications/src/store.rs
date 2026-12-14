@@ -134,7 +134,8 @@ fn fill(active: &mut notification::ActiveModel, checked: &Checked) {
     active.on_import_failure = Set(t.on_import_failure);
     active.on_maintenance = Set(t.on_maintenance);
     active.on_request = Set(t.on_request);
-    active.request_types = Set(Some(serde_json::to_value(&t.request_types).unwrap_or(Value::Array(Vec::new()))));
+    active.request_types =
+        Set(Some(serde_json::to_value(&t.request_types).unwrap_or(Value::Array(Vec::new()))));
     active.tags = Set(Value::from(checked.tags.clone()));
 }
 

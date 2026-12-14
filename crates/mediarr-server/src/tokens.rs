@@ -56,9 +56,7 @@ pub async fn encrypt_stored(core: &Core) -> mediarr_core::Result<TokenEncryption
         }
         Err(message) => {
             tracing::warn!(error = %message, "the tokens stored before encryption could not be encrypted");
-            Err(mediarr_core::Error::Internal(format!(
-                "the stored tokens could not be encrypted: {message}"
-            )))
+            Err(mediarr_core::Error::Internal(format!("the stored tokens could not be encrypted: {message}")))
         }
     }
 }
@@ -69,7 +67,9 @@ pub fn encrypt_at_start(core: &Core) {
     let record: TokenEncryptionSettings = core.settings().get();
     if record.disable_auto_migration {
         if !record.migration_attempted {
-            tracing::info!("tokens stored before encryption are not encrypted at start-up: the settings turn that off");
+            tracing::info!(
+                "tokens stored before encryption are not encrypted at start-up: the settings turn that off"
+            );
         }
         return;
     }

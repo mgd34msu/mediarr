@@ -43,13 +43,18 @@ impl Planned {
 
 impl Users {
     /// Puts every film of a collection on the blocklist; those already on it stay as they are.
-    pub async fn block_collection(&self, collection_id: &str, who: &Identity) -> Result<MediaRequestBlockBatch> {
+    pub async fn block_collection(
+        &self,
+        collection_id: &str,
+        who: &Identity,
+    ) -> Result<MediaRequestBlockBatch> {
         self.core().events().allow_change()?;
-        let media_type = self
-            .media_type_of(Kind::Movie)
-            .ok_or_else(|| Error::invalid("films cannot be requested here, so there is no blocklist of them"))?;
+        let media_type = self.media_type_of(Kind::Movie).ok_or_else(|| {
+            Error::invalid("films cannot be requested here, so there is no blocklist of them")
+        })?;
         let (detail, _) = self.gateway()?.collection(collection_id.trim()).await?;
-        let planned: Vec<Planned> = detail.parts.iter().filter_map(|hit| Planned::of(&media_type, hit)).collect();
+        let planned: Vec<Planned> =
+            detail.parts.iter().filter_map(|hit| Planned::of(&media_type, hit)).collect();
         let reason = format!("Part of the collection {}", detail.name.trim());
         let added = self.add_blocks(planned.clone(), Some(who.id()), Some(reason), None).await?;
         Ok(MediaRequestBlockBatch { added, total: planned.len() as u64 })
@@ -58,11 +63,12 @@ impl Users {
     /// Takes every film of a collection off the blocklist.
     pub async fn unblock_collection(&self, collection_id: &str) -> Result<MediaRequestBlockBatch> {
         self.core().events().allow_change()?;
-        let media_type = self
-            .media_type_of(Kind::Movie)
-            .ok_or_else(|| Error::invalid("films cannot be requested here, so there is no blocklist of them"))?;
+        let media_type = self.media_type_of(Kind::Movie).ok_or_else(|| {
+            Error::invalid("films cannot be requested here, so there is no blocklist of them")
+        })?;
         let (detail, _) = self.gateway()?.collection(collection_id.trim()).await?;
-        let planned: Vec<Planned> = detail.parts.iter().filter_map(|hit| Planned::of(&media_type, hit)).collect();
+        let planned: Vec<Planned> =
+            detail.parts.iter().filter_map(|hit| Planned::of(&media_type, hit)).collect();
         let total = planned.len() as u64;
         let removed: Vec<i64> = self
             .core()
@@ -150,7 +156,12 @@ impl Users {
         if !added.is_empty() {
             let views = self.blocklist().await?;
             for view in views.iter().filter(|v| added.contains(&v.id)) {
-                self.core().events().publish("mediaRequestBlock", mediarr_core::Action::Created, Some(view.id), view);
+                self.core().events().publish(
+                    "mediaRequestBlock",
+                    mediarr_core::Action::Created,
+                    Some(view.id),
+                    view,
+                );
             }
         }
         Ok(added.len() as u64)
@@ -174,11 +185,13 @@ impl Users {
         let mut added = 0u64;
         let mut failures = Vec::new();
         for keyword in keywords {
-            for (media, kind) in [(DiscoverMedia::Movie, Kind::Movie), (DiscoverMedia::Series, Kind::Series)] {
+            for (media, kind) in [(DiscoverMedia::Movie, Kind::Movie), (DiscoverMedia::Series, Kind::Series)]
+            {
                 let Some(media_type) = self.media_type_of(kind) else { continue };
                 let mut page = 1u32;
                 while page <= settings.blocklisted_keyword_pages {
-                    let mut query = DiscoverQuery::new(Some(media), DiscoverList::Keyword { id: keyword }, page);
+                    let mut query =
+                        DiscoverQuery::new(Some(media), DiscoverList::Keyword { id: keyword }, page);
                     query.region = region.clone();
                     let found = match gateway.discover(&query).await {
                         Ok((found, _)) => found,
@@ -192,7 +205,10 @@ impl Users {
                         .iter()
                         .filter(|hit| {
                             language.is_empty()
-                                || hit.original_language.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(&language))
+                                || hit
+                                    .original_language
+                                    .as_deref()
+                                    .is_some_and(|l| l.eq_ignore_ascii_case(&language))
                         })
                         .filter_map(|hit| Planned::of(&media_type, hit))
                         .collect();

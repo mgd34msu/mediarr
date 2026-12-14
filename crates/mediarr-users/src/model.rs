@@ -1443,7 +1443,9 @@ pub struct MediaRequestPreview {
 }
 
 /// Which titles the list of known titles keeps (upstream's `GET /media` filter).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum MediaListFilter {
     #[default]
@@ -1458,7 +1460,9 @@ pub enum MediaListFilter {
 }
 
 /// How the list of known titles is ordered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum MediaListSort {
     /// First asked for or marked, newest first.

@@ -11,9 +11,9 @@ use mediarr_mediaservers::model::MediaServerKind;
 use mediarr_metadata::discover::{DiscoverList, DiscoverQuery};
 use mediarr_metadata::model::ImageKind;
 use mediarr_users::model::{
-    AuthPasswordResetFinish, AuthPasswordResetRequest, AuthQuickConnect, AuthQuickConnectLogin, AuthQuickConnectState,
-    MediaAvailability, MediaRequestBlockBatch, MediaStatusInput, MediaStatusMark, MediaTitleRef, UserDetail,
-    UserLinkMediaServer, UserLinkPlex, UserLinkPlexResult, UserLinkQuickConnect,
+    AuthPasswordResetFinish, AuthPasswordResetRequest, AuthQuickConnect, AuthQuickConnectLogin,
+    AuthQuickConnectState, MediaAvailability, MediaRequestBlockBatch, MediaStatusInput, MediaStatusMark,
+    MediaTitleRef, UserDetail, UserLinkMediaServer, UserLinkPlex, UserLinkPlexResult, UserLinkQuickConnect,
 };
 use mediarr_users::permissions as p;
 use mediarr_users::tautulli::{TautulliSettings, TautulliTest, UserWatchData};
@@ -165,8 +165,9 @@ pub async fn password_reset(
         );
         // Whether the mail went out is not told to whoever asked: it would say the address
         // belongs to someone.
-        if let Err(error) =
-            notifications.send_account_mail(&reset.email, &format!("{app} - Reset your password"), &text).await
+        if let Err(error) = notifications
+            .send_account_mail(&reset.email, &format!("{app} - Reset your password"), &text)
+            .await
         {
             tracing::warn!(%error, "a password reset mail could not be sent");
         }
@@ -248,7 +249,10 @@ pub async fn backdrops(State(core): State<Core>) -> ApiResult<Vec<String>> {
 pub async fn avatar(State(core): State<Core>, Path(external_id): Path<String>) -> Result<Response, ApiError> {
     let (kind, bytes) = users(&core)?.media_server_avatar(&external_id).await?;
     let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(&kind).unwrap_or(HeaderValue::from_static("image/jpeg")));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&kind).unwrap_or(HeaderValue::from_static("image/jpeg")),
+    );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
     headers.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
     Ok((StatusCode::OK, headers, bytes).into_response())
@@ -263,7 +267,10 @@ pub async fn avatar(State(core): State<Core>, Path(external_id): Path<String>) -
     params(("externalId", description = "The account's id at the server")),
     responses((status = 200, description = "The user", body = UserDetail), Unauthorized, Forbidden, answers::NotFound, answers::Internal)
 )]
-pub async fn user_by_media_server_id(State(core): State<Core>, Path(external_id): Path<String>) -> ApiResult<UserDetail> {
+pub async fn user_by_media_server_id(
+    State(core): State<Core>,
+    Path(external_id): Path<String>,
+) -> ApiResult<UserDetail> {
     Ok(Json(users(&core)?.user_by_media_server_id(&external_id).await?))
 }
 
@@ -637,7 +644,10 @@ pub struct MarkQuery {
     params(MarkQuery),
     responses((status = 200, description = "The titles", body = Vec<MediaStatusMark>), Unauthorized, Forbidden, answers::Internal)
 )]
-pub async fn list_marks(State(core): State<Core>, Query(query): Query<MarkQuery>) -> ApiResult<Vec<MediaStatusMark>> {
+pub async fn list_marks(
+    State(core): State<Core>,
+    Query(query): Query<MarkQuery>,
+) -> ApiResult<Vec<MediaStatusMark>> {
     Ok(Json(users(&core)?.status_marks(query.status).await?))
 }
 
@@ -680,7 +690,10 @@ pub async fn set_mark(
     params(MediaTitleRef),
     responses((status = 204, description = "Cleared"), answers::Invalid, answers::OtherSite, Unauthorized, Forbidden, answers::Internal)
 )]
-pub async fn clear_media(State(core): State<Core>, Query(target): Query<MediaTitleRef>) -> Result<StatusCode, ApiError> {
+pub async fn clear_media(
+    State(core): State<Core>,
+    Query(target): Query<MediaTitleRef>,
+) -> Result<StatusCode, ApiError> {
     users(&core)?.clear_media(&target).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -714,7 +727,8 @@ pub async fn delete_media_files(
     };
     match target.media_type.as_str() {
         mediarr_movies::MEDIA_TYPE => {
-            let options = mediarr_movies::service::DeleteOptions { delete_files: true, add_import_exclusion: false };
+            let options =
+                mediarr_movies::service::DeleteOptions { delete_files: true, add_import_exclusion: false };
             super::movies::movies(&core)?.delete(title_id, &options).await?;
         }
         mediarr_tv::MEDIA_TYPE => {

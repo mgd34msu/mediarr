@@ -413,7 +413,10 @@ impl Gateway {
     /// OMDb with the user's own key, by the title's IMDb id.
     pub async fn external_ratings(&self, imdb_id: &str) -> Result<crate::providers::omdb::ExternalRatings> {
         let imdb_id = imdb_id.trim();
-        if !imdb_id.starts_with("tt") || !imdb_id[2..].chars().all(|c| c.is_ascii_digit()) || imdb_id.len() > 12 {
+        if !imdb_id.starts_with("tt")
+            || !imdb_id[2..].chars().all(|c| c.is_ascii_digit())
+            || imdb_id.len() > 12
+        {
             return Err(Error::invalid(format!("{imdb_id} is not an IMDb id")));
         }
         let found = self

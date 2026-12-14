@@ -101,7 +101,11 @@ fn apprise_fields(_: &Ctx) -> Vec<Field> {
 
 /// The service URLs of a list separated by commas, spaces or lines.
 fn apprise_urls(text: &str) -> Vec<String> {
-    text.split([',', ' ', '\n', '\r', '\t']).map(str::trim).filter(|u| !u.is_empty()).map(str::to_string).collect()
+    text.split([',', ' ', '\n', '\r', '\t'])
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// What is wrong with one service URL, if anything: a scheme Apprise does not know, or a host
@@ -229,7 +233,10 @@ impl Apprise {
         }
         let said = if output.stderr.is_empty() { output.stdout_text() } else { output.stderr_text() };
         let said: String = said.trim().chars().take(300).collect();
-        Err(Error::service("apprise", if said.is_empty() { "it did not deliver the message".into() } else { said }))
+        Err(Error::service(
+            "apprise",
+            if said.is_empty() { "it did not deliver the message".into() } else { said },
+        ))
     }
 }
 
@@ -874,7 +881,13 @@ impl Pushover {
         self.push_with(ctx, title, text, None).await
     }
 
-    async fn push_with(&self, ctx: &Ctx, title: &str, text: &str, url: Option<(String, String)>) -> Result<()> {
+    async fn push_with(
+        &self,
+        ctx: &Ctx,
+        title: &str,
+        text: &str,
+        url: Option<(String, String)>,
+    ) -> Result<()> {
         let c = &self.0;
         let mut form: Vec<(&str, String)> = vec![
             ("token", c.str("apiKey").to_string()),
@@ -918,7 +931,12 @@ impl Target for Pushover {
         self.push(ctx, &note.title, &note.body).await
     }
 
-    async fn action(&self, ctx: &Ctx, name: &str, _query: &std::collections::BTreeMap<String, String>) -> Result<Value> {
+    async fn action(
+        &self,
+        ctx: &Ctx,
+        name: &str,
+        _query: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Value> {
         if name != "getSounds" {
             return Err(Error::invalid(format!("there is no action named {name}")));
         }
@@ -931,12 +949,17 @@ impl Target for Pushover {
         let mut options: Vec<(String, String)> = answer["sounds"]
             .as_object()
             .map(|sounds| {
-                sounds.iter().map(|(id, name)| (id.clone(), name.as_str().unwrap_or(id).to_string())).collect()
+                sounds
+                    .iter()
+                    .map(|(id, name)| (id.clone(), name.as_str().unwrap_or(id).to_string()))
+                    .collect()
             })
             .unwrap_or_default();
         options.sort_by_key(|(_, name)| name.to_lowercase());
         options.insert(0, (String::new(), "Device default".into()));
-        Ok(json!({ "options": options.into_iter().map(|(value, label)| json!({ "value": value, "label": label })).collect::<Vec<_>>() }))
+        Ok(
+            json!({ "options": options.into_iter().map(|(value, label)| json!({ "value": value, "label": label })).collect::<Vec<_>>() }),
+        )
     }
 
     async fn test(&self, ctx: &Ctx) -> Result<()> {

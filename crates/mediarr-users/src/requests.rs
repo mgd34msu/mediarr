@@ -534,11 +534,13 @@ impl Users {
             _ => who.id(),
         };
         let requester = self.user_row(user_id).await?;
-        let source = input.source.filter(|s| !s.is_empty()).unwrap_or_else(|| default_source(kind).to_string());
+        let source =
+            input.source.filter(|s| !s.is_empty()).unwrap_or_else(|| default_source(kind).to_string());
         let (summary, _) = self.summary(&input.media_type, &source, input.foreign_id.trim()).await?;
         let version = self.version_for(&input.media_type, input.is_4k)?;
         let rule = self.best_rule(&input.media_type, requester.id, &version, &summary).await?;
-        let placement = self.placement(&input.media_type, input.is_4k, &requester, &summary, &version).await?;
+        let placement =
+            self.placement(&input.media_type, input.is_4k, &requester, &summary, &version).await?;
         Ok(crate::model::MediaRequestPreview {
             rule,
             profile_id: placement.profile_id,

@@ -176,7 +176,7 @@ impl MediaModule for Music {
                         "fpcalcPath",
                         "fpcalc path",
                         "Where Chromaprint's fpcalc program is; looked for on the PATH when empty.",
-                        1024,
+                        1000,
                         "",
                     ),
                 ],

@@ -14,8 +14,8 @@ use crate::crypto;
 use crate::entity::{password_reset, user};
 use crate::error::{Error, Result};
 use crate::model::{
-    AuthQuickConnect, AuthQuickConnectLogin, AuthQuickConnectState, PasswordReset, UserDetail, UserLinkMediaServer,
-    UserLinkPlex, UserLinkPlexResult, UserType,
+    AuthQuickConnect, AuthQuickConnectLogin, AuthQuickConnectState, PasswordReset, UserDetail,
+    UserLinkMediaServer, UserLinkPlex, UserLinkPlexResult, UserType,
 };
 use crate::service::Users;
 
@@ -49,7 +49,11 @@ impl Users {
     }
 
     /// Signs in with the account of a Quick Connect sign-in that was accepted.
-    pub async fn login_quick_connect(&self, input: AuthQuickConnectLogin, client: &ClientInfo) -> Result<SignedIn> {
+    pub async fn login_quick_connect(
+        &self,
+        input: AuthQuickConnectLogin,
+        client: &ClientInfo,
+    ) -> Result<SignedIn> {
         self.throttled(client.address)?;
         let secret = Self::secret(&input.secret)?;
         let jellyfin = self.media_server_login_client(MediaServerKind::Jellyfin).await?;
@@ -78,7 +82,10 @@ impl Users {
         self.media_server_client(MediaServerKind::Jellyfin).await
     }
 
-    async fn media_server_client(&self, kind: MediaServerKind) -> Result<mediarr_mediaservers::jellyfin::Jellyfin> {
+    async fn media_server_client(
+        &self,
+        kind: MediaServerKind,
+    ) -> Result<mediarr_mediaservers::jellyfin::Jellyfin> {
         let servers = self.servers()?;
         let Some(server) = servers.first_of_kind(kind).await? else {
             return Err(Error::forbidden(format!("no {} server is set up", kind.label())));
@@ -177,8 +184,9 @@ impl Users {
         active.media_server_user_id = Set(None);
         active.media_server_username = Set(None);
         if matches!(row.user_type.as_str(), "jellyfin" | "emby") {
-            active.user_type =
-                Set(if row.plex_id.is_some() { UserType::Plex } else { UserType::Local }.as_str().to_string());
+            active.user_type = Set(if row.plex_id.is_some() { UserType::Plex } else { UserType::Local }
+                .as_str()
+                .to_string());
         }
         active.updated_at = Set(mediarr_db::now());
         let saved = active.update(self.conn()).await?;
@@ -235,7 +243,9 @@ impl Users {
             return Err(Error::not_found("a linked Plex account"));
         }
         if row.is_owner && row.user_type == UserType::Plex.as_str() {
-            return Err(Error::conflict("the owner's Plex account stays linked: it is how Plex servers are reached"));
+            return Err(Error::conflict(
+                "the owner's Plex account stays linked: it is how Plex servers are reached",
+            ));
         }
         if row.password_hash.is_none() && row.media_server_user_id.is_none() {
             return Err(Error::conflict("set a password first: this account is the only way to sign in"));
@@ -270,7 +280,8 @@ impl Users {
     /// Encrypts the Plex tokens of users that were stored before tokens were encrypted, in
     /// one write. Says how many were.
     pub async fn seal_stored_plex_tokens(&self) -> Result<usize> {
-        let rows = user::Entity::find().filter(user::Column::PlexToken.is_not_null()).all(self.conn()).await?;
+        let rows =
+            user::Entity::find().filter(user::Column::PlexToken.is_not_null()).all(self.conn()).await?;
         let mut sealed: Vec<(i64, String)> = Vec::new();
         for row in rows {
             let Some(stored) = row.plex_token.as_deref() else { continue };
@@ -306,7 +317,8 @@ impl Users {
     /// one, so that tokens in use do not lapse. Gives how many answered, and the users whose
     /// tokens did not.
     pub async fn refresh_plex_tokens(&self) -> Result<(u64, Vec<String>)> {
-        let rows = user::Entity::find().filter(user::Column::PlexToken.is_not_null()).all(self.conn()).await?;
+        let rows =
+            user::Entity::find().filter(user::Column::PlexToken.is_not_null()).all(self.conn()).await?;
         let plex_tv = self.servers()?.plex_tv()?;
         let mut good = 0u64;
         let mut failed = Vec::new();
@@ -334,7 +346,11 @@ impl Users {
 
     /// Makes a password reset for the user with this email, if there is one who can sign in.
     /// Whoever asks learns nothing either way: the answer to them is the same.
-    pub async fn start_password_reset(&self, email: &str, client: &ClientInfo) -> Result<Option<PasswordReset>> {
+    pub async fn start_password_reset(
+        &self,
+        email: &str,
+        client: &ClientInfo,
+    ) -> Result<Option<PasswordReset>> {
         self.throttled(client.address)?;
         // Every request counts against the address, so that mail cannot be sent in bulk.
         self.failed(client.address);
@@ -343,7 +359,8 @@ impl Users {
             return Ok(None);
         }
         let key = crate::auth::username_key(email);
-        let Some(row) = user::Entity::find().filter(user::Column::EmailKey.eq(key)).one(self.conn()).await? else {
+        let Some(row) = user::Entity::find().filter(user::Column::EmailKey.eq(key)).one(self.conn()).await?
+        else {
             return Ok(None);
         };
         if row.disabled {
@@ -370,7 +387,12 @@ impl Users {
 
     /// Sets a new password with the secret of a reset link, and ends every session of the
     /// user.
-    pub async fn finish_password_reset(&self, token: &str, password: &str, client: &ClientInfo) -> Result<()> {
+    pub async fn finish_password_reset(
+        &self,
+        token: &str,
+        password: &str,
+        client: &ClientInfo,
+    ) -> Result<()> {
         self.throttled(client.address)?;
         let digest = crypto::digest(token.trim());
         let found = password_reset::Entity::find()

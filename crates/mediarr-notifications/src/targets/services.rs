@@ -423,8 +423,10 @@ pub const EMAIL: Kind = Kind {
                 "Sign request email with this armored PGP private key (uses the gpg program on this machine)",
             )
             .advanced(),
-            Field::password("pgpPassword", "PGP Password", "The passphrase of the PGP private key").advanced(),
-            Field::text("pgpKey", "PGP Public Key", "Set by each user: email to them is encrypted with it").hidden(),
+            Field::password("pgpPassword", "PGP Password", "The passphrase of the PGP private key")
+                .advanced(),
+            Field::text("pgpKey", "PGP Public Key", "Set by each user: email to them is encrypted with it")
+                .hidden(),
         ]
     },
     validate: |settings| {
@@ -435,7 +437,9 @@ pub const EMAIL: Kind = Kind {
                 problem(&mut out, key, "must be email addresses");
             }
         }
-        if !c.text("pgpPrivateKey").is_empty() && !c.text("pgpPrivateKey").contains("BEGIN PGP PRIVATE KEY BLOCK") {
+        if !c.text("pgpPrivateKey").is_empty()
+            && !c.text("pgpPrivateKey").contains("BEGIN PGP PRIVATE KEY BLOCK")
+        {
             problem(&mut out, "pgpPrivateKey", "must be an armored PGP private key");
         }
         out

@@ -40,10 +40,18 @@ impl Users {
 
     /// Sets the status of a title by hand; `unknown` clears it, so that the requests, the
     /// library and the media servers say again.
-    pub async fn set_status_mark(&self, input: MediaStatusInput, who: &Identity) -> Result<Option<MediaStatusMark>> {
+    pub async fn set_status_mark(
+        &self,
+        input: MediaStatusInput,
+        who: &Identity,
+    ) -> Result<Option<MediaStatusMark>> {
         self.core().events().allow_change()?;
         let kind = self.kind_of(&input.media_type)?;
-        let source = input.source.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| default_source(kind).to_string());
+        let source = input
+            .source
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_source(kind).to_string());
         let foreign_id = input.foreign_id.trim().to_string();
         if foreign_id.is_empty() || foreign_id.len() > 200 {
             return Err(Error::invalid("name the title by its id"));
@@ -132,15 +140,19 @@ impl Users {
     pub async fn clear_media(&self, target: &MediaTitleRef) -> Result<u64> {
         self.core().events().allow_change()?;
         let kind = self.kind_of(&target.media_type)?;
-        let source =
-            target.source.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| default_source(kind).to_string());
+        let source = target
+            .source
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_source(kind).to_string());
         let media_type = target.media_type.clone();
         let foreign_id = target.foreign_id.trim().to_string();
         let (requests, marks) = self
             .core()
             .db()
             .write(|txn| {
-                let (media_type, source, foreign_id) = (media_type.clone(), source.clone(), foreign_id.clone());
+                let (media_type, source, foreign_id) =
+                    (media_type.clone(), source.clone(), foreign_id.clone());
                 async move {
                     let rows = request::Entity::find()
                         .filter(request::Column::MediaType.eq(media_type.clone()))
@@ -154,7 +166,10 @@ impl Users {
                             .filter(request_item::Column::RequestId.is_in(ids.clone()))
                             .exec(&*txn)
                             .await?;
-                        request::Entity::delete_many().filter(request::Column::Id.is_in(ids.clone())).exec(&*txn).await?;
+                        request::Entity::delete_many()
+                            .filter(request::Column::Id.is_in(ids.clone()))
+                            .exec(&*txn)
+                            .await?;
                     }
                     let marks = media_status::Entity::find()
                         .filter(media_status::Column::MediaType.eq(media_type))
@@ -186,8 +201,11 @@ impl Users {
     pub async fn library_title_of(&self, target: &MediaTitleRef) -> Result<Option<i64>> {
         use mediarr_core::entity::title;
         let kind = self.kind_of(&target.media_type)?;
-        let source =
-            target.source.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| default_source(kind).to_string());
+        let source = target
+            .source
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_source(kind).to_string());
         let key = mediarr_core::text::id_key(&format!("{source}:{}", target.foreign_id.trim()));
         Ok(title::Entity::find()
             .filter(title::Column::MediaType.eq(target.media_type.clone()))

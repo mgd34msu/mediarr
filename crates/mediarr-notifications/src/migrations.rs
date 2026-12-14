@@ -33,8 +33,10 @@ impl MigrationTrait for RequestNotices {
             Table::alter().table("notification").add_column(boolean("on_request").default(false)).to_owned(),
         )
         .await?;
-        m.alter_table(Table::alter().table("notification").add_column(json_binary_null("request_types")).to_owned())
-            .await?;
+        m.alter_table(
+            Table::alter().table("notification").add_column(json_binary_null("request_types")).to_owned(),
+        )
+        .await?;
         m.create_table(
             Table::create()
                 .table("user_push_subscription")

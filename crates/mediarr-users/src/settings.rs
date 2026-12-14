@@ -519,7 +519,10 @@ impl Section for MediaRequestSettings {
         if self.cleanup_days > 3650 {
             return Err("requests are kept at most 3650 days".into());
         }
-        if self.streaming_region.len() > 2 || self.blocklist_region.len() > 2 || self.blocklist_language.len() > 10 {
+        if self.streaming_region.len() > 2
+            || self.blocklist_region.len() > 2
+            || self.blocklist_language.len() > 10
+        {
             return Err("give a region as two letters and a language as a code".into());
         }
         web_address(&self.youtube_url, "the YouTube address")?;
@@ -539,7 +542,9 @@ fn web_address(url: &str, what: &str) -> std::result::Result<(), String> {
     if url.is_empty() {
         return Ok(());
     }
-    if url.len() > 500 || !(url.starts_with("http://") || url.starts_with("https://")) || url.contains(char::is_whitespace)
+    if url.len() > 500
+        || !(url.starts_with("http://") || url.starts_with("https://"))
+        || url.contains(char::is_whitespace)
     {
         return Err(format!("{what} is an http or https address"));
     }

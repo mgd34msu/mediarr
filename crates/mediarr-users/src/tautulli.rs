@@ -54,7 +54,9 @@ impl Section for TautulliSettings {
         if host.len() > 253 || host.contains(['/', ' ', '?', '#', '@']) {
             return Err("the host is a name or an address, without a scheme or a path".into());
         }
-        if !self.url_base.is_empty() && (!self.url_base.starts_with('/') || self.url_base.contains(['?', '#', ' '])) {
+        if !self.url_base.is_empty()
+            && (!self.url_base.starts_with('/') || self.url_base.contains(['?', '#', ' ']))
+        {
             return Err("the URL base starts with a slash, such as /tautulli".into());
         }
         if self.api_key.len() > 200 {
@@ -153,10 +155,9 @@ impl Client {
         if !status.is_success() {
             return Err(Error::Unavailable(format!("Tautulli answered {status}")));
         }
-        let found: Value = response
-            .json()
-            .await
-            .map_err(|e| Error::Unavailable(format!("Tautulli answered with something that could not be read: {e}")))?;
+        let found: Value = response.json().await.map_err(|e| {
+            Error::Unavailable(format!("Tautulli answered with something that could not be read: {e}"))
+        })?;
         let answer = &found["response"];
         if answer["result"].as_str() != Some("success") {
             let message = answer["message"].as_str().unwrap_or("the call failed");
@@ -221,7 +222,8 @@ impl Users {
                 &[("user_id", plex_id.clone()), ("query_days", "0".into()), ("grouping", "1".into())],
             )
             .await?;
-        let play_count = stats.as_array().and_then(|a| a.first()).and_then(|s| number(&s["total_plays"])).unwrap_or(0);
+        let play_count =
+            stats.as_array().and_then(|a| a.first()).and_then(|s| number(&s["total_plays"])).unwrap_or(0);
 
         // The newest twenty different titles: a series counts once however many episodes.
         let mut seen = HashSet::new();
@@ -249,7 +251,11 @@ impl Users {
             }
             for record in rows {
                 let episode = record["media_type"].as_str() == Some("episode");
-                let key = if episode { number(&record["grandparent_rating_key"]) } else { number(&record["rating_key"]) };
+                let key = if episode {
+                    number(&record["grandparent_rating_key"])
+                } else {
+                    number(&record["rating_key"])
+                };
                 let Some(key) = key else { continue };
                 if seen.insert((episode, key)) && records.len() < 20 {
                     records.push((episode, key, record));
@@ -259,7 +265,8 @@ impl Users {
         }
 
         let keys: Vec<String> = records.iter().map(|(_, key, _)| key.to_string()).collect();
-        let items = item::Entity::find().filter(item::Column::ExternalId.is_in(keys)).all(self.conn()).await?;
+        let items =
+            item::Entity::find().filter(item::Column::ExternalId.is_in(keys)).all(self.conn()).await?;
         let recently_watched = records
             .into_iter()
             .map(|(episode, key, record)| {
@@ -271,7 +278,9 @@ impl Users {
                 UserWatchedTitle {
                     media_type: if episode { "series" } else { "movie" }.into(),
                     title,
-                    year: known.and_then(|i| i.year).or_else(|| number(&record["year"]).and_then(|y| i32::try_from(y).ok())),
+                    year: known
+                        .and_then(|i| i.year)
+                        .or_else(|| number(&record["year"]).and_then(|y| i32::try_from(y).ok())),
                     tmdb_id: known.and_then(|i| i.tmdb_id.clone()),
                     tvdb_id: known.and_then(|i| i.tvdb_id.clone()),
                     watched_at: number(&record["date"]).and_then(|t| Utc.timestamp_opt(t, 0).single()),

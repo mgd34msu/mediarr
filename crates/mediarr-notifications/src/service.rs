@@ -268,7 +268,12 @@ impl Notifications {
     /// Tries settings that were not saved (or are saved, when `id` is given and secrets are
     /// sent masked). What the target says is the result; what is wrong with the settings is
     /// an error.
-    pub async fn test(&self, id: Option<i64>, input: Input, tester: Option<NoticeRecipient>) -> Result<TestResult> {
+    pub async fn test(
+        &self,
+        id: Option<i64>,
+        input: Input,
+        tester: Option<NoticeRecipient>,
+    ) -> Result<TestResult> {
         let stored = match id {
             Some(id) => Some(self.inner.store.get(id).await?),
             None => None,
@@ -312,8 +317,9 @@ impl Notifications {
                 .kind_of(&stored.row.implementation)
                 .and_then(|kind| (kind.build)(&stored.row.settings))
             {
-                Ok(_) if self.inner.ctx.fs.safe_mode()
-                    && changes_state(&stored.row.implementation, &stored.row.settings) =>
+                Ok(_)
+                    if self.inner.ctx.fs.safe_mode()
+                        && changes_state(&stored.row.implementation, &stored.row.settings) =>
                 {
                     self.refuse_in_safe_mode(&stored.row.implementation, &stored.row.settings)
                 }
@@ -366,7 +372,9 @@ impl Notifications {
         let mut tester = tester;
         if implementation == crate::webpush::WEBPUSH.id {
             let Some(who) = tester.as_mut() else {
-                return Err(Error::invalid("Web Push is tried by someone signed in: it goes to their own browsers"));
+                return Err(Error::invalid(
+                    "Web Push is tried by someone signed in: it goes to their own browsers",
+                ));
             };
             if !who.wants("webpush") {
                 who.agents.push("webpush".into());
@@ -433,7 +441,8 @@ impl Notifications {
         let mut failed = None;
         let kind = self.kind_of(&stored.row.implementation)?;
         for recipient in &notice.recipients {
-            let Some(settings) = crate::request::personal_settings(kind.id, &stored.row.settings, recipient) else {
+            let Some(settings) = crate::request::personal_settings(kind.id, &stored.row.settings, recipient)
+            else {
                 continue;
             };
             let one = Announcement::new(Body::Request { notice: crate::request::for_one(notice, recipient) });
@@ -541,7 +550,9 @@ impl Notifications {
             .all()
             .await?
             .into_iter()
-            .filter(|s| matches!(s.row.implementation.as_str(), "Email" | "MailGun" | "SendGrid") && !s.blocked(now))
+            .filter(|s| {
+                matches!(s.row.implementation.as_str(), "Email" | "MailGun" | "SendGrid") && !s.blocked(now)
+            })
             .collect();
         senders.sort_by_key(|s| (!s.row.on_request, s.row.id));
         Ok(senders.into_iter().next())

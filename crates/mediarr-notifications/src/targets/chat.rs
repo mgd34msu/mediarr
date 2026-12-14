@@ -65,7 +65,11 @@ async fn post_json(ctx: &Ctx, service: &str, url: &str, body: &Value, auth: Opti
 }
 
 fn lines(said: &Said, markdown: bool) -> String {
-    let mut text = if markdown { format!("**{}**\n{}", said.title, said.text) } else { format!("{}\n{}", said.title, said.text) };
+    let mut text = if markdown {
+        format!("**{}**\n{}", said.title, said.text)
+    } else {
+        format!("{}\n{}", said.title, said.text)
+    };
     if let Some(url) = &said.url {
         text.push('\n');
         text.push_str(url);
@@ -294,9 +298,14 @@ pub const MATRIX: Kind = Kind {
     supports: COMMON,
     fields: |_| {
         vec![
-            Field::url("homeserver", "Homeserver", "The address of the homeserver, such as https://matrix.example.org")
+            Field::url(
+                "homeserver",
+                "Homeserver",
+                "The address of the homeserver, such as https://matrix.example.org",
+            )
+            .required(),
+            Field::password("accessToken", "Access Token", "The access token of the account that posts")
                 .required(),
-            Field::password("accessToken", "Access Token", "The access token of the account that posts").required(),
             Field::text("roomId", "Room ID", "The room to post in, such as !abcdef:example.org").required(),
             Field::select(
                 "msgType",
@@ -333,9 +342,10 @@ impl Matrix {
         if !room.starts_with('#') {
             return Ok(room);
         }
-        let request = built(Request::get(&format!("{base}/_matrix/client/v3/directory/room/{}", segment(&room))))?
-            .header("Authorization", &format!("Bearer {}", self.0.str("accessToken")))
-            .map_err(Error::from)?;
+        let request =
+            built(Request::get(&format!("{base}/_matrix/client/v3/directory/room/{}", segment(&room))))?
+                .header("Authorization", &format!("Bearer {}", self.0.str("accessToken")))
+                .map_err(Error::from)?;
         let answer = net::json(ctx, "Matrix", request).await?;
         answer["room_id"]
             .as_str()
@@ -347,7 +357,8 @@ impl Matrix {
         let c = &self.0;
         let base = c.text("homeserver").trim_end_matches('/').to_string();
         let room = self.room(ctx, &base).await?;
-        let mut formatted = format!("<strong>{}</strong><br>{}", html(&said.title), html(&said.text).replace('\n', "<br>"));
+        let mut formatted =
+            format!("<strong>{}</strong><br>{}", html(&said.title), html(&said.text).replace('\n', "<br>"));
         if let Some(url) = &said.url {
             formatted.push_str(&format!("<br><a href=\"{}\">{}</a>", html(url), html(url)));
         }
@@ -388,11 +399,19 @@ pub const HOME_ASSISTANT: Kind = Kind {
     supports: COMMON,
     fields: |_| {
         vec![
-            Field::url("server", "Server", "The address of Home Assistant, such as http://homeassistant.local:8123")
-                .required(),
-            Field::password("accessToken", "Long-Lived Access Token", "Made in the profile of a Home Assistant user")
-                .required()
-                .link("https://developers.home-assistant.io/docs/auth_api/#long-lived-access-token"),
+            Field::url(
+                "server",
+                "Server",
+                "The address of Home Assistant, such as http://homeassistant.local:8123",
+            )
+            .required(),
+            Field::password(
+                "accessToken",
+                "Long-Lived Access Token",
+                "Made in the profile of a Home Assistant user",
+            )
+            .required()
+            .link("https://developers.home-assistant.io/docs/auth_api/#long-lived-access-token"),
             Field::text(
                 "service",
                 "Notify Service",
@@ -476,7 +495,12 @@ pub const BARK: Kind = Kind {
                 "level",
                 "Level",
                 "",
-                &[("active", "Active"), ("timeSensitive", "Time sensitive"), ("passive", "Passive"), ("critical", "Critical")],
+                &[
+                    ("active", "Active"),
+                    ("timeSensitive", "Time sensitive"),
+                    ("passive", "Passive"),
+                    ("critical", "Critical"),
+                ],
                 "active",
             ),
         ]
@@ -533,8 +557,12 @@ pub const MASTODON: Kind = Kind {
     supports: COMMON,
     fields: |_| {
         vec![
-            Field::url("server", "Server", "The address of the Mastodon server, such as https://mastodon.social")
-                .required(),
+            Field::url(
+                "server",
+                "Server",
+                "The address of the Mastodon server, such as https://mastodon.social",
+            )
+            .required(),
             Field::password(
                 "accessToken",
                 "Access Token",
@@ -545,7 +573,12 @@ pub const MASTODON: Kind = Kind {
                 "visibility",
                 "Visibility",
                 "",
-                &[("direct", "Mentioned people only"), ("private", "Followers only"), ("unlisted", "Unlisted"), ("public", "Public")],
+                &[
+                    ("direct", "Mentioned people only"),
+                    ("private", "Followers only"),
+                    ("unlisted", "Unlisted"),
+                    ("public", "Public"),
+                ],
                 "private",
             ),
         ]
@@ -562,8 +595,14 @@ impl Mastodon {
         let base = c.text("server").trim_end_matches('/').to_string();
         let status = crate::targets::cut_text(&lines(said, false), 500);
         let body = json!({ "status": status, "visibility": c.str("visibility") });
-        post_json(ctx, "Mastodon", &format!("{base}/api/v1/statuses"), &body, Some(format!("Bearer {}", c.str("accessToken"))))
-            .await
+        post_json(
+            ctx,
+            "Mastodon",
+            &format!("{base}/api/v1/statuses"),
+            &body,
+            Some(format!("Bearer {}", c.str("accessToken"))),
+        )
+        .await
     }
 }
 

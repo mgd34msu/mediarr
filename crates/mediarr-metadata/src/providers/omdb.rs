@@ -82,7 +82,9 @@ pub(crate) fn ratings(imdb_id: &str, found: &Value) -> Result<ExternalRatings> {
     for rating in found["Ratings"].as_array().into_iter().flatten() {
         let (Some(source), Some(value)) = (text(rating, "Source"), text(rating, "Value")) else { continue };
         let (id, url, votes) = match source.as_str() {
-            "Internet Movie Database" => ("imdb", Some(format!("https://www.imdb.com/title/{imdb_id}/")), votes),
+            "Internet Movie Database" => {
+                ("imdb", Some(format!("https://www.imdb.com/title/{imdb_id}/")), votes)
+            }
             "Rotten Tomatoes" => ("rottenTomatoes", None, None),
             "Metacritic" => ("metacritic", None, None),
             _ => continue,

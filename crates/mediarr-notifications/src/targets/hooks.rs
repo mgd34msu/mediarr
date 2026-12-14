@@ -962,11 +962,9 @@ pub const WEBHOOK: Kind = Kind {
             .advanced(),
         ]
     },
-    validate: |settings| {
-        match crate::request::check_template(Cfg(settings.clone()).str("jsonPayload")) {
-            Some(problem) => vec![("jsonPayload".into(), problem)],
-            None => Vec::new(),
-        }
+    validate: |settings| match crate::request::check_template(Cfg(settings.clone()).str("jsonPayload")) {
+        Some(problem) => vec![("jsonPayload".into(), problem)],
+        None => Vec::new(),
     },
     build: |settings| Ok(Box::new(Webhook(Cfg(settings.clone())))),
 };

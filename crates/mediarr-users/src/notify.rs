@@ -45,7 +45,8 @@ pub fn wants(settings: &UserNotificationSettings, agent: &str, kind: Notificatio
         "email" => true,
         "webpush" => settings.web_push,
         "discord" => {
-            settings.discord_id.as_deref().is_some_and(|d| !d.trim().is_empty()) || !settings.discord_ids.is_empty()
+            settings.discord_id.as_deref().is_some_and(|d| !d.trim().is_empty())
+                || !settings.discord_ids.is_empty()
         }
         "telegram" => settings.telegram_chat_id.as_deref().is_some_and(|c| !c.trim().is_empty()),
         "pushover" => settings.pushover_user_key.as_deref().is_some_and(|k| !k.trim().is_empty()),
@@ -63,7 +64,11 @@ fn notice_user(row: &user::Model) -> NoticeUser {
     NoticeUser {
         id: row.id,
         username: row.username.clone(),
-        display_name: row.display_name.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| row.username.clone()),
+        display_name: row
+            .display_name
+            .clone()
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| row.username.clone()),
         email: row.email.clone(),
         avatar: row.avatar.clone(),
     }
@@ -279,11 +284,17 @@ impl Users {
         };
         extra.push(NoticeField { name: "Request Status".into(), value: status.into() });
         if !request.whole && !request.items.is_empty() {
-            let label = if request.items.iter().all(|i| i.kind == "season") { "Requested Seasons" } else { "Requested" };
+            let label = if request.items.iter().all(|i| i.kind == "season") {
+                "Requested Seasons"
+            } else {
+                "Requested"
+            };
             let names: Vec<String> = request.items.iter().map(|i| i.name.clone()).collect();
             extra.push(NoticeField { name: label.into(), value: names.join(", ") });
         }
-        if let Some(reason) = request.decline_reason.as_ref().filter(|_| kind == NotificationType::RequestDeclined) {
+        if let Some(reason) =
+            request.decline_reason.as_ref().filter(|_| kind == NotificationType::RequestDeclined)
+        {
             extra.push(NoticeField { name: "Reason".into(), value: reason.clone() });
         }
         let requested_by = self.notice_user_of(&request.requested_by).await;
@@ -305,7 +316,11 @@ impl Users {
                 requested_by,
                 modified_by,
                 is_4k: request.is_4k,
-                items: if request.whole { Vec::new() } else { request.items.iter().map(|i| i.name.clone()).collect() },
+                items: if request.whole {
+                    Vec::new()
+                } else {
+                    request.items.iter().map(|i| i.name.clone()).collect()
+                },
                 status: request.status.as_str().into(),
             }),
             issue: None,
@@ -396,7 +411,9 @@ impl Users {
             extra.push(NoticeField { name: "Affected Episode".into(), value: episode.to_string() });
         }
         let notice_comment = match comment {
-            Some(c) => Some(NoticeComment { user: self.notice_user_of(&c.user).await, message: c.message.clone() }),
+            Some(c) => {
+                Some(NoticeComment { user: self.notice_user_of(&c.user).await, message: c.message.clone() })
+            }
             None => None,
         };
         let notice = RequestNotice {
@@ -458,7 +475,11 @@ impl Users {
     pub async fn test_recipient(&self, user_id: i64) -> Option<NoticeRecipient> {
         let row = user::Entity::find_by_id(user_id).one(self.conn()).await.ok()??;
         recipient(&row, RecipientRole::Manager, NotificationType::TestNotification).or_else(|| {
-            Some(NoticeRecipient { user: notice_user(&row), role: RecipientRole::Manager, ..NoticeRecipient::default() })
+            Some(NoticeRecipient {
+                user: notice_user(&row),
+                role: RecipientRole::Manager,
+                ..NoticeRecipient::default()
+            })
         })
     }
 }

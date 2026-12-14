@@ -10,7 +10,13 @@ use mediarr_server::{
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        // Building the API description and some deeply nested handlers need more than the
+        // 2 MiB a worker thread gets by default, most of all in a debug build.
+        .thread_stack_size(16 * 1024 * 1024)
+        .enable_all()
+        .build()
+    {
         Ok(runtime) => runtime,
         Err(e) => {
             let _ = writeln!(std::io::stderr(), "mediarr: could not start the async runtime: {e}");

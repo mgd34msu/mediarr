@@ -194,7 +194,8 @@ impl Users {
     /// what is known of them now (upstream's `GET /media`).
     pub async fn known_titles(&self, query: crate::model::MediaListQuery) -> Result<crate::model::MediaList> {
         use crate::model::{MediaList, MediaListEntry, MediaListFilter, MediaListSort};
-        let paging = mediarr_core::paging::Paging::new(query.page.unwrap_or(1), query.page_size.unwrap_or(20))?;
+        let paging =
+            mediarr_core::paging::Paging::new(query.page.unwrap_or(1), query.page_size.unwrap_or(20))?;
         let wanted = |media_type: &str| query.media_type.as_deref().is_none_or(|w| w == media_type);
         let mut titles: BTreeMap<(String, String, String), MediaListEntry> = BTreeMap::new();
         for row in request::Entity::find().all(self.conn()).await? {

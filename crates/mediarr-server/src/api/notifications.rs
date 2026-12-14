@@ -205,7 +205,10 @@ pub async fn test_new(
 
 /// Whoever tries a notification, as request notices reach them: the test notice of the
 /// request platform goes to their own channels too.
-async fn tester(core: &Core, me: Option<&mediarr_users::Identity>) -> Option<mediarr_core::announce::NoticeRecipient> {
+async fn tester(
+    core: &Core,
+    me: Option<&mediarr_users::Identity>,
+) -> Option<mediarr_core::announce::NoticeRecipient> {
     let me = me?;
     let users = core.service::<mediarr_users::Users>()?;
     users.test_recipient(me.id()).await
@@ -362,7 +365,10 @@ pub async fn push_info(State(core): State<Core>) -> ApiResult<WebPushInfo> {
     tag = "Notifications",
     responses((status = 200, description = "The browsers", body = Vec<PushSubscriptionView>), answers::Internal)
 )]
-pub async fn my_subscriptions(State(core): State<Core>, Caller(me): Caller) -> ApiResult<Vec<PushSubscriptionView>> {
+pub async fn my_subscriptions(
+    State(core): State<Core>,
+    Caller(me): Caller,
+) -> ApiResult<Vec<PushSubscriptionView>> {
     Ok(Json(webpush::subscriptions(&core.db().clone(), me.id()).await?))
 }
 
@@ -418,7 +424,10 @@ pub async fn delete_my_subscription(
     params(("id", description = "Id of the user")),
     responses((status = 200, description = "The browsers", body = Vec<PushSubscriptionView>), answers::Internal)
 )]
-pub async fn user_subscriptions(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<Vec<PushSubscriptionView>> {
+pub async fn user_subscriptions(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+) -> ApiResult<Vec<PushSubscriptionView>> {
     Ok(Json(webpush::subscriptions(&core.db().clone(), id).await?))
 }
 

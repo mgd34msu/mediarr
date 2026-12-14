@@ -69,8 +69,9 @@ impl Vapid {
             let public = URL_SAFE_NO_PAD.encode(signature::KeyPair::public_key(&pair).as_ref());
             return Ok(Self { public, pair });
         }
-        let pkcs8 = signature::EcdsaKeyPair::generate_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
-            .map_err(|_| crypto("a key could not be made"))?;
+        let pkcs8 =
+            signature::EcdsaKeyPair::generate_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+                .map_err(|_| crypto("a key could not be made"))?;
         let pair = signature::EcdsaKeyPair::from_pkcs8(
             &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
             pkcs8.as_ref(),
@@ -79,7 +80,10 @@ impl Vapid {
         .map_err(|_| crypto("the new key could not be read"))?;
         let public = URL_SAFE_NO_PAD.encode(signature::KeyPair::public_key(&pair).as_ref());
         settings
-            .set(&VapidSettings { vapid_public: public.clone(), vapid_private: STANDARD.encode(pkcs8.as_ref()) })
+            .set(&VapidSettings {
+                vapid_public: public.clone(),
+                vapid_private: STANDARD.encode(pkcs8.as_ref()),
+            })
             .await
             .map_err(|e| Error::Internal(e.to_string()))?;
         Ok(Self { public, pair })
@@ -96,8 +100,10 @@ impl Vapid {
         let audience = url.origin().ascii_serialization();
         let header = URL_SAFE_NO_PAD.encode(br#"{"typ":"JWT","alg":"ES256"}"#);
         let expires = mediarr_db::now().timestamp() + 12 * 3600;
-        let claims = URL_SAFE_NO_PAD
-            .encode(serde_json::to_vec(&json!({ "aud": audience, "exp": expires, "sub": subject })).unwrap_or_default());
+        let claims = URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&json!({ "aud": audience, "exp": expires, "sub": subject }))
+                .unwrap_or_default(),
+        );
         let unsigned = format!("{header}.{claims}");
         let signed = self
             .pair
@@ -225,7 +231,11 @@ pub async fn subscriptions(db: &mediarr_db::Db, user_id: i64) -> Result<Vec<Push
 }
 
 /// Keeps a browser for a user; one that was kept for someone else moves to this user.
-pub async fn register(db: &mediarr_db::Db, user_id: i64, input: PushSubscriptionInput) -> Result<PushSubscriptionView> {
+pub async fn register(
+    db: &mediarr_db::Db,
+    user_id: i64,
+    input: PushSubscriptionInput,
+) -> Result<PushSubscriptionView> {
     let endpoint = input.endpoint.trim().to_string();
     if !endpoint.starts_with("https://") || endpoint.len() > 2000 {
         return Err(Error::invalid("the push address is an https address of at most 2000 characters"));
@@ -364,7 +374,10 @@ impl WebPush {
             200..=299 => Ok(()),
             404 | 410 => {
                 push_subscription::Entity::delete_by_id(subscription.id).exec(ctx.db.conn()).await?;
-                tracing::info!(user = subscription.user_id, "a browser's push subscription expired and was forgotten");
+                tracing::info!(
+                    user = subscription.user_id,
+                    "a browser's push subscription expired and was forgotten"
+                );
                 Ok(())
             }
             _ => Err(net::failure("the push service", answer.status, &answer.body)),

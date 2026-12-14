@@ -181,9 +181,13 @@ pub async fn test_new(
     Query(query): Query<MediaServerTestQuery>,
     Body(input): Body<MediaServerInput>,
 ) -> ApiResult<MediaServerTest> {
-    let input =
-        with_plex_token(&core, input, &MediaServerSaveQuery { use_plex_account: query.use_plex_account }, &me)
-            .await?;
+    let input = with_plex_token(
+        &core,
+        input,
+        &MediaServerSaveQuery { use_plex_account: query.use_plex_account },
+        &me,
+    )
+    .await?;
     Ok(Json(servers(&core)?.test_input(&input, query.id).await?))
 }
 
