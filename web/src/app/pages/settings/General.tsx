@@ -66,6 +66,23 @@ export const SECTIONS: Record<string, SectionSpec> = {
     title: "History",
     fields: { commandHistoryDays: { label: "Days finished commands are kept", whole: true } },
   },
+  importLists: {
+    title: "Import list options",
+    about: "What happens to titles that are in the library but on none of the lists. Only done when every list could be read.",
+    fields: {
+      listSyncLevel: {
+        label: "Clean library level",
+        help: "Remove and delete removes the files of the title too: with lists that are empty by mistake that can wipe the library.",
+        options: [
+          ["disabled", "Disabled"],
+          ["logOnly", "Log only"],
+          ["keepAndUnmonitor", "Keep and unmonitor"],
+          ["removeAndKeep", "Remove and keep files"],
+          ["removeAndDelete", "Remove and delete files"],
+        ],
+      },
+    },
+  },
   indexers: {
     title: "Indexers",
     fields: {
@@ -246,7 +263,7 @@ export function LoadedSection({ name }: { name: string }) {
 }
 
 /** Sections shown on a page of their own instead. */
-const ELSEWHERE = new Set(["downloadHandling", "releases", "mediaManagement"]);
+const ELSEWHERE = new Set(["downloadHandling", "releases", "mediaManagement", "importLists"]);
 
 /** Every section of settings the server has, the ones media types bring included. */
 export function GeneralSettingsPage() {

@@ -9,6 +9,9 @@ import type {
   BlocklistItem,
   DownloadClientKind,
   DownloadClientView,
+  ImportListExclusionResource,
+  ImportListResource,
+  ImportListSchema,
   QueueItem,
   QueueSummary,
   RemotePathMapping,
@@ -126,6 +129,28 @@ export const downloadClientKindsQuery = () =>
 export const downloadClientsQuery = () =>
   queryOptions({ queryKey: ["downloadClient", "list"], queryFn: ({ signal }) => apiGet<DownloadClientView[]>("/downloadclient", signal) });
 
+export const importListSchemaQuery = () =>
+  queryOptions({
+    queryKey: ["importList", "schema"],
+    queryFn: ({ signal }) => apiGet<ImportListSchema>("/importlist/schema", signal),
+    // The kinds are fixed for as long as the server runs.
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+
+export const importListsQuery = () => queryOptions({ queryKey: ["importList", "list"], queryFn: ({ signal }) => apiGet<ImportListResource[]>("/importlist", signal) });
+
+export interface ExclusionView {
+  page: number;
+  search: string;
+}
+
+export const importListExclusionsQuery = (view: ExclusionView) =>
+  queryOptions({
+    queryKey: ["importListExclusion", view],
+    queryFn: ({ signal }) => apiGet<Page<ImportListExclusionResource>>(withQuery("/exclusions", { page: view.page, pageSize: PAGE_SIZE, search: view.search }), signal),
+    placeholderData: keepPreviousData,
+  });
+
 export const remotePathMappingsQuery = () =>
   queryOptions({ queryKey: ["remotePathMapping"], queryFn: ({ signal }) => apiGet<RemotePathMapping[]>("/remotepathmapping", signal) });
 
@@ -186,6 +211,9 @@ const ALSO: Record<string, string[]> = {
   queue: ["blocklist"],
   // Indexers and proxies carry tags; what a tag is used by counts them.
   indexer: ["tag"],
+  // Lists carry tags, and the health says when they fail or have lost their root folder.
+  importList: ["tag", "health"],
+  rootFolder: ["importList"],
   indexerProxy: ["tag"],
 };
 

@@ -14,6 +14,7 @@ pub mod commands;
 pub mod core_extras;
 pub mod downloads;
 pub mod events;
+pub mod importlists;
 pub mod indexers;
 pub mod notifications;
 pub mod library;
@@ -260,6 +261,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .merge(metafiles::routes())
         .merge(core_extras::routes())
         .merge(notifications::routes())
+        .merge(importlists::routes())
 }
 
 pub fn router() -> Router<Core> {
