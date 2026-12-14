@@ -281,6 +281,11 @@ impl Extension for MusicExtension {
             TaskDefinition::every(commands::REFRESH_ARTIST, Duration::from_secs(24 * 3600))
                 .min(Duration::from_secs(12 * 3600)),
         )?;
+        // And look through the artists' folders every 24 hours.
+        core.scheduler().register(
+            TaskDefinition::every(commands::RESCAN_FOLDERS, Duration::from_secs(24 * 3600))
+                .min(Duration::from_secs(6 * 3600)),
+        )?;
         core.health().register(Arc::new(RemovedArtistCheck(core.clone())));
         core.health().register(Arc::new(FingerprintCheck(core.clone())));
         core.provide(artists);

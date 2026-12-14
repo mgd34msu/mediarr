@@ -1,9 +1,10 @@
 //! The targets that belong to a media setup: Discord, Plex, Emby and Jellyfin (MediaBrowser),
-//! Kodi (Xbmc) and Synology's indexer.
+//! Kodi (Xbmc), Subsonic and Synology's indexer.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use md5::Digest as _;
 use mediarr_core::announce::{Announcement, AnnouncementKind, Body, FileInfo, ReleaseInfo, TitleInfo};
 use mediarr_fs::Program;
 use mediarr_http::Request;
@@ -906,6 +907,146 @@ impl Target for MediaBrowser {
             &format!("{} - Test Notification", ctx.app.name),
             &format!("This is a test message from {}", ctx.app.name),
             "Normal",
+        )
+        .await
+    }
+}
+
+// ----- Subsonic -----------------------------------------------------------------------------
+
+pub const SUBSONIC: Kind = Kind {
+    id: "Subsonic",
+    name: "Subsonic",
+    link: "http://subsonic.org/",
+    message: None,
+    supports: &[
+        AnnouncementKind::Grab,
+        AnnouncementKind::ImportComplete,
+        AnnouncementKind::Rename,
+        AnnouncementKind::TitleAdded,
+        AnnouncementKind::TitleDelete,
+        AnnouncementKind::ItemDelete,
+        AnnouncementKind::HealthIssue,
+        AnnouncementKind::Retag,
+    ],
+    fields: |_| {
+        vec![
+            Field::text("host", "Host", "").required(),
+            Field::number("port", "Port", "", 1..=65535, 4040),
+            Field::text(
+                "urlBase",
+                "URL Base",
+                "Adds a prefix to the Subsonic url, e.g. http://[host]:[port]/[urlBase]/rest",
+            )
+            .advanced(),
+            Field::text("username", "Username", ""),
+            Field::password("password", "Password", ""),
+            Field::checkbox("notify", "Notify with Chat Message", "", false),
+            Field::checkbox("updateLibrary", "Update Library", "Update Library on Download & Rename?", false),
+            Field::checkbox("useSsl", "Use SSL", "Connect to Subsonic over HTTPS instead of HTTP", false),
+        ]
+    },
+    validate: |settings| {
+        let c = Cfg(settings.clone());
+        let mut out = Vec::new();
+        if !valid_host(c.str("host")) {
+            problem(&mut out, "host", "must be a host name without a path");
+        }
+        if !valid_url_base(c.str("urlBase")) {
+            problem(&mut out, "urlBase", "must start with / and not end with one");
+        }
+        out
+    },
+    build: |settings| Ok(Box::new(Subsonic(Cfg(settings.clone())))),
+};
+
+struct Subsonic(Cfg);
+
+impl Subsonic {
+    /// A call of the Subsonic API. The password travels as a salted token (API 1.13 and
+    /// later) rather than in clear in the address; answers are asked for as JSON.
+    fn request(&self, method: &str, query: &[(&str, &str)]) -> Result<Request> {
+        let c = &self.0;
+        let mut url = format!(
+            "{}/rest/{method}?f=json&c={}&v=1.15.0",
+            net::base_url(c.flag("useSsl"), c.str("host"), c.int("port"), c.str("urlBase")),
+            url_encoded("Mediarr"),
+        );
+        let user = c.str("username");
+        if !user.trim().is_empty() {
+            let mut seed = [0u8; 12];
+            getrandom::fill(&mut seed).map_err(|e| Error::invalid(e.to_string()))?;
+            let salt: String = seed.iter().map(|b| format!("{b:02x}")).collect();
+            let token = md5::Md5::digest(format!("{}{salt}", c.str("password")).as_bytes());
+            let token: String = token.iter().map(|b| format!("{b:02x}")).collect();
+            url.push_str(&format!("&u={}&t={token}&s={salt}", url_encoded(user)));
+        }
+        for (key, value) in query {
+            url.push_str(&format!("&{key}={}", url_encoded(value)));
+        }
+        built(Request::get(&url))
+    }
+
+    /// Sends a call and reads Subsonic's own verdict, which arrives with status 200 either way.
+    async fn call(&self, ctx: &Ctx, method: &str, query: &[(&str, &str)]) -> Result<Value> {
+        let answer = net::send(ctx, "Subsonic", self.request(method, query)?).await?;
+        let body = answer.json("Subsonic")?;
+        let response = body
+            .get("subsonic-response")
+            .ok_or_else(|| Error::service("Subsonic", "Invalid Response, Check Server Settings"))?;
+        if response.get("status").and_then(Value::as_str) == Some("ok") {
+            return Ok(response.clone());
+        }
+        let error = response.get("error");
+        let message = error
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("Subsonic returned error, check settings")
+            .to_string();
+        match error.and_then(|e| e.get("code")).and_then(Value::as_i64) {
+            Some(40) | Some(41) => Err(Error::Authentication { service: "Subsonic".into(), message }),
+            _ => Err(Error::service("Subsonic", message)),
+        }
+    }
+
+    async fn notify(&self, ctx: &Ctx, header: &str, text: &str) -> Result<()> {
+        if !self.0.flag("notify") {
+            return Ok(());
+        }
+        self.call(ctx, "addChatMessage", &[("message", &format!("{header} - {text}"))]).await.map(drop)
+    }
+
+    async fn scan(&self, ctx: &Ctx) -> Result<()> {
+        if !self.0.flag("updateLibrary") {
+            return Ok(());
+        }
+        self.call(ctx, "startScan", &[]).await.map(drop)
+    }
+}
+
+#[async_trait::async_trait]
+impl Target for Subsonic {
+    async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
+        let note = describe(announcement, &ctx.usage_of(announcement), &ctx.app);
+        match &announcement.body {
+            Body::ImportComplete { .. } => {
+                let notified = self.notify(ctx, &note.branded, &note.body).await;
+                notified.and(self.scan(ctx).await)
+            }
+            Body::Rename { .. } => self.scan(ctx).await,
+            _ => self.notify(ctx, &note.branded, &note.body).await,
+        }
+    }
+
+    async fn test(&self, ctx: &Ctx) -> Result<()> {
+        let answer = self.call(ctx, "ping", &[]).await?;
+        if answer.get("version").and_then(Value::as_str).is_none() {
+            return Err(Error::service("Subsonic", "Could not read version from Subsonic"));
+        }
+        self.notify(
+            ctx,
+            &format!("{} - Test Notification", ctx.app.name),
+            "Success! Subsonic has been successfully configured!",
         )
         .await
     }
