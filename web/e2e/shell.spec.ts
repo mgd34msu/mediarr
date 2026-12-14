@@ -381,7 +381,7 @@ test("dialogs and messages about things with long names fit the window", async (
 
     await page.goto("/settings/tags");
     await look(`Rename ${long.tag.label}`, `Rename ${long.tag.label}`, []);
-    await look(`Delete ${long.tag.label}`, `Delete ${long.tag.label}?`, ["2 titles"]);
+    await look(`Delete ${long.tag.label}`, `${long.tag.label} is in use`, ["2 titles"]);
 
     await page.goto("/system/backups");
     await expect(rows(page, "Backups").filter({ hasText: long.backup.name })).toHaveCount(1);

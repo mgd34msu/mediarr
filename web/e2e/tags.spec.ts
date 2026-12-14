@@ -99,7 +99,7 @@ test("a tag that is in use says by what, is not deleted, and is deleted once not
   const inUse = page.getByRole("dialog", { name: `${label} is in use` });
   await expect(inUse).toContainText("It cannot be deleted while something carries it (1 title).");
   await expect(inUse.getByRole("button", { name: "Delete tag" })).toHaveCount(0);
-  await inUse.getByRole("button", { name: "Close" }).click();
+  await inUse.getByRole("button", { name: "Understood" }).click();
   await expect(inUse).toHaveCount(0);
   // The server says the same to a client that asks anyway.
   const refused = await request.delete(`/api/v1/tag/${tag.id}`);
