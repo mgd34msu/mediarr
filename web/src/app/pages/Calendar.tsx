@@ -12,6 +12,7 @@ import { Switch } from "@/ui/form";
 import { PageHeader } from "@/ui/PageHeader";
 import { useToast } from "@/ui/toast";
 import { Artwork } from "./MetadataSearch";
+import { t } from "@/lib/i18n";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -77,39 +78,39 @@ export function CalendarPage() {
   const types = useQuery(mediaTypesQuery());
   const entries = useQuery(calendarQuery({ start: iso(days[0] ?? first), end: iso(days[41] ?? first), unmonitored }));
   const heading = first.toLocaleDateString(undefined, { month: "long", year: "numeric" });
-  usePageTitle(heading, "Calendar");
+  usePageTitle(heading, t("Calendar"));
   const today = iso(new Date());
 
   return (
     <>
       <PageHeader
-        title="Calendar"
+        title={t("Calendar")}
         description={heading}
         actions={
           <Button
             icon="restore"
             onClick={() => {
               void navigator.clipboard.writeText(calendarFeedUrl(unmonitored)).then(
-                () => toast.show("ok", "The address of the iCal feed was copied"),
-                () => toast.show("danger", `The feed is at ${calendarFeedUrl(unmonitored)}`),
+                () => toast.show("ok", t("The address of the iCal feed was copied")),
+                () => toast.show("danger", t("The feed is at {calendarFeedUrl}", { calendarFeedUrl: calendarFeedUrl(unmonitored) })),
               );
             }}
           >
-            Copy iCal feed
+            {t("Copy iCal feed")}
           </Button>
         }
       />
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <IconButton icon="chevronLeft" label="Month before" onClick={() => void navigate({ search: { month: shiftMonth(month, -1) } })} />
+        <IconButton icon="chevronLeft" label={t("Month before")} onClick={() => void navigate({ search: { month: shiftMonth(month, -1) } })} />
         <Button variant="quiet" onClick={() => void navigate({ search: { month: "" } })}>
-          Today
+          {t("Today")}
         </Button>
-        <IconButton icon="chevronRight" label="Month after" onClick={() => void navigate({ search: { month: shiftMonth(month, 1) } })} />
+        <IconButton icon="chevronRight" label={t("Month after")} onClick={() => void navigate({ search: { month: shiftMonth(month, 1) } })} />
         <div className="ml-auto sm:w-64">
-          <Switch label="Show unmonitored" checked={unmonitored} onChange={setUnmonitored} />
+          <Switch label={t("Show unmonitored")} checked={unmonitored} onChange={setUnmonitored} />
         </div>
       </div>
-      <QueryView query={entries} loading="Loading the calendar" failure="The calendar could not be loaded.">
+      <QueryView query={entries} loading={t("Loading the calendar")} failure={t("The calendar could not be loaded.")}>
         {(list) => {
           const byDay = new Map<string, CalendarEntry[]>();
           for (const entry of list) {
@@ -167,7 +168,7 @@ export function CalendarPage() {
                       </ul>
                     </li>
                   ))}
-                {byDay.size === 0 ? <li className="text-sm text-ink-muted">Nothing comes out this month.</li> : null}
+                {byDay.size === 0 ? <li className="text-sm text-ink-muted">{t("Nothing comes out this month.")}</li> : null}
               </ol>
             </>
           );

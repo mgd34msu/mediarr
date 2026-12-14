@@ -10,6 +10,7 @@ import { Button } from "@/ui/Button";
 import { Banner, EmptyState, ErrorState, Loading } from "@/ui/feedback";
 import { PageHeader } from "@/ui/PageHeader";
 import { PosterGrid } from "./Cards";
+import { t } from "@/lib/i18n";
 
 const MEDIA: readonly string[] = ["movie", "series", "person", "collection", "artist"];
 
@@ -56,8 +57,8 @@ function InfiniteResults({ params }: { params: DiscoverListParams }) {
     staleTime: 5 * 60_000,
   });
   if (!pages.data) {
-    if (pages.error) return <ErrorState title="This list could not be loaded." error={pages.error} onRetry={() => void pages.refetch()} />;
-    return <Loading label="Loading the list" />;
+    if (pages.error) return <ErrorState title={t("This list could not be loaded.")} error={pages.error} onRetry={() => void pages.refetch()} />;
+    return <Loading label={t("Loading the list")} />;
   }
   const seen = new Set<string>();
   const entries: DiscoverEntry[] = [];
@@ -69,16 +70,16 @@ function InfiniteResults({ params }: { params: DiscoverListParams }) {
       entries.push(entry);
     }
   }
-  if (entries.length === 0) return <EmptyState icon="search" title="Nothing here" />;
+  if (entries.length === 0) return <EmptyState icon="search" title={t("Nothing here")} />;
   return (
     <div className="flex flex-col gap-6">
-      {pages.data.pages.some((page) => page.stale) ? <Banner tone="warn" title="Some of this is from the cache: the provider could not be reached." /> : null}
+      {pages.data.pages.some((page) => page.stale) ? <Banner tone="warn" title={t("Some of this is from the cache: the provider could not be reached.")} /> : null}
       <PosterGrid entries={entries} />
-      {pages.error ? <ErrorState title="The next page could not be loaded." error={pages.error} onRetry={() => void pages.fetchNextPage()} /> : null}
+      {pages.error ? <ErrorState title={t("The next page could not be loaded.")} error={pages.error} onRetry={() => void pages.fetchNextPage()} /> : null}
       {pages.hasNextPage ? (
         <div className="flex justify-center">
           <Button busy={pages.isFetchingNextPage} onClick={() => void pages.fetchNextPage()}>
-            Show more
+            {t("Show more")}
           </Button>
         </div>
       ) : null}
@@ -87,13 +88,13 @@ function InfiniteResults({ params }: { params: DiscoverListParams }) {
 }
 
 const LIST_TITLE: Record<string, string> = {
-  trending: "Trending",
-  popular: "Popular",
-  upcoming: "Upcoming",
-  topRated: "Best rated",
-  nowPlaying: "Now playing",
-  recommendations: "Recommended",
-  similar: "Similar",
+  trending: t("Trending"),
+  popular: t("Popular"),
+  upcoming: t("Upcoming"),
+  topRated: t("Best rated"),
+  nowPlaying: t("Now playing"),
+  recommendations: t("Recommended"),
+  similar: t("Similar"),
 };
 
 /** One Discover list as a whole page. */
@@ -101,7 +102,7 @@ export function DiscoverListPage() {
   const search = useSearch({ from: "/discover/list" });
   const { title, ...params } = search;
   const heading = title ?? `${LIST_TITLE[params.list] ?? "Discover"}${params.media === "movie" ? " films" : params.media === "series" ? " series" : ""}`;
-  usePageTitle(heading, "Discover");
+  usePageTitle(heading, t("Discover"));
   return (
     <>
       <PageHeader title={heading} />
@@ -116,7 +117,7 @@ export function DiscoverSearchPage() {
   const navigate = useNavigate();
   const [textValue, setTextValue] = useState(q);
   const [tab, setTab] = useState<"titles" | "music">("titles");
-  usePageTitle(q ? `“${q}”` : "Search", "Discover");
+  usePageTitle(q ? `“${q}”` : t("Search"), t("Discover"));
   const music = useQuery(discoverMusicQuery(tab === "music" ? q : ""));
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -124,10 +125,10 @@ export function DiscoverSearchPage() {
   };
   return (
     <>
-      <PageHeader title="Search" />
+      <PageHeader title={t("Search")} />
       <form role="search" onSubmit={submit} className="mb-4 flex gap-2">
         <label className="sr-only" htmlFor="discover-search-page">
-          Search
+          {t("Search")}
         </label>
         <input
           id="discover-search-page"
@@ -137,14 +138,14 @@ export function DiscoverSearchPage() {
           className="min-h-11 w-full min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 text-base sm:text-sm"
         />
         <Button variant="primary" type="submit" icon="search">
-          Search
+          {t("Search")}
         </Button>
       </form>
-      <div role="tablist" aria-label="What to search" className="mb-6 flex gap-1 border-b border-line">
+      <div role="tablist" aria-label={t("What to search")} className="mb-6 flex gap-1 border-b border-line">
         {(
           [
-            ["titles", "Films, series and people"],
-            ["music", "Music"],
+            ["titles", t("Films, series and people")],
+            ["music", t("Music")],
           ] as const
         ).map(([value, label]) => (
           <button
@@ -160,12 +161,12 @@ export function DiscoverSearchPage() {
         ))}
       </div>
       {q === "" ? (
-        <EmptyState icon="search" title="Search for something to request" />
+        <EmptyState icon="search" title={t("Search for something to request")} />
       ) : tab === "titles" ? (
         <InfiniteResults key={q} params={{ list: "search", term: q }} />
       ) : (
-        <QueryView query={music} loading="Searching music" failure="Music could not be searched.">
-          {(results) => (results.results.length === 0 ? <EmptyState icon="music" title="No artists found" /> : <PosterGrid entries={results.results} />)}
+        <QueryView query={music} loading={t("Searching music")} failure={t("Music could not be searched.")}>
+          {(results) => (results.results.length === 0 ? <EmptyState icon="music" title={t("No artists found")} /> : <PosterGrid entries={results.results} />)}
         </QueryView>
       )}
     </>
@@ -190,9 +191,9 @@ function Credits({ title, credits }: { title: string; credits: PersonCredit[] })
 export function PersonPage() {
   const { id } = useParams({ from: "/discover/person/$id" });
   const person = useQuery(personQuery(id));
-  usePageTitle(person.data?.name, "Discover");
+  usePageTitle(person.data?.name, t("Discover"));
   return (
-    <QueryView query={person} loading="Loading the person" failure="The person could not be loaded.">
+    <QueryView query={person} loading={t("Loading the person")} failure={t("The person could not be loaded.")}>
       {(detail) => {
         const picture = pictureOf(detail.images, 500, "headshot", "poster");
         const facts = [
@@ -219,8 +220,8 @@ export function PersonPage() {
                 {detail.biography ? <p className="mt-4 max-w-3xl text-sm whitespace-pre-line">{detail.biography}</p> : null}
               </div>
             </header>
-            <Credits title="Appearances" credits={cast} />
-            <Credits title="Crew" credits={crew} />
+            <Credits title={t("Appearances")} credits={cast} />
+            <Credits title={t("Crew")} credits={crew} />
           </article>
         );
       }}
@@ -232,9 +233,9 @@ export function PersonPage() {
 export function CollectionPage() {
   const { id } = useParams({ from: "/discover/collection/$id" });
   const collection = useQuery(collectionQuery(id));
-  usePageTitle(collection.data?.name, "Discover");
+  usePageTitle(collection.data?.name, t("Discover"));
   return (
-    <QueryView query={collection} loading="Loading the collection" failure="The collection could not be loaded.">
+    <QueryView query={collection} loading={t("Loading the collection")} failure={t("The collection could not be loaded.")}>
       {(detail) => {
         const backdrop = pictureOf(detail.images, undefined, "fanart");
         return (
@@ -244,14 +245,14 @@ export function CollectionPage() {
               <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/80 to-canvas/30" />
               <div className="relative px-4 pt-32 pb-6 sm:px-6">
                 <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{detail.name}</h1>
-                <p className="mt-1 text-ink-muted">{detail.parts.length} films</p>
+                <p className="mt-1 text-ink-muted">{t("{length} films", { length: detail.parts.length })}</p>
                 {detail.overview ? <p className="mt-3 max-w-3xl text-sm">{detail.overview}</p> : null}
               </div>
             </header>
             <PosterGrid entries={detail.parts} />
             <p className="mt-6 text-sm text-ink-muted">
               <Link to="/discover" className="text-accent hover:underline">
-                Back to Discover
+                {t("Back to Discover")}
               </Link>
             </p>
           </article>

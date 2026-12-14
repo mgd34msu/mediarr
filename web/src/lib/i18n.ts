@@ -14,7 +14,7 @@ import { catalogueFor, LOCALES } from "./locales";
 export type MessageKey = keyof typeof en;
 
 /** Values put into a message where it names them in braces: `{count}`. */
-export type MessageValues = Record<string, string | number>;
+export type MessageValues = Record<string, string | number | null | undefined>;
 
 const KEY = "mediarr-locale";
 const english: Record<string, string> = en;
@@ -29,8 +29,8 @@ export function t(key: MessageKey, values?: MessageValues): string {
   if (!values) return text;
   return text.replace(/\{([A-Za-z0-9_]+)\}/g, (whole, name: string) => {
     const value = values[name];
-    if (value === undefined) return whole;
-    return typeof value === "number" ? formatNumber(value) : value;
+    if (!(name in values)) return whole;
+    return typeof value === "number" ? formatNumber(value) : (value ?? "");
   });
 }
 

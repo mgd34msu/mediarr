@@ -1,5 +1,6 @@
 import { type ReactNode, useId } from "react";
 import { cn } from "./cn";
+import { t } from "@/lib/i18n";
 
 export interface Column<Row> {
   /** Stable name of the column. */
@@ -44,7 +45,7 @@ function SelectAll<Row>({ id, rows, rowKey, selection }: { id?: string; rows: Ro
       id={id}
       type="checkbox"
       className={box}
-      aria-label="Select all"
+      aria-label={t("Select all")}
       checked={keys.length > 0 && chosen === keys.length}
       ref={(element) => {
         if (element) element.indeterminate = chosen > 0 && chosen < keys.length;
@@ -103,7 +104,7 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions, selection
               ))}
               {actions ? (
                 <th scope="col" className="px-4 py-3">
-                  <span className="sr-only">Actions</span>
+                  <span className="sr-only">{t("Actions")}</span>
                 </th>
               ) : null}
             </tr>
@@ -136,7 +137,7 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions, selection
         <div className="mb-2 flex min-h-11 items-center gap-3 px-4 text-sm md:hidden">
           <SelectAll id={`${allId}-cards`} rows={rows} rowKey={rowKey} selection={selection} />
           <label htmlFor={`${allId}-cards`} aria-hidden="true" className="cursor-pointer">
-            Select all
+            {t("Select all")}
           </label>
         </div>
       ) : null}

@@ -21,6 +21,7 @@ import { SelectField } from "@/ui/form";
 import { Artwork } from "./MetadataSearch";
 import { NotFound } from "./NotFound";
 import { TitleEditor } from "./title/TitleEditor";
+import { t } from "@/lib/i18n";
 
 const secondaryLink = "inline-flex min-h-11 items-center gap-2 rounded-lg border border-line px-4 text-sm font-medium";
 
@@ -40,9 +41,9 @@ export function AreaUnknown({ types }: { types: UseQueryResult<MediaTypeDescript
       {/* The page still has its heading, for those who find their way by headings; it names
           no more than the library, because which part of it this is is not known yet. */}
       <div data-unknown="">
-        <PageHeader title="Library" />
+        <PageHeader title={t("Library")} />
       </div>
-      <QueryView query={types} loading="Loading the library" failure="The media types could not be loaded, so this part of the library cannot be shown.">
+      <QueryView query={types} loading={t("Loading the library")} failure={t("The media types could not be loaded, so this part of the library cannot be shown.")}>
         {() => null}
       </QueryView>
     </>
@@ -61,7 +62,7 @@ function columns(type: MediaTypeDescriptor, stats: Map<number, TitleStats>): Col
         </Link>
       ),
     },
-    { id: "year", header: "Year", cell: (title) => title.year ?? "" },
+    { id: "year", header: t("Year"), cell: (title) => title.year ?? "" },
     ...type.titleFields
       .filter((field) => field.inList)
       .map(
@@ -77,13 +78,13 @@ function columns(type: MediaTypeDescriptor, stats: Map<number, TitleStats>): Col
       ),
     {
       id: "versions",
-      header: "Versions",
+      header: t("Versions"),
       cell: (title) => (
         <span className="flex flex-wrap justify-end gap-1 md:justify-start">
           {title.versions.map((version) => (
             <Badge key={version.id} tone={version.monitored ? "accent" : "neutral"}>
               {version.name}
-              <span className="sr-only">{version.monitored ? ", monitored" : ", not monitored"}</span>
+              <span className="sr-only">{version.monitored ? t(", monitored") : t(", not monitored")}</span>
             </Badge>
           ))}
         </span>
@@ -91,14 +92,14 @@ function columns(type: MediaTypeDescriptor, stats: Map<number, TitleStats>): Col
     },
     {
       id: "files",
-      header: "On disk",
+      header: t("On disk"),
       wideOnly: true,
       cell: (title) => {
         const stat = stats.get(title.id);
-        return stat && stat.fileCount > 0 ? `${stat.fileCount} ${stat.fileCount === 1 ? "file" : "files"} · ${formatBytes(stat.sizeOnDisk)}` : <Badge tone="warn">Missing</Badge>;
+        return stat && stat.fileCount > 0 ? `${stat.fileCount} ${stat.fileCount === 1 ? "file" : "files"} · ${formatBytes(stat.sizeOnDisk)}` : <Badge tone="warn">{t("Missing")}</Badge>;
       },
     },
-    { id: "added", header: "Added", wideOnly: true, cell: (title) => formatRelative(title.addedAt) },
+    { id: "added", header: t("Added"), wideOnly: true, cell: (title) => formatRelative(title.addedAt) },
   ];
 }
 
@@ -162,7 +163,7 @@ function Gallery({ type, titles, stats, overview }: { type: MediaTypeDescriptor;
                 {[title.year, status, stat && stat.fileCount > 0 ? formatBytes(stat.sizeOnDisk) : undefined].filter((part) => part !== undefined && part !== null && part !== "").join(" · ")}
               </p>
               {overview && title.overview ? <p className="mt-2 line-clamp-3 text-sm leading-relaxed">{title.overview}</p> : null}
-              {!monitored ? <Badge tone="neutral">Not monitored</Badge> : null}
+              {!monitored ? <Badge tone="neutral">{t("Not monitored")}</Badge> : null}
             </div>
           </li>
         );
@@ -196,7 +197,7 @@ export function LibraryPage() {
   const byTitle = new Map((stats.data ?? []).map((stat) => [stat.titleId, stat]));
   const [selected, setSelected] = useState<Set<string | number>>(() => new Set());
   const [editing, setEditing] = useState(false);
-  usePageTitle(known && !type ? "Not found" : type?.plural);
+  usePageTitle(known && !type ? t("Not found") : type?.plural);
   usePageWithinRange(list, view.page, (page) => void navigate({ search: { page, q: view.q }, replace: true }));
 
   if (known && !type) return <NotFound />;
@@ -212,19 +213,19 @@ export function LibraryPage() {
             {type.id === "movie" ? (
               <Link to="/$area/collections" params={{ area: type.area }} className={secondaryLink}>
                 <Icon name="library" className="size-4" />
-                Collections
+                {t("Collections")}
               </Link>
             ) : null}
             {type.itemKinds.length > 0 ? (
               <Link to="/$area/pass" params={{ area: type.area }} className={secondaryLink}>
                 <Icon name="check" className="size-4" />
-                {type.itemKinds[0]?.label} pass
+                {t("{label} pass", { label: type.itemKinds[0]?.label })}
               </Link>
             ) : null}
             {type.api !== "" ? (
               <Link to="/$area/import" params={{ area: type.area }} className={secondaryLink}>
                 <Icon name="folder" className="size-4" />
-                Import existing
+                {t("Import existing")}
               </Link>
             ) : null}
             {hasMetadata ? (
@@ -235,7 +236,7 @@ export function LibraryPage() {
                 className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-accent px-4 text-sm font-medium text-on-accent"
               >
                 <Icon name="search" className="size-4" />
-                Find {type.titlePlural.toLowerCase()}
+                {t("Find {titlePlural}", { titlePlural: type.titlePlural.toLowerCase() })}
               </Link>
             ) : null}
           </>
@@ -244,20 +245,20 @@ export function LibraryPage() {
       <div className="mb-4 flex flex-wrap items-end gap-3">
         <SearchBox
           key={view.q}
-          label={`Search ${type.plural.toLowerCase()}`}
+          label={t("Search {plural}", { plural: type.plural.toLowerCase() })}
           value={view.q}
           onSearch={(q) => void navigate({ search: { page: 1, q } })}
           className="w-full sm:max-w-sm"
         />
         <div className="w-40">
-          <SelectField label="Show as" value={look.layout} onChange={(event) => setLook({ layout: event.target.value as Layout })}>
-            <option value="table">Table</option>
-            <option value="posters">Posters</option>
-            <option value="overview">Overview</option>
+          <SelectField label={t("Show as")} value={look.layout} onChange={(event) => setLook({ layout: event.target.value as Layout })}>
+            <option value="table">{t("Table")}</option>
+            <option value="posters">{t("Posters")}</option>
+            <option value="overview">{t("Overview")}</option>
           </SelectField>
         </div>
         <div className="w-44">
-          <SelectField label="Sort by" value={sortBy} onChange={(event) => choose({ sortBy: event.target.value })}>
+          <SelectField label={t("Sort by")} value={sortBy} onChange={(event) => choose({ sortBy: event.target.value })}>
             {type.sortKeys.map((key) => (
               <option key={key.id} value={key.id}>
                 {key.label}
@@ -266,16 +267,16 @@ export function LibraryPage() {
           </SelectField>
         </div>
         <div className="w-36">
-          <SelectField label="Order" value={look.descending ? "desc" : "asc"} onChange={(event) => choose({ descending: event.target.value === "desc" })}>
-            <option value="asc">Ascending</option>
-            <option value="desc">Descending</option>
+          <SelectField label={t("Order")} value={look.descending ? "desc" : "asc"} onChange={(event) => choose({ descending: event.target.value === "desc" })}>
+            <option value="asc">{t("Ascending")}</option>
+            <option value="desc">{t("Descending")}</option>
           </SelectField>
         </div>
         <div className="w-40">
-          <SelectField label="Monitored" value={look.monitored} onChange={(event) => choose({ monitored: event.target.value as LibraryLook["monitored"] })}>
-            <option value="">All</option>
-            <option value="true">Monitored</option>
-            <option value="false">Not monitored</option>
+          <SelectField label={t("Monitored")} value={look.monitored} onChange={(event) => choose({ monitored: event.target.value as LibraryLook["monitored"] })}>
+            <option value="">{t("All")}</option>
+            <option value="true">{t("Monitored")}</option>
+            <option value="false">{t("Not monitored")}</option>
           </SelectField>
         </div>
         {filterable.map((field) => (
@@ -285,7 +286,7 @@ export function LibraryPage() {
               value={filter.startsWith(`${field.key}:`) ? filter.slice(field.key.length + 1) : ""}
               onChange={(event) => choose({ filter: event.target.value ? `${field.key}:${event.target.value}` : "" })}
             >
-              <option value="">All</option>
+              <option value="">{t("All")}</option>
               {field.choices.map((choice) => (
                 <option key={choice.value} value={choice.value}>
                   {choice.label}
@@ -295,31 +296,31 @@ export function LibraryPage() {
           </div>
         ))}
       </div>
-      <QueryView query={list} loading={`Loading ${type.plural.toLowerCase()}`} failure={`${type.plural} could not be loaded.`}>
+      <QueryView query={list} loading={t("Loading {plural}", { plural: type.plural.toLowerCase() })} failure={t("{plural} could not be loaded.", { plural: type.plural })}>
         {(page) =>
           page.total > 0 && page.records.length === 0 ? (
             // A page past the end; the last page there is is on its way.
-            <Loading label={`Loading ${type.plural.toLowerCase()}`} />
+            <Loading label={t("Loading {plural}", { plural: type.plural.toLowerCase() })} />
           ) : page.records.length === 0 ? (
             view.q ? (
-              <EmptyState icon="search" title={`Nothing matches “${view.q}”`}>
-                Check the spelling, or search for less.
+              <EmptyState icon="search" title={t("Nothing matches “{q}”", { q: view.q })}>
+                {t("Check the spelling, or search for less.")}
               </EmptyState>
             ) : (
-              <EmptyState icon={type.icon} title={`No ${type.titlePlural.toLowerCase()} yet`}>
-                {type.titlePlural} that are added to the library are listed here.
+              <EmptyState icon={type.icon} title={t("No {titlePlural} yet", { titlePlural: type.titlePlural.toLowerCase() })}>
+                {t("{titlePlural} that are added to the library are listed here.", { titlePlural: type.titlePlural })}
               </EmptyState>
             )
           ) : (
             <>
               {type.api !== "" && selected.size > 0 ? (
                 <div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-surface p-3">
-                  <span className="text-sm">{selected.size} chosen</span>
+                  <span className="text-sm">{t("{size} chosen", { size: selected.size })}</span>
                   <Button icon="edit" onClick={() => setEditing(true)}>
-                    Edit
+                    {t("Edit")}
                   </Button>
                   <Button variant="quiet" onClick={() => setSelected(new Set())}>
-                    Clear
+                    {t("Clear")}
                   </Button>
                 </div>
               ) : null}
@@ -329,7 +330,7 @@ export function LibraryPage() {
                   columns={columns(type, byTitle)}
                   rows={page.records}
                   rowKey={(title) => title.id}
-                  {...(type.api !== "" ? { selection: { selected, onChange: setSelected, label: (title: Title) => `Choose ${title.name}` } } : {})}
+                  {...(type.api !== "" ? { selection: { selected, onChange: setSelected, label: (title: Title) => t("Choose {name}", { name: title.name }) } } : {})}
                 />
               ) : (
                 <Gallery type={type} titles={page.records} stats={byTitle} overview={look.layout === "overview"} />

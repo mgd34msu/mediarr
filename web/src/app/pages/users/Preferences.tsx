@@ -4,6 +4,7 @@ import { mediaTypesQuery, rootFoldersQuery } from "@/lib/queries";
 import { NOTIFICATION_LABEL } from "@/lib/requests";
 import type { NotificationType, UserMediaDefaults, UserPreferences, UserQuotaLimit, UserQuotaStatus } from "@/lib/shapes";
 import { SelectField, Switch, TextField } from "@/ui/form";
+import { t } from "@/lib/i18n";
 
 const TYPES = Object.keys(NOTIFICATION_LABEL) as NotificationType[];
 
@@ -29,24 +30,24 @@ function Card({ title, about, children }: { title: string; about?: string; child
 /** Language and region of Discover, and the Plex watchlist. */
 export function DisplayPreferences({ value, onChange }: { value: UserPreferences; onChange: (value: UserPreferences) => void }) {
   return (
-    <Card title="Discover">
+    <Card title={t("Discover")}>
       <div className="grid gap-4 sm:grid-cols-3">
-        <TextField label="Language" help="ISO 639-1, as en. Empty: the server's." value={value.locale} onChange={(event) => onChange({ ...value, locale: event.target.value.trim() })} />
-        <TextField label="Region" help="ISO 3166-1, as US. Empty: the server's." value={value.discoverRegion} onChange={(event) => onChange({ ...value, discoverRegion: event.target.value.trim().toUpperCase() })} />
+        <TextField label={t("Language")} help={t("ISO 639-1, as en. Empty: the server's.")} value={value.locale} onChange={(event) => onChange({ ...value, locale: event.target.value.trim() })} />
+        <TextField label={t("Region")} help={t("ISO 3166-1, as US. Empty: the server's.")} value={value.discoverRegion} onChange={(event) => onChange({ ...value, discoverRegion: event.target.value.trim().toUpperCase() })} />
         <TextField
-          label="Original language"
-          help="Only titles first made in this language. Empty: all."
+          label={t("Original language")}
+          help={t("Only titles first made in this language. Empty: all.")}
           value={value.originalLanguage}
           onChange={(event) => onChange({ ...value, originalLanguage: event.target.value.trim() })}
         />
       </div>
       <Switch
-        label="Request films on my Plex watchlist"
-        help="Needs the permission to request automatically."
+        label={t("Request films on my Plex watchlist")}
+        help={t("Needs the permission to request automatically.")}
         checked={value.watchlistSyncMovies}
         onChange={(watchlistSyncMovies) => onChange({ ...value, watchlistSyncMovies })}
       />
-      <Switch label="Request series on my Plex watchlist" checked={value.watchlistSyncSeries} onChange={(watchlistSyncSeries) => onChange({ ...value, watchlistSyncSeries })} />
+      <Switch label={t("Request series on my Plex watchlist")} checked={value.watchlistSyncSeries} onChange={(watchlistSyncSeries) => onChange({ ...value, watchlistSyncSeries })} />
     </Card>
   );
 }
@@ -56,9 +57,9 @@ export function NotificationPreferences({ value, onChange }: { value: UserPrefer
   const notifications = value.notifications;
   const set = (change: Partial<UserPreferences["notifications"]>) => onChange({ ...value, notifications: { ...notifications, ...change } });
   return (
-    <Card title="Notifications" about="Which events to be told about. What reaches you also depends on the notification services this installation has.">
+    <Card title={t("Notifications")} about={t("Which events to be told about. What reaches you also depends on the notification services this installation has.")}>
       <fieldset className="grid gap-1 sm:grid-cols-2">
-        <legend className="sr-only">Events</legend>
+        <legend className="sr-only">{t("Events")}</legend>
         {TYPES.map((type) => (
           <label key={type} className="flex min-h-11 items-center gap-3 text-sm">
             <input
@@ -72,13 +73,13 @@ export function NotificationPreferences({ value, onChange }: { value: UserPrefer
         ))}
       </fieldset>
       <div className="grid gap-4 sm:grid-cols-2">
-        <TextField label="Email for notifications" type="email" value={notifications.email ?? ""} onChange={(event) => set({ email: event.target.value || null })} />
-        <TextField label="Discord user id" value={notifications.discordId ?? ""} onChange={(event) => set({ discordId: event.target.value || null })} />
-        <TextField label="Telegram chat id" value={notifications.telegramChatId ?? ""} onChange={(event) => set({ telegramChatId: event.target.value || null })} />
-        <TextField label="Pushover user key" value={notifications.pushoverUserKey ?? ""} onChange={(event) => set({ pushoverUserKey: event.target.value || null })} />
+        <TextField label={t("Email for notifications")} type="email" value={notifications.email ?? ""} onChange={(event) => set({ email: event.target.value || null })} />
+        <TextField label={t("Discord user id")} value={notifications.discordId ?? ""} onChange={(event) => set({ discordId: event.target.value || null })} />
+        <TextField label={t("Telegram chat id")} value={notifications.telegramChatId ?? ""} onChange={(event) => set({ telegramChatId: event.target.value || null })} />
+        <TextField label={t("Pushover user key")} value={notifications.pushoverUserKey ?? ""} onChange={(event) => set({ pushoverUserKey: event.target.value || null })} />
       </div>
-      <Switch label="Telegram without sound" checked={notifications.telegramSilent} onChange={(telegramSilent) => set({ telegramSilent })} />
-      <Switch label="Browser notifications" checked={notifications.webPush} onChange={(webPush) => set({ webPush })} />
+      <Switch label={t("Telegram without sound")} checked={notifications.telegramSilent} onChange={(telegramSilent) => set({ telegramSilent })} />
+      <Switch label={t("Browser notifications")} checked={notifications.webPush} onChange={(webPush) => set({ webPush })} />
     </Card>
   );
 }
@@ -96,7 +97,7 @@ export function RequestPreferences({
   const mediaTypes = useQuery(mediaTypesQuery());
   const folders = useQuery(rootFoldersQuery());
   return (
-    <Card title="Requests" about="Limits leave the request settings' limit in place when empty. Where requests go: empty is the request settings' choice.">
+    <Card title={t("Requests")} about={t("Limits leave the request settings' limit in place when empty. Where requests go: empty is the request settings' choice.")}>
       {(mediaTypes.data ?? []).map((type) => {
         const quota: UserQuotaLimit | undefined = value.quotas[type.id];
         const defaults = value.defaults[type.id] ?? EMPTY_DEFAULTS;
@@ -112,14 +113,14 @@ export function RequestPreferences({
             <legend className="px-1 text-sm font-semibold">{type.plural}</legend>
             {status ? (
               <p className="mb-3 text-sm text-ink-muted">
-                {status.limit === 0 ? "No limit." : `${status.used} of ${status.limit} in ${status.days} days used.`}
+                {status.limit === 0 ? t("No limit.") : t("{used} of {limit} in {days} days used.", { used: status.used, limit: status.limit, days: status.days })}
               </p>
             ) : null}
             <div className="grid gap-4 sm:grid-cols-2">
               <TextField
-                label="Requests allowed"
+                label={t("Requests allowed")}
                 inputMode="numeric"
-                help="0 is no limit."
+                help={t("0 is no limit.")}
                 value={quota ? String(quota.limit) : ""}
                 onChange={(event) => {
                   const limit = numberOrNull(event.target.value);
@@ -127,31 +128,31 @@ export function RequestPreferences({
                 }}
               />
               <TextField
-                label="In this many days"
+                label={t("In this many days")}
                 inputMode="numeric"
                 disabled={!quota}
                 value={quota ? String(quota.days) : ""}
                 onChange={(event) => quota && setQuota({ ...quota, days: numberOrNull(event.target.value) ?? 1 })}
               />
               <SelectField
-                label="Root folder"
+                label={t("Root folder")}
                 value={defaults.rootFolderId === null ? "" : String(defaults.rootFolderId)}
                 onChange={(event) => setDefaults({ rootFolderId: numberOrNull(event.target.value) })}
               >
-                <option value="">Default</option>
+                <option value="">{t("Default")}</option>
                 {usable.map((folder) => (
                   <option key={folder.id} value={folder.id}>
                     {folder.name || folder.path}
                   </option>
                 ))}
               </SelectField>
-              <TextField label="Quality profile id" inputMode="numeric" value={defaults.profileId === null ? "" : String(defaults.profileId)} onChange={(event) => setDefaults({ profileId: numberOrNull(event.target.value) })} />
+              <TextField label={t("Quality profile id")} inputMode="numeric" value={defaults.profileId === null ? "" : String(defaults.profileId)} onChange={(event) => setDefaults({ profileId: numberOrNull(event.target.value) })} />
               <SelectField
-                label="4K root folder"
+                label={t("4K root folder")}
                 value={defaults.fourKRootFolderId === null ? "" : String(defaults.fourKRootFolderId)}
                 onChange={(event) => setDefaults({ fourKRootFolderId: numberOrNull(event.target.value) })}
               >
-                <option value="">Default</option>
+                <option value="">{t("Default")}</option>
                 {usable.map((folder) => (
                   <option key={folder.id} value={folder.id}>
                     {folder.name || folder.path}
@@ -159,7 +160,7 @@ export function RequestPreferences({
                 ))}
               </SelectField>
               <TextField
-                label="4K quality profile id"
+                label={t("4K quality profile id")}
                 inputMode="numeric"
                 value={defaults.fourKProfileId === null ? "" : String(defaults.fourKProfileId)}
                 onChange={(event) => setDefaults({ fourKProfileId: numberOrNull(event.target.value) })}
@@ -180,7 +181,7 @@ export function QuotaSummary({ quotas }: { quotas: UserQuotaStatus[] }) {
   const mediaTypes = useQuery(mediaTypesQuery());
   if (quotas.length === 0) return null;
   return (
-    <Card title="Request limits">
+    <Card title={t("Request limits")}>
       <ul className="grid gap-3 sm:grid-cols-3">
         {quotas.map((quota) => {
           const name = mediaTypes.data?.find((type) => type.id === quota.mediaType)?.plural ?? quota.mediaType;
@@ -188,9 +189,9 @@ export function QuotaSummary({ quotas }: { quotas: UserQuotaStatus[] }) {
           return (
             <li key={quota.mediaType} className="rounded-lg border border-line p-3">
               <p className="text-sm font-medium">{name}</p>
-              <p className="text-sm text-ink-muted">{quota.limit === 0 ? "No limit" : `${quota.used} of ${quota.limit} in ${quota.days} days`}</p>
+              <p className="text-sm text-ink-muted">{quota.limit === 0 ? t("No limit") : t("{used} of {limit} in {days} days", { used: quota.used, limit: quota.limit, days: quota.days })}</p>
               {quota.limit > 0 ? (
-                <div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-raised" role="meter" aria-valuemin={0} aria-valuemax={quota.limit} aria-valuenow={quota.used} aria-label={`${name} requests used`}>
+                <div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-raised" role="meter" aria-valuemin={0} aria-valuemax={quota.limit} aria-valuenow={quota.used} aria-label={t("{name} requests used", { name })}>
                   <div className={quota.restricted ? "h-full bg-danger" : "h-full bg-accent"} style={{ width: `${share * 100}%` }} />
                 </div>
               ) : null}

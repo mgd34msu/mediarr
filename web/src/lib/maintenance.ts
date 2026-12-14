@@ -19,6 +19,7 @@ import type {
   MaintenanceStatus,
   Page,
 } from "./shapes";
+import { t } from "@/lib/i18n";
 
 export const RUN_PAGE_SIZE = 20;
 
@@ -47,19 +48,19 @@ export const maintenanceRunQuery = (id: number) =>
   queryOptions({ queryKey: ["maintenanceRun", "one", id], queryFn: ({ signal }) => apiGet<MaintenanceRunDetail>(`/maintenance/run/${id}`, signal) });
 
 export const KIND_LABEL: Record<MaintenanceRuleKind, string> = {
-  stalled: "Stalled downloads",
-  cleanup: "Library cleanup",
+  stalled: t("Stalled downloads"),
+  cleanup: t("Library cleanup"),
 };
 
 export const ACTION_LABEL: Record<MaintenanceAction, string> = {
-  removeFromClient: "Remove from the download client",
-  blocklist: "Blocklist the release",
-  research: "Search for another release",
-  removeFromCollections: "Remove from media server collections",
-  unmonitor: "Unmonitor",
-  deleteFiles: "Delete files (to the recycle bin)",
-  deleteTitle: "Delete the title",
-  notify: "Notify",
+  removeFromClient: t("Remove from the download client"),
+  blocklist: t("Blocklist the release"),
+  research: t("Search for another release"),
+  removeFromCollections: t("Remove from media server collections"),
+  unmonitor: t("Unmonitor"),
+  deleteFiles: t("Delete files (to the recycle bin)"),
+  deleteTitle: t("Delete the title"),
+  notify: t("Notify"),
 };
 
 export const ACTIONS_OF: Record<MaintenanceRuleKind, MaintenanceAction[]> = {
@@ -71,12 +72,12 @@ export const ACTIONS_OF: Record<MaintenanceRuleKind, MaintenanceAction[]> = {
 export const DELETING: ReadonlySet<MaintenanceAction> = new Set(["removeFromClient", "deleteFiles", "deleteTitle", "removeFromCollections"]);
 
 export const OUTCOME_LABEL: Record<MaintenanceOutcome, string> = {
-  wouldAct: "Would act",
-  acted: "Done",
-  failed: "Failed",
-  waiting: "Grace period",
-  excluded: "Excluded",
-  refused: "Refused",
+  wouldAct: t("Would act"),
+  acted: t("Done"),
+  failed: t("Failed"),
+  waiting: t("Grace period"),
+  excluded: t("Excluded"),
+  refused: t("Refused"),
 };
 
 /** Every field given: what the server always sends, and what the editor holds. */

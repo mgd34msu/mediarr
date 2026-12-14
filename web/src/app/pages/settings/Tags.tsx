@@ -11,6 +11,7 @@ import { type Column, DataList } from "@/ui/DataList";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { EmptyState } from "@/ui/feedback";
 import { TextField } from "@/ui/form";
+import { t } from "@/lib/i18n";
 
 const REFRESH = ["tag"];
 
@@ -25,7 +26,7 @@ export function usedBy(tag: TagDetail): string {
       const [one, many] = USERS[kind] ?? [kind, kind];
       return `${ids.length.toLocaleString()} ${ids.length === 1 ? one : many}`;
     });
-  return parts.length > 0 ? parts.join(", ") : "Not used";
+  return parts.length > 0 ? parts.join(", ") : t("Not used");
 }
 
 function TagForm({ tag, others, onClose }: { tag: Tag | undefined; others: Tag[]; onClose: () => void }) {
@@ -34,7 +35,7 @@ function TagForm({ tag, others, onClose }: { tag: Tag | undefined; others: Tag[]
   const taken = others.some((other) => other.id !== tag?.id && other.label.toLowerCase() === clean.toLowerCase());
   const save = useAction(() => (tag ? apiPut<Tag>(`/tag/${tag.id}`, { label: clean }) : apiPost<Tag>("/tag", { label: clean })), {
     refresh: REFRESH,
-    failed: tag ? "The tag was not renamed." : "The tag was not added.",
+    failed: tag ? t("The tag was not renamed.") : t("The tag was not added."),
     onDone: onClose,
   });
   const formId = "tag-form";
@@ -46,24 +47,24 @@ function TagForm({ tag, others, onClose }: { tag: Tag | undefined; others: Tag[]
   return (
     <Dialog
       open
-      title={tag ? `Rename ${tag.label}` : "Add a tag"}
+      title={tag ? t("Rename {label}", { label: tag.label }) : t("Add a tag")}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending} disabled={!ready}>
-            {tag ? "Rename" : "Add tag"}
+            {tag ? t("Rename") : t("Add tag")}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit}>
         <TextField
-          label="Label"
+          label={t("Label")}
           value={label}
           onChange={(event) => setLabel(event.target.value)}
-          error={taken ? "There is already a tag with this label." : undefined}
-          help="Tags tie things together: a title to the indexers, download clients and rules that carry the same tag."
+          error={taken ? t("There is already a tag with this label.") : undefined}
+          help={t("Tags tie things together: a title to the indexers, download clients and rules that carry the same tag.")}
           autoComplete="off"
           autoCapitalize="none"
           required
@@ -79,39 +80,39 @@ export function TagsPage() {
   const [removing, setRemoving] = useState<TagDetail | null>(null);
   const remove = useAction((tag: TagDetail) => apiDelete(`/tag/${tag.id}`), {
     refresh: REFRESH,
-    done: (_, tag) => `${tag.label} was deleted`,
-    failed: "The tag was not deleted.",
+    done: (_, tag) => t("{label} was deleted", { label: tag.label }),
+    failed: t("The tag was not deleted."),
     onDone: () => setRemoving(null),
   });
 
   const columns: Column<TagDetail>[] = [
-    { id: "label", header: "Tag", primary: true, cell: (tag) => tag.label },
-    { id: "usage", header: "Used by", cell: (tag) => usedBy(tag) },
+    { id: "label", header: t("Tag"), primary: true, cell: (tag) => tag.label },
+    { id: "usage", header: t("Used by"), cell: (tag) => usedBy(tag) },
   ];
 
   return (
     <>
       <div className="mb-4 flex justify-end">
         <Button variant="primary" icon="plus" onClick={() => setEditing("new")}>
-          Add tag
+          {t("Add tag")}
         </Button>
       </div>
-      <QueryView query={tags} loading="Loading tags" failure="The tags could not be loaded.">
+      <QueryView query={tags} loading={t("Loading tags")} failure={t("The tags could not be loaded.")}>
         {(list) =>
           list.length === 0 ? (
-            <EmptyState icon="tag" title="No tags yet">
-              A tag ties titles in the library to the settings that should apply to them.
+            <EmptyState icon="tag" title={t("No tags yet")}>
+              {t("A tag ties titles in the library to the settings that should apply to them.")}
             </EmptyState>
           ) : (
             <DataList
-              label="Tags"
+              label={t("Tags")}
               columns={columns}
               rows={list}
               rowKey={(tag) => tag.id}
               actions={(tag) => (
                 <>
-                  <IconButton icon="edit" label={`Rename ${tag.label}`} onClick={() => setEditing(tag)} />
-                  <IconButton icon="trash" label={`Delete ${tag.label}`} onClick={() => setRemoving(tag)} />
+                  <IconButton icon="edit" label={t("Rename {label}", { label: tag.label })} onClick={() => setEditing(tag)} />
+                  <IconButton icon="trash" label={t("Delete {label}", { label: tag.label })} onClick={() => setRemoving(tag)} />
                 </>
               )}
             />
@@ -124,16 +125,16 @@ export function TagsPage() {
           so the dialog says what carries it instead of offering to delete it. */}
       <ConfirmDialog
         open={removing !== null}
-        title={removing && removing.usageCount > 0 ? `${removing.label} is in use` : `Delete ${removing?.label ?? "this tag"}?`}
-        confirmLabel="Delete tag"
+        title={removing && removing.usageCount > 0 ? t("{label} is in use", { label: removing.label }) : t("Delete {value}?", { value: removing?.label ?? "this tag" })}
+        confirmLabel={t("Delete tag")}
         destructive
         busy={remove.isPending}
         onConfirm={removing && removing.usageCount > 0 ? undefined : () => void (removing && remove.mutate(removing))}
         onClose={() => setRemoving(null)}
       >
         {removing && removing.usageCount > 0
-          ? `It cannot be deleted while something carries it (${usedBy(removing)}). Take it off those first.`
-          : "Nothing carries it."}
+          ? t("It cannot be deleted while something carries it ({usedBy}). Take it off those first.", { usedBy: usedBy(removing) })
+          : t("Nothing carries it.")}
       </ConfirmDialog>
     </>
   );

@@ -17,6 +17,7 @@ import type {
   TitleStats,
   WantedEntry,
 } from "./api-types";
+import { t } from "@/lib/i18n";
 
 function withQuery(path: string, values: Record<string, string | number | boolean | undefined>): string {
   const query = new URLSearchParams();
@@ -185,12 +186,12 @@ export function pickDataImage(images: DataImage[], ...kinds: string[]): DataImag
 }
 
 export const EVENT_LABEL: Record<string, string> = {
-  unknown: "Unknown",
-  grabbed: "Grabbed",
-  downloadFolderImported: "Imported",
-  downloadFailed: "Download failed",
-  fileDeleted: "Deleted",
-  folderImported: "Folder imported",
-  fileRenamed: "Renamed",
-  downloadIgnored: "Ignored",
+  unknown: t("Unknown"),
+  grabbed: t("Grabbed"),
+  downloadFolderImported: t("Imported"),
+  downloadFailed: t("Download failed"),
+  fileDeleted: t("Deleted"),
+  folderImported: t("Folder imported"),
+  fileRenamed: t("Renamed"),
+  downloadIgnored: t("Ignored"),
 };

@@ -14,9 +14,10 @@ import { Badge, EmptyState, Loading, type Tone } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
+import { t } from "@/lib/i18n";
 
 const LEVELS: LogLevel[] = ["trace", "debug", "info", "warn", "error"];
-const LEVEL_NAME: Record<LogLevel, string> = { trace: "Trace", debug: "Debug", info: "Info", warn: "Warning", error: "Error" };
+const LEVEL_NAME: Record<LogLevel, string> = { trace: t("Trace"), debug: t("Debug"), info: t("Info"), warn: t("Warning"), error: t("Error") };
 const LEVEL_TONE: Record<LogLevel, Tone> = { trace: "neutral", debug: "neutral", info: "accent", warn: "warn", error: "danger" };
 
 function shown(value: unknown): string {
@@ -54,12 +55,12 @@ function Files() {
   return (
     <section aria-labelledby="log-files" className="mt-10">
       <h2 id="log-files" className="mb-3 text-lg font-semibold">
-        Log files
+        {t("Log files")}
       </h2>
-      <QueryView query={files} loading="Loading log files" failure="The log files could not be listed.">
+      <QueryView query={files} loading={t("Loading log files")} failure={t("The log files could not be listed.")}>
         {(list) =>
           list.length === 0 ? (
-            <p className="rounded-xl border border-line bg-surface p-4 text-sm text-ink-muted">No log file has been written yet.</p>
+            <p className="rounded-xl border border-line bg-surface p-4 text-sm text-ink-muted">{t("No log file has been written yet.")}</p>
           ) : (
             <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
               {list.map((file) => (
@@ -73,7 +74,7 @@ function Files() {
                     {file.name}
                   </a>
                   <span className="text-sm text-ink-muted">
-                    {formatBytes(file.size)}, written {formatRelative(file.modified)}
+                    {t("{bytes}, written {relative}", { bytes: formatBytes(file.size), relative: formatRelative(file.modified) })}
                   </span>
                 </li>
               ))}
@@ -93,8 +94,8 @@ export function LogsPage() {
   usePageWithinRange(records, view.page, (page) => void navigate({ search: { ...view, page }, replace: true }));
   const clear = useAction(() => apiDelete<{ removed: number }>("/log"), {
     refresh: ["log"],
-    done: (result) => (result.removed === 1 ? "1 record was removed" : `${result.removed.toLocaleString()} records were removed`),
-    failed: "The log was not cleared.",
+    done: (result) => (result.removed === 1 ? t("1 record was removed") : t("{removed} records were removed", { removed: result.removed.toLocaleString() })),
+    failed: t("The log was not cleared."),
     onDone: () => setClearing(false),
   });
   const filtered = view.q !== "" || view.level !== "";
@@ -103,13 +104,13 @@ export function LogsPage() {
   return (
     <>
       <div className="mb-2 grid gap-3 sm:grid-cols-[1fr_14rem_auto] sm:items-end">
-        <SearchBox key={view.q} label="Search the log" describedBy={searchNote} value={view.q} onSearch={(q) => void navigate({ search: { page: 1, level: view.level, q } })} />
+        <SearchBox key={view.q} label={t("Search the log")} describedBy={searchNote} value={view.q} onSearch={(q) => void navigate({ search: { page: 1, level: view.level, q } })} />
         <SelectField
-          label="Least serious level shown"
+          label={t("Least serious level shown")}
           value={view.level}
           onChange={(event) => void navigate({ search: { page: 1, level: event.target.value as LogLevel | "", q: view.q } })}
         >
-          <option value="">All levels</option>
+          <option value="">{t("All levels")}</option>
           {LEVELS.map((level) => (
             <option key={level} value={level}>
               {LEVEL_NAME[level]}
@@ -117,25 +118,25 @@ export function LogsPage() {
           ))}
         </SelectField>
         <Button icon="trash" onClick={() => setClearing(true)}>
-          Clear
+          {t("Clear")}
         </Button>
       </div>
       <p id={searchNote} className="mb-4 text-sm text-ink-muted" data-testid="log-search-covers">
-        The search looks at the message of a record and at the name of its logger, not at the other things a record carries.
+        {t("The search looks at the message of a record and at the name of its logger, not at the other things a record carries.")}
       </p>
 
-      <QueryView query={records} loading="Loading the log" failure="The log could not be loaded.">
+      <QueryView query={records} loading={t("Loading the log")} failure={t("The log could not be loaded.")}>
         {(page) =>
           page.total > 0 && page.records.length === 0 ? (
             // A page past the end; the last page there is is on its way.
-            <Loading label="Loading the log" />
+            <Loading label={t("Loading the log")} />
           ) : page.records.length === 0 ? (
-            <EmptyState icon="logs" title={filtered ? "Nothing in the log matches" : "The log is empty"}>
-              {filtered ? "Search for less, or show more levels. The search looks only at messages and at the names of loggers." : "What the server reports is listed here."}
+            <EmptyState icon="logs" title={filtered ? t("Nothing in the log matches") : t("The log is empty")}>
+              {filtered ? t("Search for less, or show more levels. The search looks only at messages and at the names of loggers.") : t("What the server reports is listed here.")}
             </EmptyState>
           ) : (
             <>
-              <ul className="divide-y divide-line rounded-xl border border-line bg-surface" aria-label="Log records">
+              <ul className="divide-y divide-line rounded-xl border border-line bg-surface" aria-label={t("Log records")}>
                 {page.records.map((record) => (
                   <Record key={record.id} record={record} />
                 ))}
@@ -148,8 +149,8 @@ export function LogsPage() {
 
       <Files />
 
-      <ConfirmDialog open={clearing} title="Clear the log?" confirmLabel="Clear the log" destructive busy={clear.isPending} onConfirm={() => clear.mutate(undefined)} onClose={() => setClearing(false)}>
-        Every record stored in the database is removed. The log files stay.
+      <ConfirmDialog open={clearing} title={t("Clear the log?")} confirmLabel={t("Clear the log")} destructive busy={clear.isPending} onConfirm={() => clear.mutate(undefined)} onClose={() => setClearing(false)}>
+        {t("Every record stored in the database is removed. The log files stay.")}
       </ConfirmDialog>
     </>
   );

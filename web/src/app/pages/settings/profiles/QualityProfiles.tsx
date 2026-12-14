@@ -10,6 +10,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { IntegerField, SectionHeading, catalogQuery, qualityProfileSchemaQuery, qualityProfilesQuery, withMediaType } from "./common";
+import { t } from "@/lib/i18n";
 
 const REFRESH = ["qualityProfile"];
 /** Group ids start here; quality ids stay below it. */
@@ -159,13 +160,13 @@ function QualityItems({ catalog, draft, setDraft }: { catalog: ReleaseCatalog; d
 
   return (
     <fieldset className="flex flex-col gap-2">
-      <legend className="text-sm font-medium">Qualities</legend>
+      <legend className="text-sm font-medium">{t("Qualities")}</legend>
       <p className="text-sm text-ink-muted">
-        Highest first. Releases of a higher quality are preferred; qualities in a group count as equal. Tick qualities on the left to put them in a group.
+        {t("Highest first. Releases of a higher quality are preferred; qualities in a group count as equal. Tick qualities on the left to put them in a group.")}
       </p>
       <div className="flex flex-wrap gap-2">
         <Button icon="plus" onClick={group} disabled={selected.size === 0}>
-          Group the ticked qualities
+          {t("Group the ticked qualities")}
         </Button>
       </div>
       <ol className="divide-y divide-line rounded-xl border border-line bg-surface">
@@ -180,17 +181,17 @@ function QualityItems({ catalog, draft, setDraft }: { catalog: ReleaseCatalog; d
                   <input
                     type="checkbox"
                     className="size-5 shrink-0"
-                    aria-label={`Choose ${name} for a group`}
+                    aria-label={t("Choose {name} for a group", { name })}
                     checked={selected.has(item.quality ?? -1)}
                     onChange={() => toggleSelected(item.quality ?? -1)}
                   />
                 )}
                 <label className="flex min-w-0 flex-1 items-center gap-2">
-                  <input type="checkbox" className="size-5 shrink-0" checked={item.allowed} onChange={() => toggleAllowed(index)} aria-label={`Allow ${name}`} />
+                  <input type="checkbox" className="size-5 shrink-0" checked={item.allowed} onChange={() => toggleAllowed(index)} aria-label={t("Allow {name}", { name })} />
                   {isGroup(item) ? (
                     <input
                       value={item.name ?? ""}
-                      aria-label="Group name"
+                      aria-label={t("Group name")}
                       onChange={(event) => rename(index, event.target.value)}
                       className="min-h-9 min-w-0 flex-1 rounded-lg border border-line bg-canvas px-2 text-sm"
                     />
@@ -198,11 +199,11 @@ function QualityItems({ catalog, draft, setDraft }: { catalog: ReleaseCatalog; d
                     <span className={cn("truncate text-sm", !item.allowed && "text-ink-muted")}>{name}</span>
                   )}
                 </label>
-                {cutoffIdOf(item) === draft.cutoff ? <Badge tone="accent">Cutoff</Badge> : null}
+                {cutoffIdOf(item) === draft.cutoff ? <Badge tone="accent">{t("Cutoff")}</Badge> : null}
                 <div className="flex shrink-0 gap-1">
-                  {isGroup(item) ? <IconButton icon="close" label={`Break up the group ${name}`} onClick={() => ungroup(index)} /> : null}
-                  <IconButton icon="chevronDown" className="rotate-180" label={`Move ${name} up`} disabled={index === 0} onClick={() => move(index, -1)} />
-                  <IconButton icon="chevronDown" label={`Move ${name} down`} disabled={index === items.length - 1} onClick={() => move(index, 1)} />
+                  {isGroup(item) ? <IconButton icon="close" label={t("Break up the group {name}", { name })} onClick={() => ungroup(index)} /> : null}
+                  <IconButton icon="chevronDown" className="rotate-180" label={t("Move {name} up", { name })} disabled={index === 0} onClick={() => move(index, -1)} />
+                  <IconButton icon="chevronDown" label={t("Move {name} down", { name })} disabled={index === items.length - 1} onClick={() => move(index, 1)} />
                 </div>
               </div>
               {isGroup(item) ? (
@@ -213,7 +214,7 @@ function QualityItems({ catalog, draft, setDraft }: { catalog: ReleaseCatalog; d
                       <IconButton
                         icon="close"
                         className="min-h-8 min-w-8"
-                        label={`Take ${qualityName(catalog, inner.quality)} out of the group`}
+                        label={t("Take {qualityName} out of the group", { qualityName: qualityName(catalog, inner.quality) })}
                         onClick={() => takeOut(index, inner.quality ?? 0)}
                       />
                     </li>
@@ -237,8 +238,8 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
     () => (editing ? apiPut<QualityProfile>(`/qualityprofile/${profile.id}`, input) : apiPost<QualityProfile>(withMediaType("/qualityprofile", media.mediaType), input)),
     {
       refresh: REFRESH,
-      done: (saved) => `The quality profile ${saved.name} was saved`,
-      failed: "The quality profile was not saved.",
+      done: (saved) => t("The quality profile {name} was saved", { name: saved.name }),
+      failed: t("The quality profile was not saved."),
       onDone: onClose,
     },
   );
@@ -246,19 +247,19 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
   const cutoffValid = allowed.some((item) => cutoffIdOf(item) === draft.cutoff);
   const problem =
     input.name === ""
-      ? "The profile needs a name."
+      ? t("The profile needs a name.")
       : allowed.length === 0
-        ? "Allow at least one quality."
+        ? t("Allow at least one quality.")
         : !cutoffValid
-          ? "Choose an allowed quality or group to upgrade until."
+          ? t("Choose an allowed quality or group to upgrade until.")
           : draft.items.some((item) => isGroup(item) && (item.name ?? "").trim() === "")
-            ? "Every group needs a name."
+            ? t("Every group needs a name.")
             : draft.minUpgradeFormatScore < 1
-              ? "The minimum score increment is at least 1."
+              ? t("The minimum score increment is at least 1.")
               : draft.upgradeAllowed && draft.cutoffFormatScore < draft.minFormatScore
-                ? "The upgrade-until score cannot be below the minimum score."
+                ? t("The upgrade-until score cannot be below the minimum score.")
                 : catalog.kind === "movie" && draft.language === null
-                  ? "Choose a language."
+                  ? t("Choose a language.")
                   : null;
   const formId = "quality-profile-form";
   const submit = (event: FormEvent) => {
@@ -268,34 +269,34 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
   return (
     <Dialog
       open
-      title={editing ? `Edit ${profile.name}` : "Add a quality profile"}
+      title={editing ? t("Edit {name}", { name: profile.name }) : t("Add a quality profile")}
       onClose={onClose}
       footer={
         <>
           {problem ? <span className="mr-auto text-sm text-ink-muted">{problem}</span> : null}
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending} disabled={problem !== null}>
-            Save
+            {t("Save")}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit} className="flex flex-col gap-5">
-        <TextField label="Name" value={draft.name} onChange={(event) => setDraft((d) => ({ ...d, name: event.target.value }))} required autoComplete="off" />
+        <TextField label={t("Name")} value={draft.name} onChange={(event) => setDraft((d) => ({ ...d, name: event.target.value }))} required autoComplete="off" />
         <Switch
-          label="Upgrades allowed"
-          help="When off, nothing is downloaded once a file of an allowed quality is there."
+          label={t("Upgrades allowed")}
+          help={t("When off, nothing is downloaded once a file of an allowed quality is there.")}
           checked={draft.upgradeAllowed}
           onChange={(upgradeAllowed) => setDraft((d) => ({ ...d, upgradeAllowed }))}
         />
         <SelectField
-          label="Upgrade until"
-          help="Once a file of this quality (or better) is there, better qualities are no longer looked for."
+          label={t("Upgrade until")}
+          help={t("Once a file of this quality (or better) is there, better qualities are no longer looked for.")}
           value={cutoffValid ? String(draft.cutoff) : ""}
           disabled={!draft.upgradeAllowed}
           onChange={(event) => setDraft((d) => ({ ...d, cutoff: Number(event.target.value) }))}
         >
-          {cutoffValid ? null : <option value="">Choose a quality</option>}
+          {cutoffValid ? null : <option value="">{t("Choose a quality")}</option>}
           {allowed.map((item) => (
             <option key={keyOf(item)} value={cutoffIdOf(item)}>
               {itemName(catalog, item)}
@@ -304,15 +305,15 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
         </SelectField>
         {catalog.kind === "movie" ? (
           <SelectField
-            label="Language"
-            help="The language releases must be in. Original is the film's own language; Any takes every language."
+            label={t("Language")}
+            help={t("The language releases must be in. Original is the film's own language; Any takes every language.")}
             value={draft.language ? String(draft.language.id) : ""}
             onChange={(event) => {
               const language = catalog.languages.find((entry) => entry.id === Number(event.target.value)) ?? null;
               setDraft((d) => ({ ...d, language }));
             }}
           >
-            {draft.language ? null : <option value="">Choose a language</option>}
+            {draft.language ? null : <option value="">{t("Choose a language")}</option>}
             {catalog.languages.map((language) => (
               <option key={language.id} value={language.id}>
                 {language.name}
@@ -322,52 +323,52 @@ function ProfileForm({ media, catalog, profile, onClose }: { media: ReleaseMedia
         ) : null}
         <QualityItems catalog={catalog} draft={draft} setDraft={setDraft} />
         <fieldset className="flex flex-col gap-3">
-          <legend className="text-sm font-medium">Custom formats</legend>
+          <legend className="text-sm font-medium">{t("Custom formats")}</legend>
           <div className="grid gap-4 sm:grid-cols-3">
             <IntegerField
-              label="Minimum score"
-              help="Releases scoring less are not taken."
+              label={t("Minimum score")}
+              help={t("Releases scoring less are not taken.")}
               value={draft.minFormatScore}
               onChange={(minFormatScore) => setDraft((d) => ({ ...d, minFormatScore }))}
             />
             <IntegerField
-              label="Upgrade until score"
-              help="Once a file scores this, higher scores are no longer looked for."
+              label={t("Upgrade until score")}
+              help={t("Once a file scores this, higher scores are no longer looked for.")}
               value={draft.cutoffFormatScore}
               onChange={(cutoffFormatScore) => setDraft((d) => ({ ...d, cutoffFormatScore }))}
             />
             <IntegerField
-              label="Minimum score increment"
-              help="How much a release must score above the file to replace it."
+              label={t("Minimum score increment")}
+              help={t("How much a release must score above the file to replace it.")}
               min={1}
               value={draft.minUpgradeFormatScore}
               onChange={(minUpgradeFormatScore) => setDraft((d) => ({ ...d, minUpgradeFormatScore }))}
             />
           </div>
           {profile.formatItems.length === 0 ? (
-            <p className="text-sm text-ink-muted">There are no custom formats for {media.label.toLowerCase()} yet. Their scores are set here once there are.</p>
+            <p className="text-sm text-ink-muted">{t("There are no custom formats for {label} yet. Their scores are set here once there are.", { label: media.label.toLowerCase() })}</p>
           ) : (
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-ink-muted">
                   <th scope="col" className="py-1 font-medium">
-                    Custom format
+                    {t("Custom format")}
                   </th>
                   <th scope="col" className="w-32 py-1 font-medium">
-                    Score
+                    {t("Score")}
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
                 {profile.formatItems.map((format) => (
                   <tr key={format.format}>
-                    <td className="py-1 pr-3">{format.name ?? `Format ${format.format}`}</td>
+                    <td className="py-1 pr-3">{format.name ?? t("Format {format}", { format: format.format })}</td>
                     <td className="py-1">
                       <input
                         type="number"
                         step={1}
                         inputMode="numeric"
-                        aria-label={`Score of ${format.name ?? `format ${format.format}`}`}
+                        aria-label={t("Score of {value}", { value: format.name ?? `format ${format.format}` })}
                         defaultValue={draft.scores[format.format] ?? 0}
                         onChange={(event) => {
                           const score = Number.parseInt(event.target.value, 10);
@@ -395,8 +396,8 @@ export function QualityProfiles({ media }: { media: ReleaseMediaType }) {
   const [removing, setRemoving] = useState<QualityProfile | null>(null);
   const remove = useAction((profile: QualityProfile) => apiDelete(`/qualityprofile/${profile.id}`), {
     refresh: REFRESH,
-    done: (_, profile) => `The quality profile ${profile.name} was removed`,
-    failed: "The quality profile was not removed.",
+    done: (_, profile) => t("The quality profile {name} was removed", { name: profile.name }),
+    failed: t("The quality profile was not removed."),
     onDone: () => setRemoving(null),
   });
   const add = async () => {
@@ -407,23 +408,23 @@ export function QualityProfiles({ media }: { media: ReleaseMediaType }) {
     <section aria-labelledby="quality-profiles-heading" className="flex flex-col gap-3">
       <SectionHeading
         id="quality-profiles-heading"
-        title="Quality profiles"
+        title={t("Quality profiles")}
         action={
           <Button icon="plus" busy={schema.isFetching} onClick={() => void add()}>
-            Add profile
+            {t("Add profile")}
           </Button>
         }
       >
-        Which qualities are wanted, which is best, and when to stop upgrading. Every version of a title has one.
+        {t("Which qualities are wanted, which is best, and when to stop upgrading. Every version of a title has one.")}
       </SectionHeading>
-      {schema.error ? <p className="text-sm text-danger">A new profile could not be started: {schema.error.message}</p> : null}
-      <QueryView query={catalog} loading="Loading the qualities" failure="The qualities could not be loaded." compact>
+      {schema.error ? <p className="text-sm text-danger">{t("A new profile could not be started: {message}", { message: schema.error.message })}</p> : null}
+      <QueryView query={catalog} loading={t("Loading the qualities")} failure={t("The qualities could not be loaded.")} compact>
         {(cat) => (
-          <QueryView query={profiles} loading="Loading quality profiles" failure="The quality profiles could not be loaded." compact>
+          <QueryView query={profiles} loading={t("Loading quality profiles")} failure={t("The quality profiles could not be loaded.")} compact>
             {(list) =>
               list.length === 0 ? (
-                <EmptyState icon="tasks" title="No quality profile">
-                  Add one: titles cannot be added without a profile.
+                <EmptyState icon="tasks" title={t("No quality profile")}>
+                  {t("Add one: titles cannot be added without a profile.")}
                 </EmptyState>
               ) : (
                 <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -434,12 +435,12 @@ export function QualityProfiles({ media }: { media: ReleaseMediaType }) {
                         <div className="flex items-start justify-between gap-2">
                           <h3 className="min-w-0 font-medium wrap-anywhere">{profile.name}</h3>
                           <div className="flex shrink-0 gap-1">
-                            <IconButton icon="edit" label={`Edit ${profile.name}`} onClick={() => setEditing(profile)} />
-                            <IconButton icon="trash" label={`Remove ${profile.name}`} onClick={() => setRemoving(profile)} />
+                            <IconButton icon="edit" label={t("Edit {name}", { name: profile.name })} onClick={() => setEditing(profile)} />
+                            <IconButton icon="trash" label={t("Remove {name}", { name: profile.name })} onClick={() => setRemoving(profile)} />
                           </div>
                         </div>
                         <p className="text-sm text-ink-muted">
-                          {profile.upgradeAllowed ? `Upgrades until ${cutoffName(cat, profile)}` : "No upgrades"}
+                          {profile.upgradeAllowed ? t("Upgrades until {cutoffName}", { cutoffName: cutoffName(cat, profile) }) : t("No upgrades")}
                           {profile.language ? ` · ${profile.language.name}` : ""}
                         </p>
                         <div className="flex flex-wrap gap-1">
@@ -461,14 +462,14 @@ export function QualityProfiles({ media }: { media: ReleaseMediaType }) {
       {editing && catalog.data ? <ProfileForm media={media} catalog={catalog.data} profile={editing} onClose={() => setEditing(null)} /> : null}
       <ConfirmDialog
         open={removing !== null}
-        title={`Remove ${removing?.name ?? "this profile"}?`}
-        confirmLabel="Remove profile"
+        title={t("Remove {value}?", { value: removing?.name ?? "this profile" })}
+        confirmLabel={t("Remove profile")}
         destructive
         busy={remove.isPending}
         onConfirm={() => removing && remove.mutate(removing)}
         onClose={() => setRemoving(null)}
       >
-        A profile that a version of a title uses cannot be removed: give those versions another profile first.
+        {t("A profile that a version of a title uses cannot be removed: give those versions another profile first.")}
       </ConfirmDialog>
     </section>
   );

@@ -9,6 +9,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge } from "@/ui/feedback";
 import { TextField } from "@/ui/form";
 import { SectionHeading } from "./common";
+import { t } from "@/lib/i18n";
 
 const REFRESH = ["metadataProfile"];
 
@@ -60,17 +61,17 @@ function MetadataProfileForm({ profile, schema, onClose }: { profile: MetadataPr
   const input: MetadataProfileInput = { name: name.trim(), primaryAlbumTypes: primary, secondaryAlbumTypes: secondary, releaseStatuses: statuses };
   const save = useAction(
     () => (profile ? apiPut<MetadataProfile>(`/metadataprofile/${profile.id}`, input) : apiPost<MetadataProfile>("/metadataprofile", input)),
-    { refresh: REFRESH, done: () => "The metadata profile was saved", failed: "The metadata profile was not saved.", onDone: onClose },
+    { refresh: REFRESH, done: () => t("The metadata profile was saved"), failed: t("The metadata profile was not saved."), onDone: onClose },
   );
   const problem =
     input.name === ""
-      ? "The profile needs a name."
+      ? t("The profile needs a name.")
       : allowed(primary).length === 0
-        ? "Allow at least one primary type."
+        ? t("Allow at least one primary type.")
         : allowed(secondary).length === 0
-          ? "Allow at least one secondary type."
+          ? t("Allow at least one secondary type.")
           : allowed(statuses).length === 0
-            ? "Allow at least one release status."
+            ? t("Allow at least one release status.")
             : null;
   const formId = "metadata-profile-form";
   const submit = (event: FormEvent) => {
@@ -80,23 +81,23 @@ function MetadataProfileForm({ profile, schema, onClose }: { profile: MetadataPr
   return (
     <Dialog
       open
-      title={profile ? `Edit ${profile.name}` : "Add a metadata profile"}
+      title={profile ? t("Edit {name}", { name: profile.name }) : t("Add a metadata profile")}
       onClose={onClose}
       footer={
         <>
           {problem ? <span className="mr-auto text-sm text-ink-muted">{problem}</span> : null}
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending} disabled={problem !== null}>
-            Save
+            {t("Save")}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit} className="flex flex-col gap-5">
-        <TextField label="Name" required value={name} onChange={(event) => setName(event.target.value)} />
-        <Checklist legend="Primary types" help="Albums of these kinds are added with an artist." entries={primary} onChange={setPrimary} />
-        <Checklist legend="Secondary types" help="Albums with one of these are added; albums with none count as studio albums." entries={secondary} onChange={setSecondary} />
-        <Checklist legend="Release statuses" help="Releases with these statuses are known for each album." entries={statuses} onChange={setStatuses} />
+        <TextField label={t("Name")} required value={name} onChange={(event) => setName(event.target.value)} />
+        <Checklist legend={t("Primary types")} help={t("Albums of these kinds are added with an artist.")} entries={primary} onChange={setPrimary} />
+        <Checklist legend={t("Secondary types")} help={t("Albums with one of these are added; albums with none count as studio albums.")} entries={secondary} onChange={setSecondary} />
+        <Checklist legend={t("Release statuses")} help={t("Releases with these statuses are known for each album.")} entries={statuses} onChange={setStatuses} />
       </form>
     </Dialog>
   );
@@ -110,24 +111,24 @@ export function MetadataProfiles() {
   const [removing, setRemoving] = useState<MetadataProfile | null>(null);
   const remove = useAction((profile: MetadataProfile) => apiDelete(`/metadataprofile/${profile.id}`), {
     refresh: REFRESH,
-    done: () => "The metadata profile was removed",
-    failed: "The metadata profile was not removed.",
+    done: () => t("The metadata profile was removed"),
+    failed: t("The metadata profile was not removed."),
     onDone: () => setRemoving(null),
   });
   return (
     <section aria-labelledby="metadata-profiles-heading" className="flex flex-col gap-3">
       <SectionHeading
         id="metadata-profiles-heading"
-        title="Metadata profiles"
+        title={t("Metadata profiles")}
         action={
           <Button icon="plus" disabled={schema.data === undefined} onClick={() => setEditing("new")}>
-            Add profile
+            {t("Add profile")}
           </Button>
         }
       >
-        Which albums of an artist are added, by their primary and secondary types, and which releases of them are known, by their status.
+        {t("Which albums of an artist are added, by their primary and secondary types, and which releases of them are known, by their status.")}
       </SectionHeading>
-      <QueryView query={profiles} loading="Loading metadata profiles" failure="The metadata profiles could not be loaded." compact>
+      <QueryView query={profiles} loading={t("Loading metadata profiles")} failure={t("The metadata profiles could not be loaded.")} compact>
         {(all) => (
           <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
             {all.map((profile) => (
@@ -146,8 +147,8 @@ export function MetadataProfiles() {
                   </div>
                 </div>
                 <div className="flex shrink-0 gap-1">
-                  <IconButton icon="edit" label={`Edit ${profile.name}`} onClick={() => setEditing(profile)} />
-                  <IconButton icon="trash" label={`Remove ${profile.name}`} onClick={() => setRemoving(profile)} />
+                  <IconButton icon="edit" label={t("Edit {name}", { name: profile.name })} onClick={() => setEditing(profile)} />
+                  <IconButton icon="trash" label={t("Remove {name}", { name: profile.name })} onClick={() => setRemoving(profile)} />
                 </div>
               </li>
             ))}
@@ -157,8 +158,8 @@ export function MetadataProfiles() {
       {editing && schema.data ? <MetadataProfileForm profile={editing === "new" ? null : editing} schema={schema.data} onClose={() => setEditing(null)} /> : null}
       <ConfirmDialog
         open={removing !== null}
-        title={`Remove ${removing?.name ?? "the profile"}?`}
-        confirmLabel="Remove"
+        title={t("Remove {value}?", { value: removing?.name ?? "the profile" })}
+        confirmLabel={t("Remove")}
         destructive
         busy={remove.isPending}
         onConfirm={() => {
@@ -166,7 +167,7 @@ export function MetadataProfiles() {
         }}
         onClose={() => setRemoving(null)}
       >
-        Artists that use it keep their albums; a profile artists use cannot be removed.
+        {t("Artists that use it keep their albums; a profile artists use cannot be removed.")}
       </ConfirmDialog>
     </section>
   );

@@ -6,6 +6,7 @@ import { resolveLocale, switchLocale } from "@/lib/i18n";
 import { ErrorState, Loading } from "@/ui/feedback";
 import { LoginPage } from "./pages/auth/Login";
 import { Shell } from "./Shell";
+import { t } from "@/lib/i18n";
 
 /**
  * Everything is behind signing in. Until the server knows who this is, the sign-in page (or,
@@ -33,18 +34,18 @@ export function AuthGate() {
     if (status.error) {
       return (
         <div className="mx-auto max-w-lg p-6">
-          <ErrorState title="Mediarr could not be reached." error={status.error} onRetry={() => void status.refetch()} />
+          <ErrorState title={t("Mediarr could not be reached.")} error={status.error} onRetry={() => void status.refetch()} />
         </div>
       );
     }
-    return <Loading label="Loading the sign-in" />;
+    return <Loading label={t("Loading the sign-in")} />;
   }
   if (me.error) {
     return (
       <div className="mx-auto max-w-lg p-6">
-        <ErrorState title="Who you are could not be read." error={me.error} onRetry={() => void me.refetch()} />
+        <ErrorState title={t("Who you are could not be read.")} error={me.error} onRetry={() => void me.refetch()} />
       </div>
     );
   }
-  return <Loading label="Loading" />;
+  return <Loading label={t("Loading")} />;
 }

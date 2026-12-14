@@ -10,6 +10,7 @@ import { PageHeader } from "@/ui/PageHeader";
 import { SearchBox } from "@/ui/SearchBox";
 import { AreaUnknown, useArea } from "./Library";
 import { NotFound } from "./NotFound";
+import { t } from "@/lib/i18n";
 
 /** A poster, cover or picture of a person, or the media type's sign where there is none. */
 export function Artwork({ src, alt, icon, className }: { src: string | undefined; alt: string; icon: string; className?: string }) {
@@ -69,26 +70,26 @@ function Results({ type, sources, term, scope }: { type: MediaTypeDescriptor; so
   const results = useQuery({ ...metadataSearchQuery(sources.id, { term, scope }), enabled: term !== "" });
   if (term === "") {
     return (
-      <EmptyState icon="search" title={`Find ${type.titlePlural.toLowerCase()}`}>
-        Search the providers of {type.plural.toLowerCase()} by name. What they know is kept, so it can be shown when they cannot be reached.
+      <EmptyState icon="search" title={t("Find {titlePlural}", { titlePlural: type.titlePlural.toLowerCase() })}>
+        {t("Search the providers of {plural} by name. What they know is kept, so it can be shown when they cannot be reached.", { plural: type.plural.toLowerCase() })}
       </EmptyState>
     );
   }
   return (
-    <QueryView query={results} loading={`Asking the providers about “${term}”`} failure="The providers could not be searched.">
+    <QueryView query={results} loading={t("Asking the providers about “{term}”", { term })} failure={t("The providers could not be searched.")}>
       {(hits) => {
         const stale = staleNote(hits.freshness);
         return (
           <div className="flex flex-col gap-4">
-            {stale ? <Banner tone="warn" title="Shown from the cache">{stale}</Banner> : null}
+            {stale ? <Banner tone="warn" title={t("Shown from the cache")}>{stale}</Banner> : null}
             {hits.results.length === 0 ? (
-              <EmptyState icon="search" title={`Nothing found for “${term}”`}>
-                Check the spelling, or search for less.
+              <EmptyState icon="search" title={t("Nothing found for “{term}”", { term })}>
+                {t("Check the spelling, or search for less.")}
               </EmptyState>
             ) : (
               <>
                 <p className="text-sm text-ink-muted">
-                  {hits.results.length} {hits.results.length === 1 ? "result" : "results"}
+                  {hits.results.length} {hits.results.length === 1 ? t("result") : t("results")}
                   {hits.freshness.sources
                     .filter((report) => report.outcome === "used")
                     .map((report) => report.provider)
@@ -119,7 +120,7 @@ export function MetadataSearchPage() {
   const navigate = useNavigate({ from: "/$area/search" });
   const { type, known, types } = useArea(area);
   const metadata = useQuery(metadataMediaTypesQuery());
-  usePageTitle(known && !type ? "Not found" : type ? `Find ${type.titlePlural.toLowerCase()}` : undefined);
+  usePageTitle(known && !type ? t("Not found") : type ? t("Find {titlePlural}", { titlePlural: type.titlePlural.toLowerCase() }) : undefined);
 
   if (known && !type) return <NotFound />;
   if (!type) return <AreaUnknown types={types} />;
@@ -131,23 +132,23 @@ export function MetadataSearchPage() {
   return (
     <>
       <PageHeader
-        title={`Find ${type.titlePlural.toLowerCase()}`}
+        title={t("Find {titlePlural}", { titlePlural: type.titlePlural.toLowerCase() })}
         description={
           <Link to="/$area" params={{ area: type.area }} className="text-accent underline-offset-4 hover:underline">
-            Back to {type.plural.toLowerCase()}
+            {t("Back to {plural}", { plural: type.plural.toLowerCase() })}
           </Link>
         }
       />
       <div className="mb-6 flex flex-wrap items-center gap-3">
         <SearchBox
           key={`${view.q}-${scope}`}
-          label={scope === "item" ? "Search albums" : `Search for ${type.titlePlural.toLowerCase()}`}
+          label={scope === "item" ? t("Search albums") : t("Search for {titlePlural}", { titlePlural: type.titlePlural.toLowerCase() })}
           value={view.q}
           onSearch={(q) => void navigate({ search: { q, scope } })}
           className="w-full sm:max-w-md"
         />
         {music ? (
-          <div role="group" aria-label="What to search" className="flex gap-1 rounded-lg border border-line p-1">
+          <div role="group" aria-label={t("What to search")} className="flex gap-1 rounded-lg border border-line p-1">
             {(["title", "item"] as const).map((option) => (
               <button
                 key={option}
@@ -156,19 +157,19 @@ export function MetadataSearchPage() {
                 onClick={() => void navigate({ search: { q: view.q, scope: option } })}
                 className="min-h-9 rounded-md px-3 text-sm aria-pressed:bg-accent aria-pressed:text-on-accent"
               >
-                {option === "title" ? "Artists" : "Albums"}
+                {option === "title" ? t("Artists") : t("Albums")}
               </button>
             ))}
           </div>
         ) : null}
       </div>
-      <QueryView query={metadata} loading="Loading the providers" failure="The providers could not be loaded.">
+      <QueryView query={metadata} loading={t("Loading the providers")} failure={t("The providers could not be loaded.")}>
         {() =>
           sources ? (
             <Results type={type} sources={sources} term={view.q} scope={scope} />
           ) : (
-            <EmptyState icon={type.icon} title={`${type.plural} take no metadata`}>
-              This media type does not get its titles from metadata providers.
+            <EmptyState icon={type.icon} title={t("{plural} take no metadata", { plural: type.plural })}>
+              {t("This media type does not get its titles from metadata providers.")}
             </EmptyState>
           )
         }

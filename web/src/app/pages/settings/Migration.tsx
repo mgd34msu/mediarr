@@ -34,6 +34,7 @@ import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
 import { Badge, Banner, EmptyState, type Tone } from "@/ui/feedback";
 import { SelectField, TextField } from "@/ui/form";
+import { t } from "@/lib/i18n";
 
 const STATUS_TONE: Record<string, Tone> = {
   running: "accent",
@@ -70,7 +71,7 @@ function Step({ number, title, done, children }: { number: number; title: string
           {number}
         </span>
         {title}
-        {done ? <span className="sr-only">(done)</span> : null}
+        {done ? <span className="sr-only">{t("(done)")}</span> : null}
       </h2>
       {children}
     </section>
@@ -83,55 +84,55 @@ function SourceRow({ draft, live, onChange, onRemove }: { draft: SourceDraft; li
   return (
     <li className="flex flex-col gap-3 px-4 py-3" data-testid="migration-source">
       <div className="grid gap-3 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end">
-        <SelectField label="Application" value={draft.app} onChange={(event) => onChange({ ...draft, app: event.target.value as MigrationSourceApp, liveEnv: "" })}>
+        <SelectField label={t("Application")} value={draft.app} onChange={(event) => onChange({ ...draft, app: event.target.value as MigrationSourceApp, liveEnv: "" })}>
           {(Object.keys(APP_LABEL) as MigrationSourceApp[]).map((app) => (
             <option key={app} value={app}>
               {APP_LABEL[app]}
             </option>
           ))}
         </SelectField>
-        <TextField label="Instance" placeholder="default" value={draft.instance} onChange={(event) => onChange({ ...draft, instance: event.target.value })} />
-        <SelectField label="Read from" value={draft.mode} onChange={(event) => onChange({ ...draft, mode: event.target.value === "live" ? "live" : event.target.value === "sqlite" ? "sqlite" : "api" })}>
-          <option value="api">Its API (GET requests only)</option>
+        <TextField label={t("Instance")} placeholder="default" value={draft.instance} onChange={(event) => onChange({ ...draft, instance: event.target.value })} />
+        <SelectField label={t("Read from")} value={draft.mode} onChange={(event) => onChange({ ...draft, mode: event.target.value === "live" ? "live" : event.target.value === "sqlite" ? "sqlite" : "api" })}>
+          <option value="api">{t("Its API (GET requests only)")}</option>
           <option value="live" disabled={ofApp.length === 0}>
-            An entry of .env.live
+            {t("An entry of .env.live")}
           </option>
-          <option value="sqlite">A copy of its database</option>
+          <option value="sqlite">{t("A copy of its database")}</option>
         </SelectField>
-        <IconButton icon="trash" label={`Remove ${APP_LABEL[draft.app]}${draft.instance ? ` ${draft.instance}` : ""}`} onClick={onRemove} />
+        <IconButton icon="trash" label={t("Remove {aPP_LABEL}{value}", { aPP_LABEL: APP_LABEL[draft.app], value: draft.instance ? ` ${draft.instance}` : "" })} onClick={onRemove} />
       </div>
       <p className="text-sm text-ink-muted">{APP_HELP[draft.app]}.</p>
       {draft.mode === "api" ? (
         <div className="grid gap-3 sm:grid-cols-2">
-          <TextField label="Address" placeholder="http://192.168.1.10:7878" inputMode="url" autoComplete="off" value={draft.url} onChange={(event) => onChange({ ...draft, url: event.target.value })} help="With its URL base, if it has one." />
+          <TextField label={t("Address")} placeholder={t("http://192.168.1.10:7878")} inputMode="url" autoComplete="off" value={draft.url} onChange={(event) => onChange({ ...draft, url: event.target.value })} help={t("With its URL base, if it has one.")} />
           <TextField
-            label="API key"
+            label={t("API key")}
             type="password"
             autoComplete="off"
             value={draft.apiKey}
             onChange={(event) => onChange({ ...draft, apiKey: event.target.value })}
-            help="Settings, General in the install. It is held in memory for this plan only and never stored."
+            help={t("Settings, General in the install. It is held in memory for this plan only and never stored.")}
           />
         </div>
       ) : null}
       {draft.mode === "live" ? (
-        <SelectField label="Entry" value={draft.liveEnv} onChange={(event) => onChange({ ...draft, liveEnv: event.target.value })} help="Its address and key are read from the file on the server and never shown.">
-          <option value="">Choose an entry</option>
+        <SelectField label={t("Entry")} value={draft.liveEnv} onChange={(event) => onChange({ ...draft, liveEnv: event.target.value })} help={t("Its address and key are read from the file on the server and never shown.")}>
+          <option value="">{t("Choose an entry")}</option>
           {ofApp.map((entry) => (
             <option key={entry.name} value={entry.name} disabled={!entry.hasApiKey}>
               {entry.name}
-              {entry.hasApiKey ? "" : " (no API key)"}
+              {entry.hasApiKey ? "" : " " + t("(no API key)")}
             </option>
           ))}
         </SelectField>
       ) : null}
       {draft.mode === "sqlite" ? (
         <TextField
-          label="Database copy"
-          placeholder="/backups/radarr.db"
+          label={t("Database copy")}
+          placeholder={t("/backups/radarr.db")}
           value={draft.sqlitePath}
           onChange={(event) => onChange({ ...draft, sqlitePath: event.target.value })}
-          help="A path on the server. The file is opened read-only and never changed; copy it from the install while that is stopped."
+          help={t("A path on the server. The file is opened read-only and never changed; copy it from the install while that is stopped.")}
         />
       ) : null}
       {problem ? <p className="text-sm text-warn">{problem}</p> : null}
@@ -148,18 +149,18 @@ function TestResults({ plan, results }: { plan: MigrationPlan; results: Migratio
           <li key={source.key} className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
             <span className="font-medium">{source.key}</span>
             <Badge>{ACCESS_LABEL[source.access]}</Badge>
-            {source.liveEnv ? <Badge>.env.live {source.liveEnv}</Badge> : null}
+            {source.liveEnv ? <Badge>{t(".env.live {liveEnv}", { liveEnv: source.liveEnv })}</Badge> : null}
             {source.address ? <span className="text-ink-muted">{source.address}</span> : null}
             {source.sqlitePath ? <span className="break-all text-ink-muted">{source.sqlitePath}</span> : null}
             <span className="flex-1" />
             {result ? (
               <>
-                <Badge tone={result.ok ? "ok" : "danger"}>{result.ok ? "Answered" : "Failed"}</Badge>
+                <Badge tone={result.ok ? "ok" : "danger"}>{result.ok ? t("Answered") : t("Failed")}</Badge>
                 {result.version ? <span className="text-ink-muted">{result.appName ?? ""} {result.version}</span> : null}
                 <span className="basis-full text-ink-muted">{result.message}</span>
               </>
             ) : (
-              <Badge>Not tested</Badge>
+              <Badge>{t("Not tested")}</Badge>
             )}
           </li>
         );
@@ -173,11 +174,11 @@ function ProgressPanel({ progress }: { progress: MigrationProgress }) {
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-line p-3" aria-live="polite" data-testid="migration-progress">
       <div className="flex flex-wrap items-center gap-2 text-sm">
-        <Badge tone="accent">{progress.dryRun ? "Dry run" : "Import"}</Badge>
+        <Badge tone="accent">{progress.dryRun ? t("Dry run") : t("Import")}</Badge>
         <span>{progress.message}</span>
       </div>
       {share === null ? null : (
-        <div className="h-2 overflow-hidden rounded-full bg-canvas" role="progressbar" aria-valuenow={share} aria-valuemin={0} aria-valuemax={100} aria-label="Progress of this part">
+        <div className="h-2 overflow-hidden rounded-full bg-canvas" role="progressbar" aria-valuenow={share} aria-valuemin={0} aria-valuemax={100} aria-label={t("Progress of this part")}>
           <div className="h-full bg-accent" style={{ width: `${share}%` }} />
         </div>
       )}
@@ -186,7 +187,7 @@ function ProgressPanel({ progress }: { progress: MigrationProgress }) {
 }
 
 function CountRow({ count }: { count: MigrationKindCount }) {
-  const reasons = [...count.skippedReasons.map((reason) => ({ ...reason, what: "Skipped" })), ...count.failedReasons.map((reason) => ({ ...reason, what: "Failed" }))];
+  const reasons = [...count.skippedReasons.map((reason) => ({ ...reason, what: t("Skipped") })), ...count.failedReasons.map((reason) => ({ ...reason, what: t("Failed") }))];
   return (
     <tr className="align-top">
       <td className="px-2 py-1.5">{count.source}</td>
@@ -223,22 +224,22 @@ function ReportView({ detail }: { detail: MigrationRunDetail }) {
       <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-sm">{report.message}</p>
         <a className="text-sm font-medium text-accent underline" href={`${urlBase()}/api/v1/migration/run/${id}/report.json`} download={`migration-report-${id}.json`}>
-          Export JSON
+          {t("Export JSON")}
         </a>
         <a className="text-sm font-medium text-accent underline" href={`${urlBase()}/api/v1/migration/run/${id}/report.md`} download={`migration-report-${id}.md`}>
-          Export Markdown
+          {t("Export Markdown")}
         </a>
       </div>
       {report.sources.length > 0 ? (
         <div className="flex flex-col gap-1">
-          <h3 className="text-sm font-semibold">Installs</h3>
+          <h3 className="text-sm font-semibold">{t("Installs")}</h3>
           <ul className="flex flex-col gap-1 text-sm">
             {report.sources.map((source) => (
               <li key={source.key} className="flex flex-wrap items-center gap-2">
                 <span className="font-medium">{source.key}</span>
                 <Badge>{ACCESS_LABEL[source.access]}</Badge>
-                <Badge tone={source.read ? "ok" : "danger"}>{source.read ? "Read" : "Not read"}</Badge>
-                {source.version ? <span className="text-ink-muted">version {source.version}</span> : null}
+                <Badge tone={source.read ? "ok" : "danger"}>{source.read ? t("Read") : t("Not read")}</Badge>
+                {source.version ? <span className="text-ink-muted">{t("version {version}", { version: source.version })}</span> : null}
                 <span className="text-ink-muted">{source.message}</span>
               </li>
             ))}
@@ -248,29 +249,29 @@ function ReportView({ detail }: { detail: MigrationRunDetail }) {
       {report.counts.length > 0 ? (
         <div className="overflow-x-auto">
           <table className="w-full min-w-xl text-sm">
-            <caption className="sr-only">What was found in each install and what became of it</caption>
+            <caption className="sr-only">{t("What was found in each install and what became of it")}</caption>
             <thead className="text-left text-ink-muted">
               <tr>
                 <th scope="col" className="px-2 py-1.5 font-medium">
-                  Install
+                  {t("Install")}
                 </th>
                 <th scope="col" className="px-2 py-1.5 font-medium">
-                  Kind
+                  {t("Kind")}
                 </th>
                 <th scope="col" className="px-2 py-1.5 text-right font-medium">
-                  Found
+                  {t("Found")}
                 </th>
                 <th scope="col" className="px-2 py-1.5 text-right font-medium">
-                  {report.dryRun ? "Would import" : "Imported"}
+                  {report.dryRun ? t("Would import") : t("Imported")}
                 </th>
                 <th scope="col" className="px-2 py-1.5 text-right font-medium">
-                  {report.dryRun ? "Would merge" : "Merged"}
+                  {report.dryRun ? t("Would merge") : t("Merged")}
                 </th>
                 <th scope="col" className="px-2 py-1.5 text-right font-medium">
-                  Skipped
+                  {t("Skipped")}
                 </th>
                 <th scope="col" className="px-2 py-1.5 text-right font-medium">
-                  Failed
+                  {t("Failed")}
                 </th>
               </tr>
             </thead>
@@ -284,7 +285,7 @@ function ReportView({ detail }: { detail: MigrationRunDetail }) {
       ) : null}
       {report.unmapped.length > 0 ? (
         <details>
-          <summary className="cursor-pointer text-sm font-semibold">Settings with no place in Mediarr ({report.unmapped.length})</summary>
+          <summary className="cursor-pointer text-sm font-semibold">{t("Settings with no place in Mediarr ({length})", { length: report.unmapped.length })}</summary>
           <ul className="mt-2 flex flex-col gap-1 text-sm">
             {report.unmapped.map((item, index) => (
               <li key={index}>
@@ -300,8 +301,8 @@ function ReportView({ detail }: { detail: MigrationRunDetail }) {
       ) : null}
       {report.masked.length > 0 ? (
         <details>
-          <summary className="cursor-pointer text-sm font-semibold">Credentials the installs did not give out ({report.masked.length})</summary>
-          <p className="mt-1 text-sm text-ink-muted">These were imported without their secret; fill them in where they are used before relying on them.</p>
+          <summary className="cursor-pointer text-sm font-semibold">{t("Credentials the installs did not give out ({length})", { length: report.masked.length })}</summary>
+          <p className="mt-1 text-sm text-ink-muted">{t("These were imported without their secret; fill them in where they are used before relying on them.")}</p>
           <ul className="mt-2 flex flex-col gap-1 text-sm">
             {report.masked.map((item, index) => (
               <li key={index}>
@@ -318,7 +319,7 @@ function ReportView({ detail }: { detail: MigrationRunDetail }) {
 function RunReport({ id }: { id: number }) {
   const detail = useQuery(migrationRunQuery(id));
   return (
-    <QueryView query={detail} loading="Loading the report" failure="The report could not be loaded.">
+    <QueryView query={detail} loading={t("Loading the report")} failure={t("The report could not be loaded.")}>
       {(run) => <ReportView detail={run} />}
     </QueryView>
   );
@@ -329,7 +330,7 @@ function RunRow({ run, open, onToggle }: { run: MigrationRunSummary; open: boole
     <li className="flex flex-col gap-3 px-4 py-3" data-testid="migration-run">
       <button type="button" className="flex flex-wrap items-center gap-3 text-left" aria-expanded={open} onClick={onToggle}>
         <Badge tone={STATUS_TONE[run.status] ?? "neutral"}>{RUN_STATUS_LABEL[run.status] ?? run.status}</Badge>
-        <Badge tone={run.dryRun ? "accent" : "neutral"}>{run.dryRun ? "Dry run" : "Import"}</Badge>
+        <Badge tone={run.dryRun ? "accent" : "neutral"}>{run.dryRun ? t("Dry run") : t("Import")}</Badge>
         <span className="text-sm text-ink-muted">{formatDateTime(run.startedAt)}</span>
         <span className="text-sm">{run.sources.join(", ")}</span>
         <span className="min-w-0 flex-1 text-sm text-ink-muted">{run.status === "running" ? run.message : runLine(run)}</span>
@@ -342,11 +343,11 @@ function RunRow({ run, open, onToggle }: { run: MigrationRunSummary; open: boole
 function History({ selected, onSelect }: { selected: number | null; onSelect: (id: number | null) => void }) {
   const runs = useQuery(migrationRunsQuery());
   return (
-    <QueryView query={runs} loading="Loading runs" failure="The runs could not be loaded.">
+    <QueryView query={runs} loading={t("Loading runs")} failure={t("The runs could not be loaded.")}>
       {(list) =>
         list.length === 0 ? (
-          <EmptyState icon="history" title="No run yet">
-            Every dry run and import is kept here with its report.
+          <EmptyState icon="history" title={t("No run yet")}>
+            {t("Every dry run and import is kept here with its report.")}
           </EmptyState>
         ) : (
           <ul className="divide-y divide-line rounded-lg border border-line">
@@ -402,8 +403,8 @@ function Wizard({ status, live }: { status: MigrationStatus; live: MigrationLive
     },
     {
       refresh: [],
-      done: (results) => (results.every((result) => result.ok) ? "Every install answered" : "Not every install answered"),
-      failed: "The installs were not tested.",
+      done: (results) => (results.every((result) => result.ok) ? t("Every install answered") : t("Not every install answered")),
+      failed: t("The installs were not tested."),
       onDone: (results) => setTests(results),
     },
   );
@@ -416,8 +417,8 @@ function Wizard({ status, live }: { status: MigrationStatus; live: MigrationLive
     },
     {
       refresh: ["migration", "command"],
-      done: ({ dryRun }) => (dryRun ? "The dry run started" : "The import started"),
-      failed: "The run did not start.",
+      done: ({ dryRun }) => (dryRun ? t("The dry run started") : t("The import started")),
+      failed: t("The run did not start."),
       onDone: ({ planId, afterId, dryRun }) => {
         setConfirming(false);
         setStarted({ planId, dryRun, afterId });
@@ -432,10 +433,9 @@ function Wizard({ status, live }: { status: MigrationStatus; live: MigrationLive
 
   return (
     <div className="flex flex-col gap-6">
-      <Step number={1} title="Add the installs" done={ready && drafts.length > 0}>
+      <Step number={1} title={t("Add the installs")} done={ready && drafts.length > 0}>
         <p className="text-sm text-ink-muted">
-          Each install is read and never changed: its API only with GET requests and its key, or a copy of its database opened read-only. Two installs of one application, such as Radarr and a
-          4K Radarr, become two versions of each title they share; give the second one an instance name like 4k.
+          {t("Each install is read and never changed: its API only with GET requests and its key, or a copy of its database opened read-only. Two installs of one application, such as Radarr and a 4K Radarr, become two versions of each title they share; give the second one an instance name like 4k.")}
         </p>
         {drafts.length > 0 ? (
           <ul className="divide-y divide-line rounded-lg border border-line">
@@ -452,7 +452,7 @@ function Wizard({ status, live }: { status: MigrationStatus; live: MigrationLive
         ) : null}
         <div className="flex flex-wrap gap-2">
           <Button icon="plus" onClick={() => change([...drafts, newDraft("sonarr")])}>
-            Add an install
+            {t("Add an install")}
           </Button>
           {live.length > 0 ? (
             <Button
@@ -466,59 +466,57 @@ function Wizard({ status, live }: { status: MigrationStatus; live: MigrationLive
                 ])
               }
             >
-              Add every entry of .env.live
+              {t("Add every entry of .env.live")}
             </Button>
           ) : null}
         </div>
       </Step>
 
-      <Step number={2} title="Test each connection" done={allAnswered}>
-        <p className="text-sm text-ink-muted">One GET request to each install asks what it is and which version it runs; a database copy is opened read-only and looked at.</p>
+      <Step number={2} title={t("Test each connection")} done={allAnswered}>
+        <p className="text-sm text-ink-muted">{t("One GET request to each install asks what it is and which version it runs; a database copy is opened read-only and looked at.")}</p>
         <div>
           <Button variant="primary" icon="refresh" disabled={!ready} busy={test.isPending} onClick={() => test.mutate(undefined)}>
-            Test the connections
+            {t("Test the connections")}
           </Button>
         </div>
         {plan && tests ? <TestResults plan={plan} results={tests} /> : null}
       </Step>
 
-      <Step number={3} title="Dry run" done={dryRunDone}>
-        <p className="text-sm text-ink-muted">Reads everything and reports what would be imported, merged and skipped, and which settings have no place here, without changing anything.</p>
+      <Step number={3} title={t("Dry run")} done={dryRunDone}>
+        <p className="text-sm text-ink-muted">{t("Reads everything and reports what would be imported, merged and skipped, and which settings have no place here, without changing anything.")}</p>
         {running && status.progress?.dryRun ? <ProgressPanel progress={status.progress} /> : null}
         <div>
           <Button variant="primary" icon="search" disabled={!allAnswered || running} busy={start.isPending && start.variables} onClick={() => start.mutate(true)}>
-            Start the dry run
+            {t("Start the dry run")}
           </Button>
         </div>
       </Step>
 
-      <Step number={4} title="Import" done={false}>
+      <Step number={4} title={t("Import")} done={false}>
         <p className="text-sm text-ink-muted">
-          Imports what the dry run reported. Files stay where they are and are adopted as they are: nothing is moved, renamed or downloaded again. Importing again later adds what is new and leaves
-          what was imported before. Before it starts, this instance is put into safe mode, and stays so until you lift it.
+          {t("Imports what the dry run reported. Files stay where they are and are adopted as they are: nothing is moved, renamed or downloaded again. Importing again later adds what is new and leaves what was imported before. Before it starts, this instance is put into safe mode, and stays so until you lift it.")}
         </p>
         {running && status.progress && !status.progress.dryRun ? <ProgressPanel progress={status.progress} /> : null}
         <div>
           <Button variant="primary" icon="download" disabled={!dryRunDone || running} busy={start.isPending && !start.variables} onClick={() => setConfirming(true)}>
-            Import
+            {t("Import")}
           </Button>
         </div>
       </Step>
 
-      <Step number={5} title="Reports and history" done={false}>
+      <Step number={5} title={t("Reports and history")} done={false}>
         <History selected={selected} onSelect={setPicked} />
       </Step>
 
       <ConfirmDialog
         open={confirming}
-        title="Import from these installs?"
-        confirmLabel="Import"
+        title={t("Import from these installs?")}
+        confirmLabel={t("Import")}
         busy={start.isPending}
         onConfirm={() => start.mutate(false)}
         onClose={() => setConfirming(false)}
       >
-        {plan ? plan.sources.map((source) => source.key).join(", ") : ""} are read once more and what they hold is added to Mediarr. This instance is put into safe mode first and stays in safe mode
-        until you lift it from the command line with mediarr lift-safe-mode.
+        {plan ? plan.sources.map((source) => source.key).join(", ") : ""}{" "}{t("are read once more and what they hold is added to Mediarr. This instance is put into safe mode first and stays in safe mode until you lift it from the command line with mediarr lift-safe-mode.")}
       </ConfirmDialog>
     </div>
   );
@@ -530,24 +528,23 @@ export function MigrationPage() {
   return (
     <>
       <p className="mb-6 max-w-3xl text-ink-muted">
-        Brings over the library, settings and history of existing Radarr, Sonarr, Lidarr, Prowlarr, Bazarr and Jellyseerr or Overseerr installs. The same can be done with the mediarr migrate
-        command while Mediarr is stopped.
+        {t("Brings over the library, settings and history of existing Radarr, Sonarr, Lidarr, Prowlarr, Bazarr and Jellyseerr or Overseerr installs. The same can be done with the mediarr migrate command while Mediarr is stopped.")}
       </p>
-      <QueryView query={status} loading="Loading the importer" failure="The importer could not be loaded.">
+      <QueryView query={status} loading={t("Loading the importer")} failure={t("The importer could not be loaded.")}>
         {(state) => (
           <div className="flex flex-col gap-6">
             {state.safeMode ? (
-              <Banner tone="ok" title="Safe mode is on">
-                Imports can run. Nothing outside the data directory is changed, and download clients and media servers are not told to do anything.
+              <Banner tone="ok" title={t("Safe mode is on")}>
+                {t("Imports can run. Nothing outside the data directory is changed, and download clients and media servers are not told to do anything.")}
               </Banner>
             ) : (
-              <Banner tone="warn" title="An import puts this instance into safe mode">
-                It stays in safe mode after the import, so that what was imported cannot change real files or programs until you have looked at it and lifted safe mode yourself.
+              <Banner tone="warn" title={t("An import puts this instance into safe mode")}>
+                {t("It stays in safe mode after the import, so that what was imported cannot change real files or programs until you have looked at it and lifted safe mode yourself.")}
               </Banner>
             )}
             {state.runningCommand !== null && state.progress === null ? (
-              <Banner tone="warn" title="A run is going on">
-                It was started elsewhere; its report appears in the history when it ends.
+              <Banner tone="warn" title={t("A run is going on")}>
+                {t("It was started elsewhere; its report appears in the history when it ends.")}
               </Banner>
             ) : null}
             <Wizard status={state} live={live.data ?? []} />

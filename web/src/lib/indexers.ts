@@ -27,6 +27,7 @@ import type {
   TagChange,
   TestOutcome,
 } from "./api-types";
+import { t } from "@/lib/i18n";
 
 export type {
   AppProfile,
@@ -154,8 +155,8 @@ export interface SearchView {
 export function detailProblem(key: keyof SearchDetails, value: string): string | undefined {
   const text = value.trim();
   if (text === "") return undefined;
-  if (NUMERIC_DETAILS.has(key)) return /^\d+$/.test(text) ? undefined : "A whole number.";
-  if (key === "imdbId") return /^(tt)?\d+$/i.test(text) ? undefined : "An IMDb id, such as tt0111161.";
+  if (NUMERIC_DETAILS.has(key)) return /^\d+$/.test(text) ? undefined : t("A whole number.");
+  if (key === "imdbId") return /^(tt)?\d+$/i.test(text) ? undefined : t("An IMDb id, such as tt0111161.");
   return undefined;
 }
 
@@ -325,15 +326,15 @@ export function filterSchema(list: IndexerSchema[], text: string, protocol: "" |
   );
 }
 
-export const PRIVACY_LABEL: Record<string, string> = { public: "Public", semiPrivate: "Semi-private", private: "Private" };
+export const PRIVACY_LABEL: Record<string, string> = { public: t("Public"), semiPrivate: t("Semi-private"), private: t("Private") };
 export const FLAG_LABEL: Record<IndexerFlag, string> = {
-  internal: "Internal",
-  exclusive: "Exclusive",
-  freeleech: "Freeleech",
-  neutralleech: "Neutral leech",
-  halfleech: "Half leech",
-  scene: "Scene",
-  doubleupload: "Double upload",
+  internal: t("Internal"),
+  exclusive: t("Exclusive"),
+  freeleech: t("Freeleech"),
+  neutralleech: t("Neutral leech"),
+  halfleech: t("Half leech"),
+  scene: t("Scene"),
+  doubleupload: t("Double upload"),
 };
 
-export const PROTOCOL_LABEL: Record<string, string> = { torrent: "Torrent", usenet: "Usenet" };
+export const PROTOCOL_LABEL: Record<string, string> = { torrent: t("Torrent"), usenet: t("Usenet") };

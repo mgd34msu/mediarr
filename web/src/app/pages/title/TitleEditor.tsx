@@ -9,17 +9,18 @@ import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { SelectField, Switch } from "@/ui/form";
 import { qualityProfilesQuery } from "../settings/profiles/common";
+import { t } from "@/lib/i18n";
 
 const KEEP = "";
 
 /** A setting of the editor, which leaves the value alone unless a new one is chosen. */
 function KeepOrSet({ field, value, onChange }: { field: SettingField; value: string; onChange: (value: string) => void }) {
   const kind = field.kind;
-  const options = kind.type === "oneOf" ? kind.options : kind.type === "boolean" ? [{ value: "true", label: "Yes" }, { value: "false", label: "No" }] : [];
+  const options = kind.type === "oneOf" ? kind.options : kind.type === "boolean" ? [{ value: "true", label: t("Yes") }, { value: "false", label: t("No") }] : [];
   if (options.length === 0) return null;
   return (
     <SelectField label={field.label} value={value} onChange={(event) => onChange(event.target.value)}>
-      <option value={KEEP}>No change</option>
+      <option value={KEEP}>{t("No change")}</option>
       {options.map((option) => (
         <option key={option.value} value={option.value}>
           {option.label}
@@ -70,32 +71,32 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
         tags: applyTags === KEEP ? null : tags,
         applyTags: applyTags === KEEP ? null : applyTags,
       }),
-    { refresh: ["title", "mediaFile"], done: (list) => `${list.length} ${plural} were changed`, failed: `The ${plural} were not changed.`, onDone: finish },
+    { refresh: ["title", "mediaFile"], done: (list) => t("{length} {plural} were changed", { length: list.length, plural }), failed: t("The {plural} were not changed.", { plural }), onDone: finish },
   );
   const remove = useAction(() => apiDelete(`/${type.api}/editor`, { titleIds: ids, deleteFiles, addImportExclusion: exclude }), {
     refresh: ["title", "mediaFile"],
-    done: () => `${ids.length} ${plural} were removed`,
-    failed: `The ${plural} were not removed.`,
+    done: () => t("{length} {plural} were removed", { length: ids.length, plural }),
+    failed: t("The {plural} were not removed.", { plural }),
     onDone: finish,
   });
   if (removing) {
     return (
       <Dialog
         open
-        title={`Remove ${ids.length} ${plural}?`}
+        title={t("Remove {length} {plural}?", { length: ids.length, plural })}
         onClose={() => setRemoving(false)}
         footer={
           <>
-            <Button onClick={() => setRemoving(false)}>Back</Button>
+            <Button onClick={() => setRemoving(false)}>{t("Back")}</Button>
             <Button variant="danger" busy={remove.isPending} onClick={() => remove.mutate(undefined)}>
-              Remove {plural}
+              {t("Remove {plural}", { plural })}
             </Button>
           </>
         }
       >
         <div className="flex flex-col gap-3">
-          <Switch label="Delete their folders" help="Into the recycle bin when one is set." checked={deleteFiles} onChange={setDeleteFiles} />
-          <Switch label="Keep import lists from adding them again" checked={exclude} onChange={setExclude} />
+          <Switch label={t("Delete their folders")} help={t("Into the recycle bin when one is set.")} checked={deleteFiles} onChange={setDeleteFiles} />
+          <Switch label={t("Keep import lists from adding them again")} checked={exclude} onChange={setExclude} />
         </div>
       </Dialog>
     );
@@ -103,28 +104,28 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
   return (
     <Dialog
       open
-      title={`Edit ${ids.length} ${plural}`}
+      title={t("Edit {length} {plural}", { length: ids.length, plural })}
       onClose={onClose}
       footer={
         <>
           <Button variant="danger" icon="trash" onClick={() => setRemoving(true)}>
-            Remove
+            {t("Remove")}
           </Button>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(undefined)}>
-            Save
+            {t("Save")}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-4">
-        <SelectField label="Monitored" value={monitored} onChange={(event) => setMonitored(event.target.value)}>
-          <option value={KEEP}>No change</option>
-          <option value="yes">Monitored</option>
-          <option value="no">Not monitored</option>
+        <SelectField label={t("Monitored")} value={monitored} onChange={(event) => setMonitored(event.target.value)}>
+          <option value={KEEP}>{t("No change")}</option>
+          <option value="yes">{t("Monitored")}</option>
+          <option value="no">{t("Not monitored")}</option>
         </SelectField>
-        <SelectField label="Quality profile" value={profile} onChange={(event) => setProfile(event.target.value)}>
-          <option value={KEEP}>No change</option>
+        <SelectField label={t("Quality profile")} value={profile} onChange={(event) => setProfile(event.target.value)}>
+          <option value={KEEP}>{t("No change")}</option>
           {(profiles.data ?? []).map((candidate) => (
             <option key={candidate.id} value={candidate.id}>
               {candidate.name}
@@ -134,20 +135,20 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
         {settings.map((field) => (
           <KeepOrSet key={field.key} field={field} value={chosen[field.key] ?? KEEP} onChange={(value) => setChosen({ ...chosen, [field.key]: value })} />
         ))}
-        <SelectField label="Root folder" value={root} onChange={(event) => setRoot(event.target.value)}>
-          <option value={KEEP}>No change</option>
+        <SelectField label={t("Root folder")} value={root} onChange={(event) => setRoot(event.target.value)}>
+          <option value={KEEP}>{t("No change")}</option>
           {mine.map((folder) => (
             <option key={folder.id} value={folder.id}>
               {folder.path}
             </option>
           ))}
         </SelectField>
-        {root !== KEEP ? <Switch label="Move the files too" checked={moveFiles} onChange={setMoveFiles} /> : null}
-        <SelectField label="Tags" value={applyTags} onChange={(event) => setApplyTags(event.target.value)}>
-          <option value={KEEP}>No change</option>
-          <option value="add">Add these</option>
-          <option value="remove">Remove these</option>
-          <option value="replace">Replace with these</option>
+        {root !== KEEP ? <Switch label={t("Move the files too")} checked={moveFiles} onChange={setMoveFiles} /> : null}
+        <SelectField label={t("Tags")} value={applyTags} onChange={(event) => setApplyTags(event.target.value)}>
+          <option value={KEEP}>{t("No change")}</option>
+          <option value="add">{t("Add these")}</option>
+          <option value="remove">{t("Remove these")}</option>
+          <option value="replace">{t("Replace with these")}</option>
         </SelectField>
         {applyTags !== KEEP ? <TagPicker value={tags} onChange={setTags} /> : null}
       </div>

@@ -11,16 +11,17 @@ import { ConfirmDialog } from "@/ui/Dialog";
 import { Badge, Banner, EmptyState, type Tone } from "@/ui/feedback";
 import { SelectField, TextField } from "@/ui/form";
 import { MetadataWriters } from "./MetadataWriters";
+import { t } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface p-4";
 const PROVIDER_KEYS = ["metadataProvider", "metadataSettings", "health"];
 
 function providerState(provider: ProviderStatus): { tone: Tone; label: string } {
-  if (!provider.configured) return { tone: "warn", label: "Needs a key" };
-  if (provider.keyRejected) return { tone: "danger", label: "Key refused" };
-  if (provider.rateLimited) return { tone: "warn", label: "Rate limited" };
-  if (!provider.healthy) return { tone: "danger", label: "Failing" };
-  return { tone: "ok", label: "Ready" };
+  if (!provider.configured) return { tone: "warn", label: t("Needs a key") };
+  if (provider.keyRejected) return { tone: "danger", label: t("Key refused") };
+  if (provider.rateLimited) return { tone: "warn", label: t("Rate limited") };
+  if (!provider.healthy) return { tone: "danger", label: t("Failing") };
+  return { tone: "ok", label: t("Ready") };
 }
 
 function limitText(provider: ProviderStatus): string {
@@ -41,8 +42,8 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
     (credentials: Record<string, string | null>) => apiPut<ProviderStatus>(`/metadata/provider/${encodeURIComponent(provider.id)}`, { credentials }),
     {
       refresh: PROVIDER_KEYS,
-      done: () => `The keys of ${provider.name} were saved`,
-      failed: `The keys of ${provider.name} were not saved.`,
+      done: () => t("The keys of {name} were saved", { name: provider.name }),
+      failed: t("The keys of {name} were not saved.", { name: provider.name }),
       onDone: () => {
         setTyped({});
         setTested(null);
@@ -51,7 +52,7 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
   );
   const test = useAction(() => apiPost<TestResult>(`/metadata/provider/${encodeURIComponent(provider.id)}/test`), {
     refresh: PROVIDER_KEYS,
-    failed: `${provider.name} could not be tested.`,
+    failed: t("{name} could not be tested.", { name: provider.name }),
     onDone: (result) => setTested(result),
   });
 
@@ -84,11 +85,11 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
         ))}
       </p>
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
-        <dt className="text-ink-muted">Last answer</dt>
-        <dd>{provider.lastSuccess ? formatRelative(provider.lastSuccess) : "None yet"}</dd>
+        <dt className="text-ink-muted">{t("Last answer")}</dt>
+        <dd>{provider.lastSuccess ? formatRelative(provider.lastSuccess) : t("None yet")}</dd>
         {provider.lastError ? (
           <>
-            <dt className="text-ink-muted">Last error</dt>
+            <dt className="text-ink-muted">{t("Last error")}</dt>
             <dd className="wrap-anywhere text-danger">
               {provider.lastError}
               {provider.lastErrorAt ? <span className="text-ink-muted"> · {formatRelative(provider.lastErrorAt)}</span> : null}
@@ -97,7 +98,7 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
         ) : null}
         {provider.rateLimitedUntil ? (
           <>
-            <dt className="text-ink-muted">Asked again</dt>
+            <dt className="text-ink-muted">{t("Asked again")}</dt>
             <dd>{formatRelative(provider.rateLimitedUntil)}</dd>
           </>
         ) : null}
@@ -108,12 +109,12 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
             <TextField
               key={credential.name}
               label={`${credential.label}${credential.required ? "" : " (optional)"}`}
-              help={credential.isSet ? "A value is stored. Type a new one to replace it." : "No value is stored."}
+              help={credential.isSet ? t("A value is stored. Type a new one to replace it.") : t("No value is stored.")}
               type="password"
               autoComplete="off"
               spellCheck={false}
               value={typed[credential.name] ?? ""}
-              placeholder={credential.isSet ? "Stored" : ""}
+              placeholder={credential.isSet ? t("Stored") : ""}
               onChange={(event) => setTyped({ ...typed, [credential.name]: event.target.value })}
             />
           ))}
@@ -124,24 +125,24 @@ function ProviderCard({ provider }: { provider: ProviderStatus }) {
                 busy={save.isPending}
                 onClick={() => save.mutate(Object.fromEntries(provider.credentials.map((credential) => [credential.name, null])))}
               >
-                Clear
+                {t("Clear")}
               </Button>
             ) : null}
             <Button variant="primary" type="submit" busy={save.isPending} disabled={!changed}>
-              Save
+              {t("Save")}
             </Button>
           </div>
         </form>
       ) : (
-        <p className="mt-4 border-t border-line pt-4 text-sm text-ink-muted">Needs no key.</p>
+        <p className="mt-4 border-t border-line pt-4 text-sm text-ink-muted">{t("Needs no key.")}</p>
       )}
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <Button icon="refresh" busy={test.isPending} onClick={() => test.mutate(undefined)} disabled={!provider.configured}>
-          Test
+          {t("Test")}
         </Button>
         {tested ? (
           <p role="status" className={tested.ok ? "text-sm text-ok" : "text-sm text-danger"}>
-            {tested.ok ? "Works. " : "Failed. "}
+            {tested.ok ? t("Works.") + " " : t("Failed.") + " "}
             {tested.message}
           </p>
         ) : null}
@@ -155,12 +156,12 @@ function Providers() {
   return (
     <section aria-labelledby="metadata-providers">
       <h2 id="metadata-providers" className="text-lg font-semibold">
-        Providers
+        {t("Providers")}
       </h2>
       <p className="mt-1 text-sm text-ink-muted">
-        Metadata comes from these providers with your own keys. Keys are stored and used here only; they are never shown again.
+        {t("Metadata comes from these providers with your own keys. Keys are stored and used here only; they are never shown again.")}
       </p>
-      <QueryView query={providers} loading="Loading the providers" failure="The providers could not be loaded.">
+      <QueryView query={providers} loading={t("Loading the providers")} failure={t("The providers could not be loaded.")}>
         {(list) => (
           <ul className="mt-3 grid gap-3 lg:grid-cols-2">
             {list.map((provider) => (
@@ -177,9 +178,9 @@ function Providers() {
 
 type ListName = keyof SourceOrder;
 const LISTS: { name: ListName; title: string; help: string }[] = [
-  { name: "lookup", title: "Search and details", help: "The first provider that knows a title supplies it; the ones after it fill in what it left empty." },
-  { name: "artwork", title: "Artwork", help: "Pictures from these providers are added to the ones the details came with." },
-  { name: "mappings", title: "Scene and anime numbering", help: "How releases number episodes, when that differs from the providers of details." },
+  { name: "lookup", title: t("Search and details"), help: t("The first provider that knows a title supplies it; the ones after it fill in what it left empty.") },
+  { name: "artwork", title: t("Artwork"), help: t("Pictures from these providers are added to the ones the details came with.") },
+  { name: "mappings", title: t("Scene and anime numbering"), help: t("How releases number episodes, when that differs from the providers of details.") },
 ];
 
 function OrderList({
@@ -209,7 +210,7 @@ function OrderList({
     <div className="flex flex-col gap-2">
       <h4 className="text-sm font-medium">{title}</h4>
       <p className="text-sm text-ink-muted">{help}</p>
-      {names.length === 0 ? <p className="text-sm text-ink-muted">No provider.</p> : null}
+      {names.length === 0 ? <p className="text-sm text-ink-muted">{t("No provider.")}</p> : null}
       <ol className="flex flex-col divide-y divide-line rounded-lg border border-line">
         {names.map((name, index) => {
           const provider = providers.get(name);
@@ -219,22 +220,22 @@ function OrderList({
               <span className="w-5 text-sm text-ink-muted">{index + 1}</span>
               <span className="min-w-0 flex-1 truncate">{nameOf(name)}</span>
               {state && state.tone !== "ok" ? <Badge tone={state.tone}>{state.label}</Badge> : null}
-              <IconButton icon="chevronLeft" className="rotate-90" label={`Move ${nameOf(name)} up`} disabled={index === 0} onClick={() => move(index, -1)} />
-              <IconButton icon="chevronRight" className="rotate-90" label={`Move ${nameOf(name)} down`} disabled={index === names.length - 1} onClick={() => move(index, 1)} />
-              <IconButton icon="close" label={`Remove ${nameOf(name)}`} onClick={() => onChange(names.filter((other) => other !== name))} />
+              <IconButton icon="chevronLeft" className="rotate-90" label={t("Move {of} up", { of: nameOf(name) })} disabled={index === 0} onClick={() => move(index, -1)} />
+              <IconButton icon="chevronRight" className="rotate-90" label={t("Move {of} down", { of: nameOf(name) })} disabled={index === names.length - 1} onClick={() => move(index, 1)} />
+              <IconButton icon="close" label={t("Remove {of}", { of: nameOf(name) })} onClick={() => onChange(names.filter((other) => other !== name))} />
             </li>
           );
         })}
       </ol>
       {left.length > 0 ? (
         <SelectField
-          label={`Add to ${title.toLowerCase()}`}
+          label={t("Add to {title}", { title: title.toLowerCase() })}
           value=""
           onChange={(event) => {
             if (event.target.value) onChange([...names, event.target.value]);
           }}
         >
-          <option value="">Choose a provider</option>
+          <option value="">{t("Choose a provider")}</option>
           {left.map((choice) => (
             <option key={choice} value={choice}>
               {nameOf(choice)}
@@ -256,15 +257,15 @@ function SourceOrders({ settings, mediaTypes, providers }: { settings: SettingsV
   const byId = new Map(providers.map((provider) => [provider.id, provider]));
   const save = useAction((next: Record<string, SourceOrder>) => apiPut<SettingsView>("/metadata/settings", { ...settings, sources: next }), {
     refresh: PROVIDER_KEYS,
-    done: () => "The order of providers was saved",
-    failed: "The order of providers was not saved.",
+    done: () => t("The order of providers was saved"),
+    failed: t("The order of providers was not saved."),
     onDone: () => setEdited(null),
   });
 
   if (mediaTypes.length === 0) {
     return (
-      <EmptyState icon="library" title="No media type takes metadata">
-        Media types that take metadata from providers are listed here.
+      <EmptyState icon="library" title={t("No media type takes metadata")}>
+        {t("Media types that take metadata from providers are listed here.")}
       </EmptyState>
     );
   }
@@ -280,7 +281,7 @@ function SourceOrders({ settings, mediaTypes, providers }: { settings: SettingsV
               <h3 className="font-semibold">{media.plural}</h3>
               {sameOrder(order, media.declared) ? null : (
                 <Button variant="quiet" onClick={() => setEdited({ ...sources, [media.id]: media.declared })}>
-                  Use the usual order
+                  {t("Use the usual order")}
                 </Button>
               )}
             </div>
@@ -293,9 +294,9 @@ function SourceOrders({ settings, mediaTypes, providers }: { settings: SettingsV
         );
       })}
       <div className="flex justify-end gap-2">
-        {edited ? <Button onClick={() => setEdited(null)}>Discard</Button> : null}
+        {edited ? <Button onClick={() => setEdited(null)}>{t("Discard")}</Button> : null}
         <Button variant="primary" busy={save.isPending} disabled={edited === null} onClick={() => edited && save.mutate(edited)}>
-          Save order
+          {t("Save order")}
         </Button>
       </div>
     </div>
@@ -309,16 +310,16 @@ function Order() {
   return (
     <section aria-labelledby="metadata-order">
       <h2 id="metadata-order" className="text-lg font-semibold">
-        Order of providers
+        {t("Order of providers")}
       </h2>
       <p className="mt-1 mb-3 text-sm text-ink-muted">
-        For each media type, the providers asked and the order they are asked in. When one has no key, cannot be reached, is rate limited or does not know a title, the next is asked.
+        {t("For each media type, the providers asked and the order they are asked in. When one has no key, cannot be reached, is rate limited or does not know a title, the next is asked.")}
       </p>
-      <QueryView query={settings} loading="Loading the order of providers" failure="The order of providers could not be loaded.">
+      <QueryView query={settings} loading={t("Loading the order of providers")} failure={t("The order of providers could not be loaded.")}>
         {(view) => (
-          <QueryView query={mediaTypes} loading="Loading the media types" failure="The media types could not be loaded.">
+          <QueryView query={mediaTypes} loading={t("Loading the media types")} failure={t("The media types could not be loaded.")}>
             {(types) => (
-              <QueryView query={providers} loading="Loading the providers" failure="The providers could not be loaded.">
+              <QueryView query={providers} loading={t("Loading the providers")} failure={t("The providers could not be loaded.")}>
                 {(list) => <SourceOrders settings={view} mediaTypes={types} providers={list} />}
               </QueryView>
             )}
@@ -353,8 +354,8 @@ function draftOf(view: SettingsView): GeneralDraft {
 
 function whole(text: string, least: number, most: number): number | string {
   const value = Number(text.trim());
-  if (text.trim() === "" || !Number.isInteger(value)) return "A whole number.";
-  if (value < least || value > most) return `A number from ${least} to ${most}.`;
+  if (text.trim() === "" || !Number.isInteger(value)) return t("A whole number.");
+  if (value < least || value > most) return t("A number from {least} to {most}.", { least, most });
   return value;
 }
 
@@ -383,7 +384,7 @@ function GeneralForm({ view }: { view: SettingsView }) {
           imageKeepDays: checked.imageKeepDays as number,
         },
       }),
-    { refresh: PROVIDER_KEYS, done: () => "Metadata settings were saved", failed: "Metadata settings were not saved.", onDone: () => setEdited(null) },
+    { refresh: PROVIDER_KEYS, done: () => t("Metadata settings were saved"), failed: t("Metadata settings were not saved."), onDone: () => setEdited(null) },
   );
   const field = (key: keyof GeneralDraft) => ({
     value: draft[key],
@@ -396,26 +397,26 @@ function GeneralForm({ view }: { view: SettingsView }) {
   return (
     <form onSubmit={submit} className={`${card} flex max-w-xl flex-col gap-4`} noValidate>
       <TextField
-        label="Contact"
-        help="An e-mail address or web page sent to providers that ask how to reach the operator, such as MusicBrainz. Nothing is sent when this is empty."
+        label={t("Contact")}
+        help={t("An e-mail address or web page sent to providers that ask how to reach the operator, such as MusicBrainz. Nothing is sent when this is empty.")}
         autoComplete="off"
         {...field("contact")}
       />
-      <TextField label="Longest wait for a rate limit, in seconds" help="After this, the next provider or the cache is used." inputMode="numeric" error={errorOf("longestWaitSeconds")} {...field("longestWaitSeconds")} />
-      <TextField label="Most megabytes of cached answers" inputMode="numeric" error={errorOf("maxMegabytes")} {...field("maxMegabytes")} />
+      <TextField label={t("Longest wait for a rate limit, in seconds")} help={t("After this, the next provider or the cache is used.")} inputMode="numeric" error={errorOf("longestWaitSeconds")} {...field("longestWaitSeconds")} />
+      <TextField label={t("Most megabytes of cached answers")} inputMode="numeric" error={errorOf("maxMegabytes")} {...field("maxMegabytes")} />
       <TextField
-        label="Days an out-of-date answer is kept"
-        help="Kept answers are served when a provider cannot be reached."
+        label={t("Days an out-of-date answer is kept")}
+        help={t("Kept answers are served when a provider cannot be reached.")}
         inputMode="numeric"
         error={errorOf("keepStaleDays")}
         {...field("keepStaleDays")}
       />
-      <TextField label="Most megabytes of pictures" inputMode="numeric" error={errorOf("imageMaxMegabytes")} {...field("imageMaxMegabytes")} />
-      <TextField label="Days a picture is kept after it was last shown" inputMode="numeric" error={errorOf("imageKeepDays")} {...field("imageKeepDays")} />
+      <TextField label={t("Most megabytes of pictures")} inputMode="numeric" error={errorOf("imageMaxMegabytes")} {...field("imageMaxMegabytes")} />
+      <TextField label={t("Days a picture is kept after it was last shown")} inputMode="numeric" error={errorOf("imageKeepDays")} {...field("imageKeepDays")} />
       <div className="flex justify-end gap-2">
-        {edited ? <Button onClick={() => setEdited(null)}>Discard</Button> : null}
+        {edited ? <Button onClick={() => setEdited(null)}>{t("Discard")}</Button> : null}
         <Button variant="primary" type="submit" busy={save.isPending} disabled={!edited || !valid}>
-          Save
+          {t("Save")}
         </Button>
       </div>
     </form>
@@ -427,9 +428,9 @@ function General() {
   return (
     <section aria-labelledby="metadata-general">
       <h2 id="metadata-general" className="mb-3 text-lg font-semibold">
-        Requests and cache
+        {t("Requests and cache")}
       </h2>
-      <QueryView query={settings} loading="Loading metadata settings" failure="Metadata settings could not be loaded.">
+      <QueryView query={settings} loading={t("Loading metadata settings")} failure={t("Metadata settings could not be loaded.")}>
         {(view) => <GeneralForm view={view} />}
       </QueryView>
     </section>
@@ -441,15 +442,15 @@ function General() {
 type CacheAction = "refresh" | "refreshAll" | "purgeExpired" | "purgeAll";
 
 const CACHE_ACTIONS: Record<CacheAction, { label: string; path: string; body: object; done: string; confirm?: string }> = {
-  refresh: { label: "Refresh out-of-date answers", path: "/metadata/cache/refresh", body: { all: false }, done: "Out-of-date answers are being asked for again" },
-  refreshAll: { label: "Refresh everything", path: "/metadata/cache/refresh", body: { all: true }, done: "Every cached answer is being asked for again" },
-  purgeExpired: { label: "Remove out-of-date answers", path: "/metadata/cache/purge", body: { expiredOnly: true }, done: "Out-of-date answers are being removed" },
+  refresh: { label: t("Refresh out-of-date answers"), path: "/metadata/cache/refresh", body: { all: false }, done: t("Out-of-date answers are being asked for again") },
+  refreshAll: { label: t("Refresh everything"), path: "/metadata/cache/refresh", body: { all: true }, done: t("Every cached answer is being asked for again") },
+  purgeExpired: { label: t("Remove out-of-date answers"), path: "/metadata/cache/purge", body: { expiredOnly: true }, done: t("Out-of-date answers are being removed") },
   purgeAll: {
-    label: "Empty the cache",
+    label: t("Empty the cache"),
     path: "/metadata/cache/purge",
     body: { images: true },
-    done: "The cache is being emptied",
-    confirm: "Every cached answer and every kept picture is removed. Until providers are asked again, nothing can be shown while they cannot be reached.",
+    done: t("The cache is being emptied"),
+    confirm: t("Every cached answer and every kept picture is removed. Until providers are asked again, nothing can be shown while they cannot be reached."),
   },
 };
 
@@ -458,7 +459,7 @@ function CacheTable({ stats }: { stats: CacheStatistics }) {
   const run = useAction((action: CacheAction) => apiPost<Command>(CACHE_ACTIONS[action].path, CACHE_ACTIONS[action].body), {
     refresh: ["command", "metadataCache"],
     done: (_, action) => CACHE_ACTIONS[action].done,
-    failed: "The cache could not be changed.",
+    failed: t("The cache could not be changed."),
     onDone: () => setConfirming(null),
   });
   const ask = (action: CacheAction) => (CACHE_ACTIONS[action].confirm ? setConfirming(action) : run.mutate(action));
@@ -468,9 +469,9 @@ function CacheTable({ stats }: { stats: CacheStatistics }) {
       <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[
           ["Answers", stats.entries.toLocaleString()],
-          ["Size of answers", formatBytes(stats.bytes)],
+          [t("Size of answers"), formatBytes(stats.bytes)],
           ["Pictures", stats.images.toLocaleString()],
-          ["Size of pictures", formatBytes(stats.imageBytes)],
+          [t("Size of pictures"), formatBytes(stats.imageBytes)],
         ].map(([label, value]) => (
           <div key={label}>
             <dt className="text-sm text-ink-muted">{label}</dt>
@@ -483,12 +484,12 @@ function CacheTable({ stats }: { stats: CacheStatistics }) {
           <table className="w-full text-left text-sm">
             <thead className="text-ink-muted">
               <tr>
-                <th className="py-2 pr-3 font-medium">Provider</th>
-                <th className="py-2 pr-3 font-medium">Kind</th>
-                <th className="py-2 pr-3 text-right font-medium">Answers</th>
-                <th className="py-2 pr-3 text-right font-medium">Not found</th>
-                <th className="py-2 pr-3 text-right font-medium">Out of date</th>
-                <th className="py-2 text-right font-medium">Size</th>
+                <th className="py-2 pr-3 font-medium">{t("Provider")}</th>
+                <th className="py-2 pr-3 font-medium">{t("Kind")}</th>
+                <th className="py-2 pr-3 text-right font-medium">{t("Answers")}</th>
+                <th className="py-2 pr-3 text-right font-medium">{t("Not found")}</th>
+                <th className="py-2 pr-3 text-right font-medium">{t("Out of date")}</th>
+                <th className="py-2 text-right font-medium">{t("Size")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -506,7 +507,7 @@ function CacheTable({ stats }: { stats: CacheStatistics }) {
           </table>
         </div>
       ) : (
-        <p className="mt-4 text-sm text-ink-muted">Nothing is cached yet.</p>
+        <p className="mt-4 text-sm text-ink-muted">{t("Nothing is cached yet.")}</p>
       )}
       <div className="mt-4 flex flex-wrap gap-2">
         {(Object.keys(CACHE_ACTIONS) as CacheAction[]).map((action) => (
@@ -535,9 +536,9 @@ function Cache() {
   return (
     <section aria-labelledby="metadata-cache">
       <h2 id="metadata-cache" className="mb-3 text-lg font-semibold">
-        Cache
+        {t("Cache")}
       </h2>
-      <QueryView query={stats} loading="Loading the cache" failure="The cache could not be loaded.">
+      <QueryView query={stats} loading={t("Loading the cache")} failure={t("The cache could not be loaded.")}>
         {(value) => <CacheTable stats={value} />}
       </QueryView>
     </section>
@@ -549,8 +550,8 @@ function MissingKeys() {
   const missing = (providers.data ?? []).filter((provider) => !provider.configured || provider.keyRejected);
   if (missing.length === 0) return null;
   return (
-    <Banner tone="warn" title="Some providers cannot be used">
-      {missing.map((provider) => `${provider.name} ${provider.keyRejected ? "refused its key" : "needs a key"}`).join(". ")}. Other providers are asked in their place.
+    <Banner tone="warn" title={t("Some providers cannot be used")}>
+      {t("{map}. Other providers are asked in their place.", { map: missing.map((provider) => `${provider.name} ${provider.keyRejected ? "refused its key" : "needs a key"}`).join(". ") })}
     </Banner>
   );
 }

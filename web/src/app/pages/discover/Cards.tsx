@@ -6,6 +6,7 @@ import type { DiscoverEntry, DiscoverHit, DiscoverMediaStatus } from "@/lib/shap
 import { IconButton, Spinner } from "@/ui/Button";
 import { cn } from "@/ui/cn";
 import { Icon } from "@/ui/Icon";
+import { t } from "@/lib/i18n";
 
 const AVAILABILITY_DOT: Record<string, string> = {
   pending: "bg-warn",
@@ -54,7 +55,7 @@ export function EntryLink({ hit, status, className, children }: { hit: DiscoverH
   );
 }
 
-const MEDIA_LABEL: Record<string, string> = { movie: "Film", series: "Series", person: "Person", collection: "Collection", artist: "Artist" };
+const MEDIA_LABEL: Record<string, string> = { movie: t("Film"), series: t("Series"), person: t("Person"), collection: t("Collection"), artist: t("Artist") };
 
 /** One title as a poster, with its year, kind and marks. */
 export function PosterCard({ entry, className }: { entry: DiscoverEntry; className?: string }) {
@@ -96,8 +97,8 @@ export function Shelf({ title, link, children, busy = false }: { title: string; 
         <div className="flex items-center gap-1">
           {link}
           <span className="hidden sm:inline-flex">
-            <IconButton icon="back" label={`Back in ${title}`} onClick={() => page(-1)} />
-            <IconButton icon="forward" label={`On in ${title}`} onClick={() => page(1)} />
+            <IconButton icon="back" label={t("Back in {title}", { title })} onClick={() => page(-1)} />
+            <IconButton icon="forward" label={t("On in {title}", { title })} onClick={() => page(1)} />
           </span>
         </div>
       </div>
@@ -125,7 +126,7 @@ export function PosterShelf({
   if (read.isError && !read.data) {
     return (
       <Shelf title={title}>
-        <p className="py-6 text-sm text-ink-muted">This row could not be loaded: {read.error.message}</p>
+        <p className="py-6 text-sm text-ink-muted">{t("This row could not be loaded: {message}", { message: read.error.message })}</p>
       </Shelf>
     );
   }

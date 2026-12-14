@@ -13,6 +13,7 @@ import { Badge } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { ReleaseSearch } from "../ReleaseSearch";
+import { t } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 const REFRESH = ["title", "mediaFile", "artistStatistics"];
@@ -113,7 +114,7 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
   const byAlbum = useMemo(() => new Map((figures?.albums ?? []).map((entry) => [entry.albumId, entry])), [figures]);
   const monitor = useAction(
     ({ album, monitored }: { album: Item; monitored: boolean }) => apiPut("/album/monitor", { albumIds: [album.id], monitored, versionId: version?.id ?? null }),
-    { refresh: REFRESH, failed: "Monitoring was not changed." },
+    { refresh: REFRESH, failed: t("Monitoring was not changed.") },
   );
   if (!version || !albumKind) return null;
   return (
@@ -125,14 +126,14 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
           </h2>
           {figures ? (
             <p className="text-sm text-ink-muted">
-              {figures.trackFileCount}/{figures.totalTrackCount} tracks · {formatBytes(figures.sizeOnDisk)}
+              {t("{trackFileCount}/{totalTrackCount} tracks · {bytes}", { trackFileCount: figures.trackFileCount, totalTrackCount: figures.totalTrackCount, bytes: formatBytes(figures.sizeOnDisk) })}
             </p>
           ) : null}
         </div>
         <div className="flex flex-wrap items-end gap-2">
           {title.versions.length > 1 ? (
             <div className="w-full sm:w-64">
-              <SelectField label="Monitoring shown for" value={String(version.id)} onChange={(event) => setVersionId(Number(event.target.value))}>
+              <SelectField label={t("Monitoring shown for")} value={String(version.id)} onChange={(event) => setVersionId(Number(event.target.value))}>
                 {title.versions.map((candidate) => (
                   <option key={candidate.id} value={candidate.id}>
                     {candidate.name}
@@ -142,15 +143,15 @@ export function MusicAlbums({ title, type }: { title: TitleDetail; type: MediaTy
             </div>
           ) : null}
           <Button icon="check" onClick={() => setMonitoring(true)}>
-            Monitoring
+            {t("Monitoring")}
           </Button>
           <Button icon="tag" onClick={() => setRetagging(true)}>
-            Retag
+            {t("Retag")}
           </Button>
         </div>
       </div>
       {albums.length === 0 ? (
-        <p className={`${card} p-4 text-sm text-ink-muted`}>No {albumKind.plural.toLowerCase()} are known for this yet. Refresh the artist to fetch them.</p>
+        <p className={`${card} p-4 text-sm text-ink-muted`}>{t("No {plural} are known for this yet. Refresh the artist to fetch them.", { plural: albumKind.plural.toLowerCase() })}</p>
       ) : (
         groups.map(([group, members]) => (
           <section key={group} aria-label={group} className="mb-6">
@@ -210,7 +211,7 @@ function AlbumCard({
   const complete = figures && figures.totalTrackCount > 0 && figures.trackFileCount >= figures.totalTrackCount;
   return (
     <li className={`${card} flex flex-col overflow-hidden`}>
-      <button type="button" className="group cursor-pointer text-left" onClick={onOpen} aria-label={`Open ${album.name}`}>
+      <button type="button" className="group cursor-pointer text-left" onClick={onOpen} aria-label={t("Open {name}", { name: album.name })}>
         <div className="aspect-square w-full bg-line/40">
           {cover ? (
             <img src={cover} alt="" loading="lazy" className="size-full object-cover transition-opacity group-hover:opacity-90" />
@@ -224,7 +225,7 @@ function AlbumCard({
           <p className="truncate font-medium" title={album.name}>
             {album.name}
           </p>
-          <p className="text-xs text-ink-muted">{year || "Date unknown"}</p>
+          <p className="text-xs text-ink-muted">{year || t("Date unknown")}</p>
         </div>
       </button>
       <div className="mt-auto flex items-center justify-between gap-2 px-3 pb-2">
@@ -244,9 +245,9 @@ function AlbumCard({
             onChange={(event) => {
               if (!busy) onMonitor(event.target.checked);
             }}
-            aria-label={`Monitor ${album.name}`}
+            aria-label={t("Monitor {name}", { name: album.name })}
           />
-          <span aria-hidden="true">Monitor</span>
+          <span aria-hidden="true">{t("Monitor")}</span>
         </label>
       </div>
     </li>
@@ -285,18 +286,18 @@ function AlbumDialog({
   const [inspecting, setInspecting] = useState<MediaFile | null>(null);
   const change = useAction((body: Record<string, unknown>) => apiPut(`/album/${album.id}`, { ...body, versionId: version.id }), {
     refresh: REFRESH,
-    done: () => `${album.name} was changed`,
-    failed: `${album.name} was not changed.`,
+    done: () => t("{name} was changed", { name: album.name }),
+    failed: t("{name} was not changed.", { name: album.name }),
   });
   const refresh = useAction(() => apiPost(`/album/${album.id}/refresh`), {
     refresh: REFRESH,
-    done: () => `${album.name} was refreshed`,
-    failed: `${album.name} was not refreshed.`,
+    done: () => t("{name} was refreshed", { name: album.name }),
+    failed: t("{name} was not refreshed.", { name: album.name }),
   });
   const search = useAction(() => apiPost("/release/search/automatic", { titleId: title.id, versionId: version.id, itemIds: [album.id] }), {
     refresh: ["queue", "history"],
-    done: () => `Searched for ${album.name}`,
-    failed: "The search did not run.",
+    done: () => t("Searched for {name}", { name: album.name }),
+    failed: t("The search did not run."),
   });
   const year = text(album, "releaseDate").slice(0, 10);
   const facts: [string, string][] = [
@@ -316,18 +317,18 @@ function AlbumDialog({
       footer={
         <>
           <Button variant="danger" icon="trash" onClick={() => setRemoving(true)}>
-            Delete
+            {t("Delete")}
           </Button>
           <Button icon="tag" onClick={() => setRetagging(true)}>
-            Retag
+            {t("Retag")}
           </Button>
           <Button icon="refresh" busy={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
-            Refresh
+            {t("Refresh")}
           </Button>
           <Button variant="primary" icon="search" busy={search.isPending} onClick={() => search.mutate(undefined)}>
-            Search
+            {t("Search")}
           </Button>
-          <Button onClick={onClose}>Close</Button>
+          <Button onClick={onClose}>{t("Close")}</Button>
         </>
       }
     >
@@ -346,15 +347,15 @@ function AlbumDialog({
             {overview ? <p className="text-sm leading-relaxed">{overview}</p> : null}
           </div>
         </div>
-        <section aria-label="Release" className="flex flex-col gap-3">
-          <h3 className="font-semibold">Release</h3>
+        <section aria-label={t("Release")} className="flex flex-col gap-3">
+          <h3 className="font-semibold">{t("Release")}</h3>
           {releases.length === 0 ? (
-            <p className="text-sm text-ink-muted">No releases are known for this album yet. Refresh it to fetch them.</p>
+            <p className="text-sm text-ink-muted">{t("No releases are known for this album yet. Refresh it to fetch them.")}</p>
           ) : (
             <>
               <SelectField
-                label="The release the files are of"
-                help="Files are matched against this release's tracks, and named by it."
+                label={t("The release the files are of")}
+                help={t("Files are matched against this release's tracks, and named by it.")}
                 value={String(release?.id ?? "")}
                 onChange={(event) => {
                   const id = Number(event.target.value);
@@ -371,8 +372,8 @@ function AlbumDialog({
                 ))}
               </SelectField>
               <Switch
-                label="Any release is fine"
-                help="Take files of any release of the album, and choose the release that fits them best."
+                label={t("Any release is fine")}
+                help={t("Take files of any release of the album, and choose the release that fits them best.")}
                 checked={flag(album, "anyReleaseOk")}
                 busy={change.isPending}
                 onChange={(value) => change.mutate({ anyReleaseOk: value })}
@@ -380,10 +381,10 @@ function AlbumDialog({
             </>
           )}
         </section>
-        <section aria-label="Tracks">
-          <h3 className="mb-1 font-semibold">Tracks</h3>
+        <section aria-label={t("Tracks")}>
+          <h3 className="mb-1 font-semibold">{t("Tracks")}</h3>
           {tracks.length === 0 ? (
-            <p className="text-sm text-ink-muted">The release has no tracks listed.</p>
+            <p className="text-sm text-ink-muted">{t("The release has no tracks listed.")}</p>
           ) : (
             <ol className="divide-y divide-line text-sm">
               {tracks.map((track) => {
@@ -397,11 +398,11 @@ function AlbumDialog({
                     <span className="min-w-0 flex-1 truncate">{track.name}</span>
                     <span className="shrink-0 text-ink-muted tabular-nums">{duration(text(track, "duration"))}</span>
                     {file ? (
-                      <button type="button" className="shrink-0 cursor-pointer" onClick={() => setInspecting(file)} aria-label={`The file of ${track.name}`}>
+                      <button type="button" className="shrink-0 cursor-pointer" onClick={() => setInspecting(file)} aria-label={t("The file of {name}", { name: track.name })}>
                         <Badge tone="ok">{file.qualityName}</Badge>
                       </button>
                     ) : (
-                      <Badge tone={album.monitoredIn.includes(version.id) ? "warn" : "neutral"}>Missing</Badge>
+                      <Badge tone={album.monitoredIn.includes(version.id) ? "warn" : "neutral"}>{t("Missing")}</Badge>
                     )}
                   </li>
                 );
@@ -409,10 +410,10 @@ function AlbumDialog({
             </ol>
           )}
         </section>
-        <section aria-label="Files">
-          <h3 className="mb-1 font-semibold">Files</h3>
+        <section aria-label={t("Files")}>
+          <h3 className="mb-1 font-semibold">{t("Files")}</h3>
           {albumFiles.length === 0 ? (
-            <p className="text-sm text-ink-muted">Nothing is on disk for this album yet.</p>
+            <p className="text-sm text-ink-muted">{t("Nothing is on disk for this album yet.")}</p>
           ) : (
             <ul className="divide-y divide-line text-sm">
               {albumFiles.map((file) => (
@@ -420,7 +421,7 @@ function AlbumDialog({
                   <span className="min-w-0 flex-1 wrap-anywhere">{file.relativePath}</span>
                   <Badge tone="accent">{file.qualityName}</Badge>
                   <span className="shrink-0 text-ink-muted">{formatBytes(file.size)}</span>
-                  <IconButton icon="info" label={`Details of ${file.relativePath}`} onClick={() => setInspecting(file)} />
+                  <IconButton icon="info" label={t("Details of {relativePath}", { relativePath: file.relativePath })} onClick={() => setInspecting(file)} />
                 </li>
               ))}
             </ul>
@@ -440,19 +441,19 @@ function DeleteAlbumDialog({ album, onClose, onDeleted }: { album: Item; onClose
   const [exclude, setExclude] = useState(false);
   const remove = useAction(() => apiDelete(`/album/${album.id}?deleteFiles=${deleteFiles}&addImportExclusion=${exclude}`), {
     refresh: REFRESH,
-    done: () => `${album.name} was deleted`,
-    failed: `${album.name} was not deleted.`,
+    done: () => t("{name} was deleted", { name: album.name }),
+    failed: t("{name} was not deleted.", { name: album.name }),
     onDone: () => {
       onClose();
       onDeleted();
     },
   });
   return (
-    <ConfirmDialog open title={`Delete ${album.name}?`} confirmLabel="Delete" destructive busy={remove.isPending} onConfirm={() => remove.mutate(undefined)} onClose={onClose}>
+    <ConfirmDialog open title={t("Delete {name}?", { name: album.name })} confirmLabel={t("Delete")} destructive busy={remove.isPending} onConfirm={() => remove.mutate(undefined)} onClose={onClose}>
       <div className="flex flex-col gap-3">
-        <p>The album leaves the library. A refresh of the artist brings it back unless it is excluded.</p>
-        <Switch label="Delete its files" help="The track files go to the recycle bin, or are deleted when there is none." checked={deleteFiles} onChange={setDeleteFiles} />
-        <Switch label="Exclude it from import lists and refreshes" checked={exclude} onChange={setExclude} />
+        <p>{t("The album leaves the library. A refresh of the artist brings it back unless it is excluded.")}</p>
+        <Switch label={t("Delete its files")} help={t("The track files go to the recycle bin, or are deleted when there is none.")} checked={deleteFiles} onChange={setDeleteFiles} />
+        <Switch label={t("Exclude it from import lists and refreshes")} checked={exclude} onChange={setExclude} />
       </div>
     </ConfirmDialog>
   );
@@ -462,27 +463,27 @@ function DeleteAlbumDialog({ album, onClose, onDeleted }: { album: Item; onClose
 function TrackFileDialog({ file, onClose }: { file: MediaFile; onClose: () => void }) {
   const tags = useQuery(tagsQuery(file.id));
   return (
-    <Dialog open title={file.relativePath.split("/").pop() ?? file.relativePath} onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
+    <Dialog open title={file.relativePath.split("/").pop() ?? file.relativePath} onClose={onClose} footer={<Button onClick={onClose}>{t("Close")}</Button>}>
       <div className="flex flex-col gap-4 text-sm">
         <p className="wrap-anywhere text-ink-muted">{file.path}</p>
         <p>
           <Badge tone="accent">{file.qualityName}</Badge> · {formatBytes(file.size)}
           {file.releaseGroup ? ` · ${file.releaseGroup}` : ""}
         </p>
-        <QueryView query={tags} loading="Reading the tags" failure="The tags could not be read." compact>
+        <QueryView query={tags} loading={t("Reading the tags")} failure={t("The tags could not be read.")} compact>
           {(found) => {
             const rows: [string, string][] = [
               ["Title", found.title],
               ["Artist", found.artist],
-              ["Album artist", found.albumArtist],
+              [t("Album artist"), found.albumArtist],
               ["Album", found.album],
               ["Track", found.trackNumber ? `${found.trackNumber}${found.trackTotal ? ` of ${found.trackTotal}` : ""}` : ""],
               ["Disc", found.discNumber ? `${found.discNumber}${found.discTotal ? ` of ${found.discTotal}` : ""}` : ""],
               ["Year", found.year ? String(found.year) : ""],
               ["Date", found.date],
-              ["Original date", found.originalDate],
+              [t("Original date"), found.originalDate],
               ["Label", found.label],
-              ["Catalog number", found.catalogNumber],
+              [t("Catalog number"), found.catalogNumber],
               ["Country", found.country],
               ["Media", found.mediaFormat],
               ["Genres", found.genres.join(", ")],
@@ -492,7 +493,7 @@ function TrackFileDialog({ file, onClose }: { file: MediaFile; onClose: () => vo
             ];
             const shown = rows.filter(([, value]) => value !== "");
             return shown.length === 0 ? (
-              <p className="text-ink-muted">The file carries no tags.</p>
+              <p className="text-ink-muted">{t("The file carries no tags.")}</p>
             ) : (
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
                 {shown.map(([name, value]) => (
@@ -517,28 +518,28 @@ export function RetagDialog({ artistId, albumId, name, onClose }: { artistId: nu
   const chosen = (preview.data ?? []).filter((entry) => !skipped.has(entry.fileId)).map((entry) => entry.fileId);
   const write = useAction(() => apiPost<RetagOutcome>("/retag", { artistId, fileIds: chosen }), {
     refresh: REFRESH,
-    done: (outcome) => `The tags of ${outcome.written} file${outcome.written === 1 ? "" : "s"} were written`,
-    failed: "The tags were not written.",
+    done: (outcome) => t("The tags of {written} file{value} were written", { written: outcome.written, value: outcome.written === 1 ? "" : "s" }),
+    failed: t("The tags were not written."),
     onDone: onClose,
   });
   return (
     <Dialog
       open
-      title={`Retag ${name}`}
+      title={t("Retag {name}", { name })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" icon="tag" busy={write.isPending} disabled={chosen.length === 0} onClick={() => write.mutate(undefined)}>
-            Write tags
+            {t("Write tags")}
           </Button>
         </>
       }
     >
-      <QueryView query={preview} loading="Comparing the tags" failure="The tags could not be compared." compact>
+      <QueryView query={preview} loading={t("Comparing the tags")} failure={t("The tags could not be compared.")} compact>
         {(entries) =>
           entries.length === 0 ? (
-            <p className="text-sm text-ink-muted">The tags of every file already say what the library knows.</p>
+            <p className="text-sm text-ink-muted">{t("The tags of every file already say what the library knows.")}</p>
           ) : (
             <ul className="flex flex-col gap-3">
               {entries.map((entry) => (
@@ -546,7 +547,7 @@ export function RetagDialog({ artistId, albumId, name, onClose }: { artistId: nu
                   <div className="flex items-start gap-3">
                     <input
                       type="checkbox"
-                      aria-label={`Write the tags of ${entry.path.split("/").pop() ?? entry.path}`}
+                      aria-label={t("Write the tags of {value}", { value: entry.path.split("/").pop() ?? entry.path })}
                       className="mt-1 size-5 shrink-0 cursor-pointer accent-(--color-accent)"
                       checked={!skipped.has(entry.fileId)}
                       onChange={(event) => {
@@ -581,13 +582,13 @@ export function RetagDialog({ artistId, albumId, name, onClose }: { artistId: nu
 }
 
 const MONITOR_OPTIONS: [string, string][] = [
-  ["all", "All albums"],
-  ["future", "Future albums"],
-  ["missing", "Missing albums"],
-  ["existing", "Existing albums"],
-  ["first", "Only the first album"],
-  ["latest", "Only the latest album"],
-  ["none", "None"],
+  ["all", t("All albums")],
+  ["future", t("Future albums")],
+  ["missing", t("Missing albums")],
+  ["existing", t("Existing albums")],
+  ["first", t("Only the first album")],
+  ["latest", t("Only the latest album")],
+  ["none", t("None")],
 ];
 
 /** Sets which albums of an artist are monitored, by one of the monitoring options. */
@@ -595,25 +596,25 @@ function ArtistMonitorDialog({ title, version, onClose }: { title: TitleDetail; 
   const [monitor, setMonitor] = useState("all");
   const apply = useAction(() => apiPut(`/artist/${title.id}/monitor`, { versionId: version.id, monitor }), {
     refresh: REFRESH,
-    done: () => `The albums of ${title.name} that are monitored were changed`,
-    failed: "Monitoring was not changed.",
+    done: () => t("The albums of {name} that are monitored were changed", { name: title.name }),
+    failed: t("Monitoring was not changed."),
     onDone: onClose,
   });
   return (
     <Dialog
       open
-      title={`Monitoring of ${title.name}`}
+      title={t("Monitoring of {name}", { name: title.name })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={apply.isPending} onClick={() => apply.mutate(undefined)}>
-            Apply
+            {t("Apply")}
           </Button>
         </>
       }
     >
-      <SelectField label="Monitor" help={`For ${version.name}. Albums are monitored or not as the option says.`} value={monitor} onChange={(event) => setMonitor(event.target.value)}>
+      <SelectField label={t("Monitor")} help={t("For {name}. Albums are monitored or not as the option says.", { name: version.name })} value={monitor} onChange={(event) => setMonitor(event.target.value)}>
         {MONITOR_OPTIONS.map(([value, label]) => (
           <option key={value} value={value}>
             {label}

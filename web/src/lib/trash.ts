@@ -16,6 +16,7 @@ import type {
   TrashSyncPlan,
   TrashSyncRecord,
 } from "./shapes";
+import { t } from "@/lib/i18n";
 
 export const HISTORY_PAGE_SIZE = 20;
 
@@ -42,22 +43,22 @@ export const trashHistoryQuery = (page: number) =>
   });
 
 export const PLAN_KIND_LABEL: Record<TrashPlanKind, string> = {
-  customFormat: "Custom format",
-  qualityProfile: "Quality profile",
-  qualitySizes: "Quality sizes",
-  naming: "Naming",
+  customFormat: t("Custom format"),
+  qualityProfile: t("Quality profile"),
+  qualitySizes: t("Quality sizes"),
+  naming: t("Naming"),
 };
 
 export const PLAN_ACTION_LABEL: Record<TrashPlanAction, string> = {
-  create: "Create",
-  update: "Change",
-  delete: "Delete",
-  unchanged: "Unchanged",
+  create: t("Create"),
+  update: t("Change"),
+  delete: t("Delete"),
+  unchanged: t("Unchanged"),
 };
 
 export const KEPT_REASON_LABEL: Record<TrashKeptReason, string> = {
-  pinned: "Pinned",
-  editedLocally: "Changed in Mediarr",
-  renamed: "Renamed in Mediarr",
-  notApplicable: "Not applicable",
+  pinned: t("Pinned"),
+  editedLocally: t("Changed in Mediarr"),
+  renamed: t("Renamed in Mediarr"),
+  notApplicable: t("Not applicable"),
 };

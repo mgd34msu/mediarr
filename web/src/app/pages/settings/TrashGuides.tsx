@@ -36,14 +36,15 @@ import { ConfirmDialog } from "@/ui/Dialog";
 import { Badge, Banner, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
+import { t } from "@/lib/i18n";
 
 type Tab = "source" | "picks" | "preview" | "history";
 
 const TABS: { id: Tab; label: string }[] = [
-  { id: "source", label: "Source and schedule" },
-  { id: "picks", label: "Profiles and presets" },
-  { id: "preview", label: "Preview and apply" },
-  { id: "history", label: "History" },
+  { id: "source", label: t("Source and schedule") },
+  { id: "picks", label: t("Profiles and presets") },
+  { id: "preview", label: t("Preview and apply") },
+  { id: "history", label: t("History") },
 ];
 
 /** Fields of a synced profile a person can pin, besides the score of each format. */
@@ -58,20 +59,20 @@ function GuideState({ guide }: { guide: TrashGuideState }) {
   return (
     <div className="flex flex-col gap-3">
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-        <dt className="text-ink-muted">Guide in use</dt>
+        <dt className="text-ink-muted">{t("Guide in use")}</dt>
         <dd>{guideLabel(guide)}</dd>
-        <dt className="text-ink-muted">Last downloaded</dt>
-        <dd>{guide.fetchedAt ? formatDateTime(guide.fetchedAt) : "Never"}</dd>
-        <dt className="text-ink-muted">Last checked</dt>
-        <dd>{guide.checkedAt ? formatRelative(guide.checkedAt) : "Never"}</dd>
+        <dt className="text-ink-muted">{t("Last downloaded")}</dt>
+        <dd>{guide.fetchedAt ? formatDateTime(guide.fetchedAt) : t("Never")}</dd>
+        <dt className="text-ink-muted">{t("Last checked")}</dt>
+        <dd>{guide.checkedAt ? formatRelative(guide.checkedAt) : t("Never")}</dd>
       </dl>
       {guide.fallbackReason ? (
-        <Banner tone="warn" title="The bundled guide is used instead">
+        <Banner tone="warn" title={t("The bundled guide is used instead")}>
           {guide.fallbackReason}
         </Banner>
       ) : null}
       {guide.problems.length > 0 ? (
-        <Banner tone="warn" title={`${guide.problems.length} file(s) of the guide could not be read`}>
+        <Banner tone="warn" title={t("{length} file(s) of the guide could not be read", { length: guide.problems.length })}>
           <ul className="list-disc pl-5">
             {guide.problems.slice(0, 10).map((problem) => (
               <li key={problem}>{problem}</li>
@@ -93,13 +94,13 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
   const input: TrashSettingsInput = { settings: { ...settings, reference: settings.reference.trim() }, intervalMinutes: minutes };
   const save = useAction(() => apiPut<TrashSettingsView>("/trash/settings", input), {
     refresh: ["trashSettings", "task"],
-    done: () => "The guide sync settings were saved",
-    failed: "The settings were not saved.",
+    done: () => t("The guide sync settings were saved"),
+    failed: t("The settings were not saved."),
   });
   const check = useAction(() => apiGet<TrashCatalog[]>("/trash/catalog?refresh=true"), {
     refresh: ["trashSettings", "trashCatalog"],
-    done: () => "The guide was checked",
-    failed: "The guide could not be checked.",
+    done: () => t("The guide was checked"),
+    failed: t("The guide could not be checked."),
   });
   const set = <K extends keyof TrashSettings>(key: K, value: TrashSettings[K]) => setSettings((current) => ({ ...current, [key]: value }));
   const submit = (event: FormEvent) => {
@@ -110,15 +111,15 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
     <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <form onSubmit={submit} className="flex flex-col gap-4" aria-labelledby="trash-source-heading">
         <h2 id="trash-source-heading" className="text-lg font-semibold">
-          Source and schedule
+          {t("Source and schedule")}
         </h2>
-        <SelectField label="Source" value={settings.source} onChange={(event) => set("source", event.target.value === "bundled" ? "bundled" : "github")}>
-          <option value="github">GitHub (TRaSH-Guides/Guides), with the bundled copy as fallback</option>
-          <option value="bundled">Only the copy built into Mediarr</option>
+        <SelectField label={t("Source")} value={settings.source} onChange={(event) => set("source", event.target.value === "bundled" ? "bundled" : "github")}>
+          <option value="github">{t("GitHub (TRaSH-Guides/Guides), with the bundled copy as fallback")}</option>
+          <option value="bundled">{t("Only the copy built into Mediarr")}</option>
         </SelectField>
         <TextField
-          label="Branch, tag or commit"
-          help="What to read of the guide's repository. A full commit id never changes; a branch follows the guide."
+          label={t("Branch, tag or commit")}
+          help={t("What to read of the guide's repository. A full commit id never changes; a branch follows the guide.")}
           value={settings.reference}
           disabled={settings.source === "bundled"}
           onChange={(event) => set("reference", event.target.value)}
@@ -128,8 +129,8 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
           required
         />
         <TextField
-          label="Sync every (hours)"
-          help={`Between ${view.minIntervalMinutes / 60} and ${view.maxIntervalMinutes / 60} hours.`}
+          label={t("Sync every (hours)")}
+          help={t("Between {value} and {value2} hours.", { value: view.minIntervalMinutes / 60, value2: view.maxIntervalMinutes / 60 })}
           type="number"
           inputMode="decimal"
           min={view.minIntervalMinutes / 60}
@@ -137,40 +138,40 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
           step="any"
           value={hours}
           onChange={(event) => setHours(event.target.value)}
-          error={valid || hours === "" ? undefined : "This is not an interval the sync can run at."}
+          error={valid || hours === "" ? undefined : t("This is not an interval the sync can run at.")}
         />
         <Switch
-          label="Apply automatically"
-          help="The scheduled sync applies what it finds. Off, it only prepares a preview and says so."
+          label={t("Apply automatically")}
+          help={t("The scheduled sync applies what it finds. Off, it only prepares a preview and says so.")}
           checked={settings.autoApply}
           onChange={(value) => set("autoApply", value)}
         />
         <Switch
-          label="Keep what was changed in Mediarr"
-          help="A value changed by hand since the sync wrote it is left as it is."
+          label={t("Keep what was changed in Mediarr")}
+          help={t("A value changed by hand since the sync wrote it is left as it is.")}
           checked={settings.keepLocalEdits}
           onChange={(value) => set("keepLocalEdits", value)}
         />
         <Switch
-          label="Delete formats no longer used"
-          help="Custom formats the sync created that no picked profile uses any more are deleted."
+          label={t("Delete formats no longer used")}
+          help={t("Custom formats the sync created that no picked profile uses any more are deleted.")}
           checked={settings.deleteRemovedFormats}
           onChange={(value) => set("deleteRemovedFormats", value)}
         />
-        <Switch label="Notify" help="Connections set to maintenance notices hear about previews and applied syncs." checked={settings.notify} onChange={(value) => set("notify", value)} />
+        <Switch label={t("Notify")} help={t("Connections set to maintenance notices hear about previews and applied syncs.")} checked={settings.notify} onChange={(value) => set("notify", value)} />
         <div>
           <Button variant="primary" type="submit" busy={save.isPending} disabled={!valid}>
-            Save
+            {t("Save")}
           </Button>
         </div>
       </form>
       <section aria-labelledby="trash-guide-heading" className="flex flex-col gap-4">
         <div className="flex items-center justify-between gap-3">
           <h2 id="trash-guide-heading" className="text-lg font-semibold">
-            Guide
+            {t("Guide")}
           </h2>
           <Button icon="refresh" busy={check.isPending} onClick={() => check.mutate(undefined)}>
-            Check for changes
+            {t("Check for changes")}
           </Button>
         </div>
         <GuideState guide={view.guide} />
@@ -250,19 +251,19 @@ function ProfilePick({
       {profile.description ? <p className="text-sm text-ink-muted">{profile.description}</p> : null}
       <div className="grid gap-4 sm:grid-cols-2">
         <TextField
-          label="Name in Mediarr"
-          help="Left empty, the guide's name is used."
+          label={t("Name in Mediarr")}
+          help={t("Left empty, the guide's name is used.")}
           value={pick.name ?? ""}
           placeholder={profile.name}
           onChange={(event) => onChange({ ...pick, name: event.target.value === "" ? null : event.target.value })}
         />
         <SelectField
-          label="Score set"
-          help="The scores the profile's formats get."
+          label={t("Score set")}
+          help={t("The scores the profile's formats get.")}
           value={pick.scoreSet ?? ""}
           onChange={(event) => onChange({ ...pick, scoreSet: event.target.value === "" ? null : event.target.value })}
         >
-          <option value="">The profile's own ({profile.scoreSet ?? "default"})</option>
+          <option value="">{t("The profile's own (")}{profile.scoreSet ?? t("default")})</option>
           {catalog.scoreSets.map((set) => (
             <option key={set} value={set}>
               {set}
@@ -271,12 +272,11 @@ function ProfilePick({
         </SelectField>
       </div>
       <p className="text-sm text-ink-muted">
-        {profile.formats.length} format(s) come with the profile. Cutoff {profile.cutoff}, upgrades {profile.upgradeAllowed ? "allowed" : "off"}, minimum score {profile.minFormatScore}, cutoff score{" "}
-        {profile.cutoffFormatScore}.
+        {t("{length} format(s) come with the profile. Cutoff {cutoff}, upgrades", { length: profile.formats.length, cutoff: profile.cutoff })}{" "}{profile.upgradeAllowed ? t("allowed") : t("off")}{t(", minimum score {minFormatScore}, cutoff score {cutoffFormatScore}.", { minFormatScore: profile.minFormatScore, cutoffFormatScore: profile.cutoffFormatScore })}
       </p>
       {offered.length > 0 ? (
         <fieldset className="flex flex-col gap-3">
-          <legend className="mb-2 text-sm font-medium">Custom format groups</legend>
+          <legend className="mb-2 text-sm font-medium">{t("Custom format groups")}</legend>
           {offered.map((group) => {
             const on = pick.groups.includes(group.trashId);
             const optional = group.formats.filter((format) => !format.required);
@@ -299,7 +299,7 @@ function ProfilePick({
                   <span className="flex flex-col">
                     <span className="text-sm font-medium">{group.name}</span>
                     {group.description ? <span className="text-sm text-ink-muted">{group.description}</span> : null}
-                    {required.length > 0 ? <span className="text-xs text-ink-muted">Always: {required.map((format) => format.name).join(", ")}</span> : null}
+                    {required.length > 0 ? <span className="text-xs text-ink-muted">{t("Always: {map}", { map: required.map((format) => format.name).join(", ") })}</span> : null}
                   </span>
                 </label>
                 {on && optional.length > 0 ? (
@@ -331,8 +331,8 @@ function SelectionEditor({ catalog, saved: stored }: { catalog: TrashCatalog; sa
   const [draft, setDraft] = useState<SelectionDraft>(saved);
   const save = useAction(() => apiPut(`/trash/selection/${encodeURIComponent(catalog.mediaType)}`, draft), {
     refresh: ["trashSelection", "trashSync"],
-    done: () => `The picks for ${catalog.label} were saved; preview the sync to see what it changes`,
-    failed: "The picks were not saved.",
+    done: () => t("The picks for {label} were saved; preview the sync to see what it changes", { label: catalog.label }),
+    failed: t("The picks were not saved."),
   });
   const profiles = new Map(catalog.profiles.map((profile) => [profile.trashId, profile]));
   const grouped = catalog.profileGroups.length > 0 ? catalog.profileGroups : [{ name: "Profiles", profiles: catalog.profiles.map((profile) => profile.trashId) }];
@@ -366,7 +366,7 @@ function SelectionEditor({ catalog, saved: stored }: { catalog: TrashCatalog; sa
                     <span className="flex-1 font-medium">{profile.name}</span>
                     {profile.url ? (
                       <a className="text-sm text-accent underline" href={profile.url} target="_blank" rel="noreferrer">
-                        Guide
+                        {t("Guide")}
                       </a>
                     ) : null}
                   </label>
@@ -379,14 +379,14 @@ function SelectionEditor({ catalog, saved: stored }: { catalog: TrashCatalog; sa
       ))}
       <section aria-labelledby={`sizes-${catalog.mediaType}`} className="grid gap-4 sm:grid-cols-2">
         <h3 id={`sizes-${catalog.mediaType}`} className="font-semibold sm:col-span-2">
-          Quality sizes and naming
+          {t("Quality sizes and naming")}
         </h3>
         <SelectField
-          label="Quality size preset"
+          label={t("Quality size preset")}
           value={draft.qualitySizes ?? ""}
           onChange={(event) => setDraft({ ...draft, qualitySizes: event.target.value === "" ? null : event.target.value })}
         >
-          <option value="">Leave the sizes as they are</option>
+          <option value="">{t("Leave the sizes as they are")}</option>
           {catalog.qualitySizes.map((sizes) => (
             <option key={sizes.trashId} value={sizes.trashId}>
               {sizes.name}
@@ -394,13 +394,13 @@ function SelectionEditor({ catalog, saved: stored }: { catalog: TrashCatalog; sa
           ))}
         </SelectField>
         <SelectField
-          label="Renaming"
+          label={t("Renaming")}
           value={draft.rename === null ? "" : draft.rename ? "on" : "off"}
           onChange={(event) => setDraft({ ...draft, rename: event.target.value === "" ? null : event.target.value === "on" })}
         >
-          <option value="">Leave as it is</option>
-          <option value="on">Rename files</option>
-          <option value="off">Do not rename files</option>
+          <option value="">{t("Leave as it is")}</option>
+          <option value="on">{t("Rename files")}</option>
+          <option value="off">{t("Do not rename files")}</option>
         </SelectField>
         {catalog.naming.map((slot) => (
           <SelectField
@@ -413,7 +413,7 @@ function SelectionEditor({ catalog, saved: stored }: { catalog: TrashCatalog; sa
             }}
             help={draft.naming[slot.slot] ? <code className="wrap-anywhere">{slot.options[draft.naming[slot.slot] ?? ""]}</code> : undefined}
           >
-            <option value="">Leave as it is</option>
+            <option value="">{t("Leave as it is")}</option>
             {Object.keys(slot.options).map((name) => (
               <option key={name} value={name}>
                 {name}
@@ -424,10 +424,10 @@ function SelectionEditor({ catalog, saved: stored }: { catalog: TrashCatalog; sa
       </section>
       <div className="flex gap-2">
         <Button variant="primary" busy={save.isPending} disabled={!dirty} onClick={() => save.mutate(undefined)}>
-          Save picks
+          {t("Save picks")}
         </Button>
         <Button disabled={!dirty} onClick={() => setDraft(saved)}>
-          Undo changes
+          {t("Undo changes")}
         </Button>
       </div>
     </div>
@@ -439,12 +439,12 @@ function Picks() {
   const selections = useQuery(trashSelectionsQuery());
   const [mediaType, setMediaType] = useState<string | null>(null);
   return (
-    <QueryView query={catalogs} loading="Loading the guide" failure="The guide could not be read.">
+    <QueryView query={catalogs} loading={t("Loading the guide")} failure={t("The guide could not be read.")}>
       {(list) => {
         if (list.length === 0) {
           return (
-            <EmptyState icon="library" title="No media type to sync">
-              The guide has profiles for films and series; neither is set up in this Mediarr.
+            <EmptyState icon="library" title={t("No media type to sync")}>
+              {t("The guide has profiles for films and series; neither is set up in this Mediarr.")}
             </EmptyState>
           );
         }
@@ -453,7 +453,7 @@ function Picks() {
         const saved = selections.data?.find((view) => view.mediaType === current.mediaType)?.selection;
         return (
           <div className="flex flex-col gap-6">
-            <div className="flex flex-wrap gap-2" role="group" aria-label="Media type">
+            <div className="flex flex-wrap gap-2" role="group" aria-label={t("Media type")}>
               {list.map((catalog) => (
                 <Button key={catalog.mediaType} variant={catalog.mediaType === current.mediaType ? "primary" : "secondary"} aria-pressed={catalog.mediaType === current.mediaType} onClick={() => setMediaType(catalog.mediaType)}>
                   {catalog.label}
@@ -463,7 +463,7 @@ function Picks() {
             {saved ? (
               <SelectionEditor key={`${current.mediaType}-${JSON.stringify(saved)}`} catalog={current} saved={saved} />
             ) : (
-              <QueryView query={selections} loading="Loading the picks" failure="The picks could not be loaded." compact>
+              <QueryView query={selections} loading={t("Loading the picks")} failure={t("The picks could not be loaded.")} compact>
                 {() => <SelectionEditor key={current.mediaType} catalog={current} saved={{ profiles: [], naming: {} }} />}
               </QueryView>
             )}
@@ -508,7 +508,7 @@ function PlanItemRow({
     <li className="flex flex-col gap-2 px-4 py-3" data-testid="trash-plan-item">
       <div className="flex flex-wrap items-center gap-3">
         {actionable ? (
-          <input type="checkbox" className="size-5 shrink-0 accent-(--color-accent)" aria-label={`Apply ${item.name}`} checked={selected} onChange={(event) => onSelect(event.target.checked)} />
+          <input type="checkbox" className="size-5 shrink-0 accent-(--color-accent)" aria-label={t("Apply {name}", { name: item.name })} checked={selected} onChange={(event) => onSelect(event.target.checked)} />
         ) : null}
         <Badge tone={actionTone(item)}>{PLAN_ACTION_LABEL[item.action]}</Badge>
         <span className="text-sm text-ink-muted">{PLAN_KIND_LABEL[item.kind]}</span>
@@ -518,10 +518,10 @@ function PlanItemRow({
         <table className="w-full text-left text-sm">
           <thead className="text-ink-muted">
             <tr>
-              <th className="py-1 pr-3 font-normal">Value</th>
-              <th className="py-1 pr-3 font-normal">Now</th>
-              <th className="py-1 pr-3 font-normal">Guide</th>
-              {pinnable ? <th className="py-1 font-normal">Keep</th> : null}
+              <th className="py-1 pr-3 font-normal">{t("Value")}</th>
+              <th className="py-1 pr-3 font-normal">{t("Now")}</th>
+              <th className="py-1 pr-3 font-normal">{t("Guide")}</th>
+              {pinnable ? <th className="py-1 font-normal">{t("Keep")}</th> : null}
             </tr>
           </thead>
           <tbody>
@@ -534,7 +534,7 @@ function PlanItemRow({
                   <td className="py-1">
                     {(PINNABLE.has(change.field) || change.field.startsWith("score:")) && change.before !== null ? (
                       <Button busy={pinning} onClick={() => onPin(change.field)}>
-                        Keep mine
+                        {t("Keep mine")}
                       </Button>
                     ) : null}
                   </td>
@@ -550,8 +550,8 @@ function PlanItemRow({
             <li key={`${kept.field}-${kept.reason}`} className="flex flex-wrap items-center gap-2">
               <Badge tone="warn">{KEPT_REASON_LABEL[kept.reason]}</Badge>
               <span>
-                {kept.label}: kept {kept.local ?? "as it is"}
-                {kept.guide !== null ? `, the guide says ${kept.guide}` : ""}
+                {t("{label}: kept", { label: kept.label })}{" "}{kept.local ?? t("as it is")}
+                {kept.guide !== null ? t(", the guide says {guide}", { guide: kept.guide }) : ""}
               </span>
             </li>
           ))}
@@ -567,14 +567,14 @@ function PreviewList({ plan }: { plan: TrashSyncPlan }) {
   const [confirmAll, setConfirmAll] = useState(false);
   const refresh = useAction((reread: boolean) => apiPost<TrashSyncPlan>(`/trash/preview${reread ? "?refresh=true" : ""}`), {
     refresh: ["trashSync", "trashSettings"],
-    done: (fresh) => (fresh.pending === 0 ? "Nothing would change" : `${fresh.pending} change(s) are waiting`),
-    failed: "The preview could not be made.",
+    done: (fresh) => (fresh.pending === 0 ? t("Nothing would change") : t("{pending} change(s) are waiting", { pending: fresh.pending })),
+    failed: t("The preview could not be made."),
     onDone: () => setSelected(new Set()),
   });
   const apply = useAction((keys: string[]) => apiPost<TrashSyncRecord>("/trash/apply", { keys }), {
     refresh: ["trashSync", "trashHistory", "customFormat", "qualityProfile", "qualityDefinition", "naming"],
     done: (record) => record.summary,
-    failed: "The sync was not applied.",
+    failed: t("The sync was not applied."),
     onDone: () => {
       setSelected(new Set());
       setConfirmAll(false);
@@ -582,8 +582,8 @@ function PreviewList({ plan }: { plan: TrashSyncPlan }) {
   });
   const pin = useAction((input: TrashOverrideInput) => apiPost<TrashOverride>("/trash/override", input), {
     refresh: ["trashOverride", "trashSync"],
-    done: () => "The value is kept; later syncs leave it alone",
-    failed: "The value could not be pinned.",
+    done: () => t("The value is kept; later syncs leave it alone"),
+    failed: t("The value could not be pinned."),
     onDone: () => refresh.mutate(false),
   });
   const pending = plan.items.filter((item) => item.action !== "unchanged");
@@ -597,24 +597,24 @@ function PreviewList({ plan }: { plan: TrashSyncPlan }) {
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
         <Button icon="refresh" busy={refresh.isPending} onClick={() => refresh.mutate(false)}>
-          Preview again
+          {t("Preview again")}
         </Button>
         <Button icon="search" busy={refresh.isPending} onClick={() => refresh.mutate(true)}>
-          Check the guide and preview
+          {t("Check the guide and preview")}
         </Button>
         <span className="flex-1" />
         <Button disabled={selected.size === 0} busy={apply.isPending} onClick={() => apply.mutate([...selected])}>
-          Apply selected ({selected.size})
+          {t("Apply selected ({size})", { size: selected.size })}
         </Button>
         <Button variant="primary" disabled={pending.length === 0} busy={apply.isPending} onClick={() => setConfirmAll(true)}>
-          Apply all
+          {t("Apply all")}
         </Button>
       </div>
       <p className="text-sm text-ink-muted">
-        Made {formatRelative(plan.generatedAt)} from {guideLabel(plan.guide)}. {counts.create} to create, {counts.update} to change, {counts.delete} to delete.
+        {t("Made {relative} from {guideLabel}. {create} to create, {update} to change, {delete} to delete.", { relative: formatRelative(plan.generatedAt), guideLabel: guideLabel(plan.guide), create: counts.create, update: counts.update, delete: counts.delete })}
       </p>
       {plan.problems.length > 0 ? (
-        <Banner tone="warn" title="Some picks could not be planned">
+        <Banner tone="warn" title={t("Some picks could not be planned")}>
           <ul className="list-disc pl-5">
             {plan.problems.map((problem) => (
               <li key={problem}>{problem}</li>
@@ -622,10 +622,10 @@ function PreviewList({ plan }: { plan: TrashSyncPlan }) {
           </ul>
         </Banner>
       ) : null}
-      <Switch label="Show what does not change" checked={showUnchanged} onChange={setShowUnchanged} />
+      <Switch label={t("Show what does not change")} checked={showUnchanged} onChange={setShowUnchanged} />
       {shown.length === 0 ? (
-        <EmptyState icon="check" title="Nothing to change">
-          Mediarr has what the guide says for everything picked, or keeps its own values where they are pinned or were changed here.
+        <EmptyState icon="check" title={t("Nothing to change")}>
+          {t("Mediarr has what the guide says for everything picked, or keeps its own values where they are pinned or were changed here.")}
         </EmptyState>
       ) : (
         [...byType.entries()].map(([mediaType, items]) => (
@@ -655,14 +655,14 @@ function PreviewList({ plan }: { plan: TrashSyncPlan }) {
       )}
       <ConfirmDialog
         open={confirmAll}
-        title="Apply the whole sync?"
-        confirmLabel="Apply all"
+        title={t("Apply the whole sync?")}
+        confirmLabel={t("Apply all")}
         destructive={counts.delete > 0}
         busy={apply.isPending}
         onConfirm={() => apply.mutate([])}
         onClose={() => setConfirmAll(false)}
       >
-        {counts.create} item(s) are created, {counts.update} changed and {counts.delete} deleted. Values that are pinned or were changed in Mediarr stay as they are.
+        {t("{create} item(s) are created, {update} changed and {delete} deleted. Values that are pinned or were changed in Mediarr stay as they are.", { create: counts.create, update: counts.update, delete: counts.delete })}
       </ConfirmDialog>
     </div>
   );
@@ -673,8 +673,8 @@ function Pinned() {
   const catalogs = useQuery(trashCatalogQuery());
   const remove = useAction((pinned: TrashOverride) => apiDelete(`/trash/override/${pinned.id}`), {
     refresh: ["trashOverride", "trashSync"],
-    done: () => "The value is no longer pinned; the next sync writes the guide's",
-    failed: "The value could not be unpinned.",
+    done: () => t("The value is no longer pinned; the next sync writes the guide's"),
+    failed: t("The value could not be unpinned."),
   });
   const profileName = (pinned: TrashOverride) =>
     catalogs.data?.find((catalog) => catalog.mediaType === pinned.mediaType)?.profiles.find((profile) => profile.trashId === pinned.profile)?.name ?? pinned.profile;
@@ -682,17 +682,17 @@ function Pinned() {
     if (!field.startsWith("score:")) return field;
     const id = field.slice("score:".length);
     const name = catalogs.data?.find((catalog) => catalog.mediaType === pinned.mediaType)?.formats.find((format) => format.trashId === id)?.name;
-    return `Score of ${name ?? id}`;
+    return t("Score of {value}", { value: name ?? id });
   };
   return (
     <section aria-labelledby="trash-pinned-heading" className="flex flex-col gap-3">
       <h2 id="trash-pinned-heading" className="text-lg font-semibold">
-        Pinned values
+        {t("Pinned values")}
       </h2>
-      <QueryView query={overrides} loading="Loading pinned values" failure="The pinned values could not be loaded." compact>
+      <QueryView query={overrides} loading={t("Loading pinned values")} failure={t("The pinned values could not be loaded.")} compact>
         {(list) =>
           list.length === 0 ? (
-            <p className="text-sm text-ink-muted">Nothing is pinned. Use “Keep mine” in the preview to keep a value of a synced profile.</p>
+            <p className="text-sm text-ink-muted">{t("Nothing is pinned. Use “Keep mine” in the preview to keep a value of a synced profile.")}</p>
           ) : (
             <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
               {list.map((pinned) => (
@@ -700,7 +700,7 @@ function Pinned() {
                   <span className="min-w-0 wrap-anywhere">
                     <span className="font-medium">{profileName(pinned)}</span> — {formatName(pinned, pinned.field)}: <code>{JSON.stringify(pinned.value)}</code>
                   </span>
-                  <IconButton icon="trash" label={`Unpin ${pinned.field} of ${profileName(pinned)}`} busy={remove.isPending} onClick={() => remove.mutate(pinned)} />
+                  <IconButton icon="trash" label={t("Unpin {field} of {profileName}", { field: pinned.field, profileName: profileName(pinned) })} busy={remove.isPending} onClick={() => remove.mutate(pinned)} />
                 </li>
               ))}
             </ul>
@@ -715,7 +715,7 @@ function Preview() {
   const plan = useQuery(trashPreviewQuery());
   return (
     <div className="flex flex-col gap-8">
-      <QueryView query={plan} loading="Comparing the guide with Mediarr" failure="The preview could not be made.">
+      <QueryView query={plan} loading={t("Comparing the guide with Mediarr")} failure={t("The preview could not be made.")}>
         {(data) => <PreviewList key={data.generatedAt} plan={data} />}
       </QueryView>
       <Pinned />
@@ -730,11 +730,11 @@ function History() {
   const [open, setOpen] = useState<number | null>(null);
   const history = useQuery(trashHistoryQuery(page));
   return (
-    <QueryView query={history} loading="Loading the sync history" failure="The sync history could not be loaded.">
+    <QueryView query={history} loading={t("Loading the sync history")} failure={t("The sync history could not be loaded.")}>
       {(data) =>
         data.records.length === 0 ? (
-          <EmptyState icon="history" title="No sync was applied yet">
-            Applied syncs are listed here with every change they made.
+          <EmptyState icon="history" title={t("No sync was applied yet")}>
+            {t("Applied syncs are listed here with every change they made.")}
           </EmptyState>
         ) : (
           <>
@@ -744,12 +744,12 @@ function History() {
                   <button type="button" className="flex flex-wrap items-center gap-3 text-left" aria-expanded={open === record.id} onClick={() => setOpen(open === record.id ? null : record.id)}>
                     <span className="font-medium">{formatDateTime(record.startedAt)}</span>
                     <Badge>{record.trigger}</Badge>
-                    {record.failed > 0 ? <Badge tone="danger">{record.failed} failed</Badge> : <Badge tone="ok">{record.applied} applied</Badge>}
+                    {record.failed > 0 ? <Badge tone="danger">{t("{failed} failed", { failed: record.failed })}</Badge> : <Badge tone="ok">{t("{applied} applied", { applied: record.applied })}</Badge>}
                     <span className="min-w-0 flex-1 text-sm text-ink-muted">{record.summary}</span>
                   </button>
                   {open === record.id ? (
                     <div className="flex flex-col gap-2 text-sm">
-                      <p className="text-ink-muted">From {guideLabel({ origin: record.origin, commit: record.commit, fetchedAt: null, checkedAt: null, fallbackReason: null, problems: [] })}.</p>
+                      <p className="text-ink-muted">{t("From {guideLabel}.", { guideLabel: guideLabel({ origin: record.origin, commit: record.commit, fetchedAt: null, checkedAt: null, fallbackReason: null, problems: [] }) })}</p>
                       <ul className="flex flex-col gap-2">
                         {record.items.map((item) => (
                           <li key={item.key} className="rounded-lg border border-line p-2">
@@ -790,10 +790,9 @@ export function TrashGuidesPage() {
   return (
     <>
       <p className="mb-6 max-w-3xl text-ink-muted">
-        The TRaSH guides keep custom formats, quality profiles, quality sizes and naming that work well together. Pick what to use, preview what a sync would change, and apply all of it or
-        only some. Custom formats and profiles stay linked to the guide by its ids, so renaming them here does not unlink them.
+        {t("The TRaSH guides keep custom formats, quality profiles, quality sizes and naming that work well together. Pick what to use, preview what a sync would change, and apply all of it or only some. Custom formats and profiles stay linked to the guide by its ids, so renaming them here does not unlink them.")}
       </p>
-      <div className="mb-6 flex flex-wrap gap-2" role="group" aria-label="Part of the guide sync">
+      <div className="mb-6 flex flex-wrap gap-2" role="group" aria-label={t("Part of the guide sync")}>
         {TABS.map((item) => (
           <Button key={item.id} variant={tab === item.id ? "primary" : "secondary"} aria-pressed={tab === item.id} onClick={() => setTab(item.id)}>
             {item.label}
@@ -801,7 +800,7 @@ export function TrashGuidesPage() {
         ))}
       </div>
       {tab === "source" ? (
-        <QueryView query={settings} loading="Loading the guide sync settings" failure="The guide sync settings could not be loaded.">
+        <QueryView query={settings} loading={t("Loading the guide sync settings")} failure={t("The guide sync settings could not be loaded.")}>
           {(view) => <SourceForm key={JSON.stringify(view.settings) + view.intervalMinutes} view={view} />}
         </QueryView>
       ) : null}

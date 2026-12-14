@@ -13,6 +13,7 @@ import { type Column, DataList } from "@/ui/DataList";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
+import { t } from "@/lib/i18n";
 
 /** The subtitles media files miss, as their language profiles say (Bazarr's Wanted). */
 export function WantedSubtitlesPage() {
@@ -24,18 +25,18 @@ export function WantedSubtitlesPage() {
   usePageWithinRange(list, view.page, (page) => void navigate({ search: (old) => ({ ...old, page }), replace: true }));
   const searchAll = useAction(() => apiPost<Command>("/command", { name: "SubtitleSearchWanted", body: view.kind ? { kind: view.kind } : {} }), {
     refresh: ["command"],
-    done: () => "Searching for every missing subtitle",
-    failed: "The search was not started.",
+    done: () => t("Searching for every missing subtitle"),
+    failed: t("The search was not started."),
   });
   const searchOne = useAction((item: SubtitleWantedItem) => apiPost<Command>("/command", { name: "SubtitleSearchFile", body: { mediaFileId: item.mediaFileId } }), {
     refresh: ["command"],
-    done: (_, item) => `Searching subtitles for ${item.label}`,
-    failed: "The search was not started.",
+    done: (_, item) => t("Searching subtitles for {label}", { label: item.label }),
+    failed: t("The search was not started."),
   });
   const columns: Column<SubtitleWantedItem>[] = [
     {
       id: "title",
-      header: "Media file",
+      header: t("Media file"),
       primary: true,
       cell: (item) => {
         const area = types.data?.find((type) => type.id === item.mediaType)?.area;
@@ -48,47 +49,47 @@ export function WantedSubtitlesPage() {
         );
       },
     },
-    { id: "language", header: "Missing", cell: (item) => <Badge tone="warn">{item.languageName}</Badge> },
+    { id: "language", header: t("Missing"), cell: (item) => <Badge tone="warn">{item.languageName}</Badge> },
     {
       id: "searched",
-      header: "Last searched",
+      header: t("Last searched"),
       wideOnly: true,
       cell: (item) => (item.lastSearchAt ? <span title={formatDateTime(item.lastSearchAt)}>{formatRelative(item.lastSearchAt)}</span> : "Never"),
     },
-    { id: "searches", header: "Searches", wideOnly: true, align: "end", cell: (item) => item.searches },
+    { id: "searches", header: t("Searches"), wideOnly: true, align: "end", cell: (item) => item.searches },
   ];
   return (
     <>
       <div className="mb-4 flex flex-wrap items-end gap-4">
         <div className="w-full sm:w-56">
-          <SelectField label="Kind" value={view.kind} onChange={(event) => void navigate({ search: { kind: event.target.value, page: 1 } })}>
-            <option value="">Films and episodes</option>
-            <option value="movie">Films{counts.data ? ` (${counts.data.movies})` : ""}</option>
-            <option value="episode">Episodes{counts.data ? ` (${counts.data.episodes})` : ""}</option>
+          <SelectField label={t("Kind")} value={view.kind} onChange={(event) => void navigate({ search: { kind: event.target.value, page: 1 } })}>
+            <option value="">{t("Films and episodes")}</option>
+            <option value="movie">{t("Films")}{counts.data ? ` (${counts.data.movies})` : ""}</option>
+            <option value="episode">{t("Episodes")}{counts.data ? ` (${counts.data.episodes})` : ""}</option>
           </SelectField>
         </div>
         <div className="ml-auto">
           <Button variant="primary" icon="search" busy={searchAll.isPending} onClick={() => searchAll.mutate(undefined)}>
-            Search all
+            {t("Search all")}
           </Button>
         </div>
       </div>
-      <QueryView query={list} loading="Loading the missing subtitles" failure="The missing subtitles could not be loaded.">
+      <QueryView query={list} loading={t("Loading the missing subtitles")} failure={t("The missing subtitles could not be loaded.")}>
         {(page) =>
           page.records.length === 0 ? (
-            <EmptyState icon="check" title="No subtitle is missing">
-              Every media file has the subtitles its language profile asks for.
+            <EmptyState icon="check" title={t("No subtitle is missing")}>
+              {t("Every media file has the subtitles its language profile asks for.")}
             </EmptyState>
           ) : (
             <>
               <DataList
-                label="Missing subtitles"
+                label={t("Missing subtitles")}
                 columns={columns}
                 rows={page.records}
                 rowKey={(item) => item.id}
                 actions={(item) => (
                   <Button variant="quiet" icon="search" busy={searchOne.isPending && searchOne.variables?.id === item.id} onClick={() => searchOne.mutate(item)}>
-                    Search
+                    {t("Search")}
                   </Button>
                 )}
               />

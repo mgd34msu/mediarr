@@ -6,6 +6,7 @@ import { queryOptions } from "@tanstack/react-query";
 import { apiGet } from "./api";
 import { withQuery } from "./queries";
 import type { MigrationAccess, MigrationLiveSource, MigrationRunDetail, MigrationRunSummary, MigrationSourceApp, MigrationStatus } from "./shapes";
+import { t } from "@/lib/i18n";
 
 export const migrationStatusQuery = () =>
   queryOptions({ queryKey: ["migration", "status"], queryFn: ({ signal }) => apiGet<MigrationStatus>("/migration/status", signal) });
@@ -20,35 +21,35 @@ export const migrationRunQuery = (id: number) =>
   queryOptions({ queryKey: ["migrationRun", "one", id], queryFn: ({ signal }) => apiGet<MigrationRunDetail>(`/migration/run/${id}`, signal) });
 
 export const APP_LABEL: Record<MigrationSourceApp, string> = {
-  radarr: "Radarr",
-  sonarr: "Sonarr",
-  lidarr: "Lidarr",
-  prowlarr: "Prowlarr",
-  bazarr: "Bazarr",
-  jellyseerr: "Jellyseerr",
-  overseerr: "Overseerr",
+  radarr: t("Radarr"),
+  sonarr: t("Sonarr"),
+  lidarr: t("Lidarr"),
+  prowlarr: t("Prowlarr"),
+  bazarr: t("Bazarr"),
+  jellyseerr: t("Jellyseerr"),
+  overseerr: t("Overseerr"),
 };
 
 export const APP_HELP: Record<MigrationSourceApp, string> = {
-  radarr: "Movies, their files, profiles, custom formats, indexers, download clients, lists, history and blocklist",
-  sonarr: "Series, episodes, their files, profiles, release profiles, indexers, download clients, lists, history and blocklist",
-  lidarr: "Artists, albums, tracks, their files, metadata profiles, indexers, download clients, lists, history and blocklist",
-  prowlarr: "Indexers, proxies and app profiles; these take the place of the indexers the other installs have",
-  bazarr: "Subtitle settings, language profiles, providers and the subtitle history of each file",
-  jellyseerr: "Users and their permissions, requests, issues, request settings and media server connections",
-  overseerr: "Users and their permissions, requests, issues, request settings and media server connections",
+  radarr: t("Movies, their files, profiles, custom formats, indexers, download clients, lists, history and blocklist"),
+  sonarr: t("Series, episodes, their files, profiles, release profiles, indexers, download clients, lists, history and blocklist"),
+  lidarr: t("Artists, albums, tracks, their files, metadata profiles, indexers, download clients, lists, history and blocklist"),
+  prowlarr: t("Indexers, proxies and app profiles; these take the place of the indexers the other installs have"),
+  bazarr: t("Subtitle settings, language profiles, providers and the subtitle history of each file"),
+  jellyseerr: t("Users and their permissions, requests, issues, request settings and media server connections"),
+  overseerr: t("Users and their permissions, requests, issues, request settings and media server connections"),
 };
 
 export const ACCESS_LABEL: Record<MigrationAccess, string> = {
-  api: "API",
-  sqlite: "Database copy",
+  api: t("API"),
+  sqlite: t("Database copy"),
 };
 
 export const RUN_STATUS_LABEL: Record<string, string> = {
-  running: "Running",
-  completed: "Completed",
-  failed: "Failed",
-  refused: "Refused",
+  running: t("Running"),
+  completed: t("Completed"),
+  failed: t("Failed"),
+  refused: t("Refused"),
 };
 
 /** An install as the form holds it before it becomes part of a plan. */
@@ -66,7 +67,7 @@ export interface SourceDraft {
 
 /** What is missing from a draft before it can be part of a plan; empty when nothing. */
 export function draftProblem(draft: SourceDraft): string {
-  if (draft.instance.length > 60 || !/^[A-Za-z0-9_-]*$/.test(draft.instance)) return "The instance name is at most 60 letters, digits, dashes and underscores, such as 4k or anime.";
+  if (draft.instance.length > 60 || !/^[A-Za-z0-9_-]*$/.test(draft.instance)) return t("The instance name is at most 60 letters, digits, dashes and underscores, such as 4k or anime.");
   switch (draft.mode) {
     case "api":
       if (!/^https?:\/\/\S+$/i.test(draft.url.trim())) return "The address starts with http:// or https://.";

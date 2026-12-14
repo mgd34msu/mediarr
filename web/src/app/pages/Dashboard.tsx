@@ -9,6 +9,7 @@ import { Spinner } from "@/ui/Button";
 import { Badge, Banner, ErrorState, type Tone } from "@/ui/feedback";
 import { Icon } from "@/ui/Icon";
 import { PageHeader } from "@/ui/PageHeader";
+import { t } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 
@@ -26,7 +27,7 @@ export const commandStatusLabel: Record<Command["status"], string> = {
   queued: "Queued",
   started: "Running",
   completed: "Done",
-  failed: "Failed",
+  failed: t("Failed"),
   cancelled: "Cancelled",
   stopped: "Stopped",
   orphaned: "Interrupted",
@@ -41,16 +42,16 @@ export function DiskMeter({ disk }: { disk: DiskSpace }) {
       <div className="flex items-baseline justify-between gap-3 text-sm">
         <span className="min-w-0 font-medium wrap-anywhere">{disk.label || disk.path}</span>
         <span className="shrink-0 text-ink-muted">
-          {formatBytes(disk.freeSpace)} free of {formatBytes(disk.totalSpace)}
+          {t("{bytes} free of {bytes2}", { bytes: formatBytes(disk.freeSpace), bytes2: formatBytes(disk.totalSpace) })}
         </span>
       </div>
       <div
         role="meter"
-        aria-label={`Space used on ${disk.label || disk.path}`}
+        aria-label={t("Space used on {value}", { value: disk.label || disk.path })}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={percent}
-        aria-valuetext={`${percent}% used`}
+        aria-valuetext={t("{percent}% used", { percent })}
         className="mt-1.5 h-2 overflow-hidden rounded-full bg-surface-raised"
       >
         <div className={percent >= 95 ? "h-full bg-danger" : percent >= 85 ? "h-full bg-warn" : "h-full bg-accent"} style={{ width: `${percent}%` }} />
@@ -62,10 +63,10 @@ export function DiskMeter({ disk }: { disk: DiskSpace }) {
 /** The disks the server knows of, each with how full it is. */
 export function Disks({ disks }: { disks: UseQueryResult<DiskSpace[]> }) {
   return (
-    <QueryView query={disks} loading="Measuring disks" failure="Disk space could not be read.">
+    <QueryView query={disks} loading={t("Measuring disks")} failure={t("Disk space could not be read.")}>
       {(list) =>
         list.length === 0 ? (
-          <p className={`${card} p-4 text-sm text-ink-muted`}>The server reports no disk.</p>
+          <p className={`${card} p-4 text-sm text-ink-muted`}>{t("The server reports no disk.")}</p>
         ) : (
           <ul className={`${card} flex flex-col gap-4 p-4`}>
             {list.map((disk) => (
@@ -99,7 +100,7 @@ function Count({ counts, mediaType }: { counts: UseQueryResult<Record<string, nu
 }
 
 export function Dashboard() {
-  usePageTitle("Home");
+  usePageTitle(t("Home"));
   const health = useQuery(healthQuery());
   const types = useQuery(mediaTypesQuery());
   const counts = useQuery(libraryCountsQuery());
@@ -108,20 +109,20 @@ export function Dashboard() {
 
   return (
     <>
-      <PageHeader title="Home" />
+      <PageHeader title={t("Home")} />
 
-      <section aria-label="Health" className="mb-6">
-        <QueryView query={health} loading="Checking health" failure="The health of the system could not be loaded.">
+      <section aria-label={t("Health")} className="mb-6">
+        <QueryView query={health} loading={t("Checking health")} failure={t("The health of the system could not be loaded.")}>
           {(issues) =>
             issues.length === 0 ? (
-              <Banner tone="ok" title="Everything is in order" />
+              <Banner tone="ok" title={t("Everything is in order")} />
             ) : (
               <Banner
                 tone={issues.some((issue) => issue.level === "error") ? "danger" : "warn"}
-                title={issues.length === 1 ? "One thing needs attention" : `${issues.length} things need attention`}
+                title={issues.length === 1 ? t("One thing needs attention") : t("{length} things need attention", { length: issues.length })}
                 action={
                   <Link to="/system/health" className="self-center text-sm font-medium text-accent underline-offset-4 hover:underline">
-                    Details
+                    {t("Details")}
                   </Link>
                 }
               >
@@ -138,15 +139,15 @@ export function Dashboard() {
 
       <section aria-labelledby="home-library" className="mb-8">
         <h2 id="home-library" className="mb-3 text-lg font-semibold">
-          Library
+          {t("Library")}
         </h2>
-        <QueryView query={types} loading="Loading the library" failure="The library could not be loaded.">
+        <QueryView query={types} loading={t("Loading the library")} failure={t("The library could not be loaded.")}>
           {(list) => (
             <>
               {counts.isError ? (
                 <div className="mb-3">
                   <ErrorState
-                    title="How much is in the library could not be loaded."
+                    title={t("How much is in the library could not be loaded.")}
                     error={counts.error}
                     onRetry={() => void counts.refetch()}
                     stale={counts.data !== undefined}
@@ -154,7 +155,7 @@ export function Dashboard() {
                 </div>
               ) : counts.data === undefined ? (
                 <p role="status" data-loading="" className="sr-only">
-                  Counting what is in the library
+                  {t("Counting what is in the library")}
                 </p>
               ) : null}
               <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
@@ -183,19 +184,19 @@ export function Dashboard() {
       <div className="grid gap-8 lg:grid-cols-2">
         <section aria-labelledby="home-disks">
           <h2 id="home-disks" className="mb-3 text-lg font-semibold">
-            Disk space
+            {t("Disk space")}
           </h2>
           <Disks disks={disks} />
         </section>
 
         <section aria-labelledby="home-activity">
           <h2 id="home-activity" className="mb-3 text-lg font-semibold">
-            Recent activity
+            {t("Recent activity")}
           </h2>
-          <QueryView query={commands} loading="Loading activity" failure="Recent activity could not be loaded.">
+          <QueryView query={commands} loading={t("Loading activity")} failure={t("Recent activity could not be loaded.")}>
             {(list) =>
               list.length === 0 ? (
-                <p className={`${card} p-4 text-sm text-ink-muted`}>Nothing has run yet.</p>
+                <p className={`${card} p-4 text-sm text-ink-muted`}>{t("Nothing has run yet.")}</p>
               ) : (
                 <ul className={`${card} divide-y divide-line`}>
                   {list.slice(0, 6).map((command) => (

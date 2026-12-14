@@ -10,6 +10,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { LoadedSection } from "./General";
+import { t } from "@/lib/i18n";
 
 const REFRESH = ["downloadClient", "health"];
 const card = "rounded-xl border border-line bg-surface";
@@ -173,7 +174,7 @@ function TestResult({ result }: { result: DownloadClientTest }) {
   if (result.failures.length === 0) {
     return (
       <p role="status" className="rounded-lg border border-ok/50 p-3 text-sm text-ok">
-        The client answered and everything checked is in order.
+        {t("The client answered and everything checked is in order.")}
       </p>
     );
   }
@@ -203,7 +204,7 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
 
   const { settings, errors } = settingsOf(kind.fields, draft);
   const priorityNumber = Number(priority);
-  const priorityError = Number.isInteger(priorityNumber) && priorityNumber >= 1 && priorityNumber <= 50 ? undefined : "A whole number from 1 to 50.";
+  const priorityError = Number.isInteger(priorityNumber) && priorityNumber >= 1 && priorityNumber <= 50 ? undefined : t("A whole number from 1 to 50.");
   const nameError = name.trim() === "" ? "Required." : undefined;
   const valid = Object.keys(errors).length === 0 && !priorityError && !nameError;
   const input: DownloadClientInput = {
@@ -219,13 +220,13 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
 
   const save = useAction(() => (client ? apiPut<DownloadClientView>(`/downloadclient/${client.id}`, input) : apiPost<DownloadClientView>("/downloadclient", input)), {
     refresh: REFRESH,
-    done: (saved) => `${saved.name} was saved`,
-    failed: "The download client was not saved.",
+    done: (saved) => t("{name} was saved", { name: saved.name }),
+    failed: t("The download client was not saved."),
     onDone: onClose,
   });
   const testing = useAction(() => apiPost<DownloadClientTest>(client ? `/downloadclient/${client.id}/test` : "/downloadclient/test", input), {
     refresh: [],
-    failed: "The test could not be run.",
+    failed: t("The test could not be run."),
     onDone: (result) => setTest(result),
   });
 
@@ -242,11 +243,11 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
   return (
     <Dialog
       open
-      title={client ? `Edit ${client.name}` : `Add ${kind.name}`}
+      title={client ? t("Edit {name}", { name: client.name }) : t("Add {name}", { name: kind.name })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button
             icon="play"
             busy={testing.isPending}
@@ -257,10 +258,10 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
               if (valid) testing.mutate(undefined);
             }}
           >
-            Test
+            {t("Test")}
           </Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending}>
-            Save
+            {t("Save")}
           </Button>
         </>
       }
@@ -270,12 +271,12 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
           {kind.description}{" "}
           {kind.infoUrl ? (
             <a href={kind.infoUrl} target="_blank" rel="noreferrer noopener" className="text-accent underline">
-              About {kind.name}
+              {t("About {name}", { name: kind.name })}
             </a>
           ) : null}
         </p>
-        <TextField label="Name" value={name} error={tried ? nameError : undefined} onChange={(event) => setName(event.target.value)} autoComplete="off" required />
-        <Switch label="Enabled" help="Releases are sent to it and its downloads are followed." checked={enable} onChange={setEnable} />
+        <TextField label={t("Name")} value={name} error={tried ? nameError : undefined} onChange={(event) => setName(event.target.value)} autoComplete="off" required />
+        <Switch label={t("Enabled")} help={t("Releases are sent to it and its downloads are followed.")} checked={enable} onChange={setEnable} />
         {shown.map((field) => (
           <SettingField
             key={field.key}
@@ -287,26 +288,26 @@ function ClientForm({ kind, client, tags, onClose }: { kind: DownloadClientKind;
           />
         ))}
         {hasAdvanced ? (
-          <Switch label="Show advanced settings" checked={advanced} onChange={setAdvanced} />
+          <Switch label={t("Show advanced settings")} checked={advanced} onChange={setAdvanced} />
         ) : null}
         {advanced || !hasAdvanced ? (
           <>
             <TextField
-              label="Client priority"
-              help="1 to 50. Clients with a lower number are used first; clients with the same number take turns."
+              label={t("Client priority")}
+              help={t("1 to 50. Clients with a lower number are used first; clients with the same number take turns.")}
               inputMode="numeric"
               value={priority}
               error={tried ? priorityError : undefined}
               onChange={(event) => setPriority(event.target.value)}
             />
-            <Switch label="Remove completed downloads" help="Once imported and done seeding, the download is removed from the client." checked={removeCompleted} onChange={setRemoveCompleted} />
-            <Switch label="Remove failed downloads" help="A failed download is removed from the client once it is blocklisted." checked={removeFailed} onChange={setRemoveFailed} />
+            <Switch label={t("Remove completed downloads")} help={t("Once imported and done seeding, the download is removed from the client.")} checked={removeCompleted} onChange={setRemoveCompleted} />
+            <Switch label={t("Remove failed downloads")} help={t("A failed download is removed from the client once it is blocklisted.")} checked={removeFailed} onChange={setRemoveFailed} />
           </>
         ) : null}
         {tags.length > 0 ? (
           <fieldset className="flex flex-col gap-2">
-            <legend className="mb-1 text-sm font-medium">Tags</legend>
-            <p className="text-sm text-ink-muted">With tags, the client only takes releases for titles that have one of them. Without, it takes releases for titles no tagged client takes.</p>
+            <legend className="mb-1 text-sm font-medium">{t("Tags")}</legend>
+            <p className="text-sm text-ink-muted">{t("With tags, the client only takes releases for titles that have one of them. Without, it takes releases for titles no tagged client takes.")}</p>
             {tags.map((tag) => (
               <Switch
                 key={tag.id}
@@ -329,7 +330,7 @@ function KindPicker({ kinds, onPick, onClose }: { kinds: DownloadClientKind[]; o
     ["Torrents", kinds.filter((kind) => kind.protocol === "torrent")],
   ];
   return (
-    <Dialog open title="Add a download client" onClose={onClose}>
+    <Dialog open title={t("Add a download client")} onClose={onClose}>
       <div className="flex flex-col gap-6">
         {groups.map(([label, list]) => (
           <section key={label} aria-label={label}>
@@ -359,16 +360,16 @@ function ClientRow({ client, onEdit, onRemove }: { client: DownloadClientView; o
         <p className="font-medium">{client.name}</p>
         <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ink-muted">
           <span>{client.implementationName}</span>
-          <Badge tone={client.protocol === "torrent" ? "accent" : "neutral"}>{client.protocol === "torrent" ? "Torrent" : "Usenet"}</Badge>
-          {client.enable ? <Badge tone="ok">Enabled</Badge> : <Badge>Disabled</Badge>}
-          <span>Priority {client.priority}</span>
-          {failing ? <Badge tone="danger">Left alone after failures</Badge> : null}
+          <Badge tone={client.protocol === "torrent" ? "accent" : "neutral"}>{client.protocol === "torrent" ? t("Torrent") : t("Usenet")}</Badge>
+          {client.enable ? <Badge tone="ok">{t("Enabled")}</Badge> : <Badge>{t("Disabled")}</Badge>}
+          <span>{t("Priority {priority}", { priority: client.priority })}</span>
+          {failing ? <Badge tone="danger">{t("Left alone after failures")}</Badge> : null}
         </p>
         {client.health.lastError ? <p className="mt-1 text-sm wrap-anywhere text-danger">{client.health.lastError}</p> : null}
       </div>
       <div className="flex shrink-0 gap-1">
-        <IconButton icon="edit" label={`Edit ${client.name}`} onClick={onEdit} />
-        <IconButton icon="trash" label={`Remove ${client.name}`} onClick={onRemove} />
+        <IconButton icon="edit" label={t("Edit {name}", { name: client.name })} onClick={onEdit} />
+        <IconButton icon="trash" label={t("Remove {name}", { name: client.name })} onClick={onRemove} />
       </div>
     </li>
   );
@@ -383,30 +384,30 @@ export function DownloadClientsPage() {
   const [removing, setRemoving] = useState<DownloadClientView | null>(null);
   const remove = useAction((client: DownloadClientView) => apiDelete(`/downloadclient/${client.id}`), {
     refresh: REFRESH,
-    done: (_, client) => `${client.name} was removed`,
-    failed: "The download client was not removed.",
+    done: (_, client) => t("{name} was removed", { name: client.name }),
+    failed: t("The download client was not removed."),
     onDone: () => setRemoving(null),
   });
 
   return (
     <>
-      <p className="mb-6 max-w-3xl text-ink-muted">Download clients fetch the releases Mediarr grabs. Mediarr follows each download and imports it when it is done.</p>
-      <QueryView query={kinds} loading="Loading" failure="The kinds of download client could not be loaded.">
+      <p className="mb-6 max-w-3xl text-ink-muted">{t("Download clients fetch the releases Mediarr grabs. Mediarr follows each download and imports it when it is done.")}</p>
+      <QueryView query={kinds} loading={t("Loading")} failure={t("The kinds of download client could not be loaded.")}>
         {(kindList) => (
-          <QueryView query={clients} loading="Loading download clients" failure="The download clients could not be loaded.">
+          <QueryView query={clients} loading={t("Loading download clients")} failure={t("The download clients could not be loaded.")}>
             {(list) => (
               <section aria-labelledby="clients-heading" className="flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-3">
                   <h2 id="clients-heading" className="text-lg font-semibold">
-                    Download clients
+                    {t("Download clients")}
                   </h2>
                   <Button icon="plus" onClick={() => setPicking(true)}>
-                    Add client
+                    {t("Add client")}
                   </Button>
                 </div>
                 {list.length === 0 ? (
-                  <EmptyState icon="download" title="No download client yet">
-                    Add one to download releases.
+                  <EmptyState icon="download" title={t("No download client yet")}>
+                    {t("Add one to download releases.")}
                   </EmptyState>
                 ) : (
                   <ul className={`${card} divide-y divide-line`}>
@@ -437,14 +438,14 @@ export function DownloadClientsPage() {
       {editing ? <ClientForm kind={editing.kind} client={editing.client} tags={tags.data ?? []} onClose={() => setEditing(null)} /> : null}
       <ConfirmDialog
         open={removing !== null}
-        title="Remove this download client?"
-        confirmLabel="Remove client"
+        title={t("Remove this download client?")}
+        confirmLabel={t("Remove client")}
         destructive
         busy={remove.isPending}
         onConfirm={() => removing && remove.mutate(removing)}
         onClose={() => setRemoving(null)}
       >
-        Mediarr stops sending releases to {removing?.name} and stops following its downloads. What is in the client stays there.
+        {t("Mediarr stops sending releases to {name} and stops following its downloads. What is in the client stays there.", { name: removing?.name })}
       </ConfirmDialog>
     </>
   );

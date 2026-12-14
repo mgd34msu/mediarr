@@ -1,4 +1,5 @@
 import { IconButton } from "./Button";
+import { t } from "@/lib/i18n";
 
 export interface PaginationProps {
   page: number;
@@ -14,16 +15,16 @@ export function Pagination({ page, pageSize, total, onPage }: PaginationProps) {
   const first = (page - 1) * pageSize + 1;
   const last = Math.min(total, page * pageSize);
   return (
-    <nav aria-label="Pages" className="flex items-center justify-between gap-3 pt-3">
+    <nav aria-label={t("Pages")} className="flex items-center justify-between gap-3 pt-3">
       <p className="text-sm text-ink-muted" aria-live="polite">
-        {first.toLocaleString()} to {last.toLocaleString()} of {total.toLocaleString()}
+        {t("{first} to {last} of {total}", { first: first.toLocaleString(), last: last.toLocaleString(), total: total.toLocaleString() })}
       </p>
       <div className="flex items-center gap-1">
-        <IconButton icon="chevronLeft" label="Previous page" variant="secondary" disabled={page <= 1} onClick={() => onPage(page - 1)} />
+        <IconButton icon="chevronLeft" label={t("Previous page")} variant="secondary" disabled={page <= 1} onClick={() => onPage(page - 1)} />
         <span className="px-2 text-sm tabular-nums">
           {page} / {pages}
         </span>
-        <IconButton icon="chevronRight" label="Next page" variant="secondary" disabled={page >= pages} onClick={() => onPage(page + 1)} />
+        <IconButton icon="chevronRight" label={t("Next page")} variant="secondary" disabled={page >= pages} onClick={() => onPage(page + 1)} />
       </div>
     </nav>
   );

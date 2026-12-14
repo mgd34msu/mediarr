@@ -6,6 +6,7 @@ import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { SelectField, TextField } from "@/ui/form";
+import { t } from "@/lib/i18n";
 
 /** What a filterable field holds, which decides the comparisons and the input for its value. */
 export type FilterFieldType = "text" | "number" | "boolean" | "date" | "select";
@@ -167,15 +168,15 @@ function ValueInput({ field, condition, onChange }: { field: FilterField; condit
   const value = condition.value;
   if (field.type === "boolean") {
     return (
-      <SelectField label="Value" value={String(value)} onChange={(event) => onChange(event.target.value === "true")}>
-        <option value="true">Yes</option>
-        <option value="false">No</option>
+      <SelectField label={t("Value")} value={String(value)} onChange={(event) => onChange(event.target.value === "true")}>
+        <option value="true">{t("Yes")}</option>
+        <option value="false">{t("No")}</option>
       </SelectField>
     );
   }
   if (field.type === "select") {
     return (
-      <SelectField label="Value" value={String(asList(value)[0] ?? "")} onChange={(event) => onChange(event.target.value)}>
+      <SelectField label={t("Value")} value={String(asList(value)[0] ?? "")} onChange={(event) => onChange(event.target.value)}>
         {(field.options ?? []).map(([option, label]) => (
           <option key={option} value={option}>
             {label}
@@ -185,15 +186,15 @@ function ValueInput({ field, condition, onChange }: { field: FilterField; condit
     );
   }
   if (field.type === "number") {
-    return <TextField label="Value" inputMode="decimal" value={String(value ?? "")} onChange={(event) => onChange(event.target.value === "" || Number.isNaN(Number(event.target.value)) ? event.target.value : Number(event.target.value))} />;
+    return <TextField label={t("Value")} inputMode="decimal" value={String(value ?? "")} onChange={(event) => onChange(event.target.value === "" || Number.isNaN(Number(event.target.value)) ? event.target.value : Number(event.target.value))} />;
   }
   if (field.type === "date") {
     if (RELATIVE.has(condition.type)) {
       const { amount, unit } = relative(value);
       return (
         <div className="grid grid-cols-2 gap-2">
-          <TextField label="Amount" inputMode="numeric" value={String(amount)} onChange={(event) => onChange({ amount: Number(event.target.value) || 0, unit })} />
-          <SelectField label="Unit" value={unit} onChange={(event) => onChange({ amount, unit: event.target.value })}>
+          <TextField label={t("Amount")} inputMode="numeric" value={String(amount)} onChange={(event) => onChange({ amount: Number(event.target.value) || 0, unit })} />
+          <SelectField label={t("Unit")} value={unit} onChange={(event) => onChange({ amount, unit: event.target.value })}>
             {UNITS.map(([name, label]) => (
               <option key={name} value={name}>
                 {label}
@@ -203,9 +204,9 @@ function ValueInput({ field, condition, onChange }: { field: FilterField; condit
         </div>
       );
     }
-    return <TextField label="Date" type="date" value={typeof value === "string" ? value : ""} onChange={(event) => onChange(event.target.value)} />;
+    return <TextField label={t("Date")} type="date" value={typeof value === "string" ? value : ""} onChange={(event) => onChange(event.target.value)} />;
   }
-  return <TextField label="Value" value={String(value ?? "")} onChange={(event) => onChange(event.target.value)} autoComplete="off" />;
+  return <TextField label={t("Value")} value={String(value ?? "")} onChange={(event) => onChange(event.target.value)} autoComplete="off" />;
 }
 
 function validCondition(field: FilterField | undefined, condition: FilterCondition): boolean {
@@ -231,7 +232,7 @@ function FilterForm({ screen, fields, filter, onClose, onSaved }: { screen: stri
       const body = { screen, label: label.trim(), filters: conditions };
       return filter ? apiPut<CustomFilter>(`/customfilter/${filter.id}`, body) : apiPost<CustomFilter>("/customfilter", body);
     },
-    { refresh: ["customFilter"], failed: "The filter was not saved.", onDone: (saved) => onSaved(saved) },
+    { refresh: ["customFilter"], failed: t("The filter was not saved."), onDone: (saved) => onSaved(saved) },
   );
   const change = (index: number, next: FilterCondition) => setConditions(conditions.map((condition, at) => (at === index ? next : condition)));
   const formId = "custom-filter-form";
@@ -242,20 +243,20 @@ function FilterForm({ screen, fields, filter, onClose, onSaved }: { screen: stri
   return (
     <Dialog
       open
-      title={filter ? `Edit ${filter.label}` : "Add a filter"}
+      title={filter ? t("Edit {label}", { label: filter.label }) : t("Add a filter")}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending} disabled={!ready}>
-            Save filter
+            {t("Save filter")}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit} className="flex flex-col gap-4">
-        <TextField label="Name" value={label} onChange={(event) => setLabel(event.target.value)} autoComplete="off" required />
-        <p className="text-sm text-ink-muted">A row is shown when it meets every condition.</p>
+        <TextField label={t("Name")} value={label} onChange={(event) => setLabel(event.target.value)} autoComplete="off" required />
+        <p className="text-sm text-ink-muted">{t("A row is shown when it meets every condition.")}</p>
         {conditions.map((condition, index) => {
           const field = fieldOf(condition.key) ?? first;
           if (!field) return null;
@@ -263,9 +264,9 @@ function FilterForm({ screen, fields, filter, onClose, onSaved }: { screen: stri
           return (
             // The position is the identity: conditions have none of their own and are only added or removed at the end.
             <fieldset key={index} className="flex flex-col gap-3 rounded-lg border border-line p-3">
-              <legend className="px-1 text-sm text-ink-muted">Condition {index + 1}</legend>
+              <legend className="px-1 text-sm text-ink-muted">{t("Condition")}{" "}{index + 1}</legend>
               <SelectField
-                label="Field"
+                label={t("Field")}
                 value={field.key}
                 onChange={(event) => {
                   const next = fieldOf(event.target.value);
@@ -278,7 +279,7 @@ function FilterForm({ screen, fields, filter, onClose, onSaved }: { screen: stri
                   </option>
                 ))}
               </SelectField>
-              <SelectField label="Comparison" value={condition.type} onChange={(event) => change(index, { ...condition, type: event.target.value, value: valueFor(field, event.target.value) })}>
+              <SelectField label={t("Comparison")} value={condition.type} onChange={(event) => change(index, { ...condition, type: event.target.value, value: valueFor(field, event.target.value) })}>
                 {kinds.map(([kind, name]) => (
                   <option key={kind} value={kind}>
                     {name}
@@ -289,7 +290,7 @@ function FilterForm({ screen, fields, filter, onClose, onSaved }: { screen: stri
               {conditions.length > 1 ? (
                 <div className="flex justify-end">
                   <Button icon="trash" onClick={() => setConditions(conditions.filter((_, at) => at !== index))}>
-                    Remove condition
+                    {t("Remove condition")}
                   </Button>
                 </div>
               ) : null}
@@ -298,7 +299,7 @@ function FilterForm({ screen, fields, filter, onClose, onSaved }: { screen: stri
         })}
         <div>
           <Button icon="plus" disabled={!first} onClick={() => first && setConditions([...conditions, defaultCondition(first)])}>
-            Add condition
+            {t("Add condition")}
           </Button>
         </div>
       </form>
@@ -335,8 +336,8 @@ export function CustomFilterMenu({ screen, fields, value, onChange }: CustomFilt
   const [removing, setRemoving] = useState(false);
   const remove = useAction((filter: CustomFilter) => apiDelete(`/customfilter/${filter.id}`), {
     refresh: ["customFilter"],
-    done: (_, filter) => `${filter.label} was deleted`,
-    failed: "The filter was not deleted.",
+    done: (_, filter) => t("{label} was deleted", { label: filter.label }),
+    failed: t("The filter was not deleted."),
     onDone: () => {
       setRemoving(false);
       onChange(null);
@@ -345,8 +346,8 @@ export function CustomFilterMenu({ screen, fields, value, onChange }: CustomFilt
   return (
     <div className="flex flex-wrap items-end gap-2">
       <div className="min-w-48">
-        <SelectField label="Filter" value={chosen ? String(chosen.id) : ""} onChange={(event) => onChange(list.find((filter) => String(filter.id) === event.target.value) ?? null)}>
-          <option value="">No filter</option>
+        <SelectField label={t("Filter")} value={chosen ? String(chosen.id) : ""} onChange={(event) => onChange(list.find((filter) => String(filter.id) === event.target.value) ?? null)}>
+          <option value="">{t("No filter")}</option>
           {list.map((filter) => (
             <option key={filter.id} value={filter.id}>
               {filter.label}
@@ -356,12 +357,12 @@ export function CustomFilterMenu({ screen, fields, value, onChange }: CustomFilt
       </div>
       {chosen ? (
         <>
-          <IconButton icon="edit" label={`Edit ${chosen.label}`} onClick={() => setEditing(chosen)} />
-          <IconButton icon="trash" label={`Delete ${chosen.label}`} onClick={() => setRemoving(true)} />
+          <IconButton icon="edit" label={t("Edit {label}", { label: chosen.label })} onClick={() => setEditing(chosen)} />
+          <IconButton icon="trash" label={t("Delete {label}", { label: chosen.label })} onClick={() => setRemoving(true)} />
         </>
       ) : null}
       <Button icon="plus" onClick={() => setEditing("new")}>
-        Add filter
+        {t("Add filter")}
       </Button>
       {editing ? (
         <FilterForm
@@ -377,14 +378,14 @@ export function CustomFilterMenu({ screen, fields, value, onChange }: CustomFilt
       ) : null}
       <ConfirmDialog
         open={removing && chosen !== undefined}
-        title={`Delete ${chosen?.label ?? "this filter"}?`}
-        confirmLabel="Delete filter"
+        title={t("Delete {value}?", { value: chosen?.label ?? "this filter" })}
+        confirmLabel={t("Delete filter")}
         destructive
         busy={remove.isPending}
         onConfirm={() => chosen && remove.mutate(chosen)}
         onClose={() => setRemoving(false)}
       >
-        The saved filter is removed for everyone who uses this installation.
+        {t("The saved filter is removed for everyone who uses this installation.")}
       </ConfirmDialog>
     </div>
   );

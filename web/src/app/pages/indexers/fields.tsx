@@ -1,6 +1,7 @@
 import { useId } from "react";
 import type { FieldDraftValue, SchemaField } from "@/lib/indexers";
 import { SelectField, Switch, TextField } from "@/ui/form";
+import { t } from "@/lib/i18n";
 
 /** Text of a definition's information block or help, which may carry markup; it is shown as text. */
 export function plain(text: string): string {
@@ -33,7 +34,7 @@ function CheckboxGroup({ field, help, error, value, onChange }: { field: SchemaF
     <fieldset className="flex min-w-0 flex-col gap-1.5" aria-describedby={described}>
       <legend className="mb-1.5 text-sm font-medium">{field.label}</legend>
       {options.length === 0 ? (
-        <p className="text-sm text-ink-muted">There is nothing to choose from.</p>
+        <p className="text-sm text-ink-muted">{t("There is nothing to choose from.")}</p>
       ) : (
         <ul className="grid gap-x-4 sm:grid-cols-2">
           {options.map((option) => (

@@ -14,6 +14,7 @@ import { Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { SearchBox } from "@/ui/SearchBox";
+import { t } from "@/lib/i18n";
 
 /** A title of the library, picked by searching for it. */
 function TitlePicker({ onPick, onClose }: { onPick: (title: Title) => void; onClose: () => void }) {
@@ -23,10 +24,10 @@ function TitlePicker({ onPick, onClose }: { onPick: (title: Title) => void; onCl
   const chosenType = mediaType || types.data?.[0]?.id || "";
   const titles = useQuery({ ...libraryQuery(chosenType, { page: 1, search }), enabled: chosenType !== "" && search !== "" });
   return (
-    <Dialog open title="Which title is this?" onClose={onClose} footer={<Button onClick={onClose}>Cancel</Button>}>
+    <Dialog open title={t("Which title is this?")} onClose={onClose} footer={<Button onClick={onClose}>{t("Cancel")}</Button>}>
       <div className="flex flex-col gap-3">
         {(types.data?.length ?? 0) > 1 ? (
-          <SelectField label="Media type" value={chosenType} onChange={(event) => setMediaType(event.target.value)}>
+          <SelectField label={t("Media type")} value={chosenType} onChange={(event) => setMediaType(event.target.value)}>
             {types.data?.map((type) => (
               <option key={type.id} value={type.id}>
                 {type.plural}
@@ -34,12 +35,12 @@ function TitlePicker({ onPick, onClose }: { onPick: (title: Title) => void; onCl
             ))}
           </SelectField>
         ) : null}
-        <SearchBox label="Search the library" value={search} onSearch={setSearch} />
+        <SearchBox label={t("Search the library")} value={search} onSearch={setSearch} />
         {search === "" ? null : (
-          <QueryView query={titles} loading="Searching" failure="The library could not be searched." compact>
+          <QueryView query={titles} loading={t("Searching")} failure={t("The library could not be searched.")} compact>
             {(page) =>
               page.records.length === 0 ? (
-                <p className="text-sm text-ink-muted">Nothing in the library matches.</p>
+                <p className="text-sm text-ink-muted">{t("Nothing in the library matches.")}</p>
               ) : (
                 <ul className="flex flex-col">
                   {page.records.map((title) => (
@@ -103,8 +104,8 @@ export function ManualImportPage() {
       }),
     {
       refresh: ["title", "mediaFile", "history", "queue"],
-      done: (list) => `${list.filter((result) => result.imported).length} of ${list.length} imported`,
-      failed: "The files were not imported.",
+      done: (list) => t("{length} of {length2} imported", { length: list.filter((result) => result.imported).length, length2: list.length }),
+      failed: t("The files were not imported."),
       onDone: (list) => {
         setResults(list);
         setSelected(new Set());
@@ -115,7 +116,7 @@ export function ManualImportPage() {
   const columns: Column<ManualImportCandidate>[] = [
     {
       id: "file",
-      header: "File",
+      header: t("File"),
       primary: true,
       cell: (candidate) => (
         <span className="min-w-0">
@@ -130,20 +131,20 @@ export function ManualImportPage() {
     },
     {
       id: "title",
-      header: "Title",
+      header: t("Title"),
       cell: (candidate) => {
         const choice = choiceOf(candidate);
         return (
           <Button variant="quiet" onClick={() => setPicking(candidate.path)}>
-            {choice.titleName ?? "Choose a title"}
+            {choice.titleName ?? t("Choose a title")}
           </Button>
         );
       },
     },
-    { id: "quality", header: "Quality", cell: (candidate) => <Badge tone="accent">{candidate.qualityName}</Badge> },
-    { id: "languages", header: "Languages", wideOnly: true, cell: (candidate) => candidate.languages.join(", ") },
-    { id: "group", header: "Group", wideOnly: true, cell: (candidate) => candidate.releaseGroup ?? "" },
-    { id: "size", header: "Size", align: "end", cell: (candidate) => formatBytes(candidate.size) },
+    { id: "quality", header: t("Quality"), cell: (candidate) => <Badge tone="accent">{candidate.qualityName}</Badge> },
+    { id: "languages", header: t("Languages"), wideOnly: true, cell: (candidate) => candidate.languages.join(", ") },
+    { id: "group", header: t("Group"), wideOnly: true, cell: (candidate) => candidate.releaseGroup ?? "" },
+    { id: "size", header: t("Size"), align: "end", cell: (candidate) => formatBytes(candidate.size) },
   ];
 
   const submit = (event: FormEvent) => {
@@ -156,55 +157,55 @@ export function ManualImportPage() {
     <>
       <form onSubmit={submit} className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end">
         <div className="flex-1">
-          <TextField label="Folder or file" help="A whole path on this machine." value={folder} onChange={(event) => setFolder(event.target.value)} autoComplete="off" />
+          <TextField label={t("Folder or file")} help={t("A whole path on this machine.")} value={folder} onChange={(event) => setFolder(event.target.value)} autoComplete="off" />
         </div>
         <Button variant="primary" type="submit" icon="folder" disabled={folder.trim() === ""}>
-          Look in it
+          {t("Look in it")}
         </Button>
       </form>
       {view.folder === "" && view.downloadId === "" ? (
-        <EmptyState icon="folder" title="Pick a folder">
-          The files in it are listed with the title each one is likely of, and what would keep it from being imported.
+        <EmptyState icon="folder" title={t("Pick a folder")}>
+          {t("The files in it are listed with the title each one is likely of, and what would keep it from being imported.")}
         </EmptyState>
       ) : (
-        <QueryView query={candidates} loading="Reading the folder" failure="The folder could not be read.">
+        <QueryView query={candidates} loading={t("Reading the folder")} failure={t("The folder could not be read.")}>
           {(list) => (
             <>
               <div className="mb-4 flex flex-wrap items-end gap-4">
                 <div className="sm:w-72">
-                  <Switch label="Leave out files already in the library" checked={filterExisting} onChange={setFilterExisting} />
+                  <Switch label={t("Leave out files already in the library")} checked={filterExisting} onChange={setFilterExisting} />
                 </div>
                 <div className="w-full sm:w-56">
-                  <SelectField label="How" value={mode} onChange={(event) => setMode(event.target.value as ImportMode)}>
-                    <option value="auto">As the download client allows</option>
-                    <option value="move">Move</option>
-                    <option value="copy">Copy or hard link</option>
+                  <SelectField label={t("How")} value={mode} onChange={(event) => setMode(event.target.value as ImportMode)}>
+                    <option value="auto">{t("As the download client allows")}</option>
+                    <option value="move">{t("Move")}</option>
+                    <option value="copy">{t("Copy or hard link")}</option>
                   </SelectField>
                 </div>
                 <div className="ml-auto">
                   <Button variant="primary" icon="download" busy={run.isPending} disabled={chosen.length === 0} onClick={() => run.mutate(undefined)}>
-                    Import {chosen.length > 0 ? chosen.length : ""}
+                    {t("Import")}{" "}{chosen.length > 0 ? chosen.length : ""}
                   </Button>
                 </div>
               </div>
               {list.length === 0 ? (
-                <EmptyState icon="folder" title="No media files here">
-                  Nothing in this folder looks like a file of the library.
+                <EmptyState icon="folder" title={t("No media files here")}>
+                  {t("Nothing in this folder looks like a file of the library.")}
                 </EmptyState>
               ) : (
                 <DataList
-                  label="Files"
+                  label={t("Files")}
                   columns={columns}
                   rows={list}
                   rowKey={(candidate) => candidate.path}
-                  selection={{ selected, onChange: setSelected, label: (candidate) => `Import ${candidate.name}` }}
+                  selection={{ selected, onChange: setSelected, label: (candidate) => t("Import {name}", { name: candidate.name }) }}
                 />
               )}
               {results ? (
                 <ul className="mt-6 flex flex-col gap-2">
                   {results.map((result) => (
                     <li key={result.path} className="text-sm">
-                      <Badge tone={result.imported ? "ok" : "danger"}>{result.imported ? "Imported" : "Not imported"}</Badge>{" "}
+                      <Badge tone={result.imported ? "ok" : "danger"}>{result.imported ? t("Imported") : t("Not imported")}</Badge>{" "}
                       <span className="wrap-anywhere">{result.destination ?? result.path}</span>
                       {[...result.errors, ...result.rejections.map((rejection) => rejection.message)].map((message) => (
                         <span key={message} className="block text-ink-muted">

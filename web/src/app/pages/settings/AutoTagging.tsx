@@ -13,6 +13,7 @@ import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
+import { t } from "@/lib/i18n";
 
 const REFRESH = ["autoTag"];
 
@@ -44,7 +45,7 @@ function emptyValue(kind: string): unknown {
 }
 
 function Choices({ legend, options, chosen, onChange }: { legend: string; options: { value: string; label: string }[]; chosen: string[]; onChange: (chosen: string[]) => void }) {
-  if (options.length === 0) return <p className="text-sm text-ink-muted">There is nothing to choose from under {legend.toLowerCase()} yet.</p>;
+  if (options.length === 0) return <p className="text-sm text-ink-muted">{t("There is nothing to choose from under {legend} yet.", { legend: legend.toLowerCase() })}</p>;
   return (
     <fieldset className="flex flex-col gap-1">
       <legend className="text-sm font-medium">{legend}</legend>
@@ -67,13 +68,13 @@ function ProfileChoices({ value, onChange }: { value: number[]; onChange: (value
   const types = useQuery(releaseMediaTypesQuery());
   const lists = useQueries({ queries: (types.data ?? []).map((type) => qualityProfilesQuery(type.mediaType)) });
   const options = lists.flatMap((list, index) => (list.data ?? []).map((profile) => ({ value: String(profile.id), label: types.data && types.data.length > 1 ? `${profile.name} (${types.data[index]?.label ?? ""})` : profile.name })));
-  return <Choices legend="Quality profiles" options={options} chosen={value.map(String)} onChange={(chosen) => onChange(chosen.map(Number))} />;
+  return <Choices legend={t("Quality profiles")} options={options} chosen={value.map(String)} onChange={(chosen) => onChange(chosen.map(Number))} />;
 }
 
 function MetadataProfileChoices({ value, onChange }: { value: number[]; onChange: (value: number[]) => void }) {
   const profiles = useQuery(metadataProfilesQuery());
   const options = (profiles.data ?? []).map((profile) => ({ value: String(profile.id), label: profile.name }));
-  return <Choices legend="Metadata profiles" options={options} chosen={value.map(String)} onChange={(chosen) => onChange(chosen.map(Number))} />;
+  return <Choices legend={t("Metadata profiles")} options={options} chosen={value.map(String)} onChange={(chosen) => onChange(chosen.map(Number))} />;
 }
 
 function ValueInput({ kind, value, onChange }: { kind: string; value: unknown; onChange: (value: unknown) => void }) {
@@ -82,8 +83,8 @@ function ValueInput({ kind, value, onChange }: { kind: string; value: unknown; o
     case "texts":
       return (
         <TextField
-          label="Values"
-          help="Separated by commas. A title meets the condition when it has any of them."
+          label={t("Values")}
+          help={t("Separated by commas. A title meets the condition when it has any of them.")}
           value={asTexts(value).join(", ")}
           onChange={(event) =>
             onChange(
@@ -101,7 +102,7 @@ function ValueInput({ kind, value, onChange }: { kind: string; value: unknown; o
     case "paths":
       return (
         <Choices
-          legend="Root folders"
+          legend={t("Root folders")}
           options={(roots.data ?? []).map((root) => ({ value: root.path, label: root.path }))}
           chosen={asTexts(value)}
           onChange={onChange}
@@ -118,8 +119,8 @@ function ValueInput({ kind, value, onChange }: { kind: string; value: unknown; o
       };
       return (
         <div className="grid grid-cols-2 gap-2">
-          <TextField label="Least" inputMode="numeric" value={range.min === undefined ? "" : String(range.min)} onChange={(event) => set("min", event.target.value)} />
-          <TextField label="Most" inputMode="numeric" value={range.max === undefined ? "" : String(range.max)} onChange={(event) => set("max", event.target.value)} />
+          <TextField label={t("Least")} inputMode="numeric" value={range.min === undefined ? "" : String(range.min)} onChange={(event) => set("min", event.target.value)} />
+          <TextField label={t("Most")} inputMode="numeric" value={range.max === undefined ? "" : String(range.max)} onChange={(event) => set("max", event.target.value)} />
         </div>
       );
     }
@@ -136,7 +137,7 @@ function SpecificationForm({ spec, kinds, onChange, onRemove }: { spec: AutoTagS
     <fieldset className="flex flex-col gap-3 rounded-lg border border-line p-3">
       <legend className="px-1 text-sm text-ink-muted">{kind?.label ?? spec.implementation}</legend>
       <SelectField
-        label="Condition"
+        label={t("Condition")}
         value={spec.implementation}
         onChange={(event) => {
           const next = kinds.find((candidate) => candidate.implementation === event.target.value);
@@ -149,18 +150,18 @@ function SpecificationForm({ spec, kinds, onChange, onRemove }: { spec: AutoTagS
           </option>
         ))}
       </SelectField>
-      <TextField label="Name" value={spec.name} onChange={(event) => onChange({ ...spec, name: event.target.value })} autoComplete="off" />
+      <TextField label={t("Name")} value={spec.name} onChange={(event) => onChange({ ...spec, name: event.target.value })} autoComplete="off" />
       {valueKind === "ids" && spec.implementation === "TagSpecification" ? (
-        <TagPicker label="Tags" help={tags.data?.length === 0 ? undefined : "A title meets the condition when it has any of them."} value={asNumbers(spec.value)} onChange={(value) => onChange({ ...spec, value })} />
+        <TagPicker label={t("Tags")} help={tags.data?.length === 0 ? undefined : t("A title meets the condition when it has any of them.")} value={asNumbers(spec.value)} onChange={(value) => onChange({ ...spec, value })} />
       ) : null}
       {valueKind === "ids" && spec.implementation === "MetadataProfileSpecification" ? <MetadataProfileChoices value={asNumbers(spec.value)} onChange={(value) => onChange({ ...spec, value })} /> : null}
       {valueKind === "ids" && spec.implementation === "QualityProfileSpecification" ? <ProfileChoices value={asNumbers(spec.value)} onChange={(value) => onChange({ ...spec, value })} /> : null}
       <ValueInput kind={valueKind} value={spec.value} onChange={(value) => onChange({ ...spec, value })} />
-      <Switch label="Negate" help="The condition is met when the title does not match it." checked={spec.negate ?? false} onChange={(negate) => onChange({ ...spec, negate })} />
-      <Switch label="Required" help="This condition must be met; of the others, one must." checked={spec.required ?? false} onChange={(required) => onChange({ ...spec, required })} />
+      <Switch label={t("Negate")} help={t("The condition is met when the title does not match it.")} checked={spec.negate ?? false} onChange={(negate) => onChange({ ...spec, negate })} />
+      <Switch label={t("Required")} help={t("This condition must be met; of the others, one must.")} checked={spec.required ?? false} onChange={(required) => onChange({ ...spec, required })} />
       <div className="flex justify-end">
         <Button icon="trash" onClick={onRemove}>
-          Remove condition
+          {t("Remove condition")}
         </Button>
       </div>
     </fieldset>
@@ -190,7 +191,7 @@ function RuleForm({ rule, kinds, onClose }: { rule: AutoTag | undefined; kinds: 
       const body: AutoTagInput = { name: name.trim(), removeTagsAutomatically: remove, tags, specifications: specs.map((spec) => ({ ...spec, name: spec.name.trim() })) };
       return rule ? apiPut<AutoTag>(`/autotagging/${rule.id}`, body) : apiPost<AutoTag>("/autotagging", body);
     },
-    { refresh: REFRESH, failed: "The rule was not saved.", onDone: onClose },
+    { refresh: REFRESH, failed: t("The rule was not saved."), onDone: onClose },
   );
   const formId = "auto-tag-form";
   const submit = (event: FormEvent) => {
@@ -201,22 +202,22 @@ function RuleForm({ rule, kinds, onClose }: { rule: AutoTag | undefined; kinds: 
   return (
     <Dialog
       open
-      title={rule ? `Edit ${rule.name}` : "Add a rule"}
+      title={rule ? t("Edit {name}", { name: rule.name }) : t("Add a rule")}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending} disabled={!ready}>
-            Save rule
+            {t("Save rule")}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit} className="flex flex-col gap-4">
-        <TextField label="Name" value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" required />
-        <TagPicker label="Tags to give" help="The titles that meet the rule get these tags." value={tags} onChange={setTags} />
-        <Switch label="Remove tags automatically" help="A title that stops meeting the rule loses these tags again." checked={remove} onChange={setRemove} />
-        <h3 className="text-sm font-medium">Conditions</h3>
+        <TextField label={t("Name")} value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" required />
+        <TagPicker label={t("Tags to give")} help={t("The titles that meet the rule get these tags.")} value={tags} onChange={setTags} />
+        <Switch label={t("Remove tags automatically")} help={t("A title that stops meeting the rule loses these tags again.")} checked={remove} onChange={setRemove} />
+        <h3 className="text-sm font-medium">{t("Conditions")}</h3>
         {specs.map((spec, index) => (
           <SpecificationForm
             // The position is the identity: conditions have none of their own and are only added or removed.
@@ -233,7 +234,7 @@ function RuleForm({ rule, kinds, onClose }: { rule: AutoTag | undefined; kinds: 
             disabled={!first}
             onClick={() => first && setSpecs([...specs, { name: first.label, implementation: first.implementation, negate: false, required: false, value: emptyValue(first.valueKind) }])}
           >
-            Add condition
+            {t("Add condition")}
           </Button>
         </div>
       </form>
@@ -256,14 +257,14 @@ export function AutoTagging() {
   const [removing, setRemoving] = useState<AutoTag | null>(null);
   const remove = useAction((rule: AutoTag) => apiDelete(`/autotagging/${rule.id}`), {
     refresh: REFRESH,
-    done: (_, rule) => `${rule.name} was deleted`,
-    failed: "The rule was not deleted.",
+    done: (_, rule) => t("{name} was deleted", { name: rule.name }),
+    failed: t("The rule was not deleted."),
     onDone: () => setRemoving(null),
   });
   const apply = useAction(() => apiPost<AutoTagsApplied>("/autotagging/apply", {}), {
     refresh: ["title", "tag"],
-    done: (result) => (result.changed === 1 ? "1 title was tagged differently" : `${result.changed.toLocaleString()} of ${result.checked.toLocaleString()} titles were tagged differently`),
-    failed: "The rules were not applied.",
+    done: (result) => (result.changed === 1 ? t("1 title was tagged differently") : t("{changed} of {checked} titles were tagged differently", { changed: result.changed.toLocaleString(), checked: result.checked.toLocaleString() })),
+    failed: t("The rules were not applied."),
   });
   const label = (id: number) => tags.data?.find((tag) => tag.id === id)?.label ?? `Tag ${id}`;
 
@@ -271,23 +272,23 @@ export function AutoTagging() {
     <section aria-labelledby="auto-tagging" className="mt-10">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <h2 id="auto-tagging" className="text-lg font-semibold">
-          Auto tagging
+          {t("Auto tagging")}
         </h2>
         <div className="flex gap-2">
           <Button icon="refresh" busy={apply.isPending} disabled={(rules.data?.length ?? 0) === 0} onClick={() => apply.mutate(undefined)}>
-            Apply now
+            {t("Apply now")}
           </Button>
           <Button variant="primary" icon="plus" disabled={!kinds.data} onClick={() => setEditing("new")}>
-            Add rule
+            {t("Add rule")}
           </Button>
         </div>
       </div>
-      <p className="mb-4 max-w-3xl text-sm text-ink-muted">Rules give titles tags by themselves, whenever a title is added or refreshed, or when applied here.</p>
-      <QueryView query={rules} loading="Loading the rules" failure="The rules could not be loaded.">
+      <p className="mb-4 max-w-3xl text-sm text-ink-muted">{t("Rules give titles tags by themselves, whenever a title is added or refreshed, or when applied here.")}</p>
+      <QueryView query={rules} loading={t("Loading the rules")} failure={t("The rules could not be loaded.")}>
         {(list) =>
           list.length === 0 ? (
-            <EmptyState icon="tag" title="No rules yet">
-              A rule tags the titles that meet its conditions: a genre, a year, a studio, a root folder.
+            <EmptyState icon="tag" title={t("No rules yet")}>
+              {t("A rule tags the titles that meet its conditions: a genre, a year, a studio, a root folder.")}
             </EmptyState>
           ) : (
             <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -296,8 +297,8 @@ export function AutoTagging() {
                   <div className="flex items-start justify-between gap-2">
                     <h3 className="font-medium wrap-anywhere">{rule.name}</h3>
                     <div className="flex shrink-0 gap-1">
-                      <IconButton icon="edit" label={`Edit ${rule.name}`} disabled={!kinds.data} onClick={() => setEditing(rule)} />
-                      <IconButton icon="trash" label={`Delete ${rule.name}`} onClick={() => setRemoving(rule)} />
+                      <IconButton icon="edit" label={t("Edit {name}", { name: rule.name })} disabled={!kinds.data} onClick={() => setEditing(rule)} />
+                      <IconButton icon="trash" label={t("Delete {name}", { name: rule.name })} onClick={() => setRemoving(rule)} />
                     </div>
                   </div>
                   <p className="flex flex-wrap gap-1">
@@ -306,12 +307,12 @@ export function AutoTagging() {
                         {label(id)}
                       </Badge>
                     ))}
-                    {rule.removeTagsAutomatically ? <Badge>Removed again automatically</Badge> : null}
+                    {rule.removeTagsAutomatically ? <Badge>{t("Removed again automatically")}</Badge> : null}
                   </p>
                   <ul className="text-sm text-ink-muted">
                     {rule.specifications.map((spec, index) => (
                                 <li key={index} className="wrap-anywhere">
-                        {(spec.required ?? false) ? "Required: " : ""}
+                        {(spec.required ?? false) ? t("Required:") + " " : ""}
                         {describe(spec)}
                       </li>
                     ))}
@@ -325,14 +326,14 @@ export function AutoTagging() {
       {editing && kinds.data ? <RuleForm rule={editing === "new" ? undefined : editing} kinds={kinds.data} onClose={() => setEditing(null)} /> : null}
       <ConfirmDialog
         open={removing !== null}
-        title={`Delete ${removing?.name ?? "this rule"}?`}
-        confirmLabel="Delete rule"
+        title={t("Delete {value}?", { value: removing?.name ?? "this rule" })}
+        confirmLabel={t("Delete rule")}
         destructive
         busy={remove.isPending}
         onConfirm={() => removing && remove.mutate(removing)}
         onClose={() => setRemoving(null)}
       >
-        Tags the rule already gave stay where they are.
+        {t("Tags the rule already gave stay where they are.")}
       </ConfirmDialog>
     </section>
   );

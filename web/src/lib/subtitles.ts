@@ -18,6 +18,7 @@ import type {
   SubtitleWantedCounts,
   SubtitleWantedItem,
 } from "./api-types";
+import { t } from "@/lib/i18n";
 
 export const SUBTITLE_PAGE_SIZE = 50;
 
@@ -121,16 +122,16 @@ export const subtitleBlacklistQuery = (page: number) =>
 
 /** What each action of the history is called. */
 export const SUBTITLE_ACTIONS: Record<string, string> = {
-  downloaded: "Downloaded",
-  manual: "Manually downloaded",
-  upgraded: "Upgraded",
-  uploaded: "Uploaded",
-  deleted: "Deleted",
-  synced: "Synced",
-  translated: "Translated",
-  extracted: "Extracted",
-  modified: "Modified",
-  blacklisted: "Blacklisted",
+  downloaded: t("Downloaded"),
+  manual: t("Manually downloaded"),
+  upgraded: t("Upgraded"),
+  uploaded: t("Uploaded"),
+  deleted: t("Deleted"),
+  synced: t("Synced"),
+  translated: t("Translated"),
+  extracted: t("Extracted"),
+  modified: t("Modified"),
+  blacklisted: t("Blacklisted"),
 };
 
 /** `en:forced` as people read it, using the names the server gave. */

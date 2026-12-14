@@ -8,6 +8,7 @@ import { apiGet } from "@/lib/api";
 import type { DelayProfile, QualityDefinition, QualityProfile, ReleaseCatalog, ReleaseMediaType, ReleaseProfile } from "@/lib/api-types";
 import { EmptyState } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
+import { t } from "@/lib/i18n";
 
 const at = (path: string, mediaType: string) => `${path}?mediaType=${encodeURIComponent(mediaType)}`;
 
@@ -70,13 +71,13 @@ export function MediaTypeScope({ children }: { children: (mediaType: ReleaseMedi
   const mediaTypes = useQuery(releaseMediaTypesQuery());
   const [chosen, setChosen] = useState<string | null>(remembered);
   return (
-    <QueryView query={mediaTypes} loading="Loading the media types" failure="The media types could not be loaded.">
+    <QueryView query={mediaTypes} loading={t("Loading the media types")} failure={t("The media types could not be loaded.")}>
       {(list) => {
         const current = list.find((media) => media.mediaType === chosen) ?? list[0];
         if (current === undefined) {
           return (
-            <EmptyState icon="library" title="No media type has releases">
-              None of the media types this server runs searches for releases.
+            <EmptyState icon="library" title={t("No media type has releases")}>
+              {t("None of the media types this server runs searches for releases.")}
             </EmptyState>
           );
         }
@@ -85,7 +86,7 @@ export function MediaTypeScope({ children }: { children: (mediaType: ReleaseMedi
             {list.length > 1 ? (
               <div className="max-w-xs">
                 <SelectField
-                  label="Media type"
+                  label={t("Media type")}
                   value={current.mediaType}
                   onChange={(event) => {
                     setChosen(event.target.value);

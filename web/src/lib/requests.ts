@@ -40,6 +40,7 @@ import type {
   UserWatchlistEntry,
 } from "./shapes";
 import type { Tone } from "@/ui/feedback";
+import { t } from "@/lib/i18n";
 
 function withQuery(path: string, values: Record<string, string | number | boolean | undefined | null>): string {
   const query = new URLSearchParams();
@@ -106,20 +107,20 @@ export const myWatchlistQuery = () => queryOptions({ queryKey: ["userWatchlist",
 export const watchlistOfQuery = (userId: number) =>
   queryOptions({ queryKey: ["userWatchlist", userId], queryFn: ({ signal }) => apiGet<UserWatchlistEntry[]>(`/discover/watchlist/${userId}`, signal) });
 
-export const USER_TYPE_LABEL: Record<string, string> = { local: "Local", plex: "Plex", jellyfin: "Jellyfin", emby: "Emby", external: "External" };
+export const USER_TYPE_LABEL: Record<string, string> = { local: t("Local"), plex: t("Plex"), jellyfin: t("Jellyfin"), emby: t("Emby"), external: t("External") };
 
 export const NOTIFICATION_LABEL: Record<NotificationType, string> = {
-  requestPending: "A request waits for approval",
-  requestAutoRequested: "Something was requested from a watchlist",
-  requestAutoApproved: "A request was approved by itself",
-  requestApproved: "A request was approved",
-  requestDeclined: "A request was declined",
-  requestAvailable: "A request became available",
-  requestFailed: "A request could not be added",
-  issueCreated: "An issue was reported",
-  issueComment: "An issue was commented on",
-  issueResolved: "An issue was resolved",
-  issueReopened: "An issue was reopened",
+  requestPending: t("A request waits for approval"),
+  requestAutoRequested: t("Something was requested from a watchlist"),
+  requestAutoApproved: t("A request was approved by itself"),
+  requestApproved: t("A request was approved"),
+  requestDeclined: t("A request was declined"),
+  requestAvailable: t("A request became available"),
+  requestFailed: t("A request could not be added"),
+  issueCreated: t("An issue was reported"),
+  issueComment: t("An issue was commented on"),
+  issueResolved: t("An issue was resolved"),
+  issueReopened: t("An issue was reopened"),
 };
 
 // ---- requests ----
@@ -150,12 +151,12 @@ export const requestRulesQuery = () => queryOptions({ queryKey: ["mediaRequestRu
 export const requestBlocklistQuery = () => queryOptions({ queryKey: ["mediaRequestBlock"], queryFn: ({ signal }) => apiGet<MediaRequestBlock[]>("/request/blocklist", signal) });
 
 export const REQUEST_STATUS_LABEL: Record<MediaRequestStatus, string> = {
-  pending: "Pending",
-  approved: "Approved",
-  declined: "Declined",
-  failed: "Failed",
-  partiallyAvailable: "Partly available",
-  available: "Available",
+  pending: t("Pending"),
+  approved: t("Approved"),
+  declined: t("Declined"),
+  failed: t("Failed"),
+  partiallyAvailable: t("Partly available"),
+  available: t("Available"),
 };
 
 export const REQUEST_STATUS_TONE: Record<MediaRequestStatus, Tone> = {
@@ -168,14 +169,14 @@ export const REQUEST_STATUS_TONE: Record<MediaRequestStatus, Tone> = {
 };
 
 export const REQUEST_FILTERS: [string, string][] = [
-  ["all", "All"],
-  ["pending", "Pending"],
-  ["approved", "Approved"],
-  ["processing", "Processing"],
-  ["available", "Available"],
-  ["unavailable", "Not available"],
-  ["declined", "Declined"],
-  ["failed", "Failed"],
+  ["all", t("All")],
+  ["pending", t("Pending")],
+  ["approved", t("Approved")],
+  ["processing", t("Processing")],
+  ["available", t("Available")],
+  ["unavailable", t("Not available")],
+  ["declined", t("Declined")],
+  ["failed", t("Failed")],
 ];
 
 // ---- issues ----
@@ -197,8 +198,8 @@ export const issueQuery = (id: number) => queryOptions({ queryKey: ["issue", "on
 
 export const issueCountsQuery = () => queryOptions({ queryKey: ["issue", "count"], queryFn: ({ signal }) => apiGet<IssueCounts>("/issue/count", signal) });
 
-export const ISSUE_KIND_LABEL: Record<IssueKind, string> = { video: "Video", audio: "Audio", subtitles: "Subtitles", other: "Other" };
-export const ISSUE_STATUS_LABEL: Record<IssueStatus, string> = { open: "Open", resolved: "Resolved" };
+export const ISSUE_KIND_LABEL: Record<IssueKind, string> = { video: t("Video"), audio: t("Audio"), subtitles: t("Subtitles"), other: t("Other") };
+export const ISSUE_STATUS_LABEL: Record<IssueStatus, string> = { open: t("Open"), resolved: t("Resolved") };
 
 // ---- discovery ----
 
@@ -259,11 +260,11 @@ export const slidersQuery = () => queryOptions({ queryKey: ["discoverSlider"], q
 
 export const AVAILABILITY_LABEL: Record<MediaAvailability, string> = {
   unknown: "",
-  pending: "Requested",
-  processing: "Processing",
-  partiallyAvailable: "Partly available",
-  available: "Available",
-  blocklisted: "Blocklisted",
+  pending: t("Requested"),
+  processing: t("Processing"),
+  partiallyAvailable: t("Partly available"),
+  available: t("Available"),
+  blocklisted: t("Blocklisted"),
 };
 
 export const AVAILABILITY_TONE: Record<MediaAvailability, Tone> = {
@@ -291,27 +292,27 @@ export function mediaTypeOf(media: DiscoverMedia, status?: DiscoverMediaStatus):
 }
 
 export const SLIDER_LABEL: Record<DiscoverSlider["kind"], string> = {
-  recentlyAdded: "Recently added",
-  recentRequests: "Recent requests",
-  plexWatchlist: "Your watchlist",
-  trending: "Trending",
-  popularMovies: "Popular films",
-  movieGenres: "Film genres",
-  upcomingMovies: "Upcoming films",
-  studios: "Studios",
-  popularSeries: "Popular series",
-  seriesGenres: "Series genres",
-  upcomingSeries: "Upcoming series",
-  networks: "Networks",
-  movieKeyword: "Films with a keyword",
-  seriesKeyword: "Series with a keyword",
-  movieGenre: "Films of a genre",
-  seriesGenre: "Series of a genre",
-  studio: "Films of a studio",
-  network: "Series of a network",
-  search: "Search results",
-  movieStreaming: "Films on a streaming service",
-  seriesStreaming: "Series on a streaming service",
+  recentlyAdded: t("Recently added"),
+  recentRequests: t("Recent requests"),
+  plexWatchlist: t("Your watchlist"),
+  trending: t("Trending"),
+  popularMovies: t("Popular films"),
+  movieGenres: t("Film genres"),
+  upcomingMovies: t("Upcoming films"),
+  studios: t("Studios"),
+  popularSeries: t("Popular series"),
+  seriesGenres: t("Series genres"),
+  upcomingSeries: t("Upcoming series"),
+  networks: t("Networks"),
+  movieKeyword: t("Films with a keyword"),
+  seriesKeyword: t("Series with a keyword"),
+  movieGenre: t("Films of a genre"),
+  seriesGenre: t("Series of a genre"),
+  studio: t("Films of a studio"),
+  network: t("Series of a network"),
+  search: t("Search results"),
+  movieStreaming: t("Films on a streaming service"),
+  seriesStreaming: t("Series on a streaming service"),
 };
 
 /** The well-known film studios the Studios row offers, by their TMDB company ids. */
@@ -366,4 +367,4 @@ export const mediaServerAccountsQuery = (id: number) =>
 export const plexDevicesQuery = (enabled: boolean) =>
   queryOptions({ queryKey: ["mediaServer", "plexDevices"], queryFn: ({ signal }) => apiGet<PlexDevice[]>("/mediaserver/plex/devices", signal), enabled, retry: false });
 
-export const SERVER_KIND_LABEL: Record<MediaServerView["kind"], string> = { plex: "Plex", jellyfin: "Jellyfin", emby: "Emby" };
+export const SERVER_KIND_LABEL: Record<MediaServerView["kind"], string> = { plex: t("Plex"), jellyfin: t("Jellyfin"), emby: t("Emby") };

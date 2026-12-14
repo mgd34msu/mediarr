@@ -6,6 +6,7 @@ import { settingsQuery, settingsSectionsQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { SelectField, Switch, TextField } from "@/ui/form";
+import { t } from "@/lib/i18n";
 
 export type Document = Record<string, unknown>;
 
@@ -31,97 +32,97 @@ export interface SectionSpec {
 }
 
 const LOG_LEVELS: [string, string][] = [
-  ["trace", "Trace"],
-  ["debug", "Debug"],
-  ["info", "Info"],
-  ["warn", "Warning"],
-  ["error", "Error"],
+  ["trace", t("Trace")],
+  ["debug", t("Debug")],
+  ["info", t("Info")],
+  ["warn", t("Warning")],
+  ["error", t("Error")],
 ];
 
 // What the sections that ship are called. A section not listed here, such as one a media
 // type brings, is shown all the same: its fields are named after their keys.
 export const SECTIONS: Record<string, SectionSpec> = {
   backup: {
-    title: "Backups",
-    about: "A backup holds the database and the configuration file.",
+    title: t("Backups"),
+    about: t("A backup holds the database and the configuration file."),
     fields: {
-      folder: { label: "Folder", help: "Where backups are kept. A plain name is a folder inside the data directory." },
-      intervalDays: { label: "Days between scheduled backups", whole: true },
-      retentionDays: { label: "Days scheduled backups are kept", help: "Backups made by hand are kept until you delete them.", whole: true },
+      folder: { label: t("Folder"), help: t("Where backups are kept. A plain name is a folder inside the data directory.") },
+      intervalDays: { label: t("Days between scheduled backups"), whole: true },
+      retentionDays: { label: t("Days scheduled backups are kept"), help: t("Backups made by hand are kept until you delete them."), whole: true },
     },
   },
   downloadHandling: {
-    title: "Download handling",
-    about: "What happens to downloads once a client has finished or given up on them.",
+    title: t("Download handling"),
+    about: t("What happens to downloads once a client has finished or given up on them."),
     fields: {
-      enableCompletedDownloadHandling: { label: "Import finished downloads", help: "Off, finished downloads wait in the queue until they are imported by hand." },
-      autoRedownloadFailed: { label: "Search again when a download fails", help: "The failed release is blocklisted either way." },
-      autoRedownloadFailedFromInteractiveSearch: { label: "Also for releases picked by hand", help: "When a release chosen from search results fails." },
-      useHardlinks: { label: "Hard link torrents instead of copying", help: "Where the download and the library are on one file system, so that torrents keep seeding without taking space twice." },
-      downloadClientWorkingFolders: { label: "Working folders", help: "Names of folders, separated by |, that clients use while they still unpack or check a download." },
-      downloadClientHistoryLimit: { label: "History entries read from each client", whole: true },
+      enableCompletedDownloadHandling: { label: t("Import finished downloads"), help: t("Off, finished downloads wait in the queue until they are imported by hand.") },
+      autoRedownloadFailed: { label: t("Search again when a download fails"), help: t("The failed release is blocklisted either way.") },
+      autoRedownloadFailedFromInteractiveSearch: { label: t("Also for releases picked by hand"), help: t("When a release chosen from search results fails.") },
+      useHardlinks: { label: t("Hard link torrents instead of copying"), help: t("Where the download and the library are on one file system, so that torrents keep seeding without taking space twice.") },
+      downloadClientWorkingFolders: { label: t("Working folders"), help: t("Names of folders, separated by |, that clients use while they still unpack or check a download.") },
+      downloadClientHistoryLimit: { label: t("History entries read from each client"), whole: true },
     },
   },
   history: {
-    title: "History",
-    fields: { commandHistoryDays: { label: "Days finished commands are kept", whole: true } },
+    title: t("History"),
+    fields: { commandHistoryDays: { label: t("Days finished commands are kept"), whole: true } },
   },
   importLists: {
-    title: "Import list options",
-    about: "What happens to titles that are in the library but on none of the lists. Only done when every list could be read.",
+    title: t("Import list options"),
+    about: t("What happens to titles that are in the library but on none of the lists. Only done when every list could be read."),
     fields: {
       listSyncLevel: {
-        label: "Clean library level",
-        help: "Remove and delete removes the files of the title too: with lists that are empty by mistake that can wipe the library.",
+        label: t("Clean library level"),
+        help: t("Remove and delete removes the files of the title too: with lists that are empty by mistake that can wipe the library."),
         options: [
-          ["disabled", "Disabled"],
-          ["logOnly", "Log only"],
-          ["keepAndUnmonitor", "Keep and unmonitor"],
-          ["removeAndKeep", "Remove and keep files"],
-          ["removeAndDelete", "Remove and delete files"],
+          ["disabled", t("Disabled")],
+          ["logOnly", t("Log only")],
+          ["keepAndUnmonitor", t("Keep and unmonitor")],
+          ["removeAndKeep", t("Remove and keep files")],
+          ["removeAndDelete", t("Remove and delete files")],
         ],
       },
     },
   },
   indexers: {
-    title: "Indexers",
+    title: t("Indexers"),
     fields: {
-      searchTimeoutSecs: { label: "Seconds a search waits for an indexer", help: "An indexer that has not answered by then is left out of that search's results.", whole: true },
-      historyRetentionDays: { label: "Days the history of searches and grabs is kept", help: "0 keeps it for ever.", whole: true },
+      searchTimeoutSecs: { label: t("Seconds a search waits for an indexer"), help: t("An indexer that has not answered by then is left out of that search's results."), whole: true },
+      historyRetentionDays: { label: t("Days the history of searches and grabs is kept"), help: t("0 keeps it for ever."), whole: true },
     },
   },
   proxy: {
-    title: "Proxy",
-    about: "The proxy indexers are reached through. An indexer that shares a tag with one of the proxies under Indexers, Proxies goes through that one instead.",
+    title: t("Proxy"),
+    about: t("The proxy indexers are reached through. An indexer that shares a tag with one of the proxies under Indexers, Proxies goes through that one instead."),
     fields: {
-      enabled: { label: "Use a proxy" },
+      enabled: { label: t("Use a proxy") },
       kind: {
-        label: "Kind",
+        label: t("Kind"),
         options: [
-          ["http", "HTTP(S)"],
-          ["socks4", "SOCKS4"],
-          ["socks5", "SOCKS5"],
+          ["http", t("HTTP(S)")],
+          ["socks4", t("SOCKS4")],
+          ["socks5", t("SOCKS5")],
         ],
       },
-      hostname: { label: "Host name" },
-      port: { label: "Port", whole: true },
-      username: { label: "User name", help: "Left empty when the proxy asks for none." },
-      password: { label: "Password", secret: true },
+      hostname: { label: t("Host name") },
+      port: { label: t("Port"), whole: true },
+      username: { label: t("User name"), help: t("Left empty when the proxy asks for none.") },
+      password: { label: t("Password"), secret: true },
       bypassFilter: {
-        label: "Hosts reached directly",
-        help: "Separated by commas: names (*.example.org for every subdomain), addresses or networks.",
+        label: t("Hosts reached directly"),
+        help: t("Separated by commas: names (*.example.org for every subdomain), addresses or networks."),
       },
-      bypassLocalAddresses: { label: "Reach this machine and private networks directly" },
+      bypassLocalAddresses: { label: t("Reach this machine and private networks directly") },
     },
   },
   logs: {
-    title: "Logging",
+    title: t("Logging"),
     fields: {
-      fileLevel: { label: "Least serious level written to the log files", options: LOG_LEVELS },
-      databaseLevel: { label: "Least serious level kept in the database", help: "What the Logs page shows.", options: LOG_LEVELS },
-      rotateSizeBytes: { label: "Size at which a new log file is started, in megabytes", scale: 1_048_576, whole: true, storedIn: "bytes" },
-      filesKept: { label: "Log files kept", whole: true },
-      databaseRetentionDays: { label: "Days records are kept in the database", whole: true },
+      fileLevel: { label: t("Least serious level written to the log files"), options: LOG_LEVELS },
+      databaseLevel: { label: t("Least serious level kept in the database"), help: t("What the Logs page shows."), options: LOG_LEVELS },
+      rotateSizeBytes: { label: t("Size at which a new log file is started, in megabytes"), scale: 1_048_576, whole: true, storedIn: "bytes" },
+      filesKept: { label: t("Log files kept"), whole: true },
+      databaseRetentionDays: { label: t("Days records are kept in the database"), whole: true },
     },
   },
 };
@@ -189,8 +190,8 @@ export function fromDraft(draft: Document, stored: Document, spec: SectionSpec |
       const field = spec?.fields[key];
       const text = String(value).trim();
       const number = Number(text) * (field?.scale ?? 1);
-      if (text === "" || !Number.isFinite(number)) errors[key] = "A number.";
-      else if (field?.whole && !Number.isInteger(number)) errors[key] = field.storedIn ? `A number that is a whole number of ${field.storedIn}.` : "A whole number.";
+      if (text === "" || !Number.isFinite(number)) errors[key] = t("A number.");
+      else if (field?.whole && !Number.isInteger(number)) errors[key] = field.storedIn ? t("A number that is a whole number of {storedIn}.", { storedIn: field.storedIn }) : t("A whole number.");
       else document[key] = number;
     } else {
       document[key] = value;
@@ -212,8 +213,8 @@ function Section({ name, stored }: { name: string; stored: Document }) {
   const valid = Object.keys(errors).length === 0;
   const save = useAction(() => apiPut<Document>(`/settings/${encodeURIComponent(name)}`, document), {
     refresh: [`settings/${name}`, "task"],
-    done: () => `${title} settings were saved`,
-    failed: `${title} settings were not saved.`,
+    done: () => t("{title} settings were saved", { title }),
+    failed: t("{title} settings were not saved.", { title }),
     onDone: () => setEdited(null),
   });
   const submit = (event: FormEvent) => {
@@ -240,10 +241,10 @@ function Section({ name, stored }: { name: string; stored: Document }) {
         ))}
         <div className="flex justify-end gap-2">
           {touched ? (
-            <Button onClick={() => setEdited(null)}>Discard</Button>
+            <Button onClick={() => setEdited(null)}>{t("Discard")}</Button>
           ) : null}
           <Button variant="primary" type="submit" busy={save.isPending} disabled={!touched || !valid}>
-            Save
+            {t("Save")}
           </Button>
         </div>
       </form>
@@ -256,7 +257,7 @@ export function LoadedSection({ name }: { name: string }) {
   const settings = useQuery(settingsQuery<Document>(name));
   const title = SECTIONS[name]?.title ?? wordsOf(name);
   return (
-    <QueryView query={settings} loading={`Loading ${title.toLowerCase()} settings`} failure={`${title} settings could not be loaded.`}>
+    <QueryView query={settings} loading={t("Loading {title} settings", { title: title.toLowerCase() })} failure={t("{title} settings could not be loaded.", { title })}>
       {(stored) => <Section name={name} stored={stored} />}
     </QueryView>
   );
@@ -269,7 +270,7 @@ const ELSEWHERE = new Set(["downloadHandling", "releases", "auth", "requests", "
 export function GeneralSettingsPage() {
   const sections = useQuery(settingsSectionsQuery());
   return (
-    <QueryView query={sections} loading="Loading settings" failure="The settings could not be loaded.">
+    <QueryView query={sections} loading={t("Loading settings")} failure={t("The settings could not be loaded.")}>
       {(names) => (
         <div className="flex flex-col gap-10">
           {names

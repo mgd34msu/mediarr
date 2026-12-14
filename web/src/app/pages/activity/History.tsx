@@ -17,28 +17,29 @@ import { Icon } from "@/ui/Icon";
 import { SelectField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
 import type { Tone } from "@/ui/feedback";
+import { t } from "@/lib/i18n";
 
 const EVENTS: Record<string, { label: string; icon: string; tone: Tone }> = {
-  grabbed: { label: "Grabbed", icon: "download", tone: "accent" },
-  downloadFolderImported: { label: "Imported", icon: "check", tone: "ok" },
-  folderImported: { label: "Added from folder", icon: "folder", tone: "ok" },
-  downloadFailed: { label: "Download failed", icon: "warning", tone: "danger" },
-  fileDeleted: { label: "File deleted", icon: "trash", tone: "warn" },
-  fileRenamed: { label: "File renamed", icon: "edit", tone: "neutral" },
-  downloadIgnored: { label: "Ignored", icon: "close", tone: "neutral" },
-  unknown: { label: "Unknown", icon: "info", tone: "neutral" },
+  grabbed: { label: t("Grabbed"), icon: "download", tone: "accent" },
+  downloadFolderImported: { label: t("Imported"), icon: "check", tone: "ok" },
+  folderImported: { label: t("Added from folder"), icon: "folder", tone: "ok" },
+  downloadFailed: { label: t("Download failed"), icon: "warning", tone: "danger" },
+  fileDeleted: { label: t("File deleted"), icon: "trash", tone: "warn" },
+  fileRenamed: { label: t("File renamed"), icon: "edit", tone: "neutral" },
+  downloadIgnored: { label: t("Ignored"), icon: "close", tone: "neutral" },
+  unknown: { label: t("Unknown"), icon: "info", tone: "neutral" },
 };
 
 const FILTER_FIELDS: FilterField[] = [
-  { key: "sourceTitle", label: "Source title", type: "text" },
-  { key: "eventType", label: "Event", type: "select", options: Object.entries(EVENTS).map(([value, event]) => [value, event.label]) },
-  { key: "qualityName", label: "Quality", type: "text" },
-  { key: "languages", label: "Languages", type: "text" },
-  { key: "customFormats", label: "Custom formats", type: "text" },
-  { key: "customFormatScore", label: "Custom format score", type: "number" },
-  { key: "mediaType", label: "Media type", type: "text" },
-  { key: "downloadId", label: "Download id", type: "text" },
-  { key: "date", label: "Date", type: "date" },
+  { key: "sourceTitle", label: t("Source title"), type: "text" },
+  { key: "eventType", label: t("Event"), type: "select", options: Object.entries(EVENTS).map(([value, event]) => [value, event.label]) },
+  { key: "qualityName", label: t("Quality"), type: "text" },
+  { key: "languages", label: t("Languages"), type: "text" },
+  { key: "customFormats", label: t("Custom formats"), type: "text" },
+  { key: "customFormatScore", label: t("Custom format score"), type: "number" },
+  { key: "mediaType", label: t("Media type"), type: "text" },
+  { key: "downloadId", label: t("Download id"), type: "text" },
+  { key: "date", label: t("Date"), type: "date" },
 ];
 
 function EventBadge({ record }: { record: MediaHistoryRecord }) {
@@ -55,13 +56,13 @@ function EventBadge({ record }: { record: MediaHistoryRecord }) {
 function Details({ record, onClose }: { record: MediaHistoryRecord; onClose: () => void }) {
   const entries = Object.entries(record.data);
   return (
-    <Dialog open title="Details" onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
+    <Dialog open title={t("Details")} onClose={onClose} footer={<Button onClick={onClose}>{t("Close")}</Button>}>
       <p className="mb-3 text-sm wrap-anywhere">{record.sourceTitle}</p>
       <p className="mb-3 text-sm text-ink-muted">
         <EventBadge record={record} /> <span title={formatDateTime(record.date)}>{formatDateTime(record.date)}</span>
       </p>
       {entries.length === 0 ? (
-        <p className="text-sm text-ink-muted">Nothing more is known of this record.</p>
+        <p className="text-sm text-ink-muted">{t("Nothing more is known of this record.")}</p>
       ) : (
         <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm">
           {entries.map(([key, value]) => (
@@ -87,15 +88,15 @@ export function ActivityHistoryPage() {
   const [failing, setFailing] = useState<MediaHistoryRecord | null>(null);
   const fail = useAction((record: MediaHistoryRecord) => apiPost<MediaHistoryRecord>(`/media-history/${record.id}/failed`), {
     refresh: ["history", "queue", "blocklist"],
-    done: (_, record) => `${record.sourceTitle} was marked as failed`,
-    failed: "It was not marked as failed.",
+    done: (_, record) => t("{sourceTitle} was marked as failed", { sourceTitle: record.sourceTitle }),
+    failed: t("It was not marked as failed."),
     onDone: () => setFailing(null),
   });
 
   const columns: Column<MediaHistoryRecord>[] = [
     {
       id: "title",
-      header: "Title",
+      header: t("Title"),
       primary: true,
       cell: (record) => {
         const area = types.data?.find((type) => type.id === record.mediaType)?.area;
@@ -108,12 +109,12 @@ export function ActivityHistoryPage() {
         );
       },
     },
-    { id: "event", header: "Event", cell: (record) => <EventBadge record={record} /> },
-    { id: "quality", header: "Quality", cell: (record) => (record.qualityName ? <Badge>{record.qualityName}</Badge> : "") },
-    { id: "languages", header: "Languages", wideOnly: true, cell: (record) => record.languages.join(", ") },
+    { id: "event", header: t("Event"), cell: (record) => <EventBadge record={record} /> },
+    { id: "quality", header: t("Quality"), cell: (record) => (record.qualityName ? <Badge>{record.qualityName}</Badge> : "") },
+    { id: "languages", header: t("Languages"), wideOnly: true, cell: (record) => record.languages.join(", ") },
     {
       id: "formats",
-      header: "Custom formats",
+      header: t("Custom formats"),
       wideOnly: true,
       cell: (record) =>
         record.customFormats.length === 0 ? (
@@ -126,19 +127,19 @@ export function ActivityHistoryPage() {
           </span>
         ),
     },
-    { id: "date", header: "Date", cell: (record) => <span title={formatDateTime(record.date)}>{formatRelative(record.date)}</span> },
+    { id: "date", header: t("Date"), cell: (record) => <span title={formatDateTime(record.date)}>{formatRelative(record.date)}</span> },
   ];
 
   return (
     <section aria-labelledby="history-heading">
       <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
         <h2 id="history-heading" className="text-lg font-semibold">
-          History
+          {t("History")}
         </h2>
         <div className="flex flex-wrap items-end gap-3">
           <div className="min-w-48">
-            <SelectField label="Event" value={view.eventType} onChange={(event) => void navigate({ search: { page: 1, eventType: event.target.value } })}>
-              <option value="">All events</option>
+            <SelectField label={t("Event")} value={view.eventType} onChange={(event) => void navigate({ search: { page: 1, eventType: event.target.value } })}>
+              <option value="">{t("All events")}</option>
               {Object.entries(EVENTS).map(([value, event]) => (
                 <option key={value} value={value}>
                   {event.label}
@@ -149,26 +150,26 @@ export function ActivityHistoryPage() {
           <CustomFilterMenu screen="history" fields={FILTER_FIELDS} value={filter?.id ?? null} onChange={setFilter} />
         </div>
       </div>
-      <QueryView query={list} loading="Loading the history" failure="The history could not be loaded.">
+      <QueryView query={list} loading={t("Loading the history")} failure={t("The history could not be loaded.")}>
         {(page) => {
           const rows = applyCustomFilter(page.records, filter);
           return rows.length === 0 ? (
-            <EmptyState icon="history" title={page.records.length === 0 ? "Nothing has happened yet" : "No record on this page meets the filter"}>
-              {page.records.length === 0 ? "Grabs, imports, failures and deletions are listed here." : "The filter applies to the records of the page shown."}
+            <EmptyState icon="history" title={page.records.length === 0 ? t("Nothing has happened yet") : t("No record on this page meets the filter")}>
+              {page.records.length === 0 ? t("Grabs, imports, failures and deletions are listed here.") : t("The filter applies to the records of the page shown.")}
             </EmptyState>
           ) : (
             <>
               <DataList
-                label="History"
+                label={t("History")}
                 columns={columns}
                 rows={rows}
                 rowKey={(record) => record.id}
                 actions={(record) => (
                   <>
                     {record.eventType === "grabbed" && record.downloadId ? (
-                      <IconButton icon="warning" label={`Mark ${record.sourceTitle} as failed`} onClick={() => setFailing(record)} />
+                      <IconButton icon="warning" label={t("Mark {sourceTitle} as failed", { sourceTitle: record.sourceTitle })} onClick={() => setFailing(record)} />
                     ) : null}
-                    <IconButton icon="info" label={`Details of ${record.sourceTitle}`} onClick={() => setShown(record)} />
+                    <IconButton icon="info" label={t("Details of {sourceTitle}", { sourceTitle: record.sourceTitle })} onClick={() => setShown(record)} />
                   </>
                 )}
               />
@@ -180,14 +181,14 @@ export function ActivityHistoryPage() {
       {shown ? <Details record={shown} onClose={() => setShown(null)} /> : null}
       <ConfirmDialog
         open={failing !== null}
-        title="Mark this download as failed?"
-        confirmLabel="Mark as failed"
+        title={t("Mark this download as failed?")}
+        confirmLabel={t("Mark as failed")}
         destructive
         busy={fail.isPending}
         onConfirm={() => failing && fail.mutate(failing)}
         onClose={() => setFailing(null)}
       >
-        The download is removed from its client, the release is blocklisted and another one is searched for. This only works while the download is still in the queue.
+        {t("The download is removed from its client, the release is blocklisted and another one is searched for. This only works while the download is still in the queue.")}
       </ConfirmDialog>
     </section>
   );

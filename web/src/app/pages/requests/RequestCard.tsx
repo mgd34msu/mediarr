@@ -14,6 +14,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
+import { t } from "@/lib/i18n";
 
 const REFRESH = ["mediaRequest", "discover"];
 
@@ -31,12 +32,12 @@ export function PlacementFields({ mediaType, value, onChange }: { mediaType: str
   return (
     <div className="flex flex-col gap-4">
       <SelectField
-        label="Root folder"
-        help="Left at the default, the request rules, the requester's defaults and the request settings choose."
+        label={t("Root folder")}
+        help={t("Left at the default, the request rules, the requester's defaults and the request settings choose.")}
         value={value.rootFolderId === null ? "" : String(value.rootFolderId)}
         onChange={(event) => onChange({ ...value, rootFolderId: event.target.value === "" ? null : Number(event.target.value) })}
       >
-        <option value="">Default</option>
+        <option value="">{t("Default")}</option>
         {usable.map((folder) => (
           <option key={folder.id} value={folder.id}>
             {folder.name || folder.path}
@@ -44,8 +45,8 @@ export function PlacementFields({ mediaType, value, onChange }: { mediaType: str
         ))}
       </SelectField>
       <TextField
-        label="Quality profile id"
-        help="Left empty, the default profile is used."
+        label={t("Quality profile id")}
+        help={t("Left empty, the default profile is used.")}
         inputMode="numeric"
         value={value.profileId === null ? "" : String(value.profileId)}
         onChange={(event) => {
@@ -63,25 +64,25 @@ function ApproveDialog({ request, open, onClose }: { request: MediaRequestView; 
   const [placement, setPlacement] = useState<Placement>({ rootFolderId: request.rootFolderId, profileId: request.profileId, tags: request.tags });
   const approve = useAction(() => apiPost<MediaRequestView>(`/request/${request.id}/approve`, { rootFolderId: placement.rootFolderId, profileId: placement.profileId, tags: placement.tags }), {
     refresh: REFRESH,
-    done: (result) => (result.status === "failed" ? undefined : `${request.title} was approved`),
-    failed: `${request.title} was not approved.`,
+    done: (result) => (result.status === "failed" ? undefined : t("{title} was approved", { title: request.title })),
+    failed: t("{title} was not approved.", { title: request.title }),
     onDone: onClose,
   });
   return (
     <Dialog
       open={open}
-      title={`Approve ${request.title}`}
+      title={t("Approve {title}", { title: request.title })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" icon="check" busy={approve.isPending} onClick={() => approve.mutate(undefined)}>
-            Approve
+            {t("Approve")}
           </Button>
         </>
       }
     >
-      <p className="mb-4 text-sm text-ink-muted">Approving adds it to the library where chosen here, and starts a search for it when the request settings say so.</p>
+      <p className="mb-4 text-sm text-ink-muted">{t("Approving adds it to the library where chosen here, and starts a search for it when the request settings say so.")}</p>
       <PlacementFields mediaType={request.mediaType} value={placement} onChange={setPlacement} />
     </Dialog>
   );
@@ -91,25 +92,25 @@ function DeclineDialog({ request, open, onClose }: { request: MediaRequestView; 
   const [reason, setReason] = useState("");
   const decline = useAction(() => apiPost<MediaRequestView>(`/request/${request.id}/decline`, { reason: reason.trim() || null }), {
     refresh: REFRESH,
-    done: () => `${request.title} was declined`,
-    failed: `${request.title} was not declined.`,
+    done: () => t("{title} was declined", { title: request.title }),
+    failed: t("{title} was not declined.", { title: request.title }),
     onDone: onClose,
   });
   return (
     <Dialog
       open={open}
-      title={`Decline ${request.title}`}
+      title={t("Decline {title}", { title: request.title })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="danger" busy={decline.isPending} onClick={() => decline.mutate(undefined)}>
-            Decline
+            {t("Decline")}
           </Button>
         </>
       }
     >
-      <TextField label="Reason" help="Optional. The requester is told." value={reason} onChange={(event) => setReason(event.target.value)} />
+      <TextField label={t("Reason")} help={t("Optional. The requester is told.")} value={reason} onChange={(event) => setReason(event.target.value)} />
     </Dialog>
   );
 }
@@ -135,27 +136,27 @@ function EditDialog({ request, open, onClose }: { request: MediaRequestView; ope
         ...(advanced ? { rootFolderId: placement.rootFolderId, profileId: placement.profileId, tags: placement.tags } : {}),
         ...(manage && userId !== request.requestedBy.id ? { userId } : {}),
       }),
-    { refresh: REFRESH, done: () => `${request.title} was changed`, failed: `${request.title} was not changed.`, onDone: onClose },
+    { refresh: REFRESH, done: () => t("{title} was changed", { title: request.title }), failed: t("{title} was not changed.", { title: request.title }), onDone: onClose },
   );
   return (
     <Dialog
       open={open}
-      title={`Change the request for ${request.title}`}
+      title={t("Change the request for {title}", { title: request.title })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={save.isPending} disabled={items.length > 0 && !request.whole && kept.size === 0} onClick={() => save.mutate(undefined)}>
-            Save
+            {t("Save")}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-4">
-        <Switch label="4K" help="The 4K version rather than the standard one." checked={fourK} onChange={setFourK} />
+        <Switch label={t("4K")} help={t("The 4K version rather than the standard one.")} checked={fourK} onChange={setFourK} />
         {items.length > 0 && !request.whole ? (
           <fieldset className="flex flex-col gap-1">
-            <legend className="mb-1 text-sm font-medium">{items[0]?.kind === "album" ? "Albums" : "Seasons"}</legend>
+            <legend className="mb-1 text-sm font-medium">{items[0]?.kind === "album" ? t("Albums") : t("Seasons")}</legend>
             {items.map((item) => (
               <label key={item.id} className="flex min-h-11 items-center gap-3 text-sm">
                 <input
@@ -175,7 +176,7 @@ function EditDialog({ request, open, onClose }: { request: MediaRequestView; ope
           </fieldset>
         ) : null}
         {manage ? (
-          <SelectField label="Requested by" value={String(userId)} onChange={(event) => setUserId(Number(event.target.value))}>
+          <SelectField label={t("Requested by")} value={String(userId)} onChange={(event) => setUserId(Number(event.target.value))}>
             <option value={request.requestedBy.id}>{request.requestedBy.displayName}</option>
             {(users.data?.records ?? [])
               .filter((user) => user.id !== request.requestedBy.id)
@@ -202,10 +203,10 @@ export function RequestCard({ request, showTitle = true }: { request: MediaReque
   const close = () => setOpen(null);
   const retry = useAction(() => apiPost<MediaRequestView>(`/request/${request.id}/retry`), {
     refresh: REFRESH,
-    done: (result) => (result.status === "failed" ? undefined : `${request.title} was tried again`),
-    failed: `${request.title} was not tried again.`,
+    done: (result) => (result.status === "failed" ? undefined : t("{title} was tried again", { title: request.title })),
+    failed: t("{title} was not tried again.", { title: request.title }),
   });
-  const remove = useAction(() => apiDelete(`/request/${request.id}`), { refresh: REFRESH, done: () => `The request for ${request.title} was removed`, failed: "The request was not removed.", onDone: close });
+  const remove = useAction(() => apiDelete(`/request/${request.id}`), { refresh: REFRESH, done: () => t("The request for {title} was removed", { title: request.title }), failed: t("The request was not removed."), onDone: close });
   const poster = localSrc(request.poster, 250);
   const backdrop = localSrc(request.backdrop, 360);
   const pending = request.status === "pending";
@@ -253,18 +254,18 @@ export function RequestCard({ request, showTitle = true }: { request: MediaReque
             ) : null}
             <div className="mt-1 flex flex-wrap items-center gap-2">
               <Badge tone={REQUEST_STATUS_TONE[request.status]}>{REQUEST_STATUS_LABEL[request.status]}</Badge>
-              {request.is4k ? <Badge tone="accent">4K</Badge> : null}
-              {request.autoRequested ? <Badge>From the watchlist</Badge> : null}
+              {request.is4k ? <Badge tone="accent">{t("4K")}</Badge> : null}
+              {request.autoRequested ? <Badge>{t("From the watchlist")}</Badge> : null}
               <span className="text-xs text-ink-muted">{request.versionName}</span>
             </div>
             <p className="mt-1 text-sm text-ink-muted">
-              {request.whole ? "Everything" : parts.length > 0 ? parts.join(", ") : null}
+              {request.whole ? t("Everything") : parts.length > 0 ? parts.join(", ") : null}
             </p>
             <p className="mt-1 text-xs text-ink-muted">
-              Requested by {request.requestedBy.displayName} <time title={formatDateTime(request.createdAt)}>{formatRelative(request.createdAt)}</time>
-              {request.modifiedBy && !pending ? ` · ${request.status === "declined" ? "declined" : "handled"} by ${request.modifiedBy.displayName}` : null}
+              {t("Requested by {displayName}", { displayName: request.requestedBy.displayName })}{" "}<time title={formatDateTime(request.createdAt)}>{formatRelative(request.createdAt)}</time>
+              {request.modifiedBy && !pending ? " " + t("· {value} by {displayName}", { value: request.status === "declined" ? "declined" : "handled", displayName: request.modifiedBy.displayName }) : null}
             </p>
-            {request.declineReason ? <p className="mt-1 text-sm">Reason: {request.declineReason}</p> : null}
+            {request.declineReason ? <p className="mt-1 text-sm">{t("Reason: {declineReason}", { declineReason: request.declineReason })}</p> : null}
             {request.note ? <p className="mt-1 text-sm text-warn">{request.note}</p> : null}
           </div>
         </div>
@@ -272,26 +273,26 @@ export function RequestCard({ request, showTitle = true }: { request: MediaReque
           {manage && pending ? (
             <>
               <Button variant="primary" icon="check" onClick={() => setOpen("approve")}>
-                Approve
+                {t("Approve")}
               </Button>
               <Button variant="danger" icon="close" onClick={() => setOpen("decline")}>
-                Decline
+                {t("Decline")}
               </Button>
             </>
           ) : null}
           {manage && request.status === "failed" ? (
             <Button icon="refresh" busy={retry.isPending} onClick={() => retry.mutate(undefined)}>
-              Try again
+              {t("Try again")}
             </Button>
           ) : null}
           {(manage || (own && pending)) && request.status !== "available" ? (
             <Button icon="edit" onClick={() => setOpen("edit")}>
-              Change
+              {t("Change")}
             </Button>
           ) : null}
           {manage || (own && pending) ? (
             <Button variant="quiet" icon="trash" onClick={() => setOpen("delete")}>
-              {own && pending && !manage ? "Cancel request" : "Remove"}
+              {own && pending && !manage ? t("Cancel request") : t("Remove")}
             </Button>
           ) : null}
         </div>
@@ -301,14 +302,14 @@ export function RequestCard({ request, showTitle = true }: { request: MediaReque
       {open === "edit" ? <EditDialog request={request} open onClose={close} /> : null}
       <ConfirmDialog
         open={open === "delete"}
-        title={`Remove the request for ${request.title}?`}
-        confirmLabel="Remove"
+        title={t("Remove the request for {title}?", { title: request.title })}
+        confirmLabel={t("Remove")}
         destructive
         busy={remove.isPending}
         onConfirm={() => remove.mutate(undefined)}
         onClose={close}
       >
-        What it added to the library stays there.
+        {t("What it added to the library stays there.")}
       </ConfirmDialog>
     </article>
   );

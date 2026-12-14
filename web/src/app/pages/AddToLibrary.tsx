@@ -12,6 +12,7 @@ import { Dialog } from "@/ui/Dialog";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { qualityProfilesQuery } from "./settings/profiles/common";
 import { metadataProfilesQuery } from "./settings/profiles/MetadataProfiles";
+import { t } from "@/lib/i18n";
 
 /** A setting a media type gives each version, as a form control. */
 export function VersionFieldInput({ field, value, onChange }: { field: SettingField; value: unknown; onChange: (value: unknown) => void }) {
@@ -58,7 +59,7 @@ export function MetadataProfileSelect({ help, value, onChange }: { help?: string
   const list = profiles.data ?? [];
   const chosen = typeof value === "number" && list.some((profile) => profile.id === value) ? value : (list[0]?.id ?? 0);
   return (
-    <SelectField label="Metadata profile" help={help} value={String(chosen)} onChange={(event) => onChange(Number(event.target.value))}>
+    <SelectField label={t("Metadata profile")} help={help} value={String(chosen)} onChange={(event) => onChange(Number(event.target.value))}>
       {list.map((profile) => (
         <option key={profile.id} value={profile.id}>
           {profile.name}
@@ -101,8 +102,8 @@ export function AddToLibraryDialog({ type, source, id, name, onClose }: { type: 
       }),
     {
       refresh: ["title", "collection"],
-      done: (title) => `${title.name} was added to the library`,
-      failed: `${name} was not added.`,
+      done: (title) => t("{name} was added to the library", { name: title.name }),
+      failed: t("{name} was not added.", { name }),
       onDone: (title) => void navigate({ to: "/$area/$titleId", params: { area: type.area, titleId: String(title.id) } }),
     },
   );
@@ -113,44 +114,44 @@ export function AddToLibraryDialog({ type, source, id, name, onClose }: { type: 
   return (
     <Dialog
       open
-      title={`Add ${name}`}
+      title={t("Add {name}", { name })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form="add-to-library" busy={add.isPending} disabled={!rootFolderId}>
-            Add {type.titleLabel.toLowerCase()}
+            {t("Add {titleLabel}", { titleLabel: type.titleLabel.toLowerCase() })}
           </Button>
         </>
       }
     >
-      <QueryView query={folders} loading="Loading root folders" failure="The root folders could not be loaded." compact>
+      <QueryView query={folders} loading={t("Loading root folders")} failure={t("The root folders could not be loaded.")} compact>
         {() =>
           mine.length === 0 ? (
             <p className="text-sm text-ink-muted">
-              {type.plural} need a root folder to live in. Add one under{" "}
+              {t("{plural} need a root folder to live in. Add one under", { plural: type.plural })}{" "}
               <Link to="/settings/root-folders" className="text-accent underline-offset-4 hover:underline">
-                Settings, Root folders
+                {t("Settings, Root folders")}
               </Link>
               .
             </p>
           ) : (
             <form id="add-to-library" onSubmit={submit} className="flex flex-col gap-4">
-              <SelectField label="Root folder" value={String(rootFolderId)} onChange={(event) => setFolder(event.target.value)}>
+              <SelectField label={t("Root folder")} value={String(rootFolderId)} onChange={(event) => setFolder(event.target.value)}>
                 {mine.map((root) => (
                   <option key={root.id} value={root.id}>
                     {root.path}
                   </option>
                 ))}
               </SelectField>
-              <SelectField label="Quality profile" value={String(profileId)} onChange={(event) => setProfile(event.target.value)}>
+              <SelectField label={t("Quality profile")} value={String(profileId)} onChange={(event) => setProfile(event.target.value)}>
                 {(profiles.data ?? []).map((candidate) => (
                   <option key={candidate.id} value={candidate.id}>
                     {candidate.name}
                   </option>
                 ))}
               </SelectField>
-              {choosesMonitor ? null : <Switch label="Monitored" checked={monitored} onChange={setMonitored} />}
+              {choosesMonitor ? null : <Switch label={t("Monitored")} checked={monitored} onChange={setMonitored} />}
               {[...type.addOptions, ...type.titleSettings].map((field) => (
                 <VersionFieldInput key={field.key} field={field} value={options[field.key]} onChange={(value) => setOptions({ ...options, [field.key]: value })} />
               ))}
@@ -158,7 +159,7 @@ export function AddToLibraryDialog({ type, source, id, name, onClose }: { type: 
                 <VersionFieldInput key={field.key} field={field} value={data[field.key]} onChange={(value) => setData({ ...data, [field.key]: value })} />
               ))}
               <TagPicker value={tags} onChange={setTags} />
-              <Switch label="Search for it once added" checked={search} onChange={setSearch} />
+              <Switch label={t("Search for it once added")} checked={search} onChange={setSearch} />
             </form>
           )
         }

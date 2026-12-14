@@ -10,6 +10,8 @@ export interface LocaleSpec {
   servarr: string[];
   /** The upstream catalogues of Seerr it is filled from, by file name. */
   seerr: string[];
+  /** A catalogue of the same language whose translations stand in where this one has none. */
+  fallback?: string;
 }
 
 export const LOCALES: readonly LocaleSpec[] = [
@@ -24,7 +26,7 @@ export const LOCALES: readonly LocaleSpec[] = [
   { tag: "de", servarr: ["de"], seerr: ["de"] },
   { tag: "el", servarr: ["el"], seerr: ["el"] },
   { tag: "es", servarr: ["es"], seerr: ["es"] },
-  { tag: "es-MX", servarr: ["es_MX"], seerr: ["es_MX"] },
+  { tag: "es-MX", servarr: ["es_MX"], seerr: ["es_MX"], fallback: "es" },
   { tag: "et", servarr: ["et"], seerr: ["et"] },
   { tag: "eu", servarr: [], seerr: ["eu"] },
   { tag: "fa", rtl: true, servarr: ["fa"], seerr: [] },
