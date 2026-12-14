@@ -40,11 +40,13 @@ mod subsdump;
 mod subsource;
 mod subsro;
 mod subtis;
+mod subtitlecat;
 mod subtitulamostv;
 mod subx;
 mod titlovi;
 mod titulky;
 mod tsukihime;
+mod turkish;
 mod whisperai;
 
 use std::collections::HashMap;
@@ -717,11 +719,13 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(subsource::SubSource),
         Arc::new(subsro::SubsRo),
         Arc::new(subtis::Subtis),
+        Arc::new(subtitlecat::SubtitleCat),
         Arc::new(subtitulamostv::SubtitulamosTv),
         Arc::new(subx::Subx),
         Arc::new(titlovi::Titlovi),
         Arc::new(titulky::Titulky),
         Arc::new(tsukihime::TsukiHime),
+        Arc::new(turkish::TurkceAltyaziOrg),
         Arc::new(whisperai::WhisperAi),
     ];
     list.sort_by_key(|p| p.info().key);
