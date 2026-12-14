@@ -162,7 +162,9 @@ async fn a_due_task_is_queued_once_and_its_run_sets_the_next_one() {
     // A failed run counts as a run: the task waits for its next turn instead of retrying at once.
     // (Half an hour from now: Sweep is due, and Tidy, which has just run, is not.)
     assert_eq!(t.scheduler.tick(at(start, 151)).await.unwrap(), ["Sweep"]);
-    let sweep = t.queue.list(0).await.unwrap()[0].clone();
+    // The queue runs, so the command may already have ended: it is looked for among the
+    // finished ones too.
+    let sweep = t.queue.list(5).await.unwrap().into_iter().find(|c| c.name == "Sweep").unwrap();
     assert_eq!(t.queue.wait(sweep.id, LONG).await.unwrap().status, Status::Failed);
     assert!(t.scheduler.tick(mediarr_db::now()).await.unwrap().is_empty());
     assert!(t.scheduler.get("Sweep").await.unwrap().last_execution.unwrap() > start);
