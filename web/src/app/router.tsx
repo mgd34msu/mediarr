@@ -3,8 +3,11 @@ import { urlBase } from "@/lib/api";
 import type { LogLevel } from "@/lib/shapes";
 import { Dashboard } from "./pages/Dashboard";
 import { LibraryPage } from "./pages/Library";
+import { MetadataAlbumPage, MetadataTitlePage } from "./pages/MetadataDetail";
+import { MetadataSearchPage } from "./pages/MetadataSearch";
 import { NotFound } from "./pages/NotFound";
 import { GeneralSettingsPage } from "./pages/settings/General";
+import { MetadataSettingsPage } from "./pages/settings/Metadata";
 import { RootFoldersPage } from "./pages/settings/RootFolders";
 import { TagsPage } from "./pages/settings/Tags";
 import { BackupsPage } from "./pages/system/Backups";
@@ -74,6 +77,7 @@ const settingsIndex = createRoute({
 const general = createRoute({ getParentRoute: () => settings, path: "general", component: GeneralSettingsPage });
 const rootFolders = createRoute({ getParentRoute: () => settings, path: "root-folders", component: RootFoldersPage });
 const tags = createRoute({ getParentRoute: () => settings, path: "tags", component: TagsPage });
+const metadata = createRoute({ getParentRoute: () => settings, path: "metadata", component: MetadataSettingsPage });
 
 // Every media type gets these two, whatever it is: the area's name is looked up among the
 // media types the server reports.
@@ -85,13 +89,29 @@ const area = createRoute({
   search: { middlewares: [stripSearchParams({ page: 1, q: "" })] },
 });
 const title = createRoute({ getParentRoute: () => root, path: "$area/$titleId", component: TitleDetailPage });
+// What the metadata providers know, for titles that are not in the library yet.
+const find = createRoute({
+  getParentRoute: () => root,
+  path: "$area/search",
+  component: MetadataSearchPage,
+  validateSearch: (search: { q?: string; scope?: "title" | "item" } & SearchSchemaInput) => ({
+    q: textFrom(search.q),
+    scope: search.scope === "item" ? ("item" as const) : ("title" as const),
+  }),
+  search: { middlewares: [stripSearchParams({ q: "", scope: "title" as const })] },
+});
+const found = createRoute({ getParentRoute: () => root, path: "$area/metadata/$source/$id", component: MetadataTitlePage });
+const album = createRoute({ getParentRoute: () => root, path: "$area/album/$source/$id", component: MetadataAlbumPage });
 
 const routeTree = root.addChildren([
   home,
   system.addChildren([systemIndex, status, health, tasks, queue, logs, backups]),
-  settings.addChildren([settingsIndex, general, rootFolders, tags]),
+  settings.addChildren([settingsIndex, general, rootFolders, tags, metadata]),
   area,
   title,
+  find,
+  found,
+  album,
 ]);
 
 export function makeRouter(basepath: string = urlBase()) {

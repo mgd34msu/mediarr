@@ -2,12 +2,14 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { QueryView } from "@/app/QueryView";
 import { formatRelative } from "@/lib/format";
+import { metadataMediaTypesQuery } from "@/lib/metadata";
 import { libraryQuery, mediaTypesQuery, PAGE_SIZE } from "@/lib/queries";
 import { usePageWithinRange } from "@/lib/usePageWithinRange";
 import type { MediaTypeDescriptor, Title } from "@/lib/shapes";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { type Column, DataList } from "@/ui/DataList";
 import { Badge, EmptyState, Loading } from "@/ui/feedback";
+import { Icon } from "@/ui/Icon";
 import { PageHeader } from "@/ui/PageHeader";
 import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
@@ -76,6 +78,8 @@ export function LibraryPage() {
   const navigate = useNavigate({ from: "/$area" });
   const { type, known, types } = useArea(area);
 
+  const metadata = useQuery(metadataMediaTypesQuery());
+  const hasMetadata = type !== undefined && (metadata.data ?? []).some((candidate) => candidate.id === type.id);
   const list = useQuery({ ...libraryQuery(type?.id ?? "", { page: view.page, search: view.q }), enabled: type !== undefined });
   usePageTitle(known && !type ? "Not found" : type?.plural);
   usePageWithinRange(list, view.page, (page) => void navigate({ search: { page, q: view.q }, replace: true }));
@@ -85,7 +89,23 @@ export function LibraryPage() {
 
   return (
     <>
-      <PageHeader title={type.plural} description={list.data ? `${list.data.total.toLocaleString()} ${list.data.total === 1 ? type.titleLabel.toLowerCase() : type.titlePlural.toLowerCase()}` : undefined} />
+      <PageHeader
+        title={type.plural}
+        description={list.data ? `${list.data.total.toLocaleString()} ${list.data.total === 1 ? type.titleLabel.toLowerCase() : type.titlePlural.toLowerCase()}` : undefined}
+        actions={
+          hasMetadata ? (
+            <Link
+              to="/$area/search"
+              params={{ area: type.area }}
+              search={{ q: view.q, scope: "title" }}
+              className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-accent px-4 text-sm font-medium text-on-accent"
+            >
+              <Icon name="search" className="size-4" />
+              Find {type.titlePlural.toLowerCase()}
+            </Link>
+          ) : undefined
+        }
+      />
       <SearchBox
         key={view.q}
         label={`Search ${type.plural.toLowerCase()}`}

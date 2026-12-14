@@ -107,10 +107,16 @@ export const settingsQuery = <T>(section: string) =>
 // Resources whose change also changes what another resource's reads return.
 const ALSO: Record<string, string[]> = {
   // A finished command is how tasks, backups and health checks get done.
-  command: ["task", "backup"],
+  command: ["task", "backup", "metadataCache"],
   // Titles carry tags and live in root folders; their counts are part of both.
   title: ["tag", "rootFolder"],
   tag: ["title"],
+  // A provider's state is part of the health of the application and of each media type's order.
+  metadataProvider: ["health", "metadataSettings"],
+  metadataSettings: ["metadataProvider"],
+  metadataSource: ["health"],
+  // A purged or refreshed cache changes what the providers' answers are.
+  metadataCache: ["metadataSearch", "metadataTitle", "metadataAlbum", "metadataCredits", "metadataMappings"],
 };
 
 /** The first parts of the keys to refresh when the server announces a change to `resource`. */

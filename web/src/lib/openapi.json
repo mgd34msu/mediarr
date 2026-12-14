@@ -1298,6 +1298,1418 @@
         }
       }
     },
+    "/metadata/cache": {
+      "get": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "What the cache holds, by provider and class, and the pictures kept.",
+        "operationId": "getMetadataCache",
+        "responses": {
+          "200": {
+            "description": "The cache",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CacheStatistics"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/cache/purge": {
+      "post": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "Queues the removal of cached answers, and of the kept pictures when asked.",
+        "operationId": "purgeMetadataCache",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PurgeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The queued command, or the one already doing this work",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Command"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/cache/refresh": {
+      "post": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "Queues asking the providers again for cached answers: those past their time, or all of\nthem. Each is asked with its validators, so an unchanged answer costs the provider little.",
+        "operationId": "refreshMetadataCache",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The queued command, or the one already doing this work",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Command"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/image": {
+      "get": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "A picture of a provider, served from the data directory: fetched once and kept, so that\nthe browser never has to contact a provider.",
+        "operationId": "getMetadataImage",
+        "parameters": [
+          {
+            "name": "url",
+            "in": "query",
+            "description": "The address a provider gives the picture under (`url` of an image). It must be an\nhttps address on a picture host of a metadata provider.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "height",
+            "in": "query",
+            "description": "The height to have it at: 35, 70, 180, 250, 360 or 500 pixels. Its own size when left\nout. A picture is never made larger than it is.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The picture, as JPEG, PNG or WebP",
+            "content": {
+              "image/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/Picture"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/mediatype": {
+      "get": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "Every media type that has metadata, with the providers each of its lists can hold and\nthe order it uses until the user sets one.",
+        "operationId": "listMetadataMediaTypes",
+        "responses": {
+          "200": {
+            "description": "The media types that have metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MediaSources"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/provider": {
+      "get": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "Every metadata provider, with what it can do and how it is doing.",
+        "operationId": "listMetadataProviders",
+        "responses": {
+          "200": {
+            "description": "The providers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProviderStatus"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/provider/{id}": {
+      "get": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "One metadata provider.",
+        "operationId": "getMetadataProvider",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Short name of the provider, for example `tmdb`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderStatus"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "Sets or clears the credentials of a provider, such as its API key.",
+        "description": "The values are stored and used, never given out again: the provider shows only whether\neach is set. Setting a credential forgets that the provider refused the one before.",
+        "operationId": "setMetadataCredentials",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Short name of the provider, for example `tmdb`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialsChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The provider with its credentials as they are now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/provider/{id}/test": {
+      "post": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "Asks a provider for something small, past the cache, with the credentials that are set.",
+        "description": "The answer says whether the provider accepted them; a provider that refuses its key is\nmarked so until its key is changed or it answers again.",
+        "operationId": "testMetadataProvider",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Short name of the provider, for example `tmdb`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What became of the test",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/settings": {
+      "get": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "The settings of the gateway: the contact sent to providers that ask for one, how long to\nwait for a rate limit, the order of providers for each media type and the cache limits.",
+        "operationId": "getMetadataSettings",
+        "responses": {
+          "200": {
+            "description": "The settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsView"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "Changes the settings of the gateway, all at once.",
+        "description": "Each order may name only providers that serve the media type and can do what the list is\nfor; nothing is saved when any part is refused.",
+        "operationId": "putMetadataSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsView"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The settings as they are now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/{mediaType}/album/{source}/{id}": {
+      "get": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "One album with its releases, media and tracks. Only music has items that are looked up on\ntheir own.",
+        "operationId": "getMetadataAlbum",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "path",
+            "description": "Id of the media type, for example `artist`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "path",
+            "description": "Which provider's identifier `id` is, for example `musicbrainz`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The identifier of the album (a release group, for MusicBrainz)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The album",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlbumAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/{mediaType}/artwork/{source}/{id}": {
+      "get": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "Pictures of a title, or of an item below it, from every artwork provider of the media type\nthat can be asked, in the order of the settings.",
+        "operationId": "getMetadataArtwork",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "path",
+            "description": "Id of the media type, for example `movie`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "path",
+            "description": "Which provider's identifier `id` is, for example `tmdb`, or `imdb`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "description": "`title` for pictures of the title; `item` for those of an item below it (an album).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "What is searched for: titles, or the items below them.",
+              "enum": [
+                "title",
+                "item"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The pictures, perhaps none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtworkAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/{mediaType}/credits/{source}/{id}": {
+      "get": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "The cast and crew of a title, from the first provider in the media type's order that\nlists any.",
+        "operationId": "getMetadataCredits",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "path",
+            "description": "Id of the media type, for example `movie`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "path",
+            "description": "Which provider's identifier `id` is, for example `tmdb`, or `imdb`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The people, perhaps none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreditsAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/{mediaType}/lookup": {
+      "get": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "Finds a media type's titles by an identifier of some provider: the results of the first\nprovider in the media type's order that can look such identifiers up and knows it.",
+        "operationId": "lookupMetadata",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "path",
+            "description": "Id of the media type, for example `movie`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "Which provider's identifier `id` is: a provider's short name, or `imdb`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "description": "The identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The titles found, perhaps none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Hits"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/{mediaType}/mapping/{source}/{id}": {
+      "get": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "Scene numbering, scene names and anime mappings of a series, each from the first mapping\nprovider of the media type that has them. A series nobody maps has empty lists.",
+        "operationId": "getMetadataMappings",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "path",
+            "description": "Id of the media type, for example `series`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "path",
+            "description": "Which provider's identifier `id` is, for example `tvdb`, `anidb` or `imdb`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The mappings, perhaps none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MappingsAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/{mediaType}/search": {
+      "get": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "Searches a media type's providers by words: the results of the first provider in the\nmedia type's order that has any.",
+        "operationId": "searchMetadata",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "path",
+            "description": "Id of the media type, for example `movie`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "term",
+            "in": "query",
+            "description": "The words to search for.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "year",
+            "in": "query",
+            "description": "Only titles of this year, where the provider can tell.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "description": "`title` to search titles; `item` to search what is below them (albums, for music).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "What is searched for: titles, or the items below them.",
+              "enum": [
+                "title",
+                "item"
+              ]
+            }
+          },
+          {
+            "name": "artist",
+            "in": "query",
+            "description": "For a search of albums: the artist they are by.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most results wanted, 1 to 100; 10 when left out or 0.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 100,
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The results, perhaps none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Hits"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/{mediaType}/title/{source}/{id}": {
+      "get": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "One title in full, put together from the media type's providers in its order.",
+        "description": "The first provider that has the title gives every field it has; the providers after it\nfill only what is still empty, add identifiers, ratings and pictures, and fill in the\nepisodes the first one has with what they know of the same season and number.",
+        "operationId": "getMetadataTitle",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "path",
+            "description": "Id of the media type, for example `movie`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "path",
+            "description": "Which provider's identifier `id` is, for example `tmdb`, or `imdb`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The title",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TitleAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/openapi.json": {
       "get": {
         "tags": [
@@ -3427,10 +4839,545 @@
           "sync"
         ]
       },
+      "Album": {
+        "type": "object",
+        "description": "An album: what MusicBrainz calls a release group, with its editions.",
+        "required": [
+          "ids",
+          "title",
+          "disambiguation",
+          "kind",
+          "secondaryTypes",
+          "releaseDate",
+          "overview",
+          "genres",
+          "ratings",
+          "links",
+          "images",
+          "artists",
+          "releases",
+          "sources"
+        ],
+        "properties": {
+          "ids": {
+            "$ref": "#/components/schemas/BTreeMap",
+            "description": "Identifiers of the album by scheme; `musicbrainz` is the release group."
+          },
+          "title": {
+            "type": "string"
+          },
+          "disambiguation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The primary type, for example `Album`, `Single` or `EP`."
+          },
+          "secondaryTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "releaseDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Date of the first release, as far as it is known."
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "genres": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ratings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Rating"
+            }
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            }
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Image"
+            }
+          },
+          "artists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtistCredit"
+            }
+          },
+          "releases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Release"
+            },
+            "description": "The editions with their media and tracks. Empty in the list of an artist's albums."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AlbumAnswer": {
+        "type": "object",
+        "description": "One album with its releases.",
+        "required": [
+          "album",
+          "freshness"
+        ],
+        "properties": {
+          "album": {
+            "$ref": "#/components/schemas/Album"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/Freshness"
+          }
+        }
+      },
+      "AlternateTitle": {
+        "type": "object",
+        "description": "Another name a title goes by.",
+        "required": [
+          "title",
+          "language",
+          "country",
+          "kind",
+          "season",
+          "source"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO 639 code of the language of the name."
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO 3166 code of the country where the name is used."
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the provider calls this kind of name, for example `working title`."
+          },
+          "season": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The season the name applies to, when it is the name of one season only."
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "AnimeEntry": {
+        "type": "object",
+        "description": "One anime as AniDB counts them, and where it is found elsewhere.",
+        "required": [
+          "anidb",
+          "name",
+          "tvdb",
+          "tvdbKind",
+          "tvdbSeason",
+          "absolute",
+          "episodeOffset",
+          "tmdbSeries",
+          "tmdbSeason",
+          "tmdbOffset",
+          "tmdbMovies",
+          "imdb",
+          "mappings"
+        ],
+        "properties": {
+          "anidb": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tvdb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "tvdbKind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the anime is when it is not a series with a TVDB identifier, for example `movie` or `OVA`."
+          },
+          "tvdbSeason": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The TVDB season this anime is; none with `absolute`."
+          },
+          "absolute": {
+            "type": "boolean",
+            "description": "The anime is numbered across seasons, without season numbers."
+          },
+          "episodeOffset": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Added to an AniDB episode number to get the TVDB one."
+          },
+          "tmdbSeries": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "tmdbSeason": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "tmdbOffset": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "tmdbMovies": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "imdb": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "mappings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnimeSeasonMap"
+            }
+          }
+        }
+      },
+      "AnimeEpisodeMap": {
+        "type": "object",
+        "description": "Which episodes of another numbering one episode of an anime corresponds to.",
+        "required": [
+          "anidb",
+          "others"
+        ],
+        "properties": {
+          "anidb": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "others": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "The episodes it corresponds to; empty when it has no counterpart."
+          }
+        }
+      },
+      "AnimeSeasonMap": {
+        "type": "object",
+        "description": "How one season of an anime maps to a season elsewhere.",
+        "required": [
+          "anidbSeason",
+          "tvdbSeason",
+          "tmdbSeason",
+          "start",
+          "end",
+          "offset",
+          "episodes"
+        ],
+        "properties": {
+          "anidbSeason": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "tvdbSeason": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "tmdbSeason": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "start": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "First and last episode the offset applies to."
+          },
+          "end": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "episodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnimeEpisodeMap"
+            }
+          }
+        }
+      },
       "Archive": {
         "type": "string",
         "format": "binary",
         "description": "A backup archive: the bytes of a zip file, as they are."
+      },
+      "Artist": {
+        "type": "object",
+        "description": "An artist with the list of their albums.",
+        "required": [
+          "ids",
+          "name",
+          "sortName",
+          "disambiguation",
+          "kind",
+          "gender",
+          "country",
+          "area",
+          "begin",
+          "end",
+          "ended",
+          "overview",
+          "genres",
+          "ratings",
+          "aliases",
+          "links",
+          "images",
+          "albums",
+          "sources"
+        ],
+        "properties": {
+          "ids": {
+            "$ref": "#/components/schemas/BTreeMap"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sortName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disambiguation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`Person`, `Group` and the like."
+          },
+          "gender": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "area": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "begin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "end": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ended": {
+            "type": "boolean"
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "genres": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ratings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Rating"
+            }
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlternateTitle"
+            }
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            }
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Image"
+            }
+          },
+          "albums": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Album"
+            }
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ArtistCredit": {
+        "type": "object",
+        "description": "One of the artists a release is credited to.",
+        "required": [
+          "ids",
+          "name",
+          "joinPhrase"
+        ],
+        "properties": {
+          "ids": {
+            "$ref": "#/components/schemas/BTreeMap"
+          },
+          "name": {
+            "type": "string",
+            "description": "The name as it is written on the release."
+          },
+          "joinPhrase": {
+            "type": "string",
+            "description": "What follows the name when several artists are credited, for example ` & `."
+          }
+        }
+      },
+      "ArtworkAnswer": {
+        "type": "object",
+        "description": "Pictures of a title or an item.",
+        "required": [
+          "images",
+          "freshness"
+        ],
+        "properties": {
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Image"
+            },
+            "description": "Each with the address of its provider and the address it is served at here (`local`)."
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/Freshness"
+          }
+        }
+      },
+      "BTreeMap": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        },
+        "propertyNames": {
+          "type": "string"
+        }
       },
       "BackupDetail": {
         "type": "object",
@@ -3542,6 +5489,85 @@
           }
         }
       },
+      "CacheLimits": {
+        "type": "object",
+        "description": "How much the cache may hold.",
+        "required": [
+          "maxMegabytes",
+          "keepStaleDays",
+          "imageMaxMegabytes",
+          "imageKeepDays"
+        ],
+        "properties": {
+          "maxMegabytes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The most megabytes of answers kept; the least recently used go first.",
+            "minimum": 0
+          },
+          "keepStaleDays": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many days an answer is kept after it went out of date, to be served when its\nprovider cannot be asked.",
+            "minimum": 0
+          },
+          "imageMaxMegabytes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The most megabytes of pictures kept.",
+            "minimum": 0
+          },
+          "imageKeepDays": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many days a picture is kept after it was last asked for.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "CacheStatistics": {
+        "type": "object",
+        "description": "What the cache holds.",
+        "required": [
+          "classes",
+          "entries",
+          "bytes",
+          "images",
+          "imageBytes",
+          "limits"
+        ],
+        "properties": {
+          "classes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClassStatistics"
+            },
+            "description": "Answers kept, by provider and class."
+          },
+          "entries": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "images": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Pictures kept in the data directory."
+          },
+          "imageBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes of those pictures, with their resized copies."
+          },
+          "limits": {
+            "$ref": "#/components/schemas/CacheLimits"
+          }
+        }
+      },
       "Cancelled": {
         "type": "object",
         "required": [
@@ -3551,6 +5577,36 @@
           "cancelled": {
             "type": "boolean",
             "description": "Whether a restore was waiting."
+          }
+        }
+      },
+      "Capability": {
+        "type": "string",
+        "description": "What a provider can do.",
+        "enum": [
+          "search",
+          "lookup",
+          "details",
+          "credits",
+          "artwork",
+          "crossReferences",
+          "sceneMappings",
+          "animeMappings"
+        ]
+      },
+      "Certification": {
+        "type": "object",
+        "description": "The age rating of a title in one country.",
+        "required": [
+          "country",
+          "rating"
+        ],
+        "properties": {
+          "country": {
+            "type": "string"
+          },
+          "rating": {
+            "type": "string"
           }
         }
       },
@@ -3572,6 +5628,58 @@
           }
         }
       },
+      "Class": {
+        "type": "string",
+        "description": "What kind of answer a request gives; decides how long the answer is kept.",
+        "enum": [
+          "search",
+          "details",
+          "children",
+          "artwork",
+          "crossReference",
+          "sceneMapping",
+          "animeList"
+        ]
+      },
+      "ClassStatistics": {
+        "type": "object",
+        "description": "What the cache holds for one provider and class.",
+        "required": [
+          "provider",
+          "class",
+          "entries",
+          "notFound",
+          "expired",
+          "bytes"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "class": {
+            "type": "string"
+          },
+          "entries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Answers kept, including the ones that say \"not found\"."
+          },
+          "notFound": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Of those, the ones that say \"not found\"."
+          },
+          "expired": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Of those, the ones past their time."
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "Cleared": {
         "type": "object",
         "required": [
@@ -3583,6 +5691,29 @@
             "format": "int64",
             "description": "How many records were deleted.",
             "minimum": 0
+          }
+        }
+      },
+      "CollectionRef": {
+        "type": "object",
+        "description": "The collection a film belongs to.",
+        "required": [
+          "ids",
+          "title",
+          "images"
+        ],
+        "properties": {
+          "ids": {
+            "$ref": "#/components/schemas/BTreeMap"
+          },
+          "title": {
+            "type": "string"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Image"
+            }
           }
         }
       },
@@ -3657,6 +5788,34 @@
           }
         }
       },
+      "Company": {
+        "type": "object",
+        "description": "A network, studio or production company.",
+        "required": [
+          "name",
+          "country",
+          "kind",
+          "ids"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "description": "`network`, `studio` or `production`."
+          },
+          "ids": {
+            "$ref": "#/components/schemas/BTreeMap"
+          }
+        }
+      },
       "ConfigCopy": {
         "type": "string",
         "description": "What an archive holds of the configuration file.",
@@ -3666,6 +5825,138 @@
           "secretsRemoved",
           "leftOut"
         ]
+      },
+      "CredentialStatus": {
+        "type": "object",
+        "description": "One credential of a provider, as far as anyone outside the gateway may know it.",
+        "required": [
+          "name",
+          "label",
+          "required",
+          "isSet"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "isSet": {
+            "type": "boolean",
+            "description": "Whether the user has entered a value. The value itself is never given out."
+          }
+        }
+      },
+      "CredentialsChange": {
+        "type": "object",
+        "description": "New values for some credentials of a provider.",
+        "required": [
+          "credentials"
+        ],
+        "properties": {
+          "credentials": {
+            "type": "object",
+            "description": "By the name of the credential (`credentials[].name` of the provider): the new value,\nor `null` or an empty text to clear it. Credentials left out stay as they are.",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "Credit": {
+        "type": "object",
+        "description": "A person's part in a title.",
+        "required": [
+          "kind",
+          "name",
+          "character",
+          "job",
+          "department",
+          "order",
+          "ids",
+          "images"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/CreditKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "character": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "job": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "department": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "order": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Position in the billing; lower comes first."
+          },
+          "ids": {
+            "$ref": "#/components/schemas/BTreeMap"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Image"
+            }
+          }
+        }
+      },
+      "CreditKind": {
+        "type": "string",
+        "description": "Whether a person appears in a title or worked on it.",
+        "enum": [
+          "cast",
+          "crew"
+        ]
+      },
+      "CreditsAnswer": {
+        "type": "object",
+        "description": "The people of a title.",
+        "required": [
+          "credits",
+          "freshness"
+        ],
+        "properties": {
+          "credits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Credit"
+            }
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/Freshness"
+          }
+        }
       },
       "DataField": {
         "type": "object",
@@ -3738,6 +6029,125 @@
           }
         }
       },
+      "Episode": {
+        "type": "object",
+        "description": "One episode of a series.",
+        "required": [
+          "ids",
+          "season",
+          "number",
+          "absoluteNumber",
+          "airsAfterSeason",
+          "airsBeforeSeason",
+          "airsBeforeEpisode",
+          "title",
+          "overview",
+          "airDate",
+          "airDateUtc",
+          "runtime",
+          "finale",
+          "ratings",
+          "images"
+        ],
+        "properties": {
+          "ids": {
+            "$ref": "#/components/schemas/BTreeMap"
+          },
+          "season": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0 for a special."
+          },
+          "number": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "absoluteNumber": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Position in the series counted without seasons, as anime is numbered."
+          },
+          "airsAfterSeason": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "For a special: the season it is shown after."
+          },
+          "airsBeforeSeason": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "For a special: the season it is shown within, before the episode below."
+          },
+          "airsBeforeEpisode": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "airDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "airDateUtc": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "runtime": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Length in minutes."
+          },
+          "finale": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`season`, `midseason` or `series` when the episode is a finale."
+          },
+          "ratings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Rating"
+            }
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Image"
+            }
+          }
+        }
+      },
       "ErrorBody": {
         "type": "object",
         "description": "Error body returned by every API endpoint.",
@@ -3748,7 +6158,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Stable identifier of the kind of error: `not_found`, `invalid`, `conflict`,\n`safe_mode`, `refused` or `internal`."
+            "description": "Stable identifier of the kind of error: `not_found`, `invalid`, `conflict`,\n`safe_mode`, `refused`, `unavailable` or `internal`."
           },
           "message": {
             "type": "string"
@@ -3884,6 +6294,45 @@
         ],
         "description": "One message on the realtime channel; `type` says which kind."
       },
+      "Freshness": {
+        "type": "object",
+        "description": "How current an answer is and where it came from.",
+        "required": [
+          "stale",
+          "staleSince",
+          "fetchedAt",
+          "sources"
+        ],
+        "properties": {
+          "stale": {
+            "type": "boolean",
+            "description": "At least one part of the answer is older than it should be, because its provider could not be asked."
+          },
+          "staleSince": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Since when the oldest such part has been out of date."
+          },
+          "fetchedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the oldest part of the answer was fetched from its provider."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceReport"
+            },
+            "description": "Every provider that was considered, in the order of the settings."
+          }
+        }
+      },
       "HealthIssue": {
         "type": "object",
         "required": [
@@ -3916,6 +6365,216 @@
             "minimum": 0
           }
         }
+      },
+      "Hit": {
+        "type": "object",
+        "description": "One result of a search or of a lookup by identifier.",
+        "required": [
+          "source",
+          "ids",
+          "title",
+          "originalTitle",
+          "year",
+          "date",
+          "overview",
+          "kind",
+          "disambiguation",
+          "artist",
+          "country",
+          "status",
+          "score",
+          "images"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "The provider that gave the result."
+          },
+          "ids": {
+            "$ref": "#/components/schemas/BTreeMap"
+          },
+          "title": {
+            "type": "string"
+          },
+          "originalTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "First showing, first release or founding, as far as it is known."
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What kind of thing this is in the provider's words, for example `Group` or `Album`."
+          },
+          "disambiguation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For an album: the artists it is credited to, written out."
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "How well the result fits the search, when the provider says; higher is better."
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Image"
+            }
+          }
+        }
+      },
+      "Hits": {
+        "type": "object",
+        "description": "Results of a search or lookup, with where they came from.",
+        "required": [
+          "results",
+          "freshness"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Hit"
+            }
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/Freshness"
+          }
+        }
+      },
+      "Image": {
+        "type": "object",
+        "description": "A picture of a title, a person or an item, as a provider lists it.",
+        "required": [
+          "kind",
+          "url",
+          "local",
+          "source",
+          "language",
+          "season",
+          "width",
+          "height",
+          "score"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ImageKind"
+          },
+          "url": {
+            "type": "string",
+            "description": "Where the provider serves the picture."
+          },
+          "local": {
+            "type": "string",
+            "description": "Where this application serves its own copy, relative to the root of the API."
+          },
+          "source": {
+            "type": "string",
+            "description": "The provider that listed the picture."
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "season": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The season the picture belongs to, when it is the picture of one season."
+          },
+          "width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "How the provider ranks the picture among its like; higher is better."
+          }
+        }
+      },
+      "ImageKind": {
+        "type": "string",
+        "description": "What a picture shows.",
+        "enum": [
+          "poster",
+          "fanart",
+          "banner",
+          "logo",
+          "clearart",
+          "thumb",
+          "disc",
+          "headshot",
+          "screenshot",
+          "cover",
+          "other"
+        ]
       },
       "Item": {
         "type": "object",
@@ -4037,6 +6696,38 @@
         },
         "additionalProperties": false
       },
+      "Kind": {
+        "type": "string",
+        "description": "The kind of thing metadata is about. A provider serves one or more kinds; a media type\nneeds exactly one.",
+        "enum": [
+          "movie",
+          "series",
+          "music"
+        ]
+      },
+      "Label": {
+        "type": "object",
+        "description": "The label that put a release out.",
+        "required": [
+          "name",
+          "catalogNumber",
+          "ids"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "catalogNumber": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ids": {
+            "$ref": "#/components/schemas/BTreeMap"
+          }
+        }
+      },
       "Level": {
         "type": "string",
         "enum": [
@@ -4044,6 +6735,48 @@
           "warning",
           "error"
         ]
+      },
+      "LimitStatus": {
+        "type": "object",
+        "description": "The rate limit kept for a provider.",
+        "required": [
+          "requests",
+          "perSeconds",
+          "source"
+        ],
+        "properties": {
+          "requests": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "perSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "description": "Whether the provider publishes the limit or it was chosen here."
+          }
+        }
+      },
+      "Link": {
+        "type": "object",
+        "description": "A page about an artist or an album somewhere else.",
+        "required": [
+          "kind",
+          "url"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "What the page is, as the provider names it, for example `discogs`."
+          },
+          "url": {
+            "type": "string"
+          }
+        }
       },
       "LogFile": {
         "type": "object",
@@ -4212,6 +6945,75 @@
           }
         }
       },
+      "MappingsAnswer": {
+        "type": "object",
+        "description": "How the release scene and AniDB number a series.",
+        "required": [
+          "sceneNumbers",
+          "sceneNames",
+          "anime",
+          "freshness"
+        ],
+        "properties": {
+          "sceneNumbers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SceneNumber"
+            },
+            "description": "Episodes whose scene numbering differs from the provider's (TheXEM)."
+          },
+          "sceneNames": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SceneName"
+            },
+            "description": "The names the scene gives the series, by season (TheXEM)."
+          },
+          "anime": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnimeEntry"
+            },
+            "description": "The AniDB entries of the series with their numbering (Anime-Lists)."
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/Freshness"
+          }
+        }
+      },
+      "MediaSources": {
+        "type": "object",
+        "description": "A media type that has metadata, and the providers it can take it from.",
+        "required": [
+          "id",
+          "plural",
+          "kind",
+          "declared",
+          "choices"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The identifier of the media type."
+          },
+          "plural": {
+            "type": "string",
+            "description": "What its titles are called: `Movies`."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/Kind",
+            "description": "The kind of metadata it takes."
+          },
+          "declared": {
+            "$ref": "#/components/schemas/SourceOrder",
+            "description": "The order the media type declared, used until the user sets one."
+          },
+          "choices": {
+            "$ref": "#/components/schemas/SourceOrder",
+            "description": "Every provider each list may hold, in no particular order."
+          }
+        }
+      },
       "MediaTypeDescriptor": {
         "type": "object",
         "description": "How a media type presents itself. Everything the interface needs to give the type its own\narea comes from here: nothing about a media type is written into the interface.",
@@ -4302,6 +7104,45 @@
           }
         }
       },
+      "Medium": {
+        "type": "object",
+        "description": "One disc, record or other medium of a release.",
+        "required": [
+          "position",
+          "title",
+          "format",
+          "trackCount",
+          "tracks"
+        ],
+        "properties": {
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trackCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Track"
+            }
+          }
+        }
+      },
       "MonitoredInput": {
         "type": "object",
         "required": [
@@ -4326,6 +7167,225 @@
           }
         },
         "additionalProperties": false
+      },
+      "Movie": {
+        "type": "object",
+        "description": "A film with everything the providers know about it.",
+        "required": [
+          "ids",
+          "title",
+          "originalTitle",
+          "originalLanguage",
+          "overview",
+          "tagline",
+          "year",
+          "status",
+          "runtime",
+          "inCinemas",
+          "digitalRelease",
+          "physicalRelease",
+          "releaseDates",
+          "certifications",
+          "genres",
+          "keywords",
+          "studios",
+          "ratings",
+          "popularity",
+          "website",
+          "trailer",
+          "alternateTitles",
+          "translations",
+          "images",
+          "collection",
+          "credits",
+          "recommendations",
+          "sources"
+        ],
+        "properties": {
+          "ids": {
+            "$ref": "#/components/schemas/BTreeMap",
+            "description": "Identifiers of the film at every provider that knows it, by scheme (`tmdb`, `imdb`, `tvdb`)."
+          },
+          "title": {
+            "type": "string"
+          },
+          "originalTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originalLanguage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO 639 code of the language the film was made in."
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tagline": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The state of the film as the provider words it, for example `Released`."
+          },
+          "runtime": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Length in minutes."
+          },
+          "inCinemas": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The earliest theatrical release."
+          },
+          "digitalRelease": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The earliest digital release."
+          },
+          "physicalRelease": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The earliest release on disc."
+          },
+          "releaseDates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleaseDate"
+            },
+            "description": "Every release in every country, as far as the provider lists them."
+          },
+          "certifications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Certification"
+            }
+          },
+          "genres": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "keywords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "studios": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Company"
+            }
+          },
+          "ratings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Rating"
+            }
+          },
+          "popularity": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "website": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trailer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The identifier of a trailer on YouTube."
+          },
+          "alternateTitles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlternateTitle"
+            }
+          },
+          "translations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Translation"
+            }
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Image"
+            }
+          },
+          "collection": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CollectionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "credits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Credit"
+            }
+          },
+          "recommendations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BTreeMap"
+            },
+            "description": "Identifiers of films the provider recommends beside this one."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The providers this answer was put together from, the first being the one most of it comes from."
+          }
+        }
       },
       "NewCommand": {
         "type": "object",
@@ -4521,6 +7581,20 @@
         },
         "additionalProperties": false
       },
+      "Outcome": {
+        "type": "string",
+        "description": "What became of asking one provider.",
+        "enum": [
+          "used",
+          "missing",
+          "noKey",
+          "keyRejected",
+          "rateLimited",
+          "unreachable",
+          "noIdentifier",
+          "notAsked"
+        ]
+      },
       "Page_LogRecord": {
         "type": "object",
         "description": "One page of a longer list.",
@@ -4605,6 +7679,11 @@
           }
         }
       },
+      "Picture": {
+        "type": "string",
+        "format": "binary",
+        "description": "The bytes of a picture."
+      },
       "Pong": {
         "type": "object",
         "required": [
@@ -4623,6 +7702,368 @@
           "high",
           "normal",
           "low"
+        ]
+      },
+      "ProviderStatus": {
+        "type": "object",
+        "description": "A provider with what it can do and how it is doing.",
+        "required": [
+          "id",
+          "name",
+          "website",
+          "kinds",
+          "capabilities",
+          "hosts",
+          "credentials",
+          "configured",
+          "healthy",
+          "keyRejected",
+          "rateLimited",
+          "rateLimitedUntil",
+          "limit",
+          "asksForContact",
+          "lastSuccess",
+          "lastError",
+          "lastErrorAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "website": {
+            "type": "string"
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Kind"
+            },
+            "description": "The kinds of media the provider serves."
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Capability"
+            }
+          },
+          "hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The hosts the provider is read from."
+          },
+          "credentials": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CredentialStatus"
+            }
+          },
+          "configured": {
+            "type": "boolean",
+            "description": "Every credential the provider requires is set."
+          },
+          "healthy": {
+            "type": "boolean",
+            "description": "Configured, its key not refused, and its last answer not an error."
+          },
+          "keyRejected": {
+            "type": "boolean"
+          },
+          "rateLimited": {
+            "type": "boolean",
+            "description": "The provider has asked us to stay away for now."
+          },
+          "rateLimitedUntil": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "limit": {
+            "$ref": "#/components/schemas/LimitStatus"
+          },
+          "asksForContact": {
+            "type": "boolean",
+            "description": "The provider asks its clients for a way to reach their operator."
+          },
+          "lastSuccess": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastErrorAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "PurgeRequest": {
+        "type": "object",
+        "description": "What to purge.",
+        "properties": {
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only the answers of this provider; of every provider when left out."
+          },
+          "class": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Class",
+                "description": "Only answers of this class; of every class when left out."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expiredOnly": {
+            "type": "boolean",
+            "description": "Only answers that are past their time."
+          },
+          "images": {
+            "type": "boolean",
+            "description": "Also the pictures kept in the data directory."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Rating": {
+        "type": "object",
+        "description": "A rating on a scale from 0 to 10, with the number of votes when the provider gives it.",
+        "required": [
+          "source",
+          "value",
+          "votes"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number",
+            "format": "double"
+          },
+          "votes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "RefreshRequest": {
+        "type": "object",
+        "description": "What to refresh.",
+        "properties": {
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only the answers of this provider; of every provider when left out."
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Also the answers that are still within their time; only the ones past it when false."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Release": {
+        "type": "object",
+        "description": "One edition of an album.",
+        "required": [
+          "ids",
+          "title",
+          "status",
+          "disambiguation",
+          "country",
+          "releaseDate",
+          "events",
+          "labels",
+          "barcode",
+          "packaging",
+          "language",
+          "artists",
+          "media",
+          "trackCount",
+          "durationMs"
+        ],
+        "properties": {
+          "ids": {
+            "$ref": "#/components/schemas/BTreeMap"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disambiguation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "releaseDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleaseEvent"
+            }
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Label"
+            }
+          },
+          "barcode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "packaging": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "artists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtistCredit"
+            }
+          },
+          "media": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Medium"
+            }
+          },
+          "trackCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "durationMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "ReleaseDate": {
+        "type": "object",
+        "description": "One release of a film in one country.",
+        "required": [
+          "country",
+          "kind",
+          "date",
+          "certification",
+          "note"
+        ],
+        "properties": {
+          "country": {
+            "type": "string",
+            "description": "ISO 3166 code of the country."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ReleaseKind"
+          },
+          "date": {
+            "type": "string",
+            "format": "date"
+          },
+          "certification": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ReleaseEvent": {
+        "type": "object",
+        "description": "Where and when a release came out.",
+        "required": [
+          "country",
+          "date"
+        ],
+        "properties": {
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A date as far as it is known: a year, a year and month, or a day."
+          }
+        }
+      },
+      "ReleaseKind": {
+        "type": "string",
+        "description": "How a film was released.",
+        "enum": [
+          "premiere",
+          "limitedTheatrical",
+          "theatrical",
+          "digital",
+          "physical",
+          "television"
         ]
       },
       "RestartRequired": {
@@ -4731,6 +8172,323 @@
               "$ref": "#/components/schemas/UnmappedFolder"
             },
             "description": "Folders inside the root folder that no tracked version uses. Filled only when asked for."
+          }
+        }
+      },
+      "SceneName": {
+        "type": "object",
+        "description": "A name the release scene uses for a series.",
+        "required": [
+          "title",
+          "season",
+          "source"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "season": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The season the name is used for; none when it is used for all of them."
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "SceneNumber": {
+        "type": "object",
+        "description": "How one episode is numbered by the release scene.",
+        "required": [
+          "season",
+          "episode",
+          "absolute",
+          "sceneSeason",
+          "sceneEpisode",
+          "sceneAbsolute"
+        ],
+        "properties": {
+          "season": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "episode": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "absolute": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "sceneSeason": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "sceneEpisode": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "sceneAbsolute": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "Season": {
+        "type": "object",
+        "description": "One season of a series.",
+        "required": [
+          "number",
+          "title",
+          "overview",
+          "airDate",
+          "episodeCount",
+          "ids",
+          "images"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0 is the season of specials."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "airDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "episodeCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "ids": {
+            "$ref": "#/components/schemas/BTreeMap"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Image"
+            }
+          }
+        }
+      },
+      "Series": {
+        "type": "object",
+        "description": "A series with its seasons and episodes.",
+        "required": [
+          "ids",
+          "title",
+          "originalTitle",
+          "originalLanguage",
+          "originalCountry",
+          "overview",
+          "status",
+          "firstAired",
+          "lastAired",
+          "year",
+          "runtime",
+          "airTime",
+          "airDays",
+          "networks",
+          "certifications",
+          "genres",
+          "ratings",
+          "popularity",
+          "website",
+          "alternateTitles",
+          "translations",
+          "images",
+          "seasons",
+          "episodes",
+          "credits",
+          "sources"
+        ],
+        "properties": {
+          "ids": {
+            "$ref": "#/components/schemas/BTreeMap",
+            "description": "Identifiers of the series at every provider that knows it, by scheme (`tvdb`, `tmdb`, `imdb`, `tvmaze`, `tvrage`)."
+          },
+          "title": {
+            "type": "string"
+          },
+          "originalTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originalLanguage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "originalCountry": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The state of the series as the provider words it, for example `Continuing` or `Ended`."
+          },
+          "firstAired": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "lastAired": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "runtime": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Usual length of an episode in minutes."
+          },
+          "airTime": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Time of day of the first showing, in the network's own time zone."
+          },
+          "airDays": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Company"
+            }
+          },
+          "certifications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Certification"
+            }
+          },
+          "genres": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ratings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Rating"
+            }
+          },
+          "popularity": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "website": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "alternateTitles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlternateTitle"
+            }
+          },
+          "translations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Translation"
+            }
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Image"
+            }
+          },
+          "seasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Season"
+            }
+          },
+          "episodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Episode"
+            }
+          },
+          "credits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Credit"
+            }
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -4880,6 +8638,42 @@
           }
         }
       },
+      "SettingsView": {
+        "type": "object",
+        "description": "The settings of the gateway as the user sees them: every media type that has metadata\nwith the order in force for it, whether the user set it or the type declared it.",
+        "required": [
+          "contact",
+          "longestWaitSeconds",
+          "sources",
+          "cache"
+        ],
+        "properties": {
+          "contact": {
+            "type": "string",
+            "description": "How the operator of this installation can be reached, sent to providers that ask for\nit: an e-mail address or the address of a page. Empty to send none."
+          },
+          "longestWaitSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The longest a request waits for a provider's rate limit, in seconds, before the next\nprovider or the cache is used instead. At most 120.",
+            "minimum": 0
+          },
+          "sources": {
+            "type": "object",
+            "description": "The order of providers for each media type, by the identifier of the type. A type\nthat is left out goes back to the order it declared.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SourceOrder"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "cache": {
+            "$ref": "#/components/schemas/CacheLimits"
+          }
+        },
+        "additionalProperties": false
+      },
       "SortKey": {
         "type": "object",
         "description": "Something the list of a media type's titles can be ordered by.",
@@ -4894,6 +8688,86 @@
           },
           "label": {
             "type": "string"
+          }
+        }
+      },
+      "SourceOrder": {
+        "type": "object",
+        "description": "The providers one media type takes its metadata from, each list in order of preference.",
+        "required": [
+          "lookup",
+          "artwork",
+          "mappings"
+        ],
+        "properties": {
+          "lookup": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Providers of search, lookup and details. The first that knows a title supplies it;\nthe ones after it fill what it left empty."
+          },
+          "artwork": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Providers of artwork."
+          },
+          "mappings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Providers of scene and anime numbering."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SourceReport": {
+        "type": "object",
+        "description": "What one provider contributed to an answer, or why it did not.",
+        "required": [
+          "provider",
+          "outcome",
+          "detail",
+          "stale",
+          "staleSince",
+          "fetchedAt"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/Outcome"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "More about the outcome, in words."
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "The provider's part was served from the cache after it had expired."
+          },
+          "staleSince": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Since when the provider's part has been out of date."
+          },
+          "fetchedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the oldest part taken from this provider was fetched."
           }
         }
       },
@@ -5149,6 +9023,28 @@
         },
         "additionalProperties": false
       },
+      "TestResult": {
+        "type": "object",
+        "description": "What became of testing a provider.",
+        "required": [
+          "ok",
+          "message",
+          "provider"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "The provider answered and accepted the credentials."
+          },
+          "message": {
+            "type": "string",
+            "description": "What the provider said, or why it could not be asked."
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ProviderStatus"
+          }
+        }
+      },
       "Title": {
         "type": "object",
         "required": [
@@ -5219,6 +9115,51 @@
           }
         }
       },
+      "TitleAnswer": {
+        "type": "object",
+        "description": "One title in full. Exactly one of `movie`, `series` and `artist` is set: the one of the\nmedia type's kind.",
+        "required": [
+          "movie",
+          "series",
+          "artist",
+          "freshness"
+        ],
+        "properties": {
+          "movie": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Movie"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "series": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Series"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "artist": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Artist"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/Freshness"
+          }
+        }
+      },
       "TitleDetail": {
         "allOf": [
           {
@@ -5239,6 +9180,75 @@
             }
           }
         ]
+      },
+      "Track": {
+        "type": "object",
+        "description": "One track of one medium.",
+        "required": [
+          "ids",
+          "title",
+          "number",
+          "position",
+          "durationMs",
+          "artists"
+        ],
+        "properties": {
+          "ids": {
+            "$ref": "#/components/schemas/BTreeMap",
+            "description": "Identifiers of the track (`musicbrainz`) and of the recording on it (`recording`)."
+          },
+          "title": {
+            "type": "string"
+          },
+          "number": {
+            "type": "string",
+            "description": "The number as printed, for example `A2`."
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Position on its medium, from 1."
+          },
+          "durationMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "artists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtistCredit"
+            }
+          }
+        }
+      },
+      "Translation": {
+        "type": "object",
+        "description": "Title and overview in one language.",
+        "required": [
+          "language",
+          "title",
+          "overview"
+        ],
+        "properties": {
+          "language": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "Trigger": {
         "type": "string",
@@ -5425,6 +9435,10 @@
     {
       "name": "Events",
       "description": "The realtime channel"
+    },
+    {
+      "name": "Metadata",
+      "description": "What the metadata providers know about titles, through the gateway and its cache"
     }
   ]
 }

@@ -231,6 +231,7 @@ pub struct SearchQuery {
     /// Only titles of this year, where the provider can tell.
     pub year: Option<i32>,
     /// `title` to search titles; `item` to search what is below them (albums, for music).
+    #[param(inline)]
     pub scope: Scope,
     /// For a search of albums: the artist they are by.
     pub artist: Option<String>,
@@ -452,6 +453,7 @@ pub async fn credits(
 #[into_params(parameter_in = Query)]
 pub struct ArtworkQuery {
     /// `title` for pictures of the title; `item` for those of an item below it (an album).
+    #[param(inline)]
     pub scope: Scope,
 }
 

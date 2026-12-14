@@ -16,6 +16,7 @@ const SETTINGS: SectionTab[] = [
   { to: "/settings/general", label: "General", icon: "settings" },
   { to: "/settings/root-folders", label: "Root folders", icon: "folder" },
   { to: "/settings/tags", label: "Tags", icon: "tag" },
+  { to: "/settings/metadata", label: "Metadata", icon: "library" },
 ];
 
 function Section({ title, tabs }: { title: string; tabs: SectionTab[] }) {

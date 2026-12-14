@@ -371,6 +371,327 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/metadata/cache": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the cache holds, by provider and class, and the pictures kept. */
+        get: operations["getMetadataCache"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/cache/purge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queues the removal of cached answers, and of the kept pictures when asked. */
+        post: operations["purgeMetadataCache"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/cache/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queues asking the providers again for cached answers: those past their time, or all of
+         *     them. Each is asked with its validators, so an unchanged answer costs the provider little.
+         */
+        post: operations["refreshMetadataCache"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A picture of a provider, served from the data directory: fetched once and kept, so that
+         *     the browser never has to contact a provider.
+         */
+        get: operations["getMetadataImage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/mediatype": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every media type that has metadata, with the providers each of its lists can hold and
+         *     the order it uses until the user sets one.
+         */
+        get: operations["listMetadataMediaTypes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/provider": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every metadata provider, with what it can do and how it is doing. */
+        get: operations["listMetadataProviders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/provider/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One metadata provider. */
+        get: operations["getMetadataProvider"];
+        /**
+         * Sets or clears the credentials of a provider, such as its API key.
+         * @description The values are stored and used, never given out again: the provider shows only whether
+         *     each is set. Setting a credential forgets that the provider refused the one before.
+         */
+        put: operations["setMetadataCredentials"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/provider/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks a provider for something small, past the cache, with the credentials that are set.
+         * @description The answer says whether the provider accepted them; a provider that refuses its key is
+         *     marked so until its key is changed or it answers again.
+         */
+        post: operations["testMetadataProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The settings of the gateway: the contact sent to providers that ask for one, how long to
+         *     wait for a rate limit, the order of providers for each media type and the cache limits.
+         */
+        get: operations["getMetadataSettings"];
+        /**
+         * Changes the settings of the gateway, all at once.
+         * @description Each order may name only providers that serve the media type and can do what the list is
+         *     for; nothing is saved when any part is refused.
+         */
+        put: operations["putMetadataSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/{mediaType}/album/{source}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One album with its releases, media and tracks. Only music has items that are looked up on
+         *     their own.
+         */
+        get: operations["getMetadataAlbum"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/{mediaType}/artwork/{source}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Pictures of a title, or of an item below it, from every artwork provider of the media type
+         *     that can be asked, in the order of the settings.
+         */
+        get: operations["getMetadataArtwork"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/{mediaType}/credits/{source}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The cast and crew of a title, from the first provider in the media type's order that
+         *     lists any.
+         */
+        get: operations["getMetadataCredits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/{mediaType}/lookup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Finds a media type's titles by an identifier of some provider: the results of the first
+         *     provider in the media type's order that can look such identifiers up and knows it.
+         */
+        get: operations["lookupMetadata"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/{mediaType}/mapping/{source}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scene numbering, scene names and anime mappings of a series, each from the first mapping
+         *     provider of the media type that has them. A series nobody maps has empty lists.
+         */
+        get: operations["getMetadataMappings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/{mediaType}/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Searches a media type's providers by words: the results of the first provider in the
+         *     media type's order that has any.
+         */
+        get: operations["searchMetadata"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/{mediaType}/title/{source}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One title in full, put together from the media type's providers in its order.
+         * @description The first provider that has the title gives every field it has; the providers after it
+         *     fill only what is still empty, add identifiers, ratings and pictures, and fill in the
+         *     episodes the first one has with what they know of the same season and number.
+         */
+        get: operations["getMetadataTitle"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/openapi.json": {
         parameters: {
             query?: never;
@@ -788,11 +1109,150 @@ export interface components {
     schemas: {
         /** @enum {string} */
         Action: "created" | "updated" | "deleted" | "sync";
+        /** @description An album: what MusicBrainz calls a release group, with its editions. */
+        Album: {
+            /** @description Identifiers of the album by scheme; `musicbrainz` is the release group. */
+            ids: components["schemas"]["BTreeMap"];
+            title: string;
+            disambiguation: string | null;
+            /** @description The primary type, for example `Album`, `Single` or `EP`. */
+            kind: string | null;
+            secondaryTypes: string[];
+            /** @description Date of the first release, as far as it is known. */
+            releaseDate: string | null;
+            overview: string | null;
+            genres: string[];
+            ratings: components["schemas"]["Rating"][];
+            links: components["schemas"]["Link"][];
+            images: components["schemas"]["Image"][];
+            artists: components["schemas"]["ArtistCredit"][];
+            /** @description The editions with their media and tracks. Empty in the list of an artist's albums. */
+            releases: components["schemas"]["Release"][];
+            sources: string[];
+        };
+        /** @description One album with its releases. */
+        AlbumAnswer: {
+            album: components["schemas"]["Album"];
+            freshness: components["schemas"]["Freshness"];
+        };
+        /** @description Another name a title goes by. */
+        AlternateTitle: {
+            title: string;
+            /** @description ISO 639 code of the language of the name. */
+            language: string | null;
+            /** @description ISO 3166 code of the country where the name is used. */
+            country: string | null;
+            /** @description What the provider calls this kind of name, for example `working title`. */
+            kind: string | null;
+            /**
+             * Format: int32
+             * @description The season the name applies to, when it is the name of one season only.
+             */
+            season: number | null;
+            source: string;
+        };
+        /** @description One anime as AniDB counts them, and where it is found elsewhere. */
+        AnimeEntry: {
+            /** Format: int64 */
+            anidb: number;
+            name: string | null;
+            /** Format: int64 */
+            tvdb: number | null;
+            /** @description What the anime is when it is not a series with a TVDB identifier, for example `movie` or `OVA`. */
+            tvdbKind: string | null;
+            /**
+             * Format: int32
+             * @description The TVDB season this anime is; none with `absolute`.
+             */
+            tvdbSeason: number | null;
+            /** @description The anime is numbered across seasons, without season numbers. */
+            absolute: boolean;
+            /**
+             * Format: int32
+             * @description Added to an AniDB episode number to get the TVDB one.
+             */
+            episodeOffset: number;
+            /** Format: int64 */
+            tmdbSeries: number | null;
+            /** Format: int32 */
+            tmdbSeason: number | null;
+            /** Format: int32 */
+            tmdbOffset: number;
+            tmdbMovies: number[];
+            imdb: string[];
+            mappings: components["schemas"]["AnimeSeasonMap"][];
+        };
+        /** @description Which episodes of another numbering one episode of an anime corresponds to. */
+        AnimeEpisodeMap: {
+            /** Format: int32 */
+            anidb: number;
+            /** @description The episodes it corresponds to; empty when it has no counterpart. */
+            others: number[];
+        };
+        /** @description How one season of an anime maps to a season elsewhere. */
+        AnimeSeasonMap: {
+            /** Format: int32 */
+            anidbSeason: number;
+            /** Format: int32 */
+            tvdbSeason: number | null;
+            /** Format: int32 */
+            tmdbSeason: number | null;
+            /**
+             * Format: int32
+             * @description First and last episode the offset applies to.
+             */
+            start: number | null;
+            /** Format: int32 */
+            end: number | null;
+            /** Format: int32 */
+            offset: number | null;
+            episodes: components["schemas"]["AnimeEpisodeMap"][];
+        };
         /**
          * Format: binary
          * @description A backup archive: the bytes of a zip file, as they are.
          */
         Archive: string;
+        /** @description An artist with the list of their albums. */
+        Artist: {
+            ids: components["schemas"]["BTreeMap"];
+            name: string;
+            sortName: string | null;
+            disambiguation: string | null;
+            /** @description `Person`, `Group` and the like. */
+            kind: string | null;
+            gender: string | null;
+            country: string | null;
+            area: string | null;
+            begin: string | null;
+            end: string | null;
+            ended: boolean;
+            overview: string | null;
+            genres: string[];
+            ratings: components["schemas"]["Rating"][];
+            aliases: components["schemas"]["AlternateTitle"][];
+            links: components["schemas"]["Link"][];
+            images: components["schemas"]["Image"][];
+            albums: components["schemas"]["Album"][];
+            sources: string[];
+        };
+        /** @description One of the artists a release is credited to. */
+        ArtistCredit: {
+            ids: components["schemas"]["BTreeMap"];
+            /** @description The name as it is written on the release. */
+            name: string;
+            /** @description What follows the name when several artists are credited, for example ` & `. */
+            joinPhrase: string;
+        };
+        /** @description Pictures of a title or an item. */
+        ArtworkAnswer: {
+            /** @description Each with the address of its provider and the address it is served at here (`local`). */
+            images: components["schemas"]["Image"][];
+            freshness: components["schemas"]["Freshness"];
+        };
+        BTreeMap: {
+            [key: string]: string;
+        };
         /** @description A backup, and what its archive says it holds. */
         BackupDetail: {
             /** Format: int64 */
@@ -862,9 +1322,63 @@ export interface components {
              */
             retentionDays: number;
         };
+        /** @description How much the cache may hold. */
+        CacheLimits: {
+            /**
+             * Format: int32
+             * @description The most megabytes of answers kept; the least recently used go first.
+             */
+            maxMegabytes: number;
+            /**
+             * Format: int32
+             * @description How many days an answer is kept after it went out of date, to be served when its
+             *     provider cannot be asked.
+             */
+            keepStaleDays: number;
+            /**
+             * Format: int32
+             * @description The most megabytes of pictures kept.
+             */
+            imageMaxMegabytes: number;
+            /**
+             * Format: int32
+             * @description How many days a picture is kept after it was last asked for.
+             */
+            imageKeepDays: number;
+        };
+        /** @description What the cache holds. */
+        CacheStatistics: {
+            /** @description Answers kept, by provider and class. */
+            classes: components["schemas"]["ClassStatistics"][];
+            /** Format: int64 */
+            entries: number;
+            /** Format: int64 */
+            bytes: number;
+            /**
+             * Format: int64
+             * @description Pictures kept in the data directory.
+             */
+            images: number;
+            /**
+             * Format: int64
+             * @description Bytes of those pictures, with their resized copies.
+             */
+            imageBytes: number;
+            limits: components["schemas"]["CacheLimits"];
+        };
         Cancelled: {
             /** @description Whether a restore was waiting. */
             cancelled: boolean;
+        };
+        /**
+         * @description What a provider can do.
+         * @enum {string}
+         */
+        Capability: "search" | "lookup" | "details" | "credits" | "artwork" | "crossReferences" | "sceneMappings" | "animeMappings";
+        /** @description The age rating of a title in one country. */
+        Certification: {
+            country: string;
+            rating: string;
         };
         /** @description One choice of a setting that takes one of a fixed set of values. */
         Choice: {
@@ -873,12 +1387,45 @@ export interface components {
             /** @description What is shown. */
             label: string;
         };
+        /**
+         * @description What kind of answer a request gives; decides how long the answer is kept.
+         * @enum {string}
+         */
+        Class: "search" | "details" | "children" | "artwork" | "crossReference" | "sceneMapping" | "animeList";
+        /** @description What the cache holds for one provider and class. */
+        ClassStatistics: {
+            provider: string;
+            class: string;
+            /**
+             * Format: int64
+             * @description Answers kept, including the ones that say "not found".
+             */
+            entries: number;
+            /**
+             * Format: int64
+             * @description Of those, the ones that say "not found".
+             */
+            notFound: number;
+            /**
+             * Format: int64
+             * @description Of those, the ones past their time.
+             */
+            expired: number;
+            /** Format: int64 */
+            bytes: number;
+        };
         Cleared: {
             /**
              * Format: int64
              * @description How many records were deleted.
              */
             removed: number;
+        };
+        /** @description The collection a film belongs to. */
+        CollectionRef: {
+            ids: components["schemas"]["BTreeMap"];
+            title: string;
+            images: components["schemas"]["Image"][];
         };
         Command: {
             /** Format: int64 */
@@ -902,11 +1449,62 @@ export interface components {
             durationMs: number | null;
             message: string | null;
         };
+        /** @description A network, studio or production company. */
+        Company: {
+            name: string;
+            country: string | null;
+            /** @description `network`, `studio` or `production`. */
+            kind: string;
+            ids: components["schemas"]["BTreeMap"];
+        };
         /**
          * @description What an archive holds of the configuration file.
          * @enum {string}
          */
         ConfigCopy: "unstated" | "absent" | "secretsRemoved" | "leftOut";
+        /** @description One credential of a provider, as far as anyone outside the gateway may know it. */
+        CredentialStatus: {
+            name: string;
+            label: string;
+            required: boolean;
+            /** @description Whether the user has entered a value. The value itself is never given out. */
+            isSet: boolean;
+        };
+        /** @description New values for some credentials of a provider. */
+        CredentialsChange: {
+            /**
+             * @description By the name of the credential (`credentials[].name` of the provider): the new value,
+             *     or `null` or an empty text to clear it. Credentials left out stay as they are.
+             */
+            credentials: {
+                [key: string]: string | null;
+            };
+        };
+        /** @description A person's part in a title. */
+        Credit: {
+            kind: components["schemas"]["CreditKind"];
+            name: string;
+            character: string | null;
+            job: string | null;
+            department: string | null;
+            /**
+             * Format: int32
+             * @description Position in the billing; lower comes first.
+             */
+            order: number | null;
+            ids: components["schemas"]["BTreeMap"];
+            images: components["schemas"]["Image"][];
+        };
+        /**
+         * @description Whether a person appears in a title or worked on it.
+         * @enum {string}
+         */
+        CreditKind: "cast" | "crew";
+        /** @description The people of a title. */
+        CreditsAnswer: {
+            credits: components["schemas"]["Credit"][];
+            freshness: components["schemas"]["Freshness"];
+        };
         /** @description One field of the data a title or an item carries, as the interface should show it. */
         DataField: {
             /** @description Name of the property inside `data`. */
@@ -939,11 +1537,54 @@ export interface components {
             /** Format: int64 */
             totalSpace: number;
         };
+        /** @description One episode of a series. */
+        Episode: {
+            ids: components["schemas"]["BTreeMap"];
+            /**
+             * Format: int32
+             * @description 0 for a special.
+             */
+            season: number;
+            /** Format: int32 */
+            number: number;
+            /**
+             * Format: int32
+             * @description Position in the series counted without seasons, as anime is numbered.
+             */
+            absoluteNumber: number | null;
+            /**
+             * Format: int32
+             * @description For a special: the season it is shown after.
+             */
+            airsAfterSeason: number | null;
+            /**
+             * Format: int32
+             * @description For a special: the season it is shown within, before the episode below.
+             */
+            airsBeforeSeason: number | null;
+            /** Format: int32 */
+            airsBeforeEpisode: number | null;
+            title: string | null;
+            overview: string | null;
+            /** Format: date */
+            airDate: string | null;
+            /** Format: date-time */
+            airDateUtc: string | null;
+            /**
+             * Format: int32
+             * @description Length in minutes.
+             */
+            runtime: number | null;
+            /** @description `season`, `midseason` or `series` when the episode is a finale. */
+            finale: string | null;
+            ratings: components["schemas"]["Rating"][];
+            images: components["schemas"]["Image"][];
+        };
         /** @description Error body returned by every API endpoint. */
         ErrorBody: {
             /**
              * @description Stable identifier of the kind of error: `not_found`, `invalid`, `conflict`,
-             *     `safe_mode`, `refused` or `internal`.
+             *     `safe_mode`, `refused`, `unavailable` or `internal`.
              */
             code: string;
             message: string;
@@ -986,6 +1627,23 @@ export interface components {
             /** @enum {string} */
             type: "ping";
         };
+        /** @description How current an answer is and where it came from. */
+        Freshness: {
+            /** @description At least one part of the answer is older than it should be, because its provider could not be asked. */
+            stale: boolean;
+            /**
+             * Format: date-time
+             * @description Since when the oldest such part has been out of date.
+             */
+            staleSince: string | null;
+            /**
+             * Format: date-time
+             * @description When the oldest part of the answer was fetched from its provider.
+             */
+            fetchedAt: string | null;
+            /** @description Every provider that was considered, in the order of the settings. */
+            sources: components["schemas"]["SourceReport"][];
+        };
         HealthIssue: {
             /** @description Name of the check that reported it. */
             source: string;
@@ -1001,6 +1659,67 @@ export interface components {
              */
             commandHistoryDays: number;
         };
+        /** @description One result of a search or of a lookup by identifier. */
+        Hit: {
+            /** @description The provider that gave the result. */
+            source: string;
+            ids: components["schemas"]["BTreeMap"];
+            title: string;
+            originalTitle: string | null;
+            /** Format: int32 */
+            year: number | null;
+            /** @description First showing, first release or founding, as far as it is known. */
+            date: string | null;
+            overview: string | null;
+            /** @description What kind of thing this is in the provider's words, for example `Group` or `Album`. */
+            kind: string | null;
+            disambiguation: string | null;
+            /** @description For an album: the artists it is credited to, written out. */
+            artist: string | null;
+            country: string | null;
+            status: string | null;
+            /**
+             * Format: double
+             * @description How well the result fits the search, when the provider says; higher is better.
+             */
+            score: number | null;
+            images: components["schemas"]["Image"][];
+        };
+        /** @description Results of a search or lookup, with where they came from. */
+        Hits: {
+            results: components["schemas"]["Hit"][];
+            freshness: components["schemas"]["Freshness"];
+        };
+        /** @description A picture of a title, a person or an item, as a provider lists it. */
+        Image: {
+            kind: components["schemas"]["ImageKind"];
+            /** @description Where the provider serves the picture. */
+            url: string;
+            /** @description Where this application serves its own copy, relative to the root of the API. */
+            local: string;
+            /** @description The provider that listed the picture. */
+            source: string;
+            language: string | null;
+            /**
+             * Format: int32
+             * @description The season the picture belongs to, when it is the picture of one season.
+             */
+            season: number | null;
+            /** Format: int32 */
+            width: number | null;
+            /** Format: int32 */
+            height: number | null;
+            /**
+             * Format: double
+             * @description How the provider ranks the picture among its like; higher is better.
+             */
+            score: number | null;
+        };
+        /**
+         * @description What a picture shows.
+         * @enum {string}
+         */
+        ImageKind: "poster" | "fanart" | "banner" | "logo" | "clearart" | "thumb" | "disc" | "headshot" | "screenshot" | "cover" | "other";
         Item: {
             /** Format: int64 */
             id: number;
@@ -1041,8 +1760,35 @@ export interface components {
             parentId?: number | null;
             items: components["schemas"]["NewItem"][];
         };
+        /**
+         * @description The kind of thing metadata is about. A provider serves one or more kinds; a media type
+         *     needs exactly one.
+         * @enum {string}
+         */
+        Kind: "movie" | "series" | "music";
+        /** @description The label that put a release out. */
+        Label: {
+            name: string;
+            catalogNumber: string | null;
+            ids: components["schemas"]["BTreeMap"];
+        };
         /** @enum {string} */
         Level: "notice" | "warning" | "error";
+        /** @description The rate limit kept for a provider. */
+        LimitStatus: {
+            /** Format: int32 */
+            requests: number;
+            /** Format: int64 */
+            perSeconds: number;
+            /** @description Whether the provider publishes the limit or it was chosen here. */
+            source: string;
+        };
+        /** @description A page about an artist or an album somewhere else. */
+        Link: {
+            /** @description What the page is, as the provider names it, for example `discogs`. */
+            kind: string;
+            url: string;
+        };
         /** @description A log file in the log directory. */
         LogFile: {
             name: string;
@@ -1127,6 +1873,29 @@ export interface components {
              */
             config: components["schemas"]["ConfigCopy"];
         };
+        /** @description How the release scene and AniDB number a series. */
+        MappingsAnswer: {
+            /** @description Episodes whose scene numbering differs from the provider's (TheXEM). */
+            sceneNumbers: components["schemas"]["SceneNumber"][];
+            /** @description The names the scene gives the series, by season (TheXEM). */
+            sceneNames: components["schemas"]["SceneName"][];
+            /** @description The AniDB entries of the series with their numbering (Anime-Lists). */
+            anime: components["schemas"]["AnimeEntry"][];
+            freshness: components["schemas"]["Freshness"];
+        };
+        /** @description A media type that has metadata, and the providers it can take it from. */
+        MediaSources: {
+            /** @description The identifier of the media type. */
+            id: string;
+            /** @description What its titles are called: `Movies`. */
+            plural: string;
+            /** @description The kind of metadata it takes. */
+            kind: components["schemas"]["Kind"];
+            /** @description The order the media type declared, used until the user sets one. */
+            declared: components["schemas"]["SourceOrder"];
+            /** @description Every provider each list may hold, in no particular order. */
+            choices: components["schemas"]["SourceOrder"];
+        };
         /**
          * @description How a media type presents itself. Everything the interface needs to give the type its own
          *     area comes from here: nothing about a media type is written into the interface.
@@ -1164,12 +1933,78 @@ export interface components {
             /** @description What the list of titles can be ordered by; the first is the usual order. */
             sortKeys: components["schemas"]["SortKey"][];
         };
+        /** @description One disc, record or other medium of a release. */
+        Medium: {
+            /** Format: int32 */
+            position: number;
+            title: string | null;
+            format: string | null;
+            /** Format: int32 */
+            trackCount: number;
+            tracks: components["schemas"]["Track"][];
+        };
         MonitoredInput: {
             /** @description Items of the version's title. */
             itemIds: number[];
             monitored: boolean;
             /** @description Whether everything below each item follows. */
             withDescendants?: boolean;
+        };
+        /** @description A film with everything the providers know about it. */
+        Movie: {
+            /** @description Identifiers of the film at every provider that knows it, by scheme (`tmdb`, `imdb`, `tvdb`). */
+            ids: components["schemas"]["BTreeMap"];
+            title: string;
+            originalTitle: string | null;
+            /** @description ISO 639 code of the language the film was made in. */
+            originalLanguage: string | null;
+            overview: string | null;
+            tagline: string | null;
+            /** Format: int32 */
+            year: number | null;
+            /** @description The state of the film as the provider words it, for example `Released`. */
+            status: string | null;
+            /**
+             * Format: int32
+             * @description Length in minutes.
+             */
+            runtime: number | null;
+            /**
+             * Format: date
+             * @description The earliest theatrical release.
+             */
+            inCinemas: string | null;
+            /**
+             * Format: date
+             * @description The earliest digital release.
+             */
+            digitalRelease: string | null;
+            /**
+             * Format: date
+             * @description The earliest release on disc.
+             */
+            physicalRelease: string | null;
+            /** @description Every release in every country, as far as the provider lists them. */
+            releaseDates: components["schemas"]["ReleaseDate"][];
+            certifications: components["schemas"]["Certification"][];
+            genres: string[];
+            keywords: string[];
+            studios: components["schemas"]["Company"][];
+            ratings: components["schemas"]["Rating"][];
+            /** Format: double */
+            popularity: number | null;
+            website: string | null;
+            /** @description The identifier of a trailer on YouTube. */
+            trailer: string | null;
+            alternateTitles: components["schemas"]["AlternateTitle"][];
+            translations: components["schemas"]["Translation"][];
+            images: components["schemas"]["Image"][];
+            collection: components["schemas"]["CollectionRef"] | null;
+            credits: components["schemas"]["Credit"][];
+            /** @description Identifiers of films the provider recommends beside this one. */
+            recommendations: components["schemas"]["BTreeMap"][];
+            /** @description The providers this answer was put together from, the first being the one most of it comes from. */
+            sources: string[];
         };
         NewCommand: {
             /** @description One of the names the command name list gives. */
@@ -1247,6 +2082,11 @@ export interface components {
             /** @description Tags of this version alone, besides the tags of its title. */
             tags?: number[];
         };
+        /**
+         * @description What became of asking one provider.
+         * @enum {string}
+         */
+        Outcome: "used" | "missing" | "noKey" | "keyRejected" | "rateLimited" | "unreachable" | "noIdentifier" | "notAsked";
         /** @description One page of a longer list. */
         Page_LogRecord: {
             /** Format: int64 */
@@ -1274,12 +2114,112 @@ export interface components {
             /** Format: date-time */
             requestedAt: string;
         };
+        /**
+         * Format: binary
+         * @description The bytes of a picture.
+         */
+        Picture: string;
         Pong: {
             /** @description Always `OK`. */
             status: string;
         };
         /** @enum {string} */
         Priority: "high" | "normal" | "low";
+        /** @description A provider with what it can do and how it is doing. */
+        ProviderStatus: {
+            id: string;
+            name: string;
+            website: string;
+            /** @description The kinds of media the provider serves. */
+            kinds: components["schemas"]["Kind"][];
+            capabilities: components["schemas"]["Capability"][];
+            /** @description The hosts the provider is read from. */
+            hosts: string[];
+            credentials: components["schemas"]["CredentialStatus"][];
+            /** @description Every credential the provider requires is set. */
+            configured: boolean;
+            /** @description Configured, its key not refused, and its last answer not an error. */
+            healthy: boolean;
+            keyRejected: boolean;
+            /** @description The provider has asked us to stay away for now. */
+            rateLimited: boolean;
+            /** Format: date-time */
+            rateLimitedUntil: string | null;
+            limit: components["schemas"]["LimitStatus"];
+            /** @description The provider asks its clients for a way to reach their operator. */
+            asksForContact: boolean;
+            /** Format: date-time */
+            lastSuccess: string | null;
+            lastError: string | null;
+            /** Format: date-time */
+            lastErrorAt: string | null;
+        };
+        /** @description What to purge. */
+        PurgeRequest: {
+            /** @description Only the answers of this provider; of every provider when left out. */
+            provider?: string | null;
+            class?: components["schemas"]["Class"] | null;
+            /** @description Only answers that are past their time. */
+            expiredOnly?: boolean;
+            /** @description Also the pictures kept in the data directory. */
+            images?: boolean;
+        };
+        /** @description A rating on a scale from 0 to 10, with the number of votes when the provider gives it. */
+        Rating: {
+            source: string;
+            /** Format: double */
+            value: number;
+            /** Format: int64 */
+            votes: number | null;
+        };
+        /** @description What to refresh. */
+        RefreshRequest: {
+            /** @description Only the answers of this provider; of every provider when left out. */
+            provider?: string | null;
+            /** @description Also the answers that are still within their time; only the ones past it when false. */
+            all?: boolean;
+        };
+        /** @description One edition of an album. */
+        Release: {
+            ids: components["schemas"]["BTreeMap"];
+            title: string;
+            status: string | null;
+            disambiguation: string | null;
+            country: string | null;
+            releaseDate: string | null;
+            events: components["schemas"]["ReleaseEvent"][];
+            labels: components["schemas"]["Label"][];
+            barcode: string | null;
+            packaging: string | null;
+            language: string | null;
+            artists: components["schemas"]["ArtistCredit"][];
+            media: components["schemas"]["Medium"][];
+            /** Format: int32 */
+            trackCount: number;
+            /** Format: int64 */
+            durationMs: number | null;
+        };
+        /** @description One release of a film in one country. */
+        ReleaseDate: {
+            /** @description ISO 3166 code of the country. */
+            country: string;
+            kind: components["schemas"]["ReleaseKind"];
+            /** Format: date */
+            date: string;
+            certification: string | null;
+            note: string | null;
+        };
+        /** @description Where and when a release came out. */
+        ReleaseEvent: {
+            country: string | null;
+            /** @description A date as far as it is known: a year, a year and month, or a day. */
+            date: string | null;
+        };
+        /**
+         * @description How a film was released.
+         * @enum {string}
+         */
+        ReleaseKind: "premiere" | "limitedTheatrical" | "theatrical" | "digital" | "physical" | "television";
         /** @description Why the application has to be restarted before it changes anything again. */
         RestartRequired: {
             /** @description What happened, in a sentence for people. */
@@ -1317,6 +2257,87 @@ export interface components {
             totalSpace: number | null;
             /** @description Folders inside the root folder that no tracked version uses. Filled only when asked for. */
             unmappedFolders: components["schemas"]["UnmappedFolder"][];
+        };
+        /** @description A name the release scene uses for a series. */
+        SceneName: {
+            title: string;
+            /**
+             * Format: int32
+             * @description The season the name is used for; none when it is used for all of them.
+             */
+            season: number | null;
+            source: string;
+        };
+        /** @description How one episode is numbered by the release scene. */
+        SceneNumber: {
+            /** Format: int32 */
+            season: number;
+            /** Format: int32 */
+            episode: number;
+            /** Format: int32 */
+            absolute: number | null;
+            /** Format: int32 */
+            sceneSeason: number;
+            /** Format: int32 */
+            sceneEpisode: number;
+            /** Format: int32 */
+            sceneAbsolute: number | null;
+        };
+        /** @description One season of a series. */
+        Season: {
+            /**
+             * Format: int32
+             * @description 0 is the season of specials.
+             */
+            number: number;
+            title: string | null;
+            overview: string | null;
+            /** Format: date */
+            airDate: string | null;
+            /** Format: int32 */
+            episodeCount: number | null;
+            ids: components["schemas"]["BTreeMap"];
+            images: components["schemas"]["Image"][];
+        };
+        /** @description A series with its seasons and episodes. */
+        Series: {
+            /** @description Identifiers of the series at every provider that knows it, by scheme (`tvdb`, `tmdb`, `imdb`, `tvmaze`, `tvrage`). */
+            ids: components["schemas"]["BTreeMap"];
+            title: string;
+            originalTitle: string | null;
+            originalLanguage: string | null;
+            originalCountry: string | null;
+            overview: string | null;
+            /** @description The state of the series as the provider words it, for example `Continuing` or `Ended`. */
+            status: string | null;
+            /** Format: date */
+            firstAired: string | null;
+            /** Format: date */
+            lastAired: string | null;
+            /** Format: int32 */
+            year: number | null;
+            /**
+             * Format: int32
+             * @description Usual length of an episode in minutes.
+             */
+            runtime: number | null;
+            /** @description Time of day of the first showing, in the network's own time zone. */
+            airTime: string | null;
+            airDays: string[];
+            networks: components["schemas"]["Company"][];
+            certifications: components["schemas"]["Certification"][];
+            genres: string[];
+            ratings: components["schemas"]["Rating"][];
+            /** Format: double */
+            popularity: number | null;
+            website: string | null;
+            alternateTitles: components["schemas"]["AlternateTitle"][];
+            translations: components["schemas"]["Translation"][];
+            images: components["schemas"]["Image"][];
+            seasons: components["schemas"]["Season"][];
+            episodes: components["schemas"]["Episode"][];
+            credits: components["schemas"]["Credit"][];
+            sources: string[];
         };
         /** @description One setting, as the interface should offer it. */
         SettingField: {
@@ -1366,6 +2387,31 @@ export interface components {
             label: string;
             fields: components["schemas"]["SettingField"][];
         };
+        /**
+         * @description The settings of the gateway as the user sees them: every media type that has metadata
+         *     with the order in force for it, whether the user set it or the type declared it.
+         */
+        SettingsView: {
+            /**
+             * @description How the operator of this installation can be reached, sent to providers that ask for
+             *     it: an e-mail address or the address of a page. Empty to send none.
+             */
+            contact: string;
+            /**
+             * Format: int64
+             * @description The longest a request waits for a provider's rate limit, in seconds, before the next
+             *     provider or the cache is used instead. At most 120.
+             */
+            longestWaitSeconds: number;
+            /**
+             * @description The order of providers for each media type, by the identifier of the type. A type
+             *     that is left out goes back to the order it declared.
+             */
+            sources: {
+                [key: string]: components["schemas"]["SourceOrder"];
+            };
+            cache: components["schemas"]["CacheLimits"];
+        };
         /** @description Something the list of a media type's titles can be ordered by. */
         SortKey: {
             /**
@@ -1374,6 +2420,37 @@ export interface components {
              */
             id: string;
             label: string;
+        };
+        /** @description The providers one media type takes its metadata from, each list in order of preference. */
+        SourceOrder: {
+            /**
+             * @description Providers of search, lookup and details. The first that knows a title supplies it;
+             *     the ones after it fill what it left empty.
+             */
+            lookup: string[];
+            /** @description Providers of artwork. */
+            artwork: string[];
+            /** @description Providers of scene and anime numbering. */
+            mappings: string[];
+        };
+        /** @description What one provider contributed to an answer, or why it did not. */
+        SourceReport: {
+            provider: string;
+            outcome: components["schemas"]["Outcome"];
+            /** @description More about the outcome, in words. */
+            detail: string | null;
+            /** @description The provider's part was served from the cache after it had expired. */
+            stale: boolean;
+            /**
+             * Format: date-time
+             * @description Since when the provider's part has been out of date.
+             */
+            staleSince: string | null;
+            /**
+             * Format: date-time
+             * @description When the oldest part taken from this provider was fetched.
+             */
+            fetchedAt: string | null;
         };
         /**
          * @description Where a command is in its life.
@@ -1469,6 +2546,14 @@ export interface components {
              */
             intervalSecs: number;
         };
+        /** @description What became of testing a provider. */
+        TestResult: {
+            /** @description The provider answered and accepted the credentials. */
+            ok: boolean;
+            /** @description What the provider said, or why it could not be asked. */
+            message: string;
+            provider: components["schemas"]["ProviderStatus"];
+        };
         Title: {
             /** Format: int64 */
             id: number;
@@ -1487,8 +2572,40 @@ export interface components {
             tags: number[];
             versions: components["schemas"]["Version"][];
         };
+        /**
+         * @description One title in full. Exactly one of `movie`, `series` and `artist` is set: the one of the
+         *     media type's kind.
+         */
+        TitleAnswer: {
+            movie: components["schemas"]["Movie"] | null;
+            series: components["schemas"]["Series"] | null;
+            artist: components["schemas"]["Artist"] | null;
+            freshness: components["schemas"]["Freshness"];
+        };
         TitleDetail: components["schemas"]["Title"] & {
             items: components["schemas"]["Item"][];
+        };
+        /** @description One track of one medium. */
+        Track: {
+            /** @description Identifiers of the track (`musicbrainz`) and of the recording on it (`recording`). */
+            ids: components["schemas"]["BTreeMap"];
+            title: string;
+            /** @description The number as printed, for example `A2`. */
+            number: string;
+            /**
+             * Format: int32
+             * @description Position on its medium, from 1.
+             */
+            position: number;
+            /** Format: int64 */
+            durationMs: number | null;
+            artists: components["schemas"]["ArtistCredit"][];
+        };
+        /** @description Title and overview in one language. */
+        Translation: {
+            language: string;
+            title: string | null;
+            overview: string | null;
         };
         /** @enum {string} */
         Trigger: "manual" | "scheduled" | "system";
@@ -2603,6 +3720,1164 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MediaTypeDescriptor"][];
+                };
+            };
+        };
+    };
+    getMetadataCache: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The cache */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CacheStatistics"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    purgeMetadataCache: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PurgeRequest"];
+            };
+        };
+        responses: {
+            /** @description The queued command, or the one already doing this work */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Command"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    refreshMetadataCache: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RefreshRequest"];
+            };
+        };
+        responses: {
+            /** @description The queued command, or the one already doing this work */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Command"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMetadataImage: {
+        parameters: {
+            query: {
+                /**
+                 * @description The address a provider gives the picture under (`url` of an image). It must be an
+                 *     https address on a picture host of a metadata provider.
+                 */
+                url: string;
+                /**
+                 * @description The height to have it at: 35, 70, 180, 250, 360 or 500 pixels. Its own size when left
+                 *     out. A picture is never made larger than it is.
+                 */
+                height?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The picture, as JPEG, PNG or WebP */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": components["schemas"]["Picture"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listMetadataMediaTypes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The media types that have metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaSources"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listMetadataProviders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The providers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderStatus"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMetadataProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Short name of the provider, for example `tmdb` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The provider */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderStatus"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    setMetadataCredentials: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Short name of the provider, for example `tmdb` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CredentialsChange"];
+            };
+        };
+        responses: {
+            /** @description The provider with its credentials as they are now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderStatus"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    testMetadataProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Short name of the provider, for example `tmdb` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What became of the test */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestResult"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMetadataSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsView"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    putMetadataSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsView"];
+            };
+        };
+        responses: {
+            /** @description The settings as they are now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsView"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMetadataAlbum: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the media type, for example `artist` */
+                mediaType: string;
+                /** @description Which provider's identifier `id` is, for example `musicbrainz` */
+                source: string;
+                /** @description The identifier of the album (a release group, for MusicBrainz) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The album */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlbumAnswer"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMetadataArtwork: {
+        parameters: {
+            query?: {
+                /** @description `title` for pictures of the title; `item` for those of an item below it (an album). */
+                scope?: "title" | "item";
+            };
+            header?: never;
+            path: {
+                /** @description Id of the media type, for example `movie` */
+                mediaType: string;
+                /** @description Which provider's identifier `id` is, for example `tmdb`, or `imdb` */
+                source: string;
+                /** @description The identifier */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The pictures, perhaps none */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtworkAnswer"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMetadataCredits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the media type, for example `movie` */
+                mediaType: string;
+                /** @description Which provider's identifier `id` is, for example `tmdb`, or `imdb` */
+                source: string;
+                /** @description The identifier */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The people, perhaps none */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreditsAnswer"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    lookupMetadata: {
+        parameters: {
+            query: {
+                /** @description Which provider's identifier `id` is: a provider's short name, or `imdb`. */
+                source: string;
+                /** @description The identifier. */
+                id: string;
+            };
+            header?: never;
+            path: {
+                /** @description Id of the media type, for example `movie` */
+                mediaType: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The titles found, perhaps none */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Hits"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMetadataMappings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the media type, for example `series` */
+                mediaType: string;
+                /** @description Which provider's identifier `id` is, for example `tvdb`, `anidb` or `imdb` */
+                source: string;
+                /** @description The identifier */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The mappings, perhaps none */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MappingsAnswer"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    searchMetadata: {
+        parameters: {
+            query?: {
+                /** @description The words to search for. */
+                term?: string;
+                /** @description Only titles of this year, where the provider can tell. */
+                year?: number;
+                /** @description `title` to search titles; `item` to search what is below them (albums, for music). */
+                scope?: "title" | "item";
+                /** @description For a search of albums: the artist they are by. */
+                artist?: string;
+                /** @description The most results wanted, 1 to 100; 10 when left out or 0. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Id of the media type, for example `movie` */
+                mediaType: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The results, perhaps none */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Hits"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMetadataTitle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the media type, for example `movie` */
+                mediaType: string;
+                /** @description Which provider's identifier `id` is, for example `tmdb`, or `imdb` */
+                source: string;
+                /** @description The identifier */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The title */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TitleAnswer"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
