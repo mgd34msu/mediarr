@@ -209,6 +209,10 @@ pub enum SearchParam {
     Title,
     Author,
     Publisher,
+    /// The IMDb title, which some Newznab indexers list among their movie search parameters.
+    ImdbTitle,
+    /// The IMDb year, likewise.
+    ImdbYear,
 }
 
 impl SearchParam {
@@ -234,11 +238,13 @@ impl SearchParam {
             SearchParam::Title => "title",
             SearchParam::Author => "author",
             SearchParam::Publisher => "publisher",
+            SearchParam::ImdbTitle => "imdbtitle",
+            SearchParam::ImdbYear => "imdbyear",
         }
     }
 
     pub fn by_name(name: &str) -> Option<Self> {
-        const ALL: [SearchParam; 19] = [
+        const ALL: [SearchParam; 21] = [
             SearchParam::Q,
             SearchParam::Season,
             SearchParam::Ep,
@@ -258,6 +264,8 @@ impl SearchParam {
             SearchParam::Title,
             SearchParam::Author,
             SearchParam::Publisher,
+            SearchParam::ImdbTitle,
+            SearchParam::ImdbYear,
         ];
         let name = name.trim().to_ascii_lowercase();
         ALL.into_iter().find(|p| p.name() == name)
