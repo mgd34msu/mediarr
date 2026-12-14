@@ -495,7 +495,7 @@ impl Users {
                         let mut active: user::ActiveModel = row.into();
                         active.plex_id = Set(Some(account.external_id.clone()));
                         active.plex_username = Set(Some(account.name.clone()));
-                        active.plex_token = Set(Some(token.clone()));
+                        active.plex_token = Set(Some(self.core().tokens().seal(&token).await?));
                         let row = active.update(self.conn()).await?;
                         return self.start_session(row, "plex", remember, client).await.map(Some);
                     }
@@ -521,7 +521,7 @@ impl Users {
             }
         };
         let mut active: user::ActiveModel = user.into();
-        active.plex_token = Set(Some(token));
+        active.plex_token = Set(Some(self.core().tokens().seal(&token).await?));
         active.plex_username = Set(Some(account.name.clone()));
         if account.avatar.is_some() {
             active.avatar = Set(account.avatar.clone());
@@ -837,6 +837,7 @@ impl Users {
         }
         let now = mediarr_db::now();
         let preferences = serde_json::to_value(crate::model::UserPreferences::default()).unwrap_or_default();
+        let plex_token = self.core().tokens().seal_optional(new.plex.as_ref().map(|p| p.2.as_str())).await?;
         let row = user::ActiveModel {
             username_key: Set(username_key(&username)),
             username: Set(username),
@@ -848,7 +849,7 @@ impl Users {
             password_hash: Set(new.password_hash),
             plex_id: Set(new.plex.as_ref().map(|p| p.0.clone())),
             plex_username: Set(new.plex.as_ref().map(|p| p.1.clone())),
-            plex_token: Set(new.plex.as_ref().map(|p| p.2.clone())),
+            plex_token: Set(plex_token),
             media_server_kind: Set(new.media_server.as_ref().map(|m| m.0.clone())),
             media_server_user_id: Set(new.media_server.as_ref().map(|m| m.1.clone())),
             media_server_username: Set(new.media_server.as_ref().map(|m| m.2.clone())),

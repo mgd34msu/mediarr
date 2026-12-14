@@ -101,6 +101,12 @@ function Form({ stored }: { stored: MediaManagementSettings }) {
         <Switch label={t("Delete empty title folders")} help={t("Remove a title's folder when its last file was deleted or moved away.")} checked={draft.deleteEmptyFolders} onChange={(value) => set("deleteEmptyFolders", value)} />
         <Switch label={t("Rename folders automatically")} help={t("Rename a title's folder when its name format gives another name.")} checked={draft.autoRenameFolders} onChange={(value) => set("autoRenameFolders", value)} />
         <Switch
+          label={t("Keep title folders as added")}
+          help={t("Titles stay in the folder they were added with, even when folders are renamed automatically. Renaming a folder by hand still moves it.")}
+          checked={draft.pathsDefaultStatic}
+          onChange={(value) => set("pathsDefaultStatic", value)}
+        />
+        <Switch
           label={t("Watch the library for changes")}
           help={t("Scan a title again once files in its folder were added, changed or removed outside Mediarr. Linux only.")}
           checked={draft.watchLibraryForChanges}

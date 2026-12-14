@@ -45,6 +45,10 @@ pub struct MediaManagementSettings {
     pub rescan_after_refresh: RescanAfterRefresh,
     /// Rename a title's folder when its name format gives another name.
     pub auto_rename_folders: bool,
+    /// Titles keep the folder they were added with: their folders are left as they are when
+    /// renaming folders automatically is on (upstream Radarr's `PathsDefaultStatic`, which
+    /// made the paths of new movies static). Renaming a folder by hand still moves it.
+    pub paths_default_static: bool,
     /// Change the permissions of imported files and folders (Linux and macOS).
     pub set_permissions_linux: bool,
     /// Octal mode given to folders; files get the same without the execute bits.
@@ -85,6 +89,7 @@ impl Default for MediaManagementSettings {
             file_date: FileDate::None,
             rescan_after_refresh: RescanAfterRefresh::Always,
             auto_rename_folders: false,
+            paths_default_static: false,
             set_permissions_linux: false,
             chmod_folder: "755".into(),
             chown_group: String::new(),

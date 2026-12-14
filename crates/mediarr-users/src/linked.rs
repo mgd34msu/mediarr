@@ -3,7 +3,9 @@
 
 use chrono::Utc;
 use mediarr_core::events::Action;
+use mediarr_core::tokens::TokenCipher;
 use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
 use mediarr_mediaservers::model::MediaServerKind;
 
@@ -215,7 +217,7 @@ impl Users {
         let mut active: user::ActiveModel = row.into();
         active.plex_id = Set(Some(account.external_id.clone()));
         active.plex_username = Set(Some(account.name.clone()));
-        active.plex_token = Set(Some(token));
+        active.plex_token = Set(Some(self.core().tokens().seal(&token).await?));
         if account.avatar.is_some() {
             active.avatar = Set(account.avatar.clone());
         }
@@ -259,6 +261,47 @@ impl Users {
         self.core().events().publish("user", Action::Updated, Some(row.id), &Self::view_with(row, 0));
     }
 
+    /// The Plex token of a user, decrypted; none when they have none.
+    pub async fn plex_token(&self, row: &user::Model) -> Result<Option<String>> {
+        let Some(stored) = row.plex_token.as_deref().filter(|t| !t.is_empty()) else { return Ok(None) };
+        Ok(Some(self.core().tokens().open(stored).await?))
+    }
+
+    /// Encrypts the Plex tokens of users that were stored before tokens were encrypted, in
+    /// one write. Says how many were.
+    pub async fn seal_stored_plex_tokens(&self) -> Result<usize> {
+        let rows = user::Entity::find().filter(user::Column::PlexToken.is_not_null()).all(self.conn()).await?;
+        let mut sealed: Vec<(i64, String)> = Vec::new();
+        for row in rows {
+            let Some(stored) = row.plex_token.as_deref() else { continue };
+            if stored.is_empty() || TokenCipher::is_sealed(stored) {
+                continue;
+            }
+            sealed.push((row.id, self.core().tokens().seal(stored).await?));
+        }
+        if sealed.is_empty() {
+            return Ok(0);
+        }
+        let count = sealed.len();
+        self.core()
+            .db()
+            .write(|txn| {
+                let sealed = sealed.clone();
+                async move {
+                    for (id, token) in sealed {
+                        user::Entity::update_many()
+                            .col_expr(user::Column::PlexToken, Expr::value(Some(token)))
+                            .filter(user::Column::Id.eq(id))
+                            .exec(&*txn)
+                            .await?;
+                    }
+                    Ok::<_, Error>(())
+                }
+            })
+            .await?;
+        Ok(count)
+    }
+
     /// Upstream's Plex Refresh Token job: pings plex.tv with the token of every user that has
     /// one, so that tokens in use do not lapse. Gives how many answered, and the users whose
     /// tokens did not.
@@ -268,8 +311,15 @@ impl Users {
         let mut good = 0u64;
         let mut failed = Vec::new();
         for row in rows {
-            let Some(token) = row.plex_token.as_deref().filter(|t| !t.is_empty()) else { continue };
-            match plex_tv.ping(token).await {
+            let token = match self.plex_token(&row).await {
+                Ok(Some(token)) => token,
+                Ok(None) => continue,
+                Err(error) => {
+                    failed.push(format!("{}: {error}", row.username));
+                    continue;
+                }
+            };
+            match plex_tv.ping(&token).await {
                 Ok(()) => good += 1,
                 Err(error) => {
                     tracing::warn!(user = %row.username, %error, "a Plex token could not be refreshed");

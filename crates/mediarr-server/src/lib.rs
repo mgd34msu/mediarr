@@ -7,6 +7,7 @@ pub mod auth;
 pub mod cli;
 pub mod guard;
 pub mod tls;
+pub mod tokens;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -408,6 +409,7 @@ pub async fn serve(
     store_log_of(&core);
     let config = core.config().clone();
     core.start(&Background::default()).await?;
+    tokens::encrypt_at_start(&core);
     if let Some(users) = core.service::<mediarr_users::Users>() {
         let auth = users.auth_settings();
         if auth.method == mediarr_users::settings::AuthMethod::External && auth.trusted_proxies.is_empty() {

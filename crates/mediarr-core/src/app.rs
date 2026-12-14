@@ -67,6 +67,7 @@ struct Inner {
     auto_tags: crate::auto_tags::AutoTagging,
     analyzer: crate::media_info::MediaAnalyzer,
     lifecycle: crate::host::Lifecycle,
+    tokens: crate::tokens::TokenCipher,
     /// What extensions offer to the rest of the process, by type.
     provided: std::sync::Mutex<Declarations>,
     /// Tasks that follow events for as long as the core runs; ended at shutdown.
@@ -272,6 +273,7 @@ impl Core {
         settings.register::<crate::media_settings::MediaManagementSettings>();
         settings.register::<crate::host::HostSettings>();
         settings.register::<crate::host::UiSettings>();
+        settings.register::<crate::tokens::TokenEncryptionSettings>();
         crate::host::apply_host_settings(&settings.get());
         let backups = {
             let (registry, extensions) = (registry.clone(), extensions.clone());
@@ -300,6 +302,7 @@ impl Core {
         let auto_tags = crate::auto_tags::AutoTagging::new(db.clone(), events.clone());
         let analyzer = crate::media_info::MediaAnalyzer::new(fs.clone());
         let lifecycle = crate::host::Lifecycle::default();
+        let tokens = crate::tokens::TokenCipher::new(fs.clone());
 
         health.register(Arc::new(SafeModeCheck { fs: fs.clone() }));
         health.register(Arc::new(AppDataCheck { fs: fs.clone(), low_space: LOW_SPACE }));
@@ -374,6 +377,7 @@ impl Core {
                 auto_tags,
                 analyzer,
                 lifecycle,
+                tokens,
                 provided: std::sync::Mutex::new(Declarations::new()),
                 followers: std::sync::Mutex::new(Vec::new()),
                 instance: tokio::sync::Mutex::new(Some(instance)),
@@ -653,6 +657,11 @@ impl Core {
     }
 
     /// Where a request to shut down or restart goes.
+    /// Seals and opens the tokens kept for other services.
+    pub fn tokens(&self) -> &crate::tokens::TokenCipher {
+        &self.inner.tokens
+    }
+
     pub fn lifecycle(&self) -> &crate::host::Lifecycle {
         &self.inner.lifecycle
     }

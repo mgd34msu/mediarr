@@ -36,14 +36,21 @@ pub struct MediaServerSaveQuery {
     pub use_plex_account: bool,
 }
 
+/// The caller's Plex token, decrypted; none when they did not sign in with Plex.
+async fn plex_token_of(core: &Core, me: &mediarr_users::Identity) -> Result<Option<String>, ApiError> {
+    let stored = me.user.plex_token.as_deref().filter(|t| !t.is_empty());
+    Ok(core.tokens().open_optional(stored).await?)
+}
+
 /// The input with the caller's Plex token when they asked for it.
-fn with_plex_token(
+async fn with_plex_token(
+    core: &Core,
     mut input: MediaServerInput,
     query: &MediaServerSaveQuery,
     me: &mediarr_users::Identity,
 ) -> Result<MediaServerInput, ApiError> {
     if query.use_plex_account {
-        let token = me.user.plex_token.clone().filter(|t| !t.is_empty());
+        let token = plex_token_of(core, me).await?;
         input.token = Some(token.ok_or_else(|| {
             ApiError::invalid("you did not sign in with Plex, so there is no Plex token to use")
         })?);
@@ -89,7 +96,7 @@ pub async fn create(
     Query(query): Query<MediaServerSaveQuery>,
     Body(input): Body<MediaServerInput>,
 ) -> Result<(StatusCode, Json<MediaServerView>), ApiError> {
-    let input = with_plex_token(input, &query, &me)?;
+    let input = with_plex_token(&core, input, &query, &me).await?;
     Ok((StatusCode::CREATED, Json(servers(&core)?.create(input).await?)))
 }
 
@@ -132,7 +139,7 @@ pub async fn update(
     Query(query): Query<MediaServerSaveQuery>,
     Body(input): Body<MediaServerInput>,
 ) -> ApiResult<MediaServerView> {
-    let input = with_plex_token(input, &query, &me)?;
+    let input = with_plex_token(&core, input, &query, &me).await?;
     Ok(Json(servers(&core)?.update(id, input).await?))
 }
 
@@ -175,7 +182,8 @@ pub async fn test_new(
     Body(input): Body<MediaServerInput>,
 ) -> ApiResult<MediaServerTest> {
     let input =
-        with_plex_token(input, &MediaServerSaveQuery { use_plex_account: query.use_plex_account }, &me)?;
+        with_plex_token(&core, input, &MediaServerSaveQuery { use_plex_account: query.use_plex_account }, &me)
+            .await?;
     Ok(Json(servers(&core)?.test_input(&input, query.id).await?))
 }
 
@@ -347,11 +355,28 @@ pub async fn accounts(State(core): State<Core>, Path(id): Path<i64>) -> ApiResul
     )
 )]
 pub async fn plex_devices(State(core): State<Core>, Caller(me): Caller) -> ApiResult<Vec<PlexDevice>> {
-    let token = me
-        .user
-        .plex_token
-        .clone()
-        .filter(|t| !t.is_empty())
+    let token = plex_token_of(&core, &me)
+        .await?
         .ok_or_else(|| ApiError::invalid("sign in with Plex to list the Plex servers of your account"))?;
     Ok(Json(servers(&core)?.plex_tv()?.servers(&token).await?))
+}
+
+/// Encrypts the tokens that were stored before tokens were encrypted at rest: those of the
+/// media servers and the Plex tokens of users. Tokens stored since are encrypted already. The
+/// run is recorded in the `tokenEncryption` settings, whose switch also turns off doing this
+/// by itself at start-up.
+#[utoipa::path(
+    post,
+    path = "/mediaserver/encrypt-tokens",
+    operation_id = "encryptStoredTokens",
+    tag = "Media servers",
+    responses(
+        (status = 200, description = "What was encrypted, and the record of runs", body = crate::tokens::TokenEncryptionResult),
+        Unauthorized,
+        Forbidden,
+        answers::Internal
+    )
+)]
+pub async fn encrypt_tokens(State(core): State<Core>) -> ApiResult<crate::tokens::TokenEncryptionResult> {
+    Ok(Json(crate::tokens::encrypt_stored(&core).await?))
 }

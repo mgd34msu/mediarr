@@ -117,7 +117,14 @@ impl Users {
         }
         let plex_tv = self.servers()?.plex_tv()?;
         for row in users {
-            let Some(token) = row.plex_token.clone().filter(|t| !t.is_empty()) else { continue };
+            let token = match self.plex_token(&row).await {
+                Ok(Some(token)) => token,
+                Ok(None) => continue,
+                Err(error) => {
+                    result.failures.push(format!("{}: {error}", Self::display_name(&row)));
+                    continue;
+                }
+            };
             result.users += 1;
             let entries = match plex_tv.watchlist(&token).await {
                 Ok(entries) => entries,

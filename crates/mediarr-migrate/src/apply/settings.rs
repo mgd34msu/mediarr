@@ -265,6 +265,7 @@ const RULES: &[Rule] = &[
     Rule { from: &["fileDate"], section: MEDIA, to: "fileDate", convert: file_date },
     Rule { from: &["rescanAfterRefresh"], section: MEDIA, to: "rescanAfterRefresh", convert: rescan },
     Rule { from: &["autoRenameFolders"], section: MEDIA, to: "autoRenameFolders", convert: as_bool },
+    Rule { from: &["pathsDefaultStatic"], section: MEDIA, to: "pathsDefaultStatic", convert: as_bool },
     Rule { from: &["setPermissionsLinux"], section: MEDIA, to: "setPermissionsLinux", convert: as_bool },
     Rule { from: &["chmodFolder"], section: MEDIA, to: "chmodFolder", convert: as_text },
     Rule { from: &["chownGroup"], section: MEDIA, to: "chownGroup", convert: as_text },
@@ -355,7 +356,6 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ),
     ("removeCompletedDownloads", "set on each download client in Mediarr"),
     ("removeFailedDownloads", "set on each download client in Mediarr"),
-    ("pathsDefaultStatic", "Mediarr does not use this setting"),
     ("userRejectedExtensions", "Mediarr does not use this setting"),
 ];
 

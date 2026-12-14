@@ -2281,6 +2281,8 @@ name = "mediarr-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
+ "base64 0.23.1",
  "chrono",
  "flate2",
  "mediarr-db",

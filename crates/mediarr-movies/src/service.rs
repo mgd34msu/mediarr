@@ -433,6 +433,11 @@ impl MovieService {
             RescanAfterRefresh::AfterManual => trigger == Trigger::Manual,
             RescanAfterRefresh::Never => false,
         };
+        if let Some(pipeline) = self.pipeline()
+            && let Err(error) = pipeline.follow_folder_names(title_id).await
+        {
+            tracing::warn!(%error, "the folder of a refreshed movie could not be renamed");
+        }
         if rescan && let Some(pipeline) = self.pipeline() {
             pipeline.rescan_title(title_id).await?;
         } else if let Err(error) = self.core.apply_auto_tags(&[title_id]).await {

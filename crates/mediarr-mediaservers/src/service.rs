@@ -8,9 +8,11 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use mediarr_core::events::{Action, EventBus};
 use mediarr_core::settings::{Section, SettingsStore};
+use mediarr_core::tokens::TokenCipher;
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_http::HttpClient;
 
 use crate::client::UserWatch;
@@ -112,6 +114,8 @@ pub struct Parts {
     pub http: HttpClient,
     pub events: EventBus,
     pub settings: SettingsStore,
+    /// Seals the tokens before they are stored and opens them when they are read.
+    pub tokens: TokenCipher,
 }
 
 #[derive(Debug)]
@@ -120,6 +124,7 @@ struct Inner {
     http: HttpClient,
     events: EventBus,
     settings: SettingsStore,
+    tokens: TokenCipher,
     /// Held while a sync runs: one at a time.
     syncing: tokio::sync::Mutex<()>,
 }
@@ -212,6 +217,7 @@ impl MediaServers {
                 http: parts.http,
                 events: parts.events,
                 settings: parts.settings,
+                tokens: parts.tokens,
                 syncing: tokio::sync::Mutex::new(()),
             }),
         }
@@ -280,26 +286,75 @@ impl MediaServers {
         })
     }
 
+    /// A stored row with its token decrypted. The token is only ever written back sealed:
+    /// a row turned into an active model leaves the stored token as it is unless it is set.
+    async fn opened(&self, mut row: server::Model) -> Result<server::Model> {
+        row.token = self.inner.tokens.open(&row.token).await?;
+        Ok(row)
+    }
+
     async fn row(&self, id: i64) -> Result<server::Model> {
-        server::Entity::find_by_id(id)
+        let row = server::Entity::find_by_id(id)
             .one(self.inner.db.conn())
             .await?
-            .ok_or_else(|| Error::not_found(format!("media server {id}")))
+            .ok_or_else(|| Error::not_found(format!("media server {id}")))?;
+        self.opened(row).await
     }
 
-    /// The stored server rows, enabled or not.
+    /// The stored server rows, enabled or not, with their tokens decrypted.
     pub async fn rows(&self) -> Result<Vec<server::Model>> {
-        Ok(server::Entity::find().order_by_asc(server::Column::Id).all(self.inner.db.conn()).await?)
+        let rows = server::Entity::find().order_by_asc(server::Column::Id).all(self.inner.db.conn()).await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.opened(row).await?);
+        }
+        Ok(out)
     }
 
-    /// The first enabled server of a kind, for signing in with its accounts.
+    /// The first enabled server of a kind, for signing in with its accounts, with its token
+    /// decrypted.
     pub async fn first_of_kind(&self, kind: MediaServerKind) -> Result<Option<server::Model>> {
-        Ok(server::Entity::find()
+        let row = server::Entity::find()
             .filter(server::Column::Kind.eq(kind.as_str()))
             .filter(server::Column::Enabled.eq(true))
             .order_by_asc(server::Column::Id)
             .one(self.inner.db.conn())
-            .await?)
+            .await?;
+        match row {
+            Some(row) => Ok(Some(self.opened(row).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Encrypts the tokens of the servers that were stored before tokens were encrypted, in
+    /// one write. Says how many were.
+    pub async fn seal_stored_tokens(&self) -> Result<usize> {
+        let rows = server::Entity::find().all(self.inner.db.conn()).await?;
+        let mut sealed: Vec<(i64, String)> = Vec::new();
+        for row in rows.into_iter().filter(|r| !r.token.is_empty() && !TokenCipher::is_sealed(&r.token)) {
+            sealed.push((row.id, self.inner.tokens.seal(&row.token).await?));
+        }
+        if sealed.is_empty() {
+            return Ok(0);
+        }
+        let count = sealed.len();
+        self.inner
+            .db
+            .write(|txn| {
+                let sealed = sealed.clone();
+                async move {
+                    for (id, token) in sealed {
+                        server::Entity::update_many()
+                            .col_expr(server::Column::Token, Expr::value(token))
+                            .filter(server::Column::Id.eq(id))
+                            .exec(&*txn)
+                            .await?;
+                    }
+                    Ok::<_, Error>(())
+                }
+            })
+            .await?;
+        Ok(count)
     }
 
     async fn libraries_of(&self, server_id: i64) -> Result<Vec<MediaServerLibrary>> {
@@ -387,6 +442,7 @@ impl MediaServers {
             return Err(Error::Conflict(format!("a media server is already called {}", input.name.trim())));
         }
         let draft = self.draft(&input, token.trim().to_string(), None);
+        let sealed = self.inner.tokens.seal(&draft.token).await?;
         let active = server::ActiveModel {
             name: Set(draft.name.clone()),
             kind: Set(draft.kind.clone()),
@@ -394,7 +450,7 @@ impl MediaServers {
             port: Set(draft.port),
             use_ssl: Set(draft.use_ssl),
             url_base: Set(draft.url_base.clone()),
-            token: Set(draft.token.clone()),
+            token: Set(sealed),
             external_url: Set(draft.external_url.clone()),
             enabled: Set(draft.enabled),
             sync_watch_status: Set(draft.sync_watch_status),
@@ -445,7 +501,7 @@ impl MediaServers {
         active.port = Set(draft.port);
         active.use_ssl = Set(draft.use_ssl);
         active.url_base = Set(draft.url_base);
-        active.token = Set(draft.token);
+        active.token = Set(self.inner.tokens.seal(&draft.token).await?);
         active.external_url = Set(draft.external_url);
         active.enabled = Set(draft.enabled);
         active.sync_watch_status = Set(draft.sync_watch_status);

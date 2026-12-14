@@ -57,6 +57,7 @@ impl Extension for MediaServersExtension {
             http: core.http().clone(),
             events: core.events().clone(),
             settings: core.settings().clone(),
+            tokens: core.tokens().clone(),
         });
         servers.ensure_client_id().await.map_err(|error| mediarr_core::Error::Internal(error.to_string()))?;
         core.commands().register(Arc::new(tasks::SyncCommand { servers: servers.clone(), recent: false }))?;

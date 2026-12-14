@@ -125,6 +125,7 @@ application's own pages and from programs; a page of another site gets `403`, co
         mediarr_core::housekeeping::HistorySettings,
         mediarr_core::logs::LogSettings,
         mediarr_core::media_settings::MediaManagementSettings,
+        mediarr_core::tokens::TokenEncryptionSettings,
         mediarr_downloads::settings::DownloadHandling,
         mediarr_indexers::service::IndexerSettings,
         mediarr_releases::decision::DecisionSettings,
@@ -421,6 +422,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(mediaservers::list, mediaservers::create))
         .routes(routes!(mediaservers::test_new))
         .routes(routes!(mediaservers::plex_devices))
+        .routes(routes!(mediaservers::encrypt_tokens))
         .routes(routes!(mediaservers::get, mediaservers::update, mediaservers::delete))
         .routes(routes!(mediaservers::test))
         .routes(routes!(mediaservers::refresh_libraries))

@@ -198,6 +198,31 @@ impl Pipeline {
         Ok(moved)
     }
 
+    /// After a title was refreshed: renames its folders when the media management settings
+    /// rename folders automatically and do not keep titles in the folders they were added
+    /// with (`pathsDefaultStatic`). Versions without a folder yet are left alone. Says how
+    /// many moved.
+    pub async fn follow_folder_names(&self, title_id: i64) -> Result<usize> {
+        let settings = self.settings();
+        if !settings.auto_rename_folders || settings.paths_default_static {
+            return Ok(0);
+        }
+        let detail = self.core().library().get_title(title_id).await?;
+        let mut moved = 0;
+        for version in detail.title.versions.iter().filter(|v| !v.path.is_empty()) {
+            let Some(target) = self.folder_for(&detail, version).await? else { continue };
+            if target == Path::new(&version.path) {
+                continue;
+            }
+            self.move_version(title_id, version.id, &target.display().to_string(), true).await?;
+            moved += 1;
+        }
+        if moved > 0 {
+            tracing::info!(title = %detail.title.name, moved, "renamed the folders of a refreshed title");
+        }
+        Ok(moved)
+    }
+
     /// Moves a version to another folder (upstream's `MoveMovie`): its files go along when
     /// `move_files` is set and the old folder exists; the version's path changes either way.
     pub async fn move_version(

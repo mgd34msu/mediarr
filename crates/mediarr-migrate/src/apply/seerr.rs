@@ -770,7 +770,7 @@ pub async fn media_servers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 && let Some(token) = &server.token
             {
                 let mut active: server_row::ActiveModel = same.clone().into();
-                active.token = Set(token.clone());
+                active.token = Set(ctx.core.tokens().seal(token).await?);
                 active.updated_at = Set(mediarr_db::now());
                 active.update(&conn).await?;
             }
@@ -804,7 +804,7 @@ pub async fn media_servers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             port: Set(server.port),
             use_ssl: Set(server.use_ssl),
             url_base: Set(server.url_base.clone()),
-            token: Set(token),
+            token: Set(ctx.core.tokens().seal(&token).await?),
             external_url: Set(server.external_url.clone()),
             enabled: Set(true),
             sync_watch_status: Set(false),
