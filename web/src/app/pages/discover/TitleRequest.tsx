@@ -2,8 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
-import { apiDelete, apiPost } from "@/lib/api";
-import { useCan, useMe } from "@/lib/auth";
+import { apiDelete, apiGet, apiPost } from "@/lib/api";
+import { authStatusQuery, useCan, useMe } from "@/lib/auth";
 import { mediaTypesQuery } from "@/lib/queries";
 import {
   AVAILABILITY_LABEL,
@@ -15,11 +15,11 @@ import {
   requestable,
   usersQuery,
 } from "@/lib/requests";
-import type { Album, Credit, DiscoverPartStatus, DiscoverTitle, Image, MediaAvailability, MediaRequestView, Season } from "@/lib/shapes";
+import type { Album, Credit, DiscoverPartStatus, DiscoverTitle, ExternalRatings, MediaRequestPreview, Image, MediaAvailability, MediaRequestView, Season } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button } from "@/ui/Button";
-import { Dialog } from "@/ui/Dialog";
+import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, Banner } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
@@ -108,6 +108,30 @@ function AvailabilityBadge({ availability, label }: { availability: MediaAvailab
       {label ? `${label}: ` : ""}
       {AVAILABILITY_LABEL[availability]}
     </Badge>
+  );
+}
+
+/** What the request rules give this request when nothing is chosen by hand. */
+function RulePreview({ title, fourK, userId }: { title: DiscoverTitle; fourK: boolean; userId: number | null }) {
+  const preview = useQuery({
+    queryKey: ["mediaRequest", "preview", title.mediaType, title.source, title.foreignId, fourK, userId],
+    queryFn: () =>
+      apiPost<MediaRequestPreview>("/request/preview", {
+        mediaType: title.mediaType,
+        source: title.source,
+        foreignId: title.foreignId,
+        is4k: fourK,
+        ...(userId !== null ? { userId } : {}),
+      }),
+    retry: false,
+  });
+  const found = preview.data;
+  if (!found) return null;
+  return (
+    <p className="text-sm text-ink-muted" role="status">
+      {found.rule ? t("The rule “{name}” applies to this request.", { name: found.rule.name }) : t("No request rule applies to this request.")}{" "}
+      {found.autoApprove ? t("It is approved at once.") : null}
+    </p>
   );
 }
 
@@ -260,7 +284,8 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
         {advanced ? (
           <details className="rounded-lg border border-line p-3">
             <summary className="min-h-8 cursor-pointer text-sm font-medium">{t("Where it goes")}</summary>
-            <div className="mt-3">
+            <div className="mt-3 flex flex-col gap-3">
+              <RulePreview title={title} fourK={fourK} userId={userId} />
               <PlacementFields mediaType={title.mediaType} value={placement} onChange={setPlacement} />
             </div>
           </details>
@@ -326,9 +351,131 @@ function Watchlist({ title, name }: { title: DiscoverTitle; name: string }) {
   );
 }
 
+/** Where a trailer opens: the YouTube address of the settings, followed by the video id. */
+function trailerUrl(trailer: string, youtube: string): string {
+  const id = /^https?:\/\//.test(trailer) ? (/(?:v=|youtu\.be\/|embed\/)([\w-]{6,})/.exec(trailer)?.[1] ?? null) : trailer;
+  if (id === null) return trailer;
+  return `${youtube || "https://www.youtube.com/watch?v="}${id}`;
+}
+
+const RATING_SOURCE: Record<string, string> = { imdb: t("IMDb"), rottenTomatoes: t("Rotten Tomatoes"), metacritic: t("Metacritic") };
+
+/** The ratings of a film or series on IMDb, Rotten Tomatoes and Metacritic, when the metadata settings have an OMDb key. */
+function Ratings({ title }: { title: DiscoverTitle }) {
+  const ratings = useQuery({
+    queryKey: ["discover", "ratings", title.mediaType, title.source, title.foreignId],
+    queryFn: ({ signal }) =>
+      apiGet<ExternalRatings>(`/discover/title/${encodeURIComponent(title.mediaType)}/${encodeURIComponent(title.foreignId)}/ratings?source=${encodeURIComponent(title.source)}`, signal),
+    retry: false,
+    staleTime: 60 * 60_000,
+  });
+  const found = ratings.data?.ratings ?? [];
+  if (found.length === 0) return null;
+  return (
+    <div className="rounded-xl border border-line bg-surface p-4">
+      <h2 className="mb-2 font-medium">{t("Ratings")}</h2>
+      <ul className="flex flex-col gap-1">
+        {found.map((rating) => (
+          <li key={rating.source} className="flex items-center justify-between gap-3">
+            {rating.url ? (
+              <a href={rating.url} target="_blank" rel="noreferrer noopener" className="text-accent hover:underline">
+                {RATING_SOURCE[rating.source] ?? rating.source}
+              </a>
+            ) : (
+              <span>{RATING_SOURCE[rating.source] ?? rating.source}</span>
+            )}
+            <span className="font-medium">{rating.value}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+const MARKS: MediaAvailability[] = ["available", "partiallyAvailable", "processing", "pending", "deleted"];
+
+/** For those who manage requests: the status set by hand, clearing what is known, deleting the files. */
+function ManageTitle({ title, name, inLibrary }: { title: DiscoverTitle; name: string; inLibrary: boolean }) {
+  const [status, setStatus] = useState<MediaAvailability>("available");
+  const [fourK, setFourK] = useState(false);
+  const [confirm, setConfirm] = useState<"clear" | "files" | null>(null);
+  const target = { mediaType: title.mediaType, source: title.source, foreignId: title.foreignId };
+  const query = new URLSearchParams({ ...target, is4k: String(fourK) }).toString();
+  const mark = useAction((to: MediaAvailability) => apiPost("/media/status", { ...target, status: to, is4k: fourK }), {
+    refresh: ["discover", "mediaStatusMark"],
+    done: (_, to) => (to === "unknown" ? t("The status set by hand was cleared") : t("{name} is marked {status}", { name, status: AVAILABILITY_LABEL[to] })),
+    failed: t("The status was not set."),
+  });
+  const clear = useAction(() => apiDelete(`/media?${query}`), {
+    refresh: ["discover", "mediaRequest", "mediaStatusMark"],
+    done: () => t("What was known of {name} was cleared", { name }),
+    failed: t("It was not cleared."),
+  });
+  const files = useAction(() => apiDelete(`/media/file?${query}`), {
+    refresh: ["discover", "mediaStatusMark"],
+    done: () => t("The files of {name} were deleted", { name }),
+    failed: t("The files were not deleted."),
+  });
+  return (
+    <section className="rounded-xl border border-line bg-surface p-4">
+      <h2 className="mb-2 font-medium">{t("Manage")}</h2>
+      <div className="flex flex-col gap-3">
+        <SelectField label={t("Mark as")} value={status} onChange={(event) => setStatus(event.target.value as MediaAvailability)}>
+          {MARKS.map((one) => (
+            <option key={one} value={one}>
+              {AVAILABILITY_LABEL[one]}
+            </option>
+          ))}
+        </SelectField>
+        {title.fourKVersionName !== null ? (
+          <label className="flex min-h-11 items-center gap-3">
+            <input type="checkbox" className="size-5 accent-(--color-accent)" checked={fourK} onChange={(event) => setFourK(event.target.checked)} />
+            {t("The 4K version")}
+          </label>
+        ) : null}
+        <div className="flex flex-wrap gap-2">
+          <Button busy={mark.isPending} onClick={() => mark.mutate(status)}>
+            {t("Mark")}
+          </Button>
+          <Button variant="quiet" onClick={() => mark.mutate("unknown")}>
+            {t("Clear the mark")}
+          </Button>
+        </div>
+        <Button variant="quiet" icon="trash" busy={clear.isPending} onClick={() => setConfirm("clear")}>
+          {t("Clear requests and marks")}
+        </Button>
+        {inLibrary ? (
+          <Button variant="danger" icon="trash" busy={files.isPending} onClick={() => setConfirm("files")}>
+            {t("Delete the files")}
+          </Button>
+        ) : null}
+      </div>
+      <ConfirmDialog
+        open={confirm !== null}
+        title={confirm === "files" ? t("Delete the files?") : t("Clear requests and marks?")}
+        confirmLabel={confirm === "files" ? t("Delete") : t("Clear")}
+        destructive
+        onConfirm={() => {
+          if (confirm === "files") files.mutate(undefined);
+          else clear.mutate(undefined);
+          setConfirm(null);
+        }}
+        onClose={() => setConfirm(null)}
+      >
+        <p>
+          {confirm === "files"
+            ? t("The files of {name} are deleted from the library and it is no longer tracked.", { name })
+            : t("Every request for {name} and every status set by hand are removed. The library and the blocklist stay.", { name })}
+        </p>
+      </ConfirmDialog>
+    </section>
+  );
+}
+
 function TitleView({ title }: { title: DiscoverTitle }) {
   const me = useMe();
   const can = useCan();
+  const status = useQuery(authStatusQuery());
   const shown = shownOf(title);
   usePageTitle(shown.name, t("Discover"));
   const [dialog, setDialog] = useState<"request" | "request4k" | "issue" | null>(null);
@@ -447,11 +594,12 @@ function TitleView({ title }: { title: DiscoverTitle }) {
             </Link>
           ) : null}
           {shown.trailer ? (
-            <a href={shown.trailer} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-2 text-accent hover:underline">
+            <a href={trailerUrl(shown.trailer, status.data?.youtubeUrl ?? "")} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-2 text-accent hover:underline">
               <Icon name="play" className="size-4" />
               {t("Trailer")}
             </a>
           ) : null}
+          {isMovieOrSeries ? <Ratings title={title} /> : null}
           {title.presence.length > 0 ? (
             <div className="rounded-xl border border-line bg-surface p-4">
               <h2 className="mb-2 font-medium">{t("On the media servers")}</h2>
@@ -467,6 +615,7 @@ function TitleView({ title }: { title: DiscoverTitle }) {
             </div>
           ) : null}
           {me.user.permissions === 0 ? <p className="text-ink-muted">{t("Your account may not request anything yet.")}</p> : null}
+          {can("MANAGE_REQUESTS") ? <ManageTitle title={title} name={shown.name} inLibrary={title.status.titleId !== null} /> : null}
         </aside>
       </div>
 

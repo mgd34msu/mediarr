@@ -1,0 +1,226 @@
+//! Statuses set by hand on titles of the request platform (upstream's `POST /media/:id/:status`
+//! and `DELETE /media/:id`): marking a title available, processing, pending or deleted, and
+//! clearing what is known of it.
+
+use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+
+use crate::entity::{media_status, request, request_item};
+use crate::error::{Error, Result};
+use crate::media::default_source;
+use crate::model::{MediaAvailability, MediaStatusInput, MediaStatusMark, MediaTitleRef};
+use crate::service::{Identity, Users};
+
+impl Users {
+    /// The titles whose status was set by hand, newest first; `status` keeps one status.
+    pub async fn status_marks(&self, status: Option<MediaAvailability>) -> Result<Vec<MediaStatusMark>> {
+        let mut query = media_status::Entity::find().order_by_desc(media_status::Column::CreatedAt);
+        if let Some(status) = status {
+            query = query.filter(media_status::Column::Status.eq(status.as_str()));
+        }
+        let rows = query.all(self.conn()).await?;
+        let people = self.briefs(rows.iter().filter_map(|r| r.user_id).collect()).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                Some(MediaStatusMark {
+                    id: row.id,
+                    status: MediaAvailability::parse(&row.status)?,
+                    user: row.user_id.and_then(|id| people.get(&id).cloned()),
+                    media_type: row.media_type,
+                    source: row.source,
+                    foreign_id: row.foreign_id,
+                    is_4k: row.is_4k,
+                    title: row.title,
+                    created_at: row.created_at,
+                })
+            })
+            .collect())
+    }
+
+    /// Sets the status of a title by hand; `unknown` clears it, so that the requests, the
+    /// library and the media servers say again.
+    pub async fn set_status_mark(&self, input: MediaStatusInput, who: &Identity) -> Result<Option<MediaStatusMark>> {
+        self.core().events().allow_change()?;
+        let kind = self.kind_of(&input.media_type)?;
+        let source = input.source.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| default_source(kind).to_string());
+        let foreign_id = input.foreign_id.trim().to_string();
+        if foreign_id.is_empty() || foreign_id.len() > 200 {
+            return Err(Error::invalid("name the title by its id"));
+        }
+        if input.status == MediaAvailability::Blocklisted {
+            return Err(Error::invalid("titles are blocklisted on the blocklist"));
+        }
+        let existing = media_status::Entity::find()
+            .filter(media_status::Column::MediaType.eq(input.media_type.clone()))
+            .filter(media_status::Column::Source.eq(source.clone()))
+            .filter(media_status::Column::ForeignId.eq(foreign_id.clone()))
+            .filter(media_status::Column::Is4k.eq(input.is_4k))
+            .one(self.conn())
+            .await?;
+        if input.status == MediaAvailability::Unknown {
+            if let Some(row) = existing {
+                media_status::Entity::delete_by_id(row.id).exec(self.conn()).await?;
+                self.core().events().deleted("mediaStatusMark", row.id);
+            }
+            return Ok(None);
+        }
+        if kind != mediarr_metadata::Kind::Series
+            && kind != mediarr_metadata::Kind::Music
+            && input.status == MediaAvailability::PartiallyAvailable
+        {
+            return Err(Error::invalid("only series and artists can be partly available"));
+        }
+        let title = match &existing {
+            Some(row) => row.title.clone(),
+            None => self.title_name(&input.media_type, &source, &foreign_id).await,
+        };
+        let saved = match existing {
+            Some(row) => {
+                let mut active: media_status::ActiveModel = row.into();
+                active.status = Set(input.status.as_str().to_string());
+                active.user_id = Set(Some(who.id()));
+                active.created_at = Set(mediarr_db::now());
+                active.update(self.conn()).await?
+            }
+            None => {
+                media_status::ActiveModel {
+                    media_type: Set(input.media_type.clone()),
+                    source: Set(source),
+                    foreign_id: Set(foreign_id),
+                    is_4k: Set(input.is_4k),
+                    status: Set(input.status.as_str().to_string()),
+                    title: Set(title),
+                    user_id: Set(Some(who.id())),
+                    created_at: Set(mediarr_db::now()),
+                    ..Default::default()
+                }
+                .insert(self.conn())
+                .await?
+            }
+        };
+        let view = self
+            .status_marks(None)
+            .await?
+            .into_iter()
+            .find(|m| m.id == saved.id)
+            .ok_or_else(|| Error::not_found("the status set"))?;
+        self.core().events().publish("mediaStatusMark", mediarr_core::Action::Updated, Some(view.id), &view);
+        Ok(Some(view))
+    }
+
+    /// The name of a title: from a request or the metadata gateway, else its id.
+    async fn title_name(&self, media_type: &str, source: &str, foreign_id: &str) -> String {
+        if let Ok(Some(row)) = request::Entity::find()
+            .filter(request::Column::MediaType.eq(media_type))
+            .filter(request::Column::Source.eq(source))
+            .filter(request::Column::ForeignId.eq(foreign_id))
+            .one(self.conn())
+            .await
+        {
+            return row.title;
+        }
+        match self.summary(media_type, source, foreign_id).await {
+            Ok((summary, _)) => summary.title.chars().take(500).collect(),
+            Err(_) => foreign_id.to_string(),
+        }
+    }
+
+    /// Clears what the request platform knows of a title: its requests and the statuses set by
+    /// hand (upstream removes the media with its requests). The library and the blocklist are
+    /// left as they are.
+    pub async fn clear_media(&self, target: &MediaTitleRef) -> Result<u64> {
+        self.core().events().allow_change()?;
+        let kind = self.kind_of(&target.media_type)?;
+        let source =
+            target.source.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| default_source(kind).to_string());
+        let media_type = target.media_type.clone();
+        let foreign_id = target.foreign_id.trim().to_string();
+        let (requests, marks) = self
+            .core()
+            .db()
+            .write(|txn| {
+                let (media_type, source, foreign_id) = (media_type.clone(), source.clone(), foreign_id.clone());
+                async move {
+                    let rows = request::Entity::find()
+                        .filter(request::Column::MediaType.eq(media_type.clone()))
+                        .filter(request::Column::Source.eq(source.clone()))
+                        .filter(request::Column::ForeignId.eq(foreign_id.clone()))
+                        .all(&*txn)
+                        .await?;
+                    let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+                    if !ids.is_empty() {
+                        request_item::Entity::delete_many()
+                            .filter(request_item::Column::RequestId.is_in(ids.clone()))
+                            .exec(&*txn)
+                            .await?;
+                        request::Entity::delete_many().filter(request::Column::Id.is_in(ids.clone())).exec(&*txn).await?;
+                    }
+                    let marks = media_status::Entity::find()
+                        .filter(media_status::Column::MediaType.eq(media_type))
+                        .filter(media_status::Column::Source.eq(source))
+                        .filter(media_status::Column::ForeignId.eq(foreign_id))
+                        .all(&*txn)
+                        .await?;
+                    let mark_ids: Vec<i64> = marks.iter().map(|m| m.id).collect();
+                    if !mark_ids.is_empty() {
+                        media_status::Entity::delete_many()
+                            .filter(media_status::Column::Id.is_in(mark_ids.clone()))
+                            .exec(&*txn)
+                            .await?;
+                    }
+                    Ok::<_, Error>((ids, mark_ids))
+                }
+            })
+            .await?;
+        for id in &requests {
+            self.core().events().deleted("mediaRequest", *id);
+        }
+        for id in &marks {
+            self.core().events().deleted("mediaStatusMark", *id);
+        }
+        Ok((requests.len() + marks.len()) as u64)
+    }
+
+    /// The library title of a title of the request platform, for deleting its files.
+    pub async fn library_title_of(&self, target: &MediaTitleRef) -> Result<Option<i64>> {
+        use mediarr_core::entity::title;
+        let kind = self.kind_of(&target.media_type)?;
+        let source =
+            target.source.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| default_source(kind).to_string());
+        let key = mediarr_core::text::id_key(&format!("{source}:{}", target.foreign_id.trim()));
+        Ok(title::Entity::find()
+            .filter(title::Column::MediaType.eq(target.media_type.clone()))
+            .filter(title::Column::ForeignKey.eq(key))
+            .one(self.conn())
+            .await?
+            .map(|row| row.id))
+    }
+
+    /// The ratings of a title on IMDb, Rotten Tomatoes and Metacritic (upstream's
+    /// `ratingscombined`), from OMDb through the metadata gateway. Fails when the gateway has
+    /// no OMDb key or the title has no IMDb id.
+    pub async fn title_ratings(
+        &self,
+        media_type: &str,
+        source: Option<&str>,
+        foreign_id: &str,
+    ) -> Result<mediarr_metadata::providers::omdb::ExternalRatings> {
+        let kind = self.kind_of(media_type)?;
+        if kind == mediarr_metadata::Kind::Music {
+            return Err(Error::invalid("music has no ratings of this kind"));
+        }
+        let gateway = self.gateway()?;
+        if !gateway.has_omdb_key() {
+            return Err(Error::not_found("ratings: give an OMDb key in the metadata settings"));
+        }
+        let source = source.filter(|s| !s.is_empty()).unwrap_or(default_source(kind));
+        let imdb = if source == "imdb" {
+            foreign_id.to_string()
+        } else {
+            let (summary, _) = self.summary(media_type, source, foreign_id).await?;
+            summary.ids.get("imdb").cloned().ok_or_else(|| Error::not_found("an IMDb id of this title"))?
+        };
+        Ok(gateway.external_ratings(&imdb).await?)
+    }
+}

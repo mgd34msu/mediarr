@@ -29,6 +29,8 @@ pub struct FieldOption {
 pub enum FieldKind {
     /// One line of text.
     Text,
+    /// Text of several lines: a template.
+    TextArea,
     /// One line that is an address of a web page.
     Url,
     /// A secret: shown as [`MASK`] once set.
@@ -111,6 +113,10 @@ impl Field {
 
     pub fn text(key: &str, label: &str, help: &str) -> Self {
         Self::of(key, label, help, FieldKind::Text, "".into())
+    }
+
+    pub fn text_area(key: &str, label: &str, help: &str) -> Self {
+        Self::of(key, label, help, FieldKind::TextArea, "".into())
     }
 
     pub fn url(key: &str, label: &str, help: &str) -> Self {
@@ -231,6 +237,7 @@ impl Field {
                 FieldKind::Text | FieldKind::Password | FieldKind::Path | FieldKind::OAuth,
                 Value::String(text),
             ) => !text.contains(['\n', '\r']) && text.chars().count() <= 2000,
+            (FieldKind::TextArea, Value::String(text)) => text.chars().count() <= 20000,
             (FieldKind::Url, Value::String(text)) => text.trim().is_empty() || valid_url(text),
             (FieldKind::Number { min, max }, Value::Number(n)) => {
                 n.as_i64().is_some_and(|n| (*min..=*max).contains(&n))
@@ -256,6 +263,7 @@ impl Field {
                 FieldKind::Text | FieldKind::Password | FieldKind::Path | FieldKind::OAuth => {
                     "must be one line of text".into()
                 }
+                FieldKind::TextArea => "must be at most 20000 characters".into(),
                 FieldKind::Url => "must be a web address starting with http:// or https://".into(),
                 FieldKind::Number { min, max } => format!("must be a whole number from {min} to {max}"),
                 FieldKind::Checkbox => "must be true or false".into(),

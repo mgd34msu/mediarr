@@ -16,6 +16,7 @@ import { TextField } from "@/ui/form";
 import { PageHeader } from "@/ui/PageHeader";
 import { DisplayPreferences, NotificationPreferences, QuotaSummary } from "./Preferences";
 import { Avatar } from "./Users";
+import { LinkedAccounts, WatchData } from "./Linked";
 import { t } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface p-4";
@@ -55,7 +56,7 @@ function ProfileForm({ profile }: { profile: UserDetail }) {
       </section>
       <QuotaSummary quotas={profile.quotas} />
       <DisplayPreferences value={preferences} onChange={setPreferences} />
-      <NotificationPreferences value={preferences} onChange={setPreferences} />
+      <NotificationPreferences value={preferences} onChange={setPreferences} own />
       <div className="flex justify-end">
         <Button variant="primary" type="submit" busy={save.isPending}>
           {t("Save")}
@@ -295,6 +296,8 @@ export function ProfilePage() {
         <QueryView query={profile} loading={t("Loading your profile")} failure={t("Your profile could not be loaded.")}>
           {(data) => <ProfileForm key={data.id} profile={data} />}
         </QueryView>
+        {profile.data ? <LinkedAccounts user={profile.data} own /> : null}
+        {profile.data ? <WatchData user={profile.data} own /> : null}
         {me.user.userType === "local" || me.user.hasPassword ? <PasswordCard hasPassword={me.user.hasPassword} /> : null}
         <SessionsCard />
         <ApiKeysCard />

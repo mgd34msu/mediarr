@@ -13,6 +13,7 @@ pub mod animelists;
 pub mod coverart;
 pub mod fanart;
 pub mod musicbrainz;
+pub mod omdb;
 pub mod thexem;
 pub mod tmdb;
 pub mod tvdb;
@@ -31,6 +32,7 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(thexem::TheXem),
         Arc::new(animelists::AnimeLists::default()),
         Arc::new(acoustid::AcoustId),
+        Arc::new(omdb::Omdb),
     ]
 }
 

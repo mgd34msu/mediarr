@@ -302,6 +302,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/backdrops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Pictures for the sign-in page: backdrops of what is popular this week. */
+        get: operations["listBackdrops"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/login/emby": {
         parameters: {
             query?: never;
@@ -367,6 +384,60 @@ export interface paths {
          *     not yet: ask again.
          */
         post: operations["loginPlex"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/login/quickconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Signs in with a Quick Connect sign-in that was accepted. */
+        post: operations["loginQuickConnect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/login/quickconnect/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether the code of a Quick Connect sign-in was entered in Jellyfin yet. */
+        get: operations["checkQuickConnect"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/login/quickconnect/initiate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts a Jellyfin Quick Connect sign-in: the code to enter in Jellyfin, and the secret to
+         *     ask about it with.
+         */
+        post: operations["startQuickConnect"];
         delete?: never;
         options?: never;
         head?: never;
@@ -441,6 +512,43 @@ export interface paths {
         get: operations["startOidcLogin"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/password/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mails a link that sets a new password to the user with this email, when there is one and
+         *     an email notification can send it. The answer is the same either way.
+         */
+        post: operations["requestPasswordReset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/password/reset/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sets a new password with the secret of a reset link. Every session of the user ends. */
+        post: operations["finishPasswordReset"];
         delete?: never;
         options?: never;
         head?: never;
@@ -567,6 +675,26 @@ export interface paths {
         post?: never;
         /** Deletes a rule. Tags it gave stay where they are. */
         delete: operations["deleteAutoTag"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/avatarproxy/{externalId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The picture of a Jellyfin or Emby account of a user here, read from the server (upstream's
+         *     avatar proxy), for browsers that cannot reach the server.
+         */
+        get: operations["getMediaServerAvatar"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1348,6 +1476,26 @@ export interface paths {
          *     available of it, where the media servers have it.
          */
         get: operations["discoverTitle"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/discover/title/{mediaType}/{id}/ratings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The ratings of a title on IMDb, Rotten Tomatoes and Metacritic, from OMDb with the key in
+         *     the metadata settings. `404` without a key or an IMDb id of the title.
+         */
+        get: operations["discoverTitleRatings"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2838,6 +2986,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/me/linked/jellyfin/quickconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Links the Jellyfin account of a Quick Connect sign-in that was accepted to oneself. */
+        post: operations["linkMyQuickConnect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/linked/jellyfin/quickconnect/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether the code of a Quick Connect sign-in for linking was entered in Jellyfin yet. */
+        get: operations["checkLinkQuickConnect"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/linked/jellyfin/quickconnect/initiate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts a Quick Connect sign-in for linking a Jellyfin account (sign-in with Jellyfin need
+         *     not be on).
+         */
+        post: operations["startLinkQuickConnect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/linked/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Links an account of the Jellyfin or Emby server to oneself, checked with its password. */
+        post: operations["linkMyMediaServerAccount"];
+        /** Unlinks one's Jellyfin or Emby account. */
+        delete: operations["unlinkMyMediaServerAccount"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/me/password": {
         parameters: {
             query?: never;
@@ -2849,6 +3069,26 @@ export interface paths {
         /** Changes the signed-in user's password. Their other sessions end. */
         put: operations["changeMyPassword"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/plex/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Links the Plex account that claimed a PIN (from `POST /auth/plex/pin`) to oneself.
+         *     `linked` is false while the PIN is not claimed yet: ask again.
+         */
+        post: operations["linkMyPlexAccount"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2868,6 +3108,42 @@ export interface paths {
         put: operations["updateMyProfile"];
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The public key browsers subscribe with, and whether Web Push is set up. */
+        get: operations["getWebPushInfo"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/push-subscription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The browsers that take one's own push messages. */
+        get: operations["listMyPushSubscriptions"];
+        put?: never;
+        /** Keeps this browser for one's own push messages (upstream's `registerPushSubscription`). */
+        post: operations["registerPushSubscription"];
+        /** Forgets one of one's own browsers. */
+        delete: operations["deleteMyPushSubscription"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2907,6 +3183,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/me/watch-data": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What one watched, from Tautulli. */
+        get: operations["getMyWatchData"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/me/watchlist": {
         parameters: {
             query?: never;
@@ -2937,6 +3230,30 @@ export interface paths {
         post?: never;
         /** Takes a title off the signed-in user's watchlist. */
         delete: operations["removeFromMyWatchlist"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/media": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The titles that were requested or whose status was set by hand, with their status now,
+         *     filtered and paged.
+         */
+        get: operations["listKnownMedia"];
+        put?: never;
+        post?: never;
+        /**
+         * Clears what the request platform knows of a title: its requests and the statuses set by
+         *     hand. The library and the blocklist stay.
+         */
+        delete: operations["clearMedia"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3026,6 +3343,47 @@ export interface paths {
          *     imported or removed there is nothing left to fail, and the answer says so.
          */
         post: operations["markMediaHistoryFailed"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/media/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Deletes the files of a title from the library and stops tracking it, then marks it
+         *     deleted. Refused in safe mode.
+         */
+        delete: operations["deleteRequestedTitleFiles"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/media/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The titles whose status was set by hand. */
+        get: operations["listMediaStatusMarks"];
+        put?: never;
+        /**
+         * Sets the status of a title by hand (available, partly available, processing, pending,
+         *     deleted), or clears it with `unknown`. `204` when it was cleared.
+         */
+        post: operations["setMediaStatus"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4087,6 +4445,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/notification/apprise/service": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every service the Apprise notification delivers to, with its URL schemes and the shapes
+         *     its URLs take.
+         */
+        get: operations["listAppriseServices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/notification/kind": {
         parameters: {
             query?: never;
@@ -4135,6 +4513,26 @@ export interface paths {
         put?: never;
         /** Tests every saved notification. */
         post: operations["testAllNotifications"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/notification/webhook/variables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The variables a webhook's JSON template and address can hold, and the template a new one
+         *     starts with.
+         */
+        get: operations["listWebhookVariables"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4731,6 +5129,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/request/blocklist/collection/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Puts every film of a collection on the request blocklist. */
+        post: operations["blockCollection"];
+        /** Takes every film of a collection off the request blocklist. */
+        delete: operations["unblockCollection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/request/blocklist/{id}": {
         parameters: {
             query?: never;
@@ -4759,6 +5175,27 @@ export interface paths {
         get: operations["countMediaRequests"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/request/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What a request would get, without making it: the best fitting rule, the profile, root
+         *     folder and tags, and whether it is approved at once (upstream's advanced request
+         *     preview).
+         */
+        post: operations["previewMediaRequest"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5274,6 +5711,44 @@ export interface paths {
         get: operations["listSettingsSections"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/tautulli": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where Tautulli is; the API key is masked. */
+        get: operations["getTautulliSettings"];
+        /**
+         * Saves where Tautulli is, after asking it for its version. Sending the mask back keeps the
+         *     stored API key; an empty host turns Tautulli off.
+         */
+        put: operations["saveTautulliSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/tautulli/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Asks Tautulli, as set up or as given, for its version. */
+        post: operations["testTautulli"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6717,6 +7192,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/user/mediaserver/{externalId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A user by the id of their Jellyfin or Emby account. */
+        get: operations["getUserByMediaServerId"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/user/permissions": {
         parameters: {
             query?: never;
@@ -6770,6 +7262,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/user/{id}/linked/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Links an account of the Jellyfin or Emby server to a user. */
+        post: operations["linkMediaServerAccount"];
+        /** Unlinks the Jellyfin, Emby or Plex account of a user. */
+        delete: operations["unlinkMediaServerAccount"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/user/{id}/push-subscription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The browsers that take a user's push messages. */
+        get: operations["listPushSubscriptions"];
+        put?: never;
+        post?: never;
+        /** Forgets a browser of a user. */
+        delete: operations["deletePushSubscription"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/user/{id}/push-subscription/one": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One browser of a user, by the address of its push service. */
+        get: operations["getPushSubscription"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/user/{id}/session": {
         parameters: {
             query?: never;
@@ -6782,6 +7327,23 @@ export interface paths {
         post?: never;
         /** Ends every session of a user. */
         delete: operations["revokeUserSessions"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/user/{id}/watch-data": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What a user watched, from Tautulli. */
+        get: operations["getUserWatchData"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -7136,7 +7698,7 @@ export interface components {
          * @description The kinds of announcement, each of which a notification can be set to send.
          * @enum {string}
          */
-        AnnouncementKind: "grab" | "download" | "upgrade" | "rename" | "titleAdded" | "titleDelete" | "fileDelete" | "fileDeleteForUpgrade" | "healthIssue" | "healthRestored" | "applicationUpdate" | "manualInteractionRequired" | "importComplete" | "subtitleDownload" | "itemDelete" | "retag" | "downloadFailure" | "importFailure" | "maintenance";
+        AnnouncementKind: "grab" | "download" | "upgrade" | "rename" | "titleAdded" | "titleDelete" | "fileDelete" | "fileDeleteForUpgrade" | "healthIssue" | "healthRestored" | "applicationUpdate" | "manualInteractionRequired" | "importComplete" | "subtitleDownload" | "itemDelete" | "retag" | "downloadFailure" | "importFailure" | "maintenance" | "request";
         /** @description One address of the API. */
         ApiRoute: {
             method: string;
@@ -7173,6 +7735,17 @@ export interface components {
             titleIds: number[];
             /** @default null */
             mediaType: string | null;
+        };
+        /** @description A service Apprise delivers to, and how its URLs are written. */
+        AppriseServiceView: {
+            /** @description The plugin's name: `discord`, `matrix`. */
+            id: string;
+            name: string;
+            /** @description The URL schemes, the secure one first where there are two. */
+            schemes: string[];
+            /** @description How URLs for it are written, `{schema}` standing for one of the schemes. */
+            templates: string[];
+            setupUrl: string;
         };
         /**
          * Format: binary
@@ -7366,6 +7939,14 @@ export interface components {
          * @enum {string}
          */
         AuthMethod: "none" | "basic" | "forms" | "external" | "oidc";
+        /** @description Sets a new password with the secret of a reset link. */
+        AuthPasswordResetFinish: {
+            password: string;
+        };
+        /** @description Asks for a mail with a link that sets a new password. */
+        AuthPasswordResetRequest: {
+            email: string;
+        };
         AuthPlexLogin: {
             /** Format: int64 */
             pinId: number;
@@ -7378,6 +7959,23 @@ export interface components {
             code: string;
             /** @description Where the visitor signs in to Plex. */
             authUrl: string;
+        };
+        /**
+         * @description A Quick Connect sign-in that was started: the code to enter on the Jellyfin server, and
+         *     the secret to ask about it with.
+         */
+        AuthQuickConnect: {
+            code: string;
+            secret: string;
+        };
+        /** @description Finishes a Quick Connect sign-in. */
+        AuthQuickConnectLogin: {
+            secret: string;
+            remember?: boolean;
+        };
+        /** @description Whether the code of a Quick Connect sign-in was accepted on the server. */
+        AuthQuickConnectState: {
+            authenticated: boolean;
         };
         /**
          * @description Whether addresses on the local network skip signing in.
@@ -7515,6 +8113,29 @@ export interface components {
              * @default 6291488
              */
             defaultPermissions: number;
+            /**
+             * @description The address of the Jellyfin server that users see (in links to it), when it differs
+             *     from the one Mediarr reaches it at.
+             * @default
+             */
+            jellyfinExternalHost: string;
+            /**
+             * @description Where the sign-in page sends someone who forgot their Jellyfin password; empty for the
+             *     Jellyfin server's own page.
+             * @default
+             */
+            jellyfinForgotPasswordUrl: string;
+            /**
+             * @description Whether every user is asked for an email address before they can go on.
+             * @default false
+             */
+            userEmailRequired: boolean;
+            /**
+             * @description Whether the sign-in page offers to reset a forgotten password by email (when an email
+             *     notification can send it).
+             * @default true
+             */
+            passwordReset: boolean;
         };
         /** @description The owner, made on first run. */
         AuthSetup: {
@@ -7539,6 +8160,36 @@ export interface components {
             signedIn: boolean;
             /** @description The installation's language of the interface; empty for the browser's. */
             uiLanguage: string;
+            /** @description The application's name; empty for Mediarr. */
+            applicationTitle: string;
+            /** @description Jellyfin Quick Connect is offered (Jellyfin sign-in is on and a server is set up). */
+            quickConnect: boolean;
+            /**
+             * @description The sign-in page offers to reset a forgotten password by email: it is on and an email
+             *     notification can send the mail.
+             */
+            passwordReset: boolean;
+            /** @description An email notification can send mail (upstream's `emailEnabled`). */
+            emailEnabled: boolean;
+            /** @description Every user is asked for an email address. */
+            userEmailRequired: boolean;
+            /** @description The address of the Jellyfin server that users see; empty for the one set up. */
+            jellyfinExternalHost: string;
+            /**
+             * @description Where someone who forgot their Jellyfin password is sent; empty for the server's own
+             *     page.
+             */
+            jellyfinForgotPasswordUrl: string;
+            /** @description Browsers can subscribe to push messages (upstream's `enablePushRegistration`). */
+            enablePushRegistration: boolean;
+            /** @description The public key browsers subscribe to push messages with (upstream's `vapidPublic`). */
+            vapidPublic: string;
+            /** @description Titles that are requested are hidden from Discover. */
+            hideRequested: boolean;
+            /** @description The region whose streaming services are shown; empty for the Discover region. */
+            streamingRegion: string;
+            /** @description Where YouTube trailers are opened, followed by the video id; empty for YouTube. */
+            youtubeUrl: string;
         };
         /** @description A rule. */
         AutoTag: {
@@ -8968,6 +9619,27 @@ export interface components {
         } | {
             /** @enum {string} */
             type: "ping";
+        };
+        /** @description One rating of an outside site, with where it is shown. */
+        ExternalRating: {
+            /** @description `imdb`, `rottenTomatoes` or `metacritic`. */
+            source: string;
+            /** @description As the site writes it: `8.8/10`, `87%`, `74/100`. */
+            value: string;
+            /**
+             * Format: int32
+             * @description From 0 to 100, for comparing.
+             */
+            score: number | null;
+            /** Format: int64 */
+            votes: number | null;
+            /** @description The page of the title on the site. */
+            url: string | null;
+        };
+        /** @description The ratings of a title on the sites OMDb reports. */
+        ExternalRatings: {
+            imdbId: string;
+            ratings: components["schemas"]["ExternalRating"][];
         };
         /** @description A file beside the media files of a version. */
         ExtraFile: {
@@ -10646,7 +11318,7 @@ export interface components {
          * @description How much of a title there is, as the marks on Discover show it.
          * @enum {string}
          */
-        MediaAvailability: "unknown" | "pending" | "processing" | "partiallyAvailable" | "available" | "blocklisted";
+        MediaAvailability: "unknown" | "pending" | "processing" | "partiallyAvailable" | "available" | "blocklisted" | "deleted";
         /** @description A media file of one version of a title. */
         MediaFile: {
             /** Format: int64 */
@@ -10878,6 +11550,38 @@ export interface components {
             /** @default null */
             title: string | null;
         };
+        MediaList: {
+            /** Format: int64 */
+            page: number;
+            /** Format: int64 */
+            pageSize: number;
+            /** Format: int64 */
+            total: number;
+            records: components["schemas"]["MediaListEntry"][];
+        };
+        /** @description A title the request platform knows: one that was requested or whose status was set. */
+        MediaListEntry: {
+            mediaType: string;
+            source: string;
+            foreignId: string;
+            title: string;
+            /** Format: int32 */
+            year: number | null;
+            poster: string | null;
+            status: components["schemas"]["MediaAvailability"];
+            status4k: components["schemas"]["MediaAvailability"];
+            /**
+             * Format: int64
+             * @description The title in the library, once it is there.
+             */
+            titleId: number | null;
+            /** Format: int32 */
+            requests: number;
+            /** Format: date-time */
+            addedAt: string;
+            /** Format: date-time */
+            modifiedAt: string;
+        };
         /** @description The media management settings. */
         MediaManagementSettings: {
             /**
@@ -11012,6 +11716,19 @@ export interface components {
             reason: string | null;
             /** Format: date-time */
             createdAt: string;
+        };
+        /** @description What putting a collection on the blocklist (or taking it off) did. */
+        MediaRequestBlockBatch: {
+            /**
+             * Format: int64
+             * @description The entries added (or removed).
+             */
+            added: number;
+            /**
+             * Format: int64
+             * @description The films of the collection.
+             */
+            total: number;
         };
         MediaRequestBlockInput: {
             mediaType: string;
@@ -11190,6 +11907,34 @@ export interface components {
             total: number;
             records: components["schemas"]["MediaRequestView"][];
         };
+        /**
+         * @description What a request would get: the rule that fits it best, and the profile, root folder, tags
+         *     and approval that follow.
+         */
+        MediaRequestPreview: {
+            rule: components["schemas"]["MediaRequestRule"] | null;
+            /** Format: int64 */
+            profileId: number | null;
+            /** Format: int64 */
+            rootFolderId: number | null;
+            tags: number[];
+            autoApprove: boolean;
+        };
+        /**
+         * @description A request that might be made, for seeing what it would get (upstream's
+         *     `POST /overrideRule/advancedRequest`).
+         */
+        MediaRequestPreviewInput: {
+            mediaType: string;
+            source?: string | null;
+            foreignId: string;
+            is4k?: boolean;
+            /**
+             * Format: int64
+             * @description The user it would be made for; the caller when left out.
+             */
+            userId?: number | null;
+        };
         /** @description A rule giving matching requests a profile, root folder, tags or approval. */
         MediaRequestRule: {
             /** Format: int64 */
@@ -11332,6 +12077,46 @@ export interface components {
              * @default 0
              */
             cleanupDays: number;
+            /**
+             * @description Whether titles that are requested (pending or processing) are hidden from Discover.
+             * @default false
+             */
+            hideRequested: boolean;
+            /**
+             * @description The region whose streaming services are shown and listed (ISO 3166), empty for the
+             *     Discover region.
+             * @default
+             */
+            streamingRegion: string;
+            /**
+             * @description Where trailers on YouTube are opened, followed by the video id (for a privacy
+             *     front end such as `https://www.youtube-nocookie.com/embed/`); empty for YouTube.
+             * @default
+             */
+            youtubeUrl: string;
+            /**
+             * @description The region the blocklisted keywords task asks for (ISO 3166), independent of Discover.
+             * @default
+             */
+            blocklistRegion: string;
+            /**
+             * @description The original language the blocklisted keywords task asks for (ISO 639), independent of
+             *     Discover.
+             * @default
+             */
+            blocklistLanguage: string;
+            /**
+             * @description Keywords (ids at the metadata provider) whose films and series the blocklisted
+             *     keywords task puts on the blocklist.
+             * @default []
+             */
+            blocklistedKeywords: number[];
+            /**
+             * Format: int32
+             * @description How many pages of each list of a keyword the task reads.
+             * @default 50
+             */
+            blocklistedKeywordPages: number;
         };
         /**
          * @description Where a request stands.
@@ -11532,6 +12317,33 @@ export interface components {
             declared: components["schemas"]["SourceOrder"];
             /** @description Every provider each list may hold, in no particular order. */
             choices: components["schemas"]["SourceOrder"];
+        };
+        /** @description Sets the status of a title by hand, or clears it with `unknown`. */
+        MediaStatusInput: {
+            mediaType: string;
+            source?: string | null;
+            foreignId: string;
+            /**
+             * @description `available`, `partiallyAvailable`, `processing`, `pending`, `deleted`, or `unknown` to
+             *     clear the status set by hand.
+             */
+            status: components["schemas"]["MediaAvailability"];
+            /** @description The 4K version rather than the standard one. */
+            is4k?: boolean;
+        };
+        /** @description A title whose status was set by hand. */
+        MediaStatusMark: {
+            /** Format: int64 */
+            id: number;
+            mediaType: string;
+            source: string;
+            foreignId: string;
+            is4k: boolean;
+            status: components["schemas"]["MediaAvailability"];
+            title: string;
+            user: components["schemas"]["UserBrief"] | null;
+            /** Format: date-time */
+            createdAt: string;
         };
         /**
          * @description How a media type presents itself. Everything the interface needs to give the type its own
@@ -12329,6 +13141,9 @@ export interface components {
                 type: "text";
             } | {
                 /** @enum {string} */
+                type: "textArea";
+            } | {
+                /** @enum {string} */
                 type: "url";
             } | {
                 /** @enum {string} */
@@ -12456,6 +13271,16 @@ export interface components {
              * @default false
              */
             onMaintenance: boolean;
+            /**
+             * @description When something happens to a request or an issue (upstream Seerr's notification agents).
+             * @default false
+             */
+            onRequest: boolean;
+            /**
+             * @description The request and issue events sent; empty for every event (upstream Seerr's `types`).
+             * @default []
+             */
+            requestTypes: components["schemas"]["NotificationType"][];
         } & {
             name: string;
             /** @description The kind of target: one of the `id`s of the kinds. */
@@ -12500,11 +13325,11 @@ export interface components {
             error?: string | null;
         };
         /**
-         * @description The events users can be told about. They are raised on the event bus as the resource
-         *     `notification`; the notification agents deliver them.
+         * @description The events users of the request platform can be told about (upstream Seerr's
+         *     `Notification`).
          * @enum {string}
          */
-        NotificationType: "requestPending" | "requestAutoRequested" | "requestAutoApproved" | "requestApproved" | "requestDeclined" | "requestAvailable" | "requestFailed" | "issueCreated" | "issueComment" | "issueResolved" | "issueReopened";
+        NotificationType: "requestPending" | "requestAutoRequested" | "requestAutoApproved" | "requestApproved" | "requestDeclined" | "requestAvailable" | "requestFailed" | "issueCreated" | "issueComment" | "issueResolved" | "issueReopened" | "testNotification";
         NotificationView: {
             /** @default false */
             onGrab: boolean;
@@ -12570,6 +13395,16 @@ export interface components {
              * @default false
              */
             onMaintenance: boolean;
+            /**
+             * @description When something happens to a request or an issue (upstream Seerr's notification agents).
+             * @default false
+             */
+            onRequest: boolean;
+            /**
+             * @description The request and issue events sent; empty for every event (upstream Seerr's `types`).
+             * @default []
+             */
+            requestTypes: components["schemas"]["NotificationType"][];
         } & {
             /** Format: int64 */
             id: number;
@@ -13035,6 +13870,26 @@ export interface components {
             grabbed: boolean;
             /** @description Why it was not taken. */
             rejections: string[];
+        };
+        /** @description What a browser gives when it subscribes. */
+        PushSubscriptionInput: {
+            endpoint: string;
+            p256dh: string;
+            auth: string;
+            userAgent?: string | null;
+        };
+        /** @description A browser that takes a user's push messages. */
+        PushSubscriptionView: {
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            userId: number;
+            endpoint: string;
+            p256dh: string;
+            auth: string;
+            userAgent: string | null;
+            /** Format: date-time */
+            createdAt: string;
         };
         /** @description A release sent from outside to be decided on and grabbed (upstream's `ReleasePushResource`). */
         PushedRelease: {
@@ -15466,6 +16321,40 @@ export interface components {
              */
             intervalSecs: number;
         };
+        /** @description Where Tautulli is. */
+        TautulliSettings: {
+            /**
+             * @description Empty when Tautulli is not set up.
+             * @default
+             */
+            hostname: string;
+            /**
+             * Format: int32
+             * @default 8181
+             */
+            port: number;
+            /** @default false */
+            useSsl: boolean;
+            /**
+             * @description The path Tautulli is served under, such as `/tautulli`.
+             * @default
+             */
+            urlBase: string;
+            /**
+             * @description Shown as a mask; sending the mask back keeps the stored key.
+             * @default
+             */
+            apiKey: string;
+            /**
+             * @description The address users open Tautulli at, for links to it.
+             * @default
+             */
+            externalUrl: string;
+        };
+        /** @description What Tautulli said it is. */
+        TautulliTest: {
+            version: string;
+        };
         /** @description One thing a test of a client found wrong. */
         TestFailure: {
             /** @description The setting it is about, when it is about one. */
@@ -16043,6 +16932,28 @@ export interface components {
              */
             userId: number | null;
         };
+        /** @description Links an account of the Jellyfin or Emby server to a user, by its user name and password. */
+        UserLinkMediaServer: {
+            username: string;
+            password?: string;
+        };
+        /** @description Links the Plex account that claimed a PIN (from `POST /auth/plex/pin`). */
+        UserLinkPlex: {
+            /** Format: int64 */
+            pinId: number;
+        };
+        /**
+         * @description The outcome of linking a Plex account: the user, or nothing yet while the PIN is not
+         *     claimed.
+         */
+        UserLinkPlexResult: {
+            linked: boolean;
+            user: components["schemas"]["UserDetail"] | null;
+        };
+        /** @description Links the Jellyfin account of a Quick Connect sign-in that was accepted. */
+        UserLinkQuickConnect: {
+            secret: string;
+        };
         /** @description What a user's requests of one media type get unless they say otherwise. */
         UserMediaDefaults: {
             /**
@@ -16102,6 +17013,45 @@ export interface components {
              * @default false
              */
             webPush: boolean;
+            /**
+             * @description The events wanted by each way of delivery (`email`, `discord`, `telegram`, `pushover`,
+             *     `pushbullet`, `webpush`). A way left out takes `types`.
+             * @default {}
+             */
+            agentTypes: {
+                [key: string]: components["schemas"]["NotificationType"][];
+            };
+            /**
+             * @description More Discord user ids to mention, besides `discord_id`.
+             * @default []
+             */
+            discordIds: string[];
+            /**
+             * @description The thread (topic) of the Telegram chat to write in.
+             * @default null
+             */
+            telegramThreadId: string | null;
+            /**
+             * @description The Pushover application the user's own messages are sent through; the installation's
+             *     when left empty.
+             * @default null
+             */
+            pushoverApplicationToken: string | null;
+            /**
+             * @description The Pushover sound; the device's own when left empty.
+             * @default null
+             */
+            pushoverSound: string | null;
+            /**
+             * @description The Pushbullet access token messages to the user are sent with.
+             * @default null
+             */
+            pushbulletAccessToken: string | null;
+            /**
+             * @description The user's public PGP key, which email to them is encrypted with.
+             * @default null
+             */
+            pgpKey: string | null;
         };
         /** @description A page of users. */
         UserPage: {
@@ -16138,11 +17088,18 @@ export interface components {
             originalLanguage: string;
             /**
              * @default {
+             *       "agentTypes": {},
              *       "discordId": null,
+             *       "discordIds": [],
              *       "email": null,
+             *       "pgpKey": null,
+             *       "pushbulletAccessToken": null,
+             *       "pushoverApplicationToken": null,
+             *       "pushoverSound": null,
              *       "pushoverUserKey": null,
              *       "telegramChatId": null,
              *       "telegramSilent": false,
+             *       "telegramThreadId": null,
              *       "types": [],
              *       "webPush": false
              *     }
@@ -16253,6 +17210,29 @@ export interface components {
             /** Format: date-time */
             lastLoginAt: string | null;
         };
+        /** @description What Tautulli knows of a user's watching. */
+        UserWatchData: {
+            /**
+             * Format: int64
+             * @description Everything played, all time.
+             */
+            playCount: number;
+            /** @description The last titles watched, newest first, at most 20. */
+            recentlyWatched: components["schemas"]["UserWatchedTitle"][];
+        };
+        /** @description A film or series a user watched. */
+        UserWatchedTitle: {
+            /** @description `movie` or `series`. */
+            mediaType: string;
+            title: string;
+            /** Format: int32 */
+            year: number | null;
+            /** @description The ids of the title, when the media server's library knows it. */
+            tmdbId: string | null;
+            tvdbId: string | null;
+            /** Format: date-time */
+            watchedAt: string | null;
+        };
         /** @description A title on a user's watchlist. */
         UserWatchlistEntry: {
             /** Format: int64 */
@@ -16343,6 +17323,19 @@ export interface components {
             available: boolean;
             /** @description The date it came out or comes out, `yyyy-MM-dd`. */
             releaseDate: string | null;
+        };
+        /**
+         * @description Where Web Push stands: the public key browsers subscribe with, and whether the Web Push
+         *     notification is set up.
+         */
+        WebPushInfo: {
+            vapidPublic: string;
+            /** @description Whether there is a Web Push notification that sends request notices. */
+            enabled: boolean;
+        };
+        WebhookVariables: {
+            variables: string[];
+            template: string;
         };
         YearField: {
             /** Format: int32 */
@@ -17837,6 +18830,35 @@ export interface operations {
             };
         };
     };
+    listBackdrops: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Addresses of the pictures */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     loginEmby: {
         parameters: {
             query?: never;
@@ -18118,6 +19140,220 @@ export interface operations {
             };
         };
     };
+    loginQuickConnect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthQuickConnectLogin"];
+            };
+        };
+        responses: {
+            /** @description Signed in; the session cookie is set */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthMe"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    checkQuickConnect: {
+        parameters: {
+            query: {
+                /** @description The secret of the Quick Connect sign-in. */
+                secret: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Whether it was accepted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthQuickConnectState"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    startQuickConnect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The code and secret */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthQuickConnect"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     logout: {
         parameters: {
             query?: never;
@@ -18252,6 +19488,154 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    requestPasswordReset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthPasswordResetRequest"];
+            };
+        };
+        responses: {
+            /** @description If the address belongs to a user, a mail is on its way */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    finishPasswordReset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The secret of the link */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthPasswordResetFinish"];
+            };
+        };
+        responses: {
+            /** @description The password is set */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
             };
         };
     };
@@ -18836,6 +20220,71 @@ export interface operations {
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMediaServerAvatar: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The account's id at the server */
+                externalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The picture */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": unknown;
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -22632,6 +24081,91 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiscoverTitle"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    discoverTitleRatings: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The provider the id is of; `tmdb` for films and series, `musicbrainz` for music
+                 *     when left out.
+                 */
+                source?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The media type */
+                mediaType: string;
+                /** @description The title's id at the source */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The ratings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalRatings"];
                 };
             };
             /**
@@ -29496,6 +31030,399 @@ export interface operations {
             };
         };
     };
+    linkMyQuickConnect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserLinkQuickConnect"];
+            };
+        };
+        responses: {
+            /** @description The user */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserDetail"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    checkLinkQuickConnect: {
+        parameters: {
+            query: {
+                /** @description The secret of the Quick Connect sign-in. */
+                secret: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Whether it was accepted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthQuickConnectState"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    startLinkQuickConnect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The code and secret */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthQuickConnect"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    linkMyMediaServerAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `jellyfin` or `emby` */
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserLinkMediaServer"];
+            };
+        };
+        responses: {
+            /** @description The user */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserDetail"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    unlinkMyMediaServerAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `jellyfin`, `emby` or `plex` */
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The user */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserDetail"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     changeMyPassword: {
         parameters: {
             query?: never;
@@ -29554,6 +31481,84 @@ export interface operations {
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    linkMyPlexAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserLinkPlex"];
+            };
+        };
+        responses: {
+            /** @description Linked, or not yet */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserLinkPlexResult"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -29683,6 +31688,197 @@ export interface operations {
             };
         };
     };
+    getWebPushInfo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Web Push */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebPushInfo"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listMyPushSubscriptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The browsers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushSubscriptionView"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    registerPushSubscription: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushSubscriptionInput"];
+            };
+        };
+        responses: {
+            /** @description The browser */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushSubscriptionView"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body is larger than the server reads (2 MiB). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid`: the body was not sent as JSON (`Content-Type: application/json`). */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is JSON but not of the described shape: a field is missing, has the
+             *     wrong type, or is not one the operation knows. (One wrong type is answered with `400`
+             *     instead: anything but text where one of a fixed set of words is expected.)
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteMyPushSubscription: {
+        parameters: {
+            query: {
+                /** @description The address of the browser's push service. */
+                endpoint: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Forgotten */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listMySessions: {
         parameters: {
             query?: never;
@@ -29775,6 +31971,80 @@ export interface operations {
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getMyWatchData: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plays and the last titles watched */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserWatchData"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -29933,6 +32203,159 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listKnownMedia: {
+        parameters: {
+            query?: {
+                filter?: "all" | "available" | "partial" | "allAvailable" | "processing" | "pending" | "deleted";
+                sort?: "added" | "modified";
+                /** @description Only this media type. */
+                mediaType?: string;
+                page?: number;
+                pageSize?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The titles */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaList"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    clearMedia: {
+        parameters: {
+            query: {
+                mediaType: string;
+                source?: string;
+                foreignId: string;
+                /** @description The 4K version, for the deletion of files. */
+                is4k?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cleared */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -30181,6 +32604,216 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteRequestedTitleFiles: {
+        parameters: {
+            query: {
+                mediaType: string;
+                source?: string;
+                foreignId: string;
+                /** @description The 4K version, for the deletion of files. */
+                is4k?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listMediaStatusMarks: {
+        parameters: {
+            query?: {
+                /** @description Only titles with this status. */
+                status?: components["schemas"]["MediaAvailability"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The titles */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaStatusMark"][];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    setMediaStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MediaStatusInput"];
+            };
+        };
+        responses: {
+            /** @description The status set */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaStatusMark"];
+                };
+            };
+            /** @description The status set by hand was cleared */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -34680,6 +37313,26 @@ export interface operations {
             };
         };
     };
+    listAppriseServices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The services */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppriseServiceView"][];
+                };
+            };
+        };
+    };
     listNotificationKinds: {
         parameters: {
             query?: never;
@@ -34828,6 +37481,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listWebhookVariables: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The variables */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookVariables"];
                 };
             };
         };
@@ -37997,6 +40670,172 @@ export interface operations {
             };
         };
     };
+    blockCollection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The collection's id at the metadata provider */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description How many were added */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaRequestBlockBatch"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    unblockCollection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The collection's id at the metadata provider */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description How many were removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaRequestBlockBatch"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     unblockMediaRequestTitle: {
         parameters: {
             query?: never;
@@ -38092,6 +40931,96 @@ export interface operations {
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    previewMediaRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MediaRequestPreviewInput"];
+            };
+        };
+        responses: {
+            /** @description What it would get */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaRequestPreview"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -40757,6 +43686,230 @@ export interface operations {
                 };
                 content: {
                     "application/json": string[];
+                };
+            };
+        };
+    };
+    getTautulliSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TautulliSettings"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    saveTautulliSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TautulliSettings"];
+            };
+        };
+        responses: {
+            /** @description The settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TautulliSettings"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    testTautulli: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TautulliSettings"];
+            };
+        };
+        responses: {
+            /** @description Tautulli answered */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TautulliTest"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -47097,6 +50250,71 @@ export interface operations {
             };
         };
     };
+    getUserByMediaServerId: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The account's id at the server */
+                externalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The user */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserDetail"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listUserPermissions: {
         parameters: {
             query?: never;
@@ -47395,6 +50613,307 @@ export interface operations {
             };
         };
     };
+    linkMediaServerAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the user */
+                id: number;
+                /** @description `jellyfin` or `emby` */
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserLinkMediaServer"];
+            };
+        };
+        responses: {
+            /** @description The user */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserDetail"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    unlinkMediaServerAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the user */
+                id: number;
+                /** @description `jellyfin`, `emby` or `plex` */
+                kind: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The user */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserDetail"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listPushSubscriptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the user */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The browsers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushSubscriptionView"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deletePushSubscription: {
+        parameters: {
+            query: {
+                /** @description The address of the browser's push service. */
+                endpoint: string;
+            };
+            header?: never;
+            path: {
+                /** @description Id of the user */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Forgotten */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getPushSubscription: {
+        parameters: {
+            query: {
+                /** @description The address of the browser's push service. */
+                endpoint: string;
+            };
+            header?: never;
+            path: {
+                /** @description Id of the user */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The browser */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushSubscriptionView"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     revokeUserSessions: {
         parameters: {
             query?: never;
@@ -47442,6 +50961,95 @@ export interface operations {
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getUserWatchData: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id of the user */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Plays and the last titles watched */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserWatchData"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: a service this needs (plex.tv, a media server, a metadata provider) could
+             *     not be reached or answered with an error.
+             */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

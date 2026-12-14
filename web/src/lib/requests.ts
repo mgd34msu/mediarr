@@ -121,6 +121,7 @@ export const NOTIFICATION_LABEL: Record<NotificationType, string> = {
   issueComment: t("An issue was commented on"),
   issueResolved: t("An issue was resolved"),
   issueReopened: t("An issue was reopened"),
+  testNotification: t("A test notification"),
 };
 
 // ---- requests ----
@@ -265,6 +266,7 @@ export const AVAILABILITY_LABEL: Record<MediaAvailability, string> = {
   partiallyAvailable: t("Partly available"),
   available: t("Available"),
   blocklisted: t("Blocklisted"),
+  deleted: t("Deleted"),
 };
 
 export const AVAILABILITY_TONE: Record<MediaAvailability, Tone> = {
@@ -274,6 +276,7 @@ export const AVAILABILITY_TONE: Record<MediaAvailability, Tone> = {
   partiallyAvailable: "ok",
   available: "ok",
   blocklisted: "danger",
+  deleted: "neutral",
 };
 
 /** Whether a title can still be asked for: nothing of it, or only some of it, is there or on its way. */

@@ -117,9 +117,40 @@ pub const DISCORD: Kind = Kind {
                 DISCORD_FIELDS,
                 MANUAL_DEFAULT,
             ),
+            Field::checkbox(
+                "enableMentions",
+                "Enable Mentions",
+                "Mention the users who want request and issue notices on Discord, by the Discord ids in their profile",
+                true,
+            ),
+            Field::text(
+                "webhookRoleId",
+                "Notification Role ID",
+                "The id of a role to mention in notices for those who approve requests and handle issues",
+            ),
+            Field::text("threadId", "Thread ID", "Post into this thread of a forum channel").advanced(),
+            crate::targets::services::request_poster_field(),
+            Field::select(
+                "embedColor",
+                "Request Embed Color",
+                "The colour of request and issue notices; by event, or one colour for all",
+                &[("AUTO", "By event")]
+                    .into_iter()
+                    .chain(crate::request::color_options())
+                    .collect::<Vec<_>>(),
+                "AUTO",
+            )
+            .advanced(),
         ]
     },
-    validate: |_| Vec::new(),
+    validate: |settings| {
+        let c = Cfg(settings.clone());
+        let role = c.text("webhookRoleId");
+        if !role.is_empty() && !crate::request::is_snowflake(&role) {
+            return vec![("webhookRoleId".into(), "is a Discord id: 17 to 20 digits".into())];
+        }
+        Vec::new()
+    },
     build: |settings| Ok(Box::new(Discord(Cfg(settings.clone())))),
 };
 
@@ -327,6 +358,16 @@ impl Discord {
 #[async_trait::async_trait]
 impl Target for Discord {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
+        if let mediarr_core::announce::Body::Request { notice } = &announcement.body {
+            let payload = crate::request::discord_payload(ctx, &self.0, notice);
+            let mut url = self.0.text("webHookUrl");
+            if !self.0.text("threadId").is_empty() {
+                url.push(if url.contains('?') { '&' } else { '?' });
+                url.push_str(&format!("thread_id={}", self.0.text("threadId")));
+            }
+            let request = built(Request::post(&url))?.json(&payload).map_err(Error::from)?;
+            return net::send(ctx, "Discord", request).await.map(drop);
+        }
         let usage = ctx.usage_of(announcement);
         let note = describe(announcement, &usage, &ctx.app);
         let mut embed = self.embed(ctx, &note.title, None, COLOR_STANDARD);
@@ -445,6 +486,11 @@ impl Target for Discord {
             Body::Maintenance { .. } => {
                 embed["description"] = note.body.clone().into();
                 embed["color"] = COLOR_WARNING.into();
+            }
+            // Sent as its own message, before this point.
+            Body::Request { notice } => {
+                embed["description"] = notice.message.clone().into();
+                embed["color"] = crate::request::EmbedColor::of(notice.event).value().into();
             }
             Body::SubtitleDownload { title, .. } => {
                 embed["description"] = note.body.clone().into();

@@ -1,4 +1,4 @@
-import { type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, useId } from "react";
+import { type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes, useId } from "react";
 import { cn } from "./cn";
 
 const control =
@@ -46,6 +46,18 @@ export function TextField({ label, help, error, className, ...rest }: TextFieldP
   return (
     <FieldFrame id={id} label={label} help={help} error={error}>
       <input id={id} {...rest} aria-invalid={error ? true : undefined} aria-describedby={describedBy(id, help, error)} className={cn(control, className)} />
+    </FieldFrame>
+  );
+}
+
+export type TextAreaFieldProps = FieldProps & Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "id">;
+
+/** A labelled text of several lines. */
+export function TextAreaField({ label, help, error, className, ...rest }: TextAreaFieldProps) {
+  const id = useId();
+  return (
+    <FieldFrame id={id} label={label} help={help} error={error}>
+      <textarea id={id} {...rest} aria-invalid={error ? true : undefined} aria-describedby={describedBy(id, help, error)} className={cn(control, "min-h-40 py-2 font-mono", className)} />
     </FieldFrame>
   );
 }

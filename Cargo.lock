@@ -2629,6 +2629,7 @@ dependencies = [
  "mediarr-db",
  "mediarr-fs",
  "mediarr-http",
+ "ring",
  "serde",
  "serde_json",
  "sha1 0.11.0",

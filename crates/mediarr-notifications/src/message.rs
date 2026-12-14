@@ -277,6 +277,7 @@ pub fn describe(announcement: &Announcement, usage: &NotificationUse, app: &AppI
             }
             (format!("Maintenance: {source}"), body)
         }
+        Body::Request { notice } => (crate::request::title(notice), crate::request::text(notice)),
     };
     Note { kind, branded: format!("{} - {title}", app.name), title, body }
 }

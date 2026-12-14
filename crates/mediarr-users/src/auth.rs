@@ -27,7 +27,7 @@ const MAX_FAILURES: u32 = 10;
 /// How long the failures of an address are remembered.
 const FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
 /// How long a Plex PIN can be used.
-const PIN_LIFETIME: Duration = Duration::from_secs(15 * 60);
+pub(crate) const PIN_LIFETIME: Duration = Duration::from_secs(15 * 60);
 /// A session not remembered lasts this long without use.
 const SHORT_SESSION_HOURS: i64 = 12;
 
@@ -353,16 +353,31 @@ impl Users {
             }
         }
         let setup_required = self.user_count().await? == 0;
+        let ui = self.inner.core.settings().get::<mediarr_core::ui::UiSettings>();
+        let requests = self.request_settings();
         Ok(AuthStatus {
             setup_required,
             method: settings.method,
             local_login: settings.local_login || setup_required,
             plex_login: plex || setup_required,
             oidc_login: !setup_required && settings.oidc_enabled() && settings.check_oidc().is_ok(),
+            quick_connect: jellyfin.is_some(),
             jellyfin_server: jellyfin,
             emby_server: emby,
             signed_in,
-            ui_language: self.inner.core.settings().get::<mediarr_core::ui::UiSettings>().ui_language,
+            ui_language: ui.ui_language,
+            application_title: ui.application_title,
+            // The server knows whether mail can be sent; it fills these in.
+            password_reset: settings.password_reset,
+            email_enabled: false,
+            user_email_required: settings.user_email_required,
+            jellyfin_external_host: settings.jellyfin_external_host.clone(),
+            jellyfin_forgot_password_url: settings.jellyfin_forgot_password_url.clone(),
+            enable_push_registration: false,
+            vapid_public: String::new(),
+            hide_requested: requests.hide_requested,
+            streaming_region: requests.streaming_region,
+            youtube_url: requests.youtube_url,
         })
     }
 
@@ -542,6 +557,24 @@ impl Users {
         client: &ClientInfo,
     ) -> Result<SignedIn> {
         self.throttled(client.address)?;
+        let client_api = self.media_server_login_client(kind).await?;
+        let signed = match client_api.authenticate(input.username.trim(), &input.password).await {
+            Ok(signed) => signed,
+            Err(mediarr_mediaservers::Error::Authentication { .. }) => {
+                self.failed(client.address);
+                return Err(Error::Unauthorized("the user name or password is wrong".into()));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        self.media_server_session(kind, signed.account, input.remember, client).await
+    }
+
+    /// Fails unless signing in with an account of a server of `kind` is on (or no one exists
+    /// yet), and gives the client of that server.
+    pub(crate) async fn media_server_login_client(
+        &self,
+        kind: MediaServerKind,
+    ) -> Result<mediarr_mediaservers::jellyfin::Jellyfin> {
         let settings = self.auth_settings();
         let enabled = match kind {
             MediaServerKind::Jellyfin => settings.jellyfin_login,
@@ -556,16 +589,20 @@ impl Users {
         let Some(server) = servers.first_of_kind(kind).await? else {
             return Err(Error::forbidden(format!("no {} server is set up", kind.label())));
         };
-        let client_api = servers.jellyfin_of(&server)?;
-        let signed = match client_api.authenticate(input.username.trim(), &input.password).await {
-            Ok(signed) => signed,
-            Err(mediarr_mediaservers::Error::Authentication { .. }) => {
-                self.failed(client.address);
-                return Err(Error::Unauthorized("the user name or password is wrong".into()));
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let account = signed.account;
+        Ok(servers.jellyfin_of(&server)?)
+    }
+
+    /// Starts the session of an account a Jellyfin or Emby server vouched for, making its user
+    /// when the settings allow.
+    pub(crate) async fn media_server_session(
+        &self,
+        kind: MediaServerKind,
+        account: MediaServerAccount,
+        remember: bool,
+        client: &ClientInfo,
+    ) -> Result<SignedIn> {
+        let settings = self.auth_settings();
+        let setup = self.user_count().await? == 0;
         let found = user::Entity::find()
             .filter(user::Column::MediaServerKind.eq(kind.as_str()))
             .filter(user::Column::MediaServerUserId.eq(account.external_id.clone()))
@@ -592,7 +629,7 @@ impl Users {
             active.avatar = Set(account.avatar.clone());
         }
         let user = active.update(self.conn()).await?;
-        self.start_session(user, kind.as_str(), input.remember, client).await
+        self.start_session(user, kind.as_str(), remember, client).await
     }
 
     pub(crate) async fn insert_media_server_user(

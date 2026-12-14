@@ -15,6 +15,7 @@ futures-util.workspace = true
 getrandom = "0.3"
 hmac.workspace = true
 md-5 = "0.11"
+ring = "0.17"
 mediarr-core.workspace = true
 mediarr-db.workspace = true
 mediarr-fs.workspace = true

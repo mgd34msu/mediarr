@@ -54,7 +54,8 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
             "status" | "login" | "setup" | "plex" | "oidc" => Rule::Open,
             _ => Rule::SignedIn,
         },
-        "me" | "discover" | "request" | "issue" | "events" => Rule::SignedIn,
+        "me" | "discover" | "request" | "issue" | "events" | "avatarproxy" => Rule::SignedIn,
+        "media" => Rule::Any(&[p::MANAGE_REQUESTS]),
         "user" => match second {
             "permissions" | "roles" => Rule::SignedIn,
             _ => USERS,

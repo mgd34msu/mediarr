@@ -180,6 +180,9 @@ pub mod blocklist {
         #[sea_orm(column_type = "Text", nullable)]
         pub reason: Option<String>,
         pub created_at: DateTimeUtc,
+        /// The keyword that put the title here, for entries made by the blocklisted keywords
+        /// task; none for those added by hand.
+        pub keyword_id: Option<i64>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -315,6 +318,56 @@ pub mod slider {
         pub position: i32,
         pub title: Option<String>,
         pub data: Option<String>,
+        pub created_at: DateTimeUtc,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// A password reset that was asked for by email: only the digest of its secret is kept.
+pub mod password_reset {
+    use mediarr_db::sea_orm;
+    use mediarr_db::sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "user_password_reset")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        pub user_id: i64,
+        pub token_digest: String,
+        pub expires_at: DateTimeUtc,
+        pub created_at: DateTimeUtc,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// A status set by hand for a title on the request platform (upstream's marking of media as
+/// available, processing, deleted): it stands over the status the requests, the library and
+/// the media servers give, until it is cleared.
+pub mod media_status {
+    use mediarr_db::sea_orm;
+    use mediarr_db::sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "media_status_mark")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        pub media_type: String,
+        pub source: String,
+        pub foreign_id: String,
+        pub is_4k: bool,
+        pub status: String,
+        pub title: String,
+        pub user_id: Option<i64>,
         pub created_at: DateTimeUtc,
     }
 

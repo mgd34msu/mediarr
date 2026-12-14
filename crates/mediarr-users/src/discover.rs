@@ -11,7 +11,9 @@ use mediarr_db::sea_orm::{
 };
 use mediarr_mediaservers::model::MediaServerLibraryKind;
 use mediarr_metadata::Kind;
-use mediarr_metadata::discover::{CollectionDetail, DiscoverHit, DiscoverMedia, DiscoverPage, DiscoverQuery};
+use mediarr_metadata::discover::{
+    CollectionDetail, DiscoverHit, DiscoverList, DiscoverMedia, DiscoverPage, DiscoverQuery,
+};
 use mediarr_metadata::gateway::Title;
 
 use crate::entity::{blocklist, request, request_item, slider};
@@ -41,6 +43,7 @@ fn rank(availability: MediaAvailability) -> u8 {
         MediaAvailability::Processing => 2,
         MediaAvailability::PartiallyAvailable => 3,
         MediaAvailability::Available => 4,
+        MediaAvailability::Deleted => 1,
         MediaAvailability::Blocklisted => 5,
     }
 }
@@ -73,6 +76,17 @@ impl Users {
             .filter(|r| !r.is_empty())
             .or_else(|| Some(settings.discover_region.clone()).filter(|r| !r.is_empty()));
         (language.map(|l| l.split(['-', '_']).next().unwrap_or_default().to_string()), region)
+    }
+
+    /// The region whose streaming services someone sees: the settings' streaming region, else
+    /// their Discover region, else the United States (as upstream).
+    pub fn streaming_region(&self, who: &Identity) -> String {
+        let settings = self.request_settings();
+        let (_, region) = self.locale_for(who);
+        Some(settings.streaming_region.clone())
+            .filter(|r| !r.is_empty())
+            .or(region)
+            .unwrap_or_else(|| "US".to_string())
     }
 
     /// The marks of many titles of one kind, by their ids at one provider.
@@ -147,17 +161,129 @@ impl Users {
             }
         }
         let blocked = blocklist::Entity::find()
-            .filter(blocklist::Column::MediaType.eq(media_type))
+            .filter(blocklist::Column::MediaType.eq(media_type.clone()))
             .filter(blocklist::Column::Source.eq(scheme))
             .filter(blocklist::Column::ForeignId.is_in(ids.to_vec()))
             .all(self.conn())
             .await?;
+        // A status set by hand stands over what was found.
+        let set = crate::entity::media_status::Entity::find()
+            .filter(crate::entity::media_status::Column::MediaType.eq(media_type.clone()))
+            .filter(crate::entity::media_status::Column::Source.eq(scheme))
+            .filter(crate::entity::media_status::Column::ForeignId.is_in(ids.to_vec()))
+            .all(self.conn())
+            .await?;
+        for row in set {
+            let Some(status) = MediaAvailability::parse(&row.status) else { continue };
+            let marks = out.entry(row.foreign_id).or_default();
+            if row.is_4k {
+                marks.four_k = status;
+            } else {
+                marks.standard = status;
+            }
+        }
         for row in blocked {
             let marks = out.entry(row.foreign_id).or_default();
             marks.standard = MediaAvailability::Blocklisted;
             marks.four_k = MediaAvailability::Blocklisted;
         }
         Ok(out)
+    }
+
+    /// The titles the request platform knows, requested or with a status set by hand, with
+    /// what is known of them now (upstream's `GET /media`).
+    pub async fn known_titles(&self, query: crate::model::MediaListQuery) -> Result<crate::model::MediaList> {
+        use crate::model::{MediaList, MediaListEntry, MediaListFilter, MediaListSort};
+        let paging = mediarr_core::paging::Paging::new(query.page.unwrap_or(1), query.page_size.unwrap_or(20))?;
+        let wanted = |media_type: &str| query.media_type.as_deref().is_none_or(|w| w == media_type);
+        let mut titles: BTreeMap<(String, String, String), MediaListEntry> = BTreeMap::new();
+        for row in request::Entity::find().all(self.conn()).await? {
+            if !wanted(&row.media_type) {
+                continue;
+            }
+            let key = (row.media_type.clone(), row.source.clone(), row.foreign_id.clone());
+            let entry = titles.entry(key).or_insert_with(|| MediaListEntry {
+                media_type: row.media_type.clone(),
+                source: row.source.clone(),
+                foreign_id: row.foreign_id.clone(),
+                title: row.title.clone(),
+                year: row.year,
+                poster: row.poster.clone(),
+                status: MediaAvailability::Unknown,
+                status_4k: MediaAvailability::Unknown,
+                title_id: None,
+                requests: 0,
+                added_at: row.created_at,
+                modified_at: row.updated_at,
+            });
+            entry.requests += 1;
+            entry.added_at = entry.added_at.min(row.created_at);
+            entry.modified_at = entry.modified_at.max(row.updated_at);
+            if entry.poster.is_none() {
+                entry.poster = row.poster.clone();
+            }
+        }
+        for row in crate::entity::media_status::Entity::find().all(self.conn()).await? {
+            if !wanted(&row.media_type) {
+                continue;
+            }
+            let key = (row.media_type.clone(), row.source.clone(), row.foreign_id.clone());
+            let entry = titles.entry(key).or_insert_with(|| MediaListEntry {
+                media_type: row.media_type.clone(),
+                source: row.source.clone(),
+                foreign_id: row.foreign_id.clone(),
+                title: row.title.clone(),
+                year: None,
+                poster: None,
+                status: MediaAvailability::Unknown,
+                status_4k: MediaAvailability::Unknown,
+                title_id: None,
+                requests: 0,
+                added_at: row.created_at,
+                modified_at: row.created_at,
+            });
+            entry.modified_at = entry.modified_at.max(row.created_at);
+        }
+        // The marks, asked for once per media type and source.
+        let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        for (media_type, source, foreign_id) in titles.keys() {
+            groups.entry((media_type.clone(), source.clone())).or_default().push(foreign_id.clone());
+        }
+        for ((media_type, source), ids) in groups {
+            let Ok(kind) = self.kind_of(&media_type) else { continue };
+            let found = self.marks(kind, &source, &ids).await?;
+            for (foreign_id, marks) in found {
+                if let Some(entry) = titles.get_mut(&(media_type.clone(), source.clone(), foreign_id)) {
+                    entry.status = marks.standard;
+                    entry.status_4k = marks.four_k;
+                    entry.title_id = marks.title_id;
+                }
+            }
+        }
+        let keep = |status: MediaAvailability| match query.filter.unwrap_or_default() {
+            MediaListFilter::All => true,
+            MediaListFilter::Available => status == MediaAvailability::Available,
+            MediaListFilter::Partial => status == MediaAvailability::PartiallyAvailable,
+            MediaListFilter::AllAvailable => {
+                matches!(status, MediaAvailability::Available | MediaAvailability::PartiallyAvailable)
+            }
+            MediaListFilter::Processing => status == MediaAvailability::Processing,
+            MediaListFilter::Pending => status == MediaAvailability::Pending,
+            MediaListFilter::Deleted => status == MediaAvailability::Deleted,
+        };
+        let mut records: Vec<MediaListEntry> =
+            titles.into_values().filter(|entry| keep(entry.status) || keep(entry.status_4k)).collect();
+        match query.sort.unwrap_or_default() {
+            MediaListSort::Added => records.sort_by_key(|a| std::cmp::Reverse(a.added_at)),
+            MediaListSort::Modified => records.sort_by_key(|a| std::cmp::Reverse(a.modified_at)),
+        }
+        let total = records.len() as u64;
+        let records = records
+            .into_iter()
+            .skip(usize::try_from(paging.offset()).unwrap_or(usize::MAX))
+            .take(usize::try_from(paging.page_size()).unwrap_or(usize::MAX))
+            .collect();
+        Ok(MediaList { page: paging.page(), page_size: paging.page_size(), total, records })
     }
 
     /// Discover entries with their marks, dropping what the settings hide.
@@ -204,6 +330,11 @@ impl Users {
             if settings.hide_blocklisted && found.standard == MediaAvailability::Blocklisted {
                 continue;
             }
+            if settings.hide_requested
+                && matches!(found.standard, MediaAvailability::Pending | MediaAvailability::Processing)
+            {
+                continue;
+            }
             out.push(DiscoverEntry {
                 status: DiscoverMediaStatus {
                     availability: found.standard,
@@ -232,6 +363,11 @@ impl Users {
         let (language, region) = self.locale_for(who);
         query.language = query.language.or(language);
         query.region = query.region.or(region);
+        if let DiscoverList::WatchProvider { region, .. } = &mut query.list
+            && region.trim().is_empty()
+        {
+            *region = self.streaming_region(who);
+        }
         let (page, freshness) = self.gateway()?.discover(&query).await?;
         let entries = self.entries(page.results.clone()).await?;
         Ok(self.results(page, entries, freshness.stale))

@@ -139,6 +139,10 @@ pub async fn delete(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     users(&core)?.delete_user(id, &me).await?;
+    // Their browsers no longer take push messages.
+    if let Err(error) = mediarr_notifications::webpush::forget_user(&core.db().clone(), id).await {
+        tracing::warn!(user = id, %error, "the push subscriptions of a removed user could not be forgotten");
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

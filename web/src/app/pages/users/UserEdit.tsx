@@ -16,6 +16,7 @@ import { Switch, TextField } from "@/ui/form";
 import { PageHeader } from "@/ui/PageHeader";
 import { PermissionEditor } from "./Permissions";
 import { NotificationPreferences, RequestPreferences } from "./Preferences";
+import { LinkedAccounts, WatchData } from "./Linked";
 import { Avatar } from "./Users";
 import { t } from "@/lib/i18n";
 
@@ -154,6 +155,10 @@ function Editor({ user }: { user: UserDetail }) {
           </Button>
         </div>
       </form>
+      <div className="mt-6 flex flex-col gap-6">
+        <LinkedAccounts user={user} own={false} />
+        <WatchData user={user} own={false} />
+      </div>
       <ConfirmDialog
         open={deleting}
         title={t("Remove {displayName}?", { displayName: user.displayName })}

@@ -37,6 +37,10 @@ pub mod notification {
         pub on_download_failure: bool,
         pub on_import_failure: bool,
         pub on_maintenance: bool,
+        /// Whether request and issue notices are sent.
+        pub on_request: bool,
+        /// The request events sent, as a list of names; empty for every event.
+        pub request_types: Option<Json>,
         /// Ids of the tags that limit the titles it is told about.
         pub tags: Json,
         pub created_at: DateTimeUtc,
@@ -65,6 +69,35 @@ pub mod status {
         pub disabled_till: Option<DateTimeUtc>,
         #[sea_orm(column_type = "Text", nullable)]
         pub last_error: Option<String>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// A browser that takes a user's push messages (upstream Seerr's `UserPushSubscription`).
+pub mod push_subscription {
+    use mediarr_db::sea_orm;
+    use mediarr_db::sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "user_push_subscription")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        pub user_id: i64,
+        /// The address of the browser's push service.
+        #[sea_orm(column_type = "Text")]
+        pub endpoint: String,
+        /// The browser's public key, base64url.
+        pub p256dh: String,
+        /// The browser's authentication secret, base64url.
+        pub auth: String,
+        #[sea_orm(column_type = "Text", nullable)]
+        pub user_agent: Option<String>,
+        pub created_at: DateTimeUtc,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

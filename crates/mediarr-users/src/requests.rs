@@ -454,6 +454,31 @@ impl Users {
         Ok(target)
     }
 
+    /// The rule that fits a request best: the one with the most conditions met, the oldest of
+    /// equals.
+    async fn best_rule(
+        &self,
+        media_type: &str,
+        user_id: i64,
+        version: &str,
+        summary: &Summary,
+    ) -> Result<Option<MediaRequestRule>> {
+        let rules = rule::Entity::find()
+            .filter(rule::Column::MediaType.eq(media_type))
+            .order_by_asc(rule::Column::Id)
+            .all(self.conn())
+            .await?;
+        Ok(rules
+            .into_iter()
+            .map(rule_view)
+            .filter_map(|rule| rule_fit(&rule, user_id, version, summary).map(|fit| (fit, rule)))
+            .fold(None::<(usize, MediaRequestRule)>, |best, (fit, rule)| match best {
+                Some((top, _)) if top >= fit => best,
+                _ => Some((fit, rule)),
+            })
+            .map(|(_, rule)| rule))
+    }
+
     /// What a request gets: what was asked for, then the best fitting rule, then the user's
     /// defaults, then the media type's.
     pub(crate) async fn placement(
@@ -467,20 +492,7 @@ impl Users {
         let settings = self.request_settings().of(media_type);
         let preferences = Self::preferences_of(requester);
         let mine = preferences.defaults.get(media_type).cloned().unwrap_or_default();
-        let rules = rule::Entity::find()
-            .filter(rule::Column::MediaType.eq(media_type))
-            .order_by_asc(rule::Column::Id)
-            .all(self.conn())
-            .await?;
-        let best = rules
-            .into_iter()
-            .map(rule_view)
-            .filter_map(|rule| rule_fit(&rule, requester.id, version, summary).map(|fit| (fit, rule)))
-            .fold(None::<(usize, MediaRequestRule)>, |best, (fit, rule)| match best {
-                Some((top, _)) if top >= fit => best,
-                _ => Some((fit, rule)),
-            })
-            .map(|(_, rule)| rule);
+        let best = self.best_rule(media_type, requester.id, version, summary).await?;
         let (user_profile, user_root) = if four_k {
             (mine.four_k_profile_id, mine.four_k_root_folder_id)
         } else {
@@ -503,6 +515,36 @@ impl Users {
             root_folder_id: best.as_ref().and_then(|r| r.root_folder_id).or(user_root).or(base_root),
             tags,
             auto_approve: best.is_some_and(|r| r.auto_approve),
+        })
+    }
+
+    /// What a request would get, without making it: the best fitting rule and the placement
+    /// that follows from it, the user's defaults and the media type's.
+    pub async fn preview_request(
+        &self,
+        input: crate::model::MediaRequestPreviewInput,
+        who: &Identity,
+    ) -> Result<crate::model::MediaRequestPreview> {
+        let kind = self.kind_of(&input.media_type)?;
+        let user_id = match input.user_id {
+            Some(id) if id != who.id() => {
+                who.require_any(&[p::MANAGE_REQUESTS, p::REQUEST_ADVANCED], "see the requests of others")?;
+                id
+            }
+            _ => who.id(),
+        };
+        let requester = self.user_row(user_id).await?;
+        let source = input.source.filter(|s| !s.is_empty()).unwrap_or_else(|| default_source(kind).to_string());
+        let (summary, _) = self.summary(&input.media_type, &source, input.foreign_id.trim()).await?;
+        let version = self.version_for(&input.media_type, input.is_4k)?;
+        let rule = self.best_rule(&input.media_type, requester.id, &version, &summary).await?;
+        let placement = self.placement(&input.media_type, input.is_4k, &requester, &summary, &version).await?;
+        Ok(crate::model::MediaRequestPreview {
+            rule,
+            profile_id: placement.profile_id,
+            root_folder_id: placement.root_folder_id,
+            tags: placement.tags,
+            auto_approve: placement.auto_approve,
         })
     }
 

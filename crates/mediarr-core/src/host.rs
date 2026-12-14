@@ -201,6 +201,12 @@ pub struct UiSettings {
     pub expand_ep_by_default: bool,
     pub expand_broadcast_by_default: bool,
     pub expand_other_by_default: bool,
+    /// The application's name in the title bar, on the sign-in page and in notifications;
+    /// empty for `Mediarr`.
+    pub application_title: String,
+    /// The address people reach the application at (`https://media.example.org`), for the
+    /// links and pictures of notifications and email; empty for the address it listens on.
+    pub application_url: String,
 }
 
 impl Default for UiSettings {
@@ -223,6 +229,8 @@ impl Default for UiSettings {
             expand_ep_by_default: false,
             expand_broadcast_by_default: false,
             expand_other_by_default: false,
+            application_title: String::new(),
+            application_url: String::new(),
         }
     }
 }
@@ -261,6 +269,16 @@ impl Section for UiSettings {
             .all(|part| (1..=8).contains(&part.len()) && part.chars().all(|c| c.is_ascii_alphanumeric()));
         if !language.is_empty() && !tag {
             return Err(format!("{language:?} is not a language tag such as en or en-GB"));
+        }
+        if self.application_title.chars().count() > 100 {
+            return Err("the application title is at most 100 characters".into());
+        }
+        let url = self.application_url.trim();
+        if !url.is_empty() && !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err("the application URL starts with http:// or https://".into());
+        }
+        if url.len() > 500 || url.contains(char::is_whitespace) {
+            return Err("the application URL is an address without spaces, at most 500 characters".into());
         }
         Ok(())
     }

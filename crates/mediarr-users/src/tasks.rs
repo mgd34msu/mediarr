@@ -8,6 +8,66 @@ use crate::service::Users;
 
 pub const WATCHLIST_SYNC: &str = "PlexWatchlistSync";
 pub const AVAILABILITY_SYNC: &str = "MediaRequestAvailability";
+pub const KEYWORD_BLOCKS: &str = "BlocklistedKeywords";
+pub const PLEX_TOKENS: &str = "PlexTokenRefresh";
+
+/// Upstream's "Plex Refresh Token" job.
+#[derive(Debug)]
+pub struct PlexTokensCommand(pub Users);
+
+#[async_trait::async_trait]
+impl CommandHandler for PlexTokensCommand {
+    fn name(&self) -> &'static str {
+        PLEX_TOKENS
+    }
+
+    fn label(&self) -> String {
+        "Plex token refresh".into()
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
+        let (good, failed) = self.0.refresh_plex_tokens().await.map_err(|e| e.to_string())?;
+        let summary = format!("{good} Plex tokens refreshed");
+        if failed.is_empty() {
+            Ok(Some(summary))
+        } else {
+            Err(format!("{summary}; failed: {}", failed.join("; ")))
+        }
+    }
+}
+
+/// Upstream's "Process Blocklisted Tags" job.
+#[derive(Debug)]
+pub struct KeywordBlocksCommand(pub Users);
+
+#[async_trait::async_trait]
+impl CommandHandler for KeywordBlocksCommand {
+    fn name(&self) -> &'static str {
+        KEYWORD_BLOCKS
+    }
+
+    fn label(&self) -> String {
+        "Blocklisted keywords".into()
+    }
+
+    fn exclusivity(&self) -> Exclusivity {
+        Exclusivity::Type
+    }
+
+    async fn run(&self, _ctx: &CommandContext, _body: serde_json::Value) -> Result<Option<String>, String> {
+        let done = self.0.block_keywords().await.map_err(|e| e.to_string())?;
+        let summary = format!("{} titles put on the blocklist, {} taken off", done.added, done.removed);
+        if done.failures.is_empty() {
+            Ok(Some(summary))
+        } else {
+            Err(format!("{summary}; failed: {}", done.failures.join("; ")))
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct WatchlistCommand(pub Users);
@@ -74,9 +134,10 @@ impl HousekeepingJob for Cleanup {
     async fn run(&self) -> Result<String, String> {
         let sessions = self.0.prune_sessions().await.map_err(|e| e.to_string())?;
         let requests = self.0.prune_requests().await.map_err(|e| e.to_string())?;
+        let resets = self.0.prune_password_resets().await.map_err(|e| e.to_string())?;
         let owners = self.0.demote_additional_owners().await.map_err(|e| e.to_string())?;
         Ok(format!(
-            "{sessions} ended sessions and {requests} old requests removed, {owners} additional owners made administrators"
+            "{sessions} ended sessions, {requests} old requests and {resets} expired password resets removed, {owners} additional owners made administrators"
         ))
     }
 }

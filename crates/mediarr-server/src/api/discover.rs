@@ -192,6 +192,31 @@ pub async fn title(
     Ok(Json(users(&core)?.discover_title(&media_type, query.source.as_deref(), &id, &me).await?))
 }
 
+/// The ratings of a title on IMDb, Rotten Tomatoes and Metacritic, from OMDb with the key in
+/// the metadata settings. `404` without a key or an IMDb id of the title.
+#[utoipa::path(
+    get,
+    path = "/discover/title/{mediaType}/{id}/ratings",
+    operation_id = "discoverTitleRatings",
+    tag = "Discover",
+    params(("mediaType", description = "The media type"), ("id", description = "The title's id at the source"), DiscoverTitleQuery),
+    responses(
+        (status = 200, description = "The ratings", body = mediarr_metadata::providers::omdb::ExternalRatings),
+        answers::Invalid,
+        Unauthorized,
+        answers::NotFound,
+        Unavailable,
+        answers::Internal
+    )
+)]
+pub async fn title_ratings(
+    State(core): State<Core>,
+    Path((media_type, id)): Path<(String, String)>,
+    Query(query): Query<DiscoverTitleQuery>,
+) -> ApiResult<mediarr_metadata::providers::omdb::ExternalRatings> {
+    Ok(Json(users(&core)?.title_ratings(&media_type, query.source.as_deref(), &id).await?))
+}
+
 #[derive(Debug, Clone, Default, serde::Deserialize, utoipa::IntoParams)]
 #[serde(rename_all = "camelCase", default)]
 #[into_params(parameter_in = Query)]
@@ -212,17 +237,19 @@ pub struct DiscoverCatalogQuery {
 )]
 pub async fn catalog(
     State(core): State<Core>,
+    Caller(me): Caller,
     Path(catalog): Path<String>,
     Query(query): Query<DiscoverCatalogQuery>,
 ) -> ApiResult<Vec<DiscoverOption>> {
     let catalog: DiscoverCatalog = serde_json::from_value(serde_json::Value::String(catalog.clone()))
         .map_err(|_| ApiError::not_found(format!("there is no catalog {catalog}")))?;
+    // Streaming services are those of the streaming region unless a region is asked for.
+    let mut region = query.region.filter(|r| !r.is_empty());
+    if region.is_none() && catalog == DiscoverCatalog::WatchProviders {
+        region = Some(users(&core)?.streaming_region(&me));
+    }
     let (options, _) = gateway(&core)?
-        .discover_catalog(
-            catalog,
-            query.media.unwrap_or_default(),
-            query.region.as_deref().filter(|r| !r.is_empty()),
-        )
+        .discover_catalog(catalog, query.media.unwrap_or_default(), region.as_deref())
         .await?;
     Ok(Json(options))
 }

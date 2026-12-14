@@ -178,6 +178,8 @@ export const SECTIONS: Record<string, SectionSpec> = {
       expandEPByDefault: { label: t("Open an artist's EPs") },
       expandBroadcastByDefault: { label: t("Open an artist's broadcasts") },
       expandOtherByDefault: { label: t("Open an artist's other releases") },
+      applicationTitle: { label: t("Application title"), help: t("The name on the sign-in page, in the title bar and in notifications. Empty: Mediarr.") },
+      applicationUrl: { label: t("Application URL"), help: t("The address people reach Mediarr at, such as https://media.example.org, for links in notifications and email.") },
     },
   },
   host: {

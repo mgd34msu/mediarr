@@ -1,7 +1,7 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { ApiError, apiPost, urlBase } from "@/lib/api";
-import type { AuthMe, AuthPlexPin, AuthStatus } from "@/lib/shapes";
+import { ApiError, apiGet, apiPost, urlBase } from "@/lib/api";
+import type { AuthMe, AuthPlexPin, AuthQuickConnect, AuthQuickConnectState, AuthStatus } from "@/lib/shapes";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { ThemeButton } from "@/app/Shell";
 import { Button } from "@/ui/Button";
@@ -21,17 +21,49 @@ const PLEX_POLL_MS = 1500;
 /** How long a Plex PIN lasts at plex.tv. */
 const PLEX_PIN_MS = 15 * 60_000;
 
-function Frame({ title, children }: { title: string; children: React.ReactNode }) {
+/** How long each backdrop of the sign-in page is shown. */
+const BACKDROP_MS = 8000;
+/** How often Quick Connect asks whether the code was entered. */
+const QUICK_CONNECT_POLL_MS = 2000;
+
+/** Pictures of what is popular, changing behind the sign-in form. */
+function Backdrops() {
+  const pictures = useQuery({ queryKey: ["authBackdrops"], queryFn: ({ signal }) => apiGet<string[]>("/auth/backdrops", signal), staleTime: 60 * 60_000, retry: false });
+  const [index, setIndex] = useState(0);
+  const count = pictures.data?.length ?? 0;
+  useEffect(() => {
+    if (count < 2) return;
+    const timer = window.setInterval(() => setIndex((one) => (one + 1) % count), BACKDROP_MS);
+    return () => window.clearInterval(timer);
+  }, [count]);
+  if (count === 0) return null;
+  return (
+    <div aria-hidden="true" className="absolute inset-0 overflow-hidden">
+      {(pictures.data ?? []).map((url, at) => (
+        <img
+          key={url}
+          src={url}
+          alt=""
+          className={cn("absolute inset-0 size-full object-cover transition-opacity duration-1000", at === index ? "opacity-40" : "opacity-0")}
+        />
+      ))}
+      <div className="absolute inset-0 bg-gradient-to-b from-canvas/40 to-canvas" />
+    </div>
+  );
+}
+
+function Frame({ title, appTitle, children }: { title: string; appTitle?: string | undefined; children: React.ReactNode }) {
   usePageTitle(title);
   return (
     <div className="relative flex min-h-dvh items-center justify-center bg-canvas px-4 py-10">
+      <Backdrops />
       <div className="absolute top-3 end-3">
         <ThemeButton />
       </div>
-      <main className="w-full max-w-md">
+      <main className="relative w-full max-w-md">
         <div className="mb-6 flex items-center justify-center gap-2">
           <Icon name="library" className="size-8 text-accent" />
-          <span className="text-2xl font-semibold">{t("Mediarr")}</span>
+          <span className="text-2xl font-semibold">{appTitle || t("Mediarr")}</span>
         </div>
         <div className="rounded-2xl border border-line bg-surface p-6 shadow-lg">
           <h1 className="text-xl font-semibold">{title}</h1>
@@ -110,7 +142,7 @@ function Setup() {
   );
 }
 
-function PasswordForm({ method, status }: { method: "local" | "jellyfin" | "emby"; status: AuthStatus }) {
+function PasswordForm({ method, status, onForgot }: { method: "local" | "jellyfin" | "emby"; status: AuthStatus; onForgot?: () => void }) {
   const signedIn = useSignedIn();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -145,8 +177,185 @@ function PasswordForm({ method, status }: { method: "local" | "jellyfin" | "emby
       <Button variant="primary" type="submit" busy={busy} disabled={username.trim() === ""}>
         {t("Sign in")}
       </Button>
+      {method === "jellyfin" && status.quickConnect ? <QuickConnectForm /> : null}
+      {method === "local" && status.passwordReset && onForgot ? (
+        <button type="button" className="self-center text-sm text-accent underline" onClick={onForgot}>
+          {t("Forgot your password?")}
+        </button>
+      ) : null}
+      {method === "jellyfin" && jellyfinForgot(status) ? (
+        <a className="self-center text-sm text-accent underline" href={jellyfinForgot(status) ?? undefined} target="_blank" rel="noreferrer noopener">
+          {t("Forgot your password?")}
+        </a>
+      ) : null}
     </form>
   );
+}
+
+/** Where someone who forgot their Jellyfin password goes: the page the settings name, else the server's own. */
+function jellyfinForgot(status: AuthStatus): string | null {
+  if (status.jellyfinForgotPasswordUrl) return status.jellyfinForgotPasswordUrl;
+  if (status.jellyfinExternalHost) return `${status.jellyfinExternalHost.replace(/\/$/, "")}/web/index.html#!/forgotpassword.html`;
+  return null;
+}
+
+/** Signing in with a code entered in a Jellyfin app that is already signed in. */
+function QuickConnectForm() {
+  const signedIn = useSignedIn();
+  const [started, setStarted] = useState<AuthQuickConnect | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!started) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const ask = async () => {
+      try {
+        const state = await apiGet<AuthQuickConnectState>(`/auth/login/quickconnect/check?secret=${encodeURIComponent(started.secret)}`);
+        if (stopped) return;
+        if (state.authenticated) {
+          signedIn(await apiPost<AuthMe>("/auth/login/quickconnect", { secret: started.secret, remember: true }));
+          return;
+        }
+      } catch (cause) {
+        if (stopped) return;
+        setStarted(null);
+        setError(cause instanceof Error ? cause.message : String(cause));
+        return;
+      }
+      timer = window.setTimeout(() => void ask(), QUICK_CONNECT_POLL_MS);
+    };
+    timer = window.setTimeout(() => void ask(), QUICK_CONNECT_POLL_MS);
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [started, signedIn]);
+
+  const start = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setStarted(await apiPost<AuthQuickConnect>("/auth/login/quickconnect/initiate"));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      {started ? (
+        <div role="status" className="flex flex-col gap-2 rounded-xl border border-line bg-surface-raised p-4 text-sm">
+          <p>{t("In a Jellyfin app that is signed in, open Quick Connect and enter this code. This page goes on by itself once you have.")}</p>
+          <strong className="text-center font-mono text-2xl tracking-widest">{started.code}</strong>
+          <Button onClick={() => setStarted(null)}>{t("Cancel")}</Button>
+        </div>
+      ) : (
+        <Button busy={busy} onClick={() => void start()}>
+          {t("Use Quick Connect")}
+        </Button>
+      )}
+      {error ? <Banner tone="danger" title={t("Quick Connect did not sign you in.")}>{error}</Banner> : null}
+    </div>
+  );
+}
+
+/** Asking for a mail with a link that sets a new password. */
+function ForgotForm({ onBack }: { onBack: () => void }) {
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await apiPost("/auth/password/reset", { email: email.trim() });
+      setSent(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="mt-4 flex flex-col gap-4" onSubmit={(event) => void submit(event)} noValidate>
+      {sent ? (
+        <Banner tone="ok" title={t("Check your mail.")}>{t("If the address belongs to an account, a link to choose a new password is on its way. It works for 24 hours.")}</Banner>
+      ) : (
+        <>
+          <p className="text-sm text-ink-muted">{t("Give the email address of your account, and a link to choose a new password is mailed to it.")}</p>
+          <TextField label={t("Email")} type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
+          {error ? <Banner tone="danger" title={t("No mail was sent.")}>{error}</Banner> : null}
+          <Button variant="primary" type="submit" busy={busy} disabled={!email.includes("@")}>
+            {t("Send the link")}
+          </Button>
+        </>
+      )}
+      <button type="button" className="self-center text-sm text-accent underline" onClick={onBack}>
+        {t("Back to signing in")}
+      </button>
+    </form>
+  );
+}
+
+/** The page a reset link opens: a new password is chosen. */
+function ResetForm({ token, appTitle }: { token: string; appTitle: string }) {
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const mismatch = again !== "" && again !== password;
+  const short = password !== "" && password.length < 8;
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (mismatch || short) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiPost(`/auth/password/reset/${encodeURIComponent(token)}`, { password });
+      setDone(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const signIn = () => window.location.assign(`${urlBase()}/`);
+  return (
+    <Frame title={t("Choose a new password")} appTitle={appTitle}>
+      {done ? (
+        <div className="mt-4 flex flex-col gap-4">
+          <Banner tone="ok" title={t("Your password is set.")}>{t("Sign in with it now.")}</Banner>
+          <Button variant="primary" onClick={signIn}>
+            {t("Sign in")}
+          </Button>
+        </div>
+      ) : (
+        <form className="mt-4 flex flex-col gap-4" onSubmit={(event) => void submit(event)} noValidate>
+          <TextField label={t("Password")} type="password" autoComplete="new-password" value={password} error={short ? t("At least 8 characters.") : undefined} onChange={(event) => setPassword(event.target.value)} required />
+          <TextField label={t("Password again")} type="password" autoComplete="new-password" value={again} error={mismatch ? t("The two passwords are not the same.") : undefined} onChange={(event) => setAgain(event.target.value)} required />
+          {error ? <Banner tone="danger" title={t("The password was not set.")}>{error}</Banner> : null}
+          <Button variant="primary" type="submit" busy={busy} disabled={password === "" || mismatch || short}>
+            {t("Set the password")}
+          </Button>
+        </form>
+      )}
+    </Frame>
+  );
+}
+
+/** The secret of a reset link when the page is one, from `/reset-password/<secret>`. */
+function resetToken(): string | null {
+  const base = urlBase();
+  const path = window.location.pathname.startsWith(base) ? window.location.pathname.slice(base.length) : window.location.pathname;
+  const found = /^\/reset-password\/([A-Za-z0-9_-]+)\/?$/.exec(path);
+  return found?.[1] ?? null;
 }
 
 /**
@@ -277,6 +486,8 @@ export function LoginPage({ status }: { status: AuthStatus }) {
   if (status.jellyfinServer) methods.push("jellyfin");
   if (status.embyServer) methods.push("emby");
   const [chosen, setChosen] = useState<Method | null>(null);
+  const [forgot, setForgot] = useState(false);
+  const token = resetToken();
   const params = new URLSearchParams(window.location.search);
   const ssoError = params.get("ssoError");
   // With single sign-on as the method, the page goes on to the provider by itself, unless it
@@ -286,11 +497,19 @@ export function LoginPage({ status }: { status: AuthStatus }) {
     if (straightToSso) window.location.replace(ssoStart());
   }, [straightToSso]);
   if (status.setupRequired) return <Setup />;
+  if (token) return <ResetForm token={token} appTitle={status.applicationTitle} />;
   const method = chosen !== null && methods.includes(chosen) ? chosen : (methods[0] ?? "local");
   const others = methods.length > 0 || !status.oidcLogin;
+  if (forgot) {
+    return (
+      <Frame title={t("Forgot your password?")} appTitle={status.applicationTitle}>
+        <ForgotForm onBack={() => setForgot(false)} />
+      </Frame>
+    );
+  }
 
   return (
-    <Frame title={t("Sign in")}>
+    <Frame title={t("Sign in")} appTitle={status.applicationTitle}>
       {ssoError !== null ? (
         <div className="mt-4">
           <Banner tone="danger" title={t("Single sign-on did not sign you in.")}>
@@ -321,7 +540,7 @@ export function LoginPage({ status }: { status: AuthStatus }) {
             <div className="mt-4" />
           )}
           <div id="sign-in-method" role="tabpanel">
-            {method === "plex" ? <PlexForm /> : <PasswordForm key={method} method={method} status={status} />}
+            {method === "plex" ? <PlexForm /> : <PasswordForm key={method} method={method} status={status} onForgot={() => setForgot(true)} />}
           </div>
         </>
       ) : null}

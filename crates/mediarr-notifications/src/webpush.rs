@@ -1,0 +1,401 @@
+//! Web Push: notices shown by the browsers users allowed to (upstream Seerr's `webpush` agent
+//! and `UserPushSubscription`).
+//!
+//! A browser that allows notifications gives a subscription: the address of its push service
+//! and two keys. A message to it is encrypted for that browser (RFC 8291, `aes128gcm`) and
+//! signed with the installation's VAPID key (RFC 8292), which is made once and kept in the
+//! settings. A subscription the push service no longer knows is forgotten.
+
+use std::collections::BTreeMap;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use chrono::{DateTime, Utc};
+use mediarr_core::announce::{Announcement, AnnouncementKind, Body, RecipientRole, RequestNotice};
+use mediarr_core::settings::{Section, SettingsStore};
+use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use mediarr_http::Request;
+use ring::{aead, agreement, hkdf, rand, signature};
+use serde_json::{Value, json};
+
+use crate::entity::push_subscription;
+use crate::error::{Error, Result};
+use crate::fields::{Cfg, Field};
+use crate::model::{Ctx, Kind, Target};
+use crate::net::{self, built};
+use crate::request;
+
+/// The installation's VAPID keys, as stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VapidSettings {
+    /// The public key: an uncompressed P-256 point, base64url without padding.
+    pub vapid_public: String,
+    /// The private key, as a PKCS#8 document in base64.
+    pub vapid_private: String,
+}
+
+impl Section for VapidSettings {
+    const KEY: &'static str = "webPushKeys";
+}
+
+/// The keys Web Push messages are signed with.
+pub struct Vapid {
+    public: String,
+    pair: signature::EcdsaKeyPair,
+}
+
+impl std::fmt::Debug for Vapid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Vapid").field("public", &self.public).finish_non_exhaustive()
+    }
+}
+
+fn crypto(what: &str) -> Error {
+    Error::Internal(format!("web push: {what}"))
+}
+
+impl Vapid {
+    /// The stored keys, or new ones, stored for next time.
+    pub async fn load_or_make(settings: &SettingsStore) -> Result<Self> {
+        let rng = rand::SystemRandom::new();
+        let stored = settings.get::<VapidSettings>();
+        if !stored.vapid_private.is_empty()
+            && let Ok(pkcs8) = STANDARD.decode(&stored.vapid_private)
+            && let Ok(pair) =
+                signature::EcdsaKeyPair::from_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8, &rng)
+        {
+            let public = URL_SAFE_NO_PAD.encode(signature::KeyPair::public_key(&pair).as_ref());
+            return Ok(Self { public, pair });
+        }
+        let pkcs8 = signature::EcdsaKeyPair::generate_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+            .map_err(|_| crypto("a key could not be made"))?;
+        let pair = signature::EcdsaKeyPair::from_pkcs8(
+            &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+            pkcs8.as_ref(),
+            &rng,
+        )
+        .map_err(|_| crypto("the new key could not be read"))?;
+        let public = URL_SAFE_NO_PAD.encode(signature::KeyPair::public_key(&pair).as_ref());
+        settings
+            .set(&VapidSettings { vapid_public: public.clone(), vapid_private: STANDARD.encode(pkcs8.as_ref()) })
+            .await
+            .map_err(|e| Error::Internal(e.to_string()))?;
+        Ok(Self { public, pair })
+    }
+
+    /// The public key browsers subscribe with (upstream's `vapidPublic`).
+    pub fn public_key(&self) -> &str {
+        &self.public
+    }
+
+    /// The `Authorization` header for a push service at `endpoint`.
+    fn authorization(&self, endpoint: &str, subject: &str) -> Result<String> {
+        let url = url::Url::parse(endpoint).map_err(|_| Error::invalid("the push address is not a URL"))?;
+        let audience = url.origin().ascii_serialization();
+        let header = URL_SAFE_NO_PAD.encode(br#"{"typ":"JWT","alg":"ES256"}"#);
+        let expires = mediarr_db::now().timestamp() + 12 * 3600;
+        let claims = URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&json!({ "aud": audience, "exp": expires, "sub": subject })).unwrap_or_default());
+        let unsigned = format!("{header}.{claims}");
+        let signed = self
+            .pair
+            .sign(&rand::SystemRandom::new(), unsigned.as_bytes())
+            .map_err(|_| crypto("the message could not be signed"))?;
+        Ok(format!("vapid t={unsigned}.{}, k={}", URL_SAFE_NO_PAD.encode(signed.as_ref()), self.public))
+    }
+}
+
+struct Len(usize);
+
+impl hkdf::KeyType for Len {
+    fn len(&self) -> usize {
+        self.0
+    }
+}
+
+fn expand(prk: &hkdf::Prk, info: &[&[u8]], len: usize) -> Result<Vec<u8>> {
+    let mut out = vec![0u8; len];
+    prk.expand(info, Len(len))
+        .and_then(|okm| okm.fill(&mut out))
+        .map_err(|_| crypto("a key could not be derived"))?;
+    Ok(out)
+}
+
+fn decode_key(text: &str) -> Result<Vec<u8>> {
+    let text = text.trim().trim_end_matches('=');
+    URL_SAFE_NO_PAD
+        .decode(text)
+        .or_else(|_| STANDARD.decode(text))
+        .map_err(|_| Error::invalid("a key of the subscription is not base64"))
+}
+
+/// `payload`, encrypted for a browser with its keys (RFC 8291).
+pub fn encrypt(p256dh: &str, auth: &str, payload: &[u8]) -> Result<Vec<u8>> {
+    let ua_public = decode_key(p256dh)?;
+    let auth_secret = decode_key(auth)?;
+    if ua_public.len() != 65 || auth_secret.len() != 16 {
+        return Err(Error::invalid("the keys of the subscription have the wrong length"));
+    }
+    let rng = rand::SystemRandom::new();
+    let as_private = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng)
+        .map_err(|_| crypto("a key could not be made"))?;
+    let as_public = as_private.compute_public_key().map_err(|_| crypto("a key could not be made"))?;
+    let as_public = as_public.as_ref().to_vec();
+    let ecdh = agreement::agree_ephemeral(
+        as_private,
+        &agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, &ua_public),
+        |secret| secret.to_vec(),
+    )
+    .map_err(|_| Error::invalid("the browser's key is not a P-256 key"))?;
+    let prk_key = hkdf::Salt::new(hkdf::HKDF_SHA256, &auth_secret).extract(&ecdh);
+    let ikm = expand(&prk_key, &[b"WebPush: info\0", &ua_public, &as_public], 32)?;
+    let mut salt = [0u8; 16];
+    rand::SecureRandom::fill(&rng, &mut salt).map_err(|_| crypto("no randomness"))?;
+    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, &salt).extract(&ikm);
+    let cek = expand(&prk, &[b"Content-Encoding: aes128gcm\0"], 16)?;
+    let nonce = expand(&prk, &[b"Content-Encoding: nonce\0"], 12)?;
+    let key = aead::LessSafeKey::new(
+        aead::UnboundKey::new(&aead::AES_128_GCM, &cek).map_err(|_| crypto("the key is wrong"))?,
+    );
+    let nonce = aead::Nonce::try_assume_unique_for_key(&nonce).map_err(|_| crypto("the nonce is wrong"))?;
+    let mut record = payload.to_vec();
+    record.push(2);
+    key.seal_in_place_append_tag(nonce, aead::Aad::empty(), &mut record)
+        .map_err(|_| crypto("the message could not be encrypted"))?;
+    let mut body = Vec::with_capacity(16 + 4 + 1 + 65 + record.len());
+    body.extend_from_slice(&salt);
+    body.extend_from_slice(&4096u32.to_be_bytes());
+    body.push(as_public.len() as u8);
+    body.extend_from_slice(&as_public);
+    body.extend_from_slice(&record);
+    Ok(body)
+}
+
+// ---- subscriptions ----
+
+/// A browser that takes a user's push messages.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PushSubscriptionView {
+    pub id: i64,
+    pub user_id: i64,
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    #[schema(required = true)]
+    pub user_agent: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// What a browser gives when it subscribes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PushSubscriptionInput {
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+}
+
+fn view(row: push_subscription::Model) -> PushSubscriptionView {
+    PushSubscriptionView {
+        id: row.id,
+        user_id: row.user_id,
+        endpoint: row.endpoint,
+        p256dh: row.p256dh,
+        auth: row.auth,
+        user_agent: row.user_agent,
+        created_at: row.created_at,
+    }
+}
+
+/// A user's browsers.
+pub async fn subscriptions(db: &mediarr_db::Db, user_id: i64) -> Result<Vec<PushSubscriptionView>> {
+    Ok(push_subscription::Entity::find()
+        .filter(push_subscription::Column::UserId.eq(user_id))
+        .order_by_asc(push_subscription::Column::Id)
+        .all(db.conn())
+        .await?
+        .into_iter()
+        .map(view)
+        .collect())
+}
+
+/// Keeps a browser for a user; one that was kept for someone else moves to this user.
+pub async fn register(db: &mediarr_db::Db, user_id: i64, input: PushSubscriptionInput) -> Result<PushSubscriptionView> {
+    let endpoint = input.endpoint.trim().to_string();
+    if !endpoint.starts_with("https://") || endpoint.len() > 2000 {
+        return Err(Error::invalid("the push address is an https address of at most 2000 characters"));
+    }
+    if decode_key(&input.p256dh)?.len() != 65 || decode_key(&input.auth)?.len() != 16 {
+        return Err(Error::invalid("the keys of the subscription are not a browser's push keys"));
+    }
+    let user_agent = input.user_agent.map(|a| a.chars().take(500).collect::<String>());
+    let existing = push_subscription::Entity::find()
+        .filter(push_subscription::Column::Endpoint.eq(endpoint.clone()))
+        .one(db.conn())
+        .await?;
+    let row = match existing {
+        Some(row) => {
+            let mut active: push_subscription::ActiveModel = row.into();
+            active.user_id = Set(user_id);
+            active.p256dh = Set(input.p256dh);
+            active.auth = Set(input.auth);
+            active.user_agent = Set(user_agent);
+            active.update(db.conn()).await?
+        }
+        None => {
+            push_subscription::ActiveModel {
+                user_id: Set(user_id),
+                endpoint: Set(endpoint),
+                p256dh: Set(input.p256dh),
+                auth: Set(input.auth),
+                user_agent: Set(user_agent),
+                created_at: Set(mediarr_db::now()),
+                ..Default::default()
+            }
+            .insert(db.conn())
+            .await?
+        }
+    };
+    Ok(view(row))
+}
+
+/// Forgets a user's browser.
+pub async fn unregister(db: &mediarr_db::Db, user_id: i64, endpoint: &str) -> Result<()> {
+    let deleted = push_subscription::Entity::delete_many()
+        .filter(push_subscription::Column::UserId.eq(user_id))
+        .filter(push_subscription::Column::Endpoint.eq(endpoint))
+        .exec(db.conn())
+        .await?;
+    if deleted.rows_affected == 0 {
+        return Err(Error::NotFound(format!("push subscription {endpoint}")));
+    }
+    Ok(())
+}
+
+/// Forgets every browser of a user, when the user is removed.
+pub async fn forget_user(db: &mediarr_db::Db, user_id: i64) -> Result<()> {
+    push_subscription::Entity::delete_many()
+        .filter(push_subscription::Column::UserId.eq(user_id))
+        .exec(db.conn())
+        .await?;
+    Ok(())
+}
+
+// ---- the target ----
+
+pub const WEBPUSH: Kind = Kind {
+    id: "WebPush",
+    name: "Web Push",
+    link: "https://developer.mozilla.org/docs/Web/API/Push_API",
+    message: Some(
+        "Web Push shows request and issue notices in the browsers of the users who allowed it in their profile. Browsers only allow it on an https address or on localhost.",
+    ),
+    supports: &[AnnouncementKind::Request],
+    fields: |_| {
+        vec![
+            Field::text(
+                "subject",
+                "Contact",
+                "How push services can reach whoever runs this installation: mailto:you@example.org or an https address; the application URL when left empty",
+            ),
+            crate::targets::services::request_poster_field(),
+        ]
+    },
+    validate: |settings| {
+        let subject = Cfg(settings.clone()).text("subject");
+        if !subject.is_empty() && !(subject.starts_with("mailto:") || subject.starts_with("https://")) {
+            return vec![("subject".into(), "starts with mailto: or https://".into())];
+        }
+        Vec::new()
+    },
+    build: |settings| Ok(Box::new(WebPush(Cfg(settings.clone())))),
+};
+
+struct WebPush(Cfg);
+
+impl WebPush {
+    fn subject(&self, ctx: &Ctx) -> String {
+        let given = self.0.text("subject");
+        if !given.is_empty() {
+            return given;
+        }
+        let url = ctx.app_url();
+        if url.starts_with("https://") { url } else { "mailto:admin@localhost".into() }
+    }
+
+    fn payload(&self, ctx: &Ctx, notice: &RequestNotice, admin: bool) -> Value {
+        let mut payload = json!({
+            "notificationType": notice.event.upstream_name(),
+            "subject": notice.subject,
+            "message": notice.message,
+            "actionUrl": request::link(ctx, notice),
+            "actionUrlTitle": format!("View in {}", ctx.app_title()),
+            "requestId": notice.request.as_ref().map(|r| r.id),
+            "issueId": notice.issue.as_ref().map(|i| i.id),
+            "pendingRequestsCount": notice.pending_requests,
+            "isAdmin": admin,
+        });
+        if self.0.flag("embedPoster")
+            && let Some(image) = request::image(ctx, notice)
+        {
+            payload["image"] = image.into();
+        }
+        payload
+    }
+
+    async fn push_to(&self, ctx: &Ctx, subscription: &PushSubscriptionView, payload: &Value) -> Result<()> {
+        let body = encrypt(&subscription.p256dh, &subscription.auth, payload.to_string().as_bytes())?;
+        let authorization = ctx.vapid.authorization(&subscription.endpoint, &self.subject(ctx))?;
+        let request = built(
+            Request::post(&subscription.endpoint)
+                .and_then(|r| r.header("Authorization", &authorization))
+                .and_then(|r| r.header("TTL", "86400"))
+                .and_then(|r| r.header("Urgency", "normal"))
+                .and_then(|r| r.header("Content-Encoding", "aes128gcm"))
+                .and_then(|r| r.body("application/octet-stream", body)),
+        )?;
+        let answer = net::exchange(ctx, "the push service", request).await?;
+        match answer.status.as_u16() {
+            200..=299 => Ok(()),
+            404 | 410 => {
+                push_subscription::Entity::delete_by_id(subscription.id).exec(ctx.db.conn()).await?;
+                tracing::info!(user = subscription.user_id, "a browser's push subscription expired and was forgotten");
+                Ok(())
+            }
+            _ => Err(net::failure("the push service", answer.status, &answer.body)),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Target for WebPush {
+    async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
+        let Body::Request { notice } = &announcement.body else { return Ok(()) };
+        let mut failed = None;
+        let mut by_user: BTreeMap<i64, bool> = BTreeMap::new();
+        for recipient in notice.recipients.iter().filter(|r| r.wants("webpush")) {
+            by_user.insert(recipient.user.id, recipient.role == RecipientRole::Manager);
+        }
+        for (user, admin) in by_user {
+            let payload = self.payload(ctx, notice, admin);
+            for subscription in subscriptions(&ctx.db, user).await? {
+                if let Err(error) = self.push_to(ctx, &subscription, &payload).await {
+                    tracing::warn!(%error, user, "a push message could not be delivered");
+                    failed = Some(error);
+                }
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    async fn test(&self, _ctx: &Ctx) -> Result<()> {
+        Err(Error::invalid(
+            "Web Push goes to the browsers of users: test it with the request notice test, which sends to your own browsers",
+        ))
+    }
+}

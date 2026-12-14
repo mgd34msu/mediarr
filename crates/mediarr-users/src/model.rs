@@ -77,7 +77,31 @@ pub struct UserNotificationSettings {
     pub pushover_user_key: Option<String>,
     /// Whether the browser's push notifications are wanted.
     pub web_push: bool,
+    /// The events wanted by each way of delivery (`email`, `discord`, `telegram`, `pushover`,
+    /// `pushbullet`, `webpush`). A way left out takes `types`.
+    pub agent_types: BTreeMap<String, Vec<NotificationType>>,
+    /// More Discord user ids to mention, besides `discord_id`.
+    pub discord_ids: Vec<String>,
+    /// The thread (topic) of the Telegram chat to write in.
+    #[schema(required = true)]
+    pub telegram_thread_id: Option<String>,
+    /// The Pushover application the user's own messages are sent through; the installation's
+    /// when left empty.
+    #[schema(required = true)]
+    pub pushover_application_token: Option<String>,
+    /// The Pushover sound; the device's own when left empty.
+    #[schema(required = true)]
+    pub pushover_sound: Option<String>,
+    /// The Pushbullet access token messages to the user are sent with.
+    #[schema(required = true)]
+    pub pushbullet_access_token: Option<String>,
+    /// The user's public PGP key, which email to them is encrypted with.
+    #[schema(required = true)]
+    pub pgp_key: Option<String>,
 }
+
+/// The ways of delivering to a user that they can choose events for.
+pub const USER_AGENTS: [&str; 6] = ["email", "webpush", "discord", "telegram", "pushover", "pushbullet"];
 
 /// What a user's requests of one media type get unless they say otherwise.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
@@ -303,6 +327,32 @@ pub struct AuthStatus {
     pub signed_in: bool,
     /// The installation's language of the interface; empty for the browser's.
     pub ui_language: String,
+    /// The application's name; empty for Mediarr.
+    pub application_title: String,
+    /// Jellyfin Quick Connect is offered (Jellyfin sign-in is on and a server is set up).
+    pub quick_connect: bool,
+    /// The sign-in page offers to reset a forgotten password by email: it is on and an email
+    /// notification can send the mail.
+    pub password_reset: bool,
+    /// An email notification can send mail (upstream's `emailEnabled`).
+    pub email_enabled: bool,
+    /// Every user is asked for an email address.
+    pub user_email_required: bool,
+    /// The address of the Jellyfin server that users see; empty for the one set up.
+    pub jellyfin_external_host: String,
+    /// Where someone who forgot their Jellyfin password is sent; empty for the server's own
+    /// page.
+    pub jellyfin_forgot_password_url: String,
+    /// Browsers can subscribe to push messages (upstream's `enablePushRegistration`).
+    pub enable_push_registration: bool,
+    /// The public key browsers subscribe to push messages with (upstream's `vapidPublic`).
+    pub vapid_public: String,
+    /// Titles that are requested are hidden from Discover.
+    pub hide_requested: bool,
+    /// The region whose streaming services are shown; empty for the Discover region.
+    pub streaming_region: String,
+    /// Where YouTube trailers are opened, followed by the video id; empty for YouTube.
+    pub youtube_url: String,
 }
 
 /// The signed-in user with what they may do.
@@ -865,23 +915,8 @@ pub struct IssueCounts {
 // ---- notifications ----
 
 /// The events users can be told about. They are raised on the event bus as the resource
-/// `notification`; the notification agents deliver them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum NotificationType {
-    RequestPending,
-    /// A request was made by itself, from a watchlist.
-    RequestAutoRequested,
-    RequestAutoApproved,
-    RequestApproved,
-    RequestDeclined,
-    RequestAvailable,
-    RequestFailed,
-    IssueCreated,
-    IssueComment,
-    IssueResolved,
-    IssueReopened,
-}
+/// `notification` for the interface, and announced for the notification services to deliver.
+pub use mediarr_core::announce::NotificationType;
 
 /// One notification, as raised on the event bus.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
@@ -922,6 +957,36 @@ pub enum MediaAvailability {
     Available,
     /// On the request blocklist.
     Blocklisted,
+    /// Its files were deleted from the library (marked so by hand, or when they were deleted
+    /// from the request platform).
+    Deleted,
+}
+
+impl MediaAvailability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MediaAvailability::Unknown => "unknown",
+            MediaAvailability::Pending => "pending",
+            MediaAvailability::Processing => "processing",
+            MediaAvailability::PartiallyAvailable => "partiallyAvailable",
+            MediaAvailability::Available => "available",
+            MediaAvailability::Blocklisted => "blocklisted",
+            MediaAvailability::Deleted => "deleted",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "unknown" => MediaAvailability::Unknown,
+            "pending" => MediaAvailability::Pending,
+            "processing" => MediaAvailability::Processing,
+            "partiallyAvailable" | "partial" => MediaAvailability::PartiallyAvailable,
+            "available" => MediaAvailability::Available,
+            "blocklisted" => MediaAvailability::Blocklisted,
+            "deleted" => MediaAvailability::Deleted,
+            _ => return None,
+        })
+    }
 }
 
 /// The marks a title carries on Discover.
@@ -1195,4 +1260,255 @@ pub struct DiscoverCollection {
     pub overview: Option<String>,
     pub images: Vec<mediarr_metadata::model::Image>,
     pub parts: Vec<DiscoverEntry>,
+}
+
+// ---- linked accounts, Quick Connect, password resets ----
+
+/// A Quick Connect sign-in that was started: the code to enter on the Jellyfin server, and
+/// the secret to ask about it with.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthQuickConnect {
+    pub code: String,
+    pub secret: String,
+}
+
+/// Whether the code of a Quick Connect sign-in was accepted on the server.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthQuickConnectState {
+    pub authenticated: bool,
+}
+
+/// Finishes a Quick Connect sign-in.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthQuickConnectLogin {
+    pub secret: String,
+    #[serde(default = "yes")]
+    pub remember: bool,
+}
+
+/// Asks for a mail with a link that sets a new password.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthPasswordResetRequest {
+    pub email: String,
+}
+
+/// Sets a new password with the secret of a reset link.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthPasswordResetFinish {
+    pub password: String,
+}
+
+/// A password reset that was made, for the mail that carries its link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasswordReset {
+    pub email: String,
+    pub username: String,
+    /// The secret of the link; only its digest is stored.
+    pub token: String,
+}
+
+/// Links an account of the Jellyfin or Emby server to a user, by its user name and password.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserLinkMediaServer {
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+}
+
+/// Links the Jellyfin account of a Quick Connect sign-in that was accepted.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserLinkQuickConnect {
+    pub secret: String,
+}
+
+/// Links the Plex account that claimed a PIN (from `POST /auth/plex/pin`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UserLinkPlex {
+    pub pin_id: i64,
+}
+
+/// The outcome of linking a Plex account: the user, or nothing yet while the PIN is not
+/// claimed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UserLinkPlexResult {
+    pub linked: bool,
+    #[schema(required = true)]
+    pub user: Option<UserDetail>,
+}
+
+/// What putting a collection on the blocklist (or taking it off) did.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaRequestBlockBatch {
+    /// The entries added (or removed).
+    pub added: u64,
+    /// The films of the collection.
+    pub total: u64,
+}
+
+/// What the blocklisted keywords task did.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaRequestKeywordBlocks {
+    pub added: u64,
+    /// Entries of keywords no longer named, taken off.
+    pub removed: u64,
+    pub failures: Vec<String>,
+}
+
+/// Sets the status of a title by hand, or clears it with `unknown`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaStatusInput {
+    pub media_type: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    pub foreign_id: String,
+    /// `available`, `partiallyAvailable`, `processing`, `pending`, `deleted`, or `unknown` to
+    /// clear the status set by hand.
+    pub status: MediaAvailability,
+    /// The 4K version rather than the standard one.
+    #[serde(default)]
+    pub is_4k: bool,
+}
+
+/// A title whose status was set by hand.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaStatusMark {
+    pub id: i64,
+    pub media_type: String,
+    pub source: String,
+    pub foreign_id: String,
+    pub is_4k: bool,
+    pub status: MediaAvailability,
+    pub title: String,
+    #[schema(required = true)]
+    pub user: Option<UserBrief>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Names one title of the request platform.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct MediaTitleRef {
+    pub media_type: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    pub foreign_id: String,
+    /// The 4K version, for the deletion of files.
+    #[serde(default)]
+    pub is_4k: bool,
+}
+
+/// A request that might be made, for seeing what it would get (upstream's
+/// `POST /overrideRule/advancedRequest`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaRequestPreviewInput {
+    pub media_type: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    pub foreign_id: String,
+    #[serde(default)]
+    pub is_4k: bool,
+    /// The user it would be made for; the caller when left out.
+    #[serde(default)]
+    pub user_id: Option<i64>,
+}
+
+/// What a request would get: the rule that fits it best, and the profile, root folder, tags
+/// and approval that follow.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaRequestPreview {
+    #[schema(required = true)]
+    pub rule: Option<MediaRequestRule>,
+    #[schema(required = true)]
+    pub profile_id: Option<i64>,
+    #[schema(required = true)]
+    pub root_folder_id: Option<i64>,
+    pub tags: Vec<i64>,
+    pub auto_approve: bool,
+}
+
+/// Which titles the list of known titles keeps (upstream's `GET /media` filter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum MediaListFilter {
+    #[default]
+    All,
+    Available,
+    Partial,
+    /// Available or partly available.
+    AllAvailable,
+    Processing,
+    Pending,
+    Deleted,
+}
+
+/// How the list of known titles is ordered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum MediaListSort {
+    /// First asked for or marked, newest first.
+    #[default]
+    Added,
+    /// Last changed, newest first.
+    Modified,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase", default)]
+#[into_params(parameter_in = Query)]
+pub struct MediaListQuery {
+    #[param(inline)]
+    pub filter: Option<MediaListFilter>,
+    #[param(inline)]
+    pub sort: Option<MediaListSort>,
+    /// Only this media type.
+    pub media_type: Option<String>,
+    pub page: Option<u64>,
+    pub page_size: Option<u64>,
+}
+
+/// A title the request platform knows: one that was requested or whose status was set.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaListEntry {
+    pub media_type: String,
+    pub source: String,
+    pub foreign_id: String,
+    pub title: String,
+    #[schema(required = true)]
+    pub year: Option<i32>,
+    #[schema(required = true)]
+    pub poster: Option<String>,
+    pub status: MediaAvailability,
+    pub status_4k: MediaAvailability,
+    /// The title in the library, once it is there.
+    #[schema(required = true)]
+    pub title_id: Option<i64>,
+    pub requests: u32,
+    pub added_at: DateTime<Utc>,
+    pub modified_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaList {
+    pub page: u64,
+    pub page_size: u64,
+    pub total: u64,
+    pub records: Vec<MediaListEntry>,
 }

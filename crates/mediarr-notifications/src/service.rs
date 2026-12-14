@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use mediarr_core::announce::{Announcement, AnnouncementKind, Body};
+use mediarr_core::announce::{Announcement, AnnouncementKind, Body, NoticeRecipient, RequestNotice};
 use mediarr_core::events::{Action, EventBus};
 use mediarr_db::Db;
 use serde_json::{Map, Value};
@@ -72,6 +72,7 @@ pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
         AnnouncementKind::DownloadFailure => t.on_download_failure,
         AnnouncementKind::ImportFailure => t.on_import_failure,
         AnnouncementKind::Maintenance => t.on_maintenance,
+        AnnouncementKind::Request => t.on_request,
     };
     if !on {
         return false;
@@ -87,6 +88,7 @@ pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
             _ => false,
         },
         Body::ApplicationUpdate { .. } | Body::Maintenance { .. } => true,
+        Body::Request { notice } => notice.event.chosen_in(&t.request_types),
         body => {
             let tags = stored.tags();
             if tags.is_empty() {
@@ -98,6 +100,17 @@ pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
             };
             title.is_some_and(|t| t.tag_ids.iter().any(|id| tags.contains(id)))
         }
+    }
+}
+
+/// Whether a kind changes something outside this application when it is told: a media
+/// server's library, or a program it runs. In safe mode such kinds are not invoked at all.
+pub fn changes_state(implementation: &str, settings: &Value) -> bool {
+    match implementation {
+        "CustomScript" | "PlexServer" | "MediaBrowser" | "Xbmc" | "SynologyIndexer" | "Subsonic" => true,
+        "Apprise" => settings.get("mode").and_then(Value::as_str) == Some("cli"),
+        "Email" => settings.get("pgpPrivateKey").and_then(Value::as_str).is_some_and(|k| !k.is_empty()),
+        _ => false,
     }
 }
 
@@ -255,25 +268,39 @@ impl Notifications {
     /// Tries settings that were not saved (or are saved, when `id` is given and secrets are
     /// sent masked). What the target says is the result; what is wrong with the settings is
     /// an error.
-    pub async fn test(&self, id: Option<i64>, input: Input) -> Result<TestResult> {
+    pub async fn test(&self, id: Option<i64>, input: Input, tester: Option<NoticeRecipient>) -> Result<TestResult> {
         let stored = match id {
             Some(id) => Some(self.inner.store.get(id).await?),
             None => None,
         };
         let (kind, checked) = self.prepare(&input, stored.as_ref())?;
+        self.refuse_in_safe_mode(kind.id, &checked.settings)?;
         let target = (kind.build)(&checked.settings)?;
-        let outcome = self.limited(target.test(&self.inner.ctx)).await;
+        let notice = kind.supports(AnnouncementKind::Request)
+            && (kind.id == crate::webpush::WEBPUSH.id || checked.triggers.on_request);
+        let outcome = if notice {
+            self.limited(self.test_notice(kind.id, &checked.settings, target.as_ref(), tester)).await
+        } else {
+            self.limited(target.test(&self.inner.ctx)).await
+        };
         if let Some(id) = id {
             self.keep_changes(id, target.as_ref()).await;
         }
         Ok(result_of(id, checked.name, outcome))
     }
 
-    pub async fn test_saved(&self, id: i64) -> Result<TestResult> {
+    pub async fn test_saved(&self, id: i64, tester: Option<NoticeRecipient>) -> Result<TestResult> {
         let stored = self.inner.store.get(id).await?;
         let kind = self.kind_of(&stored.row.implementation)?;
+        self.refuse_in_safe_mode(kind.id, &stored.row.settings)?;
         let target = (kind.build)(&stored.row.settings)?;
-        let outcome = self.limited(target.test(&self.inner.ctx)).await;
+        let notice = kind.supports(AnnouncementKind::Request)
+            && (kind.id == crate::webpush::WEBPUSH.id || stored.triggers().on_request);
+        let outcome = if notice {
+            self.limited(self.test_notice(kind.id, &stored.row.settings, target.as_ref(), tester)).await
+        } else {
+            self.limited(target.test(&self.inner.ctx)).await
+        };
         self.keep_changes(id, target.as_ref()).await;
         Ok(result_of(Some(id), stored.row.name, outcome))
     }
@@ -285,6 +312,12 @@ impl Notifications {
                 .kind_of(&stored.row.implementation)
                 .and_then(|kind| (kind.build)(&stored.row.settings))
             {
+                Ok(_) if self.inner.ctx.fs.safe_mode()
+                    && changes_state(&stored.row.implementation, &stored.row.settings) =>
+                {
+                    self.refuse_in_safe_mode(&stored.row.implementation, &stored.row.settings)
+                }
+                Ok(_) if stored.row.implementation == crate::webpush::WEBPUSH.id => Ok(()),
                 Ok(target) => {
                     let outcome = self.limited(target.test(&self.inner.ctx)).await;
                     self.keep_changes(stored.row.id, target.as_ref()).await;
@@ -308,6 +341,48 @@ impl Notifications {
             lenient(&self.fields_of(&kind), &input.settings, stored.as_ref().map(|s| &s.row.settings));
         let target = (kind.build)(&settings)?;
         self.limited(target.action(&self.inner.ctx, name, &input.query)).await
+    }
+
+    /// Refuses, in safe mode, to try a kind that changes something outside this application.
+    fn refuse_in_safe_mode(&self, implementation: &str, settings: &Value) -> Result<()> {
+        if self.inner.ctx.fs.safe_mode() && changes_state(implementation, settings) {
+            return Err(Error::Refused(format!(
+                "safe mode: {implementation} changes a media server or runs a program, so it is not invoked"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Sends the test notice of the request platform (upstream's `TEST_NOTIFICATION`): to the
+    /// notification's own channel, and to whoever tries it the way they chose.
+    async fn test_notice(
+        &self,
+        implementation: &str,
+        settings: &Value,
+        target: &dyn crate::model::Target,
+        tester: Option<NoticeRecipient>,
+    ) -> Result<()> {
+        let ctx = &self.inner.ctx;
+        let mut tester = tester;
+        if implementation == crate::webpush::WEBPUSH.id {
+            let Some(who) = tester.as_mut() else {
+                return Err(Error::invalid("Web Push is tried by someone signed in: it goes to their own browsers"));
+            };
+            if !who.wants("webpush") {
+                who.agents.push("webpush".into());
+            }
+        }
+        let notice = crate::request::test_notice(ctx, tester.clone());
+        let announcement = Announcement::new(Body::Request { notice: notice.clone() });
+        target.send(ctx, &announcement).await?;
+        if let Some(who) = tester
+            && let Some(personal) = crate::request::personal_settings(implementation, settings, &who)
+            && let Some(kind) = targets::find(implementation)
+        {
+            let one = Announcement::new(Body::Request { notice: crate::request::for_one(&notice, &who) });
+            (kind.build)(&personal)?.send(ctx, &one).await?;
+        }
+        Ok(())
     }
 
     async fn limited<T>(&self, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
@@ -338,11 +413,40 @@ impl Notifications {
             }
         };
         let now = mediarr_db::now();
+        let safe_mode = self.inner.ctx.fs.safe_mode();
         let deliveries = stored
             .iter()
             .filter(|s| wanted(s, announcement) && !s.blocked(now))
+            .filter(|s| {
+                let held = safe_mode && changes_state(&s.row.implementation, &s.row.settings);
+                if held {
+                    tracing::info!(notification = %s.row.name, "safe mode: a notification that changes a media server or runs a program was not invoked");
+                }
+                !held
+            })
             .map(|s| self.deliver_to(s, announcement));
         futures_util::future::join_all(deliveries).await;
+    }
+
+    /// Sends a request notice to each user it is for that the kind can reach one by one.
+    async fn deliver_personal(&self, stored: &Stored, notice: &RequestNotice) -> Result<()> {
+        let mut failed = None;
+        let kind = self.kind_of(&stored.row.implementation)?;
+        for recipient in &notice.recipients {
+            let Some(settings) = crate::request::personal_settings(kind.id, &stored.row.settings, recipient) else {
+                continue;
+            };
+            let one = Announcement::new(Body::Request { notice: crate::request::for_one(notice, recipient) });
+            let outcome = match (kind.build)(&settings) {
+                Ok(target) => self.limited(target.send(&self.inner.ctx, &one)).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = outcome {
+                tracing::warn!(notification = %stored.row.name, user = recipient.user.id, %error, "a request notice could not reach a user");
+                failed = Some(error);
+            }
+        }
+        failed.map_or(Ok(()), Err)
     }
 
     async fn deliver_to(&self, stored: &Stored, announcement: &Announcement) {
@@ -354,7 +458,16 @@ impl Notifications {
             Ok(target) => {
                 let outcome = self.limited(target.send(&self.inner.ctx, announcement)).await;
                 self.keep_changes(id, target.as_ref()).await;
-                outcome
+                match (&announcement.body, outcome) {
+                    (Body::Request { notice }, Ok(())) => self.deliver_personal(stored, notice).await,
+                    (Body::Request { notice }, Err(error)) => {
+                        if let Err(personal) = self.deliver_personal(stored, notice).await {
+                            tracing::warn!(notification = %stored.row.name, error = %personal, "a request notice could not reach a user");
+                        }
+                        Err(error)
+                    }
+                    (_, outcome) => outcome,
+                }
             }
             Err(error) => Err(error),
         };
@@ -404,6 +517,61 @@ impl Notifications {
                 }
             }
         });
+    }
+
+    /// Whether a Web Push notification sends request notices, so that browsers are worth
+    /// subscribing (upstream's `enablePushRegistration`).
+    pub async fn web_push_enabled(&self) -> Result<bool> {
+        Ok(self
+            .inner
+            .store
+            .all()
+            .await?
+            .iter()
+            .any(|s| s.row.implementation == crate::webpush::WEBPUSH.id && s.row.on_request))
+    }
+
+    /// The notification that sends account mail: the first that sends email, with a preference
+    /// for one that also sends request notices (upstream's email agent).
+    async fn mailer(&self) -> Result<Option<Stored>> {
+        let now = mediarr_db::now();
+        let mut senders: Vec<Stored> = self
+            .inner
+            .store
+            .all()
+            .await?
+            .into_iter()
+            .filter(|s| matches!(s.row.implementation.as_str(), "Email" | "MailGun" | "SendGrid") && !s.blocked(now))
+            .collect();
+        senders.sort_by_key(|s| (!s.row.on_request, s.row.id));
+        Ok(senders.into_iter().next())
+    }
+
+    /// Whether account mail can be sent (upstream's `emailEnabled`).
+    pub async fn email_enabled(&self) -> Result<bool> {
+        Ok(self.mailer().await?.is_some())
+    }
+
+    /// Mails one message to one address through the notification that sends account mail.
+    pub async fn send_account_mail(&self, to: &str, subject: &str, text: &str) -> Result<()> {
+        let Some(stored) = self.mailer().await? else {
+            return Err(Error::invalid("no email notification is set up to send mail"));
+        };
+        let kind = self.kind_of(&stored.row.implementation)?;
+        let mut settings = stored.row.settings.clone();
+        if let Some(map) = settings.as_object_mut() {
+            if kind.id == "Email" {
+                map.insert("to".into(), serde_json::json!([to]));
+                map.insert("cc".into(), serde_json::json!([]));
+                map.insert("bcc".into(), serde_json::json!([]));
+            } else {
+                map.insert("recipients".into(), serde_json::json!([to]));
+            }
+            // Account mail is never encrypted to a key of the notification's own.
+            map.insert("pgpKey".into(), serde_json::json!(""));
+        }
+        let target = (kind.build)(&settings)?;
+        self.limited(target.mail_message(&self.inner.ctx, subject, text)).await
     }
 
     /// Names of the notifications that are being left alone, and how many there are.

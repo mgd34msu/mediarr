@@ -56,10 +56,12 @@ pub enum AnnouncementKind {
     /// Housekeeping of the library or of its settings did something or wants a look: the
     /// TRaSH guide sync, maintenance rules.
     Maintenance,
+    /// Something happened to a request or an issue of the request platform.
+    Request,
 }
 
 impl AnnouncementKind {
-    pub const ALL: [AnnouncementKind; 19] = [
+    pub const ALL: [AnnouncementKind; 20] = [
         AnnouncementKind::Grab,
         AnnouncementKind::Download,
         AnnouncementKind::Upgrade,
@@ -79,6 +81,7 @@ impl AnnouncementKind {
         AnnouncementKind::DownloadFailure,
         AnnouncementKind::ImportFailure,
         AnnouncementKind::Maintenance,
+        AnnouncementKind::Request,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -102,6 +105,7 @@ impl AnnouncementKind {
             AnnouncementKind::DownloadFailure => "downloadFailure",
             AnnouncementKind::ImportFailure => "importFailure",
             AnnouncementKind::Maintenance => "maintenance",
+            AnnouncementKind::Request => "request",
         }
     }
 }
@@ -398,6 +402,10 @@ pub enum Body {
         /// The details, one thing per line.
         lines: Vec<String>,
     },
+    /// Something happened to a request or an issue: for the requester, for those who approve,
+    /// and for the services set up to hear of it.
+    #[serde(rename_all = "camelCase")]
+    Request { notice: RequestNotice },
 }
 
 /// One tag of a file that a retag changed.
@@ -445,6 +453,7 @@ impl Announcement {
             Body::DownloadFailure { .. } => AnnouncementKind::DownloadFailure,
             Body::ImportFailure { .. } => AnnouncementKind::ImportFailure,
             Body::Maintenance { .. } => AnnouncementKind::Maintenance,
+            Body::Request { .. } => AnnouncementKind::Request,
         }
     }
 
@@ -468,7 +477,272 @@ impl Announcement {
             | Body::HealthRestored { .. }
             | Body::ApplicationUpdate { .. }
             | Body::ReleaseGrab { .. }
-            | Body::Maintenance { .. } => None,
+            | Body::Maintenance { .. }
+            | Body::Request { .. } => None,
         }
     }
+}
+
+// ---- the request platform ----
+
+/// The events users of the request platform can be told about (upstream Seerr's
+/// `Notification`).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationType {
+    /// A request waits for approval.
+    RequestPending,
+    /// A request was made by itself, from a watchlist.
+    RequestAutoRequested,
+    RequestAutoApproved,
+    RequestApproved,
+    RequestDeclined,
+    RequestAvailable,
+    RequestFailed,
+    IssueCreated,
+    IssueComment,
+    IssueResolved,
+    IssueReopened,
+    /// A message sent to try the settings of a service.
+    #[default]
+    TestNotification,
+}
+
+impl NotificationType {
+    /// Every type a person can choose to hear about; the test is always delivered.
+    pub const CHOOSABLE: [NotificationType; 11] = [
+        NotificationType::RequestPending,
+        NotificationType::RequestAutoRequested,
+        NotificationType::RequestAutoApproved,
+        NotificationType::RequestApproved,
+        NotificationType::RequestDeclined,
+        NotificationType::RequestAvailable,
+        NotificationType::RequestFailed,
+        NotificationType::IssueCreated,
+        NotificationType::IssueComment,
+        NotificationType::IssueResolved,
+        NotificationType::IssueReopened,
+    ];
+
+    /// Upstream Seerr's name of the event, which webhooks are given as `notification_type`.
+    pub fn upstream_name(self) -> &'static str {
+        match self {
+            NotificationType::RequestPending => "MEDIA_PENDING",
+            NotificationType::RequestAutoRequested => "MEDIA_AUTO_REQUESTED",
+            NotificationType::RequestAutoApproved => "MEDIA_AUTO_APPROVED",
+            NotificationType::RequestApproved => "MEDIA_APPROVED",
+            NotificationType::RequestDeclined => "MEDIA_DECLINED",
+            NotificationType::RequestAvailable => "MEDIA_AVAILABLE",
+            NotificationType::RequestFailed => "MEDIA_FAILED",
+            NotificationType::IssueCreated => "ISSUE_CREATED",
+            NotificationType::IssueComment => "ISSUE_COMMENT",
+            NotificationType::IssueResolved => "ISSUE_RESOLVED",
+            NotificationType::IssueReopened => "ISSUE_REOPENED",
+            NotificationType::TestNotification => "TEST_NOTIFICATION",
+        }
+    }
+
+    /// The event in words: `Request Pending Approval`.
+    pub fn label(self) -> &'static str {
+        match self {
+            NotificationType::RequestPending => "Request Pending Approval",
+            NotificationType::RequestAutoRequested => "Request Automatically Submitted",
+            NotificationType::RequestAutoApproved => "Request Automatically Approved",
+            NotificationType::RequestApproved => "Request Approved",
+            NotificationType::RequestDeclined => "Request Declined",
+            NotificationType::RequestAvailable => "Request Available",
+            NotificationType::RequestFailed => "Request Failed",
+            NotificationType::IssueCreated => "Issue Reported",
+            NotificationType::IssueComment => "Issue Comment",
+            NotificationType::IssueResolved => "Issue Resolved",
+            NotificationType::IssueReopened => "Issue Reopened",
+            NotificationType::TestNotification => "Test Notification",
+        }
+    }
+
+    pub fn is_issue(self) -> bool {
+        matches!(
+            self,
+            NotificationType::IssueCreated
+                | NotificationType::IssueComment
+                | NotificationType::IssueResolved
+                | NotificationType::IssueReopened
+        )
+    }
+
+    /// Whether a list of chosen types takes this one in: an empty list takes every type, and
+    /// the test is taken by every list.
+    pub fn chosen_in(self, types: &[NotificationType]) -> bool {
+        types.is_empty() || self == NotificationType::TestNotification || types.contains(&self)
+    }
+}
+
+/// A user, as a notice names them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeUser {
+    pub id: i64,
+    pub username: String,
+    pub display_name: String,
+    #[schema(required = true)]
+    pub email: Option<String>,
+    #[schema(required = true)]
+    pub avatar: Option<String>,
+}
+
+/// The title a notice is about, as the request platform knows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeMedia {
+    /// The media type: `movie`, `series`, `artist`.
+    pub media_type: String,
+    /// The id at the media type's metadata source.
+    pub foreign_id: String,
+    #[schema(required = true)]
+    pub tmdb_id: Option<i64>,
+    #[schema(required = true)]
+    pub tvdb_id: Option<i64>,
+    #[schema(required = true)]
+    pub imdb_id: Option<String>,
+    pub title: String,
+    #[schema(required = true)]
+    pub year: Option<i32>,
+    #[schema(required = true)]
+    pub overview: Option<String>,
+    /// How much of it is there: `unknown`, `pending`, `processing`, `partiallyAvailable`,
+    /// `available`, `blocklisted`, `deleted`.
+    pub status: String,
+    pub status_4k: String,
+}
+
+/// The request a notice is about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeRequest {
+    pub id: i64,
+    pub requested_by: NoticeUser,
+    /// Who approved or declined it, when someone did.
+    #[schema(required = true)]
+    pub modified_by: Option<NoticeUser>,
+    pub is_4k: bool,
+    /// What of the title was asked for, when not all of it: `Season 1`, an album.
+    pub items: Vec<String>,
+    /// `pending`, `approved`, `declined`, `failed`, `completed`.
+    pub status: String,
+}
+
+/// The issue a notice is about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeIssue {
+    pub id: i64,
+    /// `video`, `audio`, `subtitles`, `other`.
+    pub kind: String,
+    /// `open`, `resolved`.
+    pub status: String,
+    pub reported_by: NoticeUser,
+    #[schema(required = true)]
+    pub modified_by: Option<NoticeUser>,
+    #[schema(required = true)]
+    pub season: Option<i32>,
+    #[schema(required = true)]
+    pub episode: Option<i32>,
+    /// What the reporter wrote first.
+    pub message: String,
+}
+
+/// A comment on an issue.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeComment {
+    pub user: NoticeUser,
+    pub message: String,
+}
+
+/// A line of a notice besides its message: `Requested Seasons: 1, 2`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeField {
+    pub name: String,
+    pub value: String,
+}
+
+/// Why a user is told: as the requester or reporter, or as someone who approves or manages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum RecipientRole {
+    #[default]
+    User,
+    Manager,
+}
+
+/// A user a notice is for, with where they can be reached and which ways they want to hear of
+/// this notice.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeRecipient {
+    pub user: NoticeUser,
+    pub role: RecipientRole,
+    /// The ways of delivery (`email`, `discord`, `telegram`, `pushover`, `pushbullet`,
+    /// `webpush`) by which the user wants to hear of this notice.
+    pub agents: Vec<String>,
+    /// Where email goes: the address the user gave for notifications, or their own.
+    #[schema(required = true)]
+    pub email: Option<String>,
+    /// A public PGP key email to the user is encrypted with.
+    #[schema(required = true)]
+    pub pgp_key: Option<String>,
+    /// Discord user ids to mention.
+    pub discord_ids: Vec<String>,
+    #[schema(required = true)]
+    pub telegram_chat_id: Option<String>,
+    #[schema(required = true)]
+    pub telegram_thread_id: Option<String>,
+    pub telegram_silent: bool,
+    #[schema(required = true)]
+    pub pushover_user_key: Option<String>,
+    #[schema(required = true)]
+    pub pushover_application_token: Option<String>,
+    #[schema(required = true)]
+    pub pushover_sound: Option<String>,
+    #[schema(required = true)]
+    pub pushbullet_access_token: Option<String>,
+}
+
+impl NoticeRecipient {
+    pub fn wants(&self, agent: &str) -> bool {
+        self.agents.iter().any(|a| a == agent)
+    }
+}
+
+/// Something that happened on the request platform, as notifications tell it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestNotice {
+    pub event: NotificationType,
+    /// One line: `New Movie Request`.
+    pub subject: String,
+    /// The text: what was asked for and by whom.
+    pub message: String,
+    /// The poster, as the provider serves it.
+    #[schema(required = true)]
+    pub image: Option<String>,
+    /// The page of the interface to open, below the application's address: `/requests`.
+    #[schema(required = true)]
+    pub link: Option<String>,
+    #[schema(required = true)]
+    pub media: Option<NoticeMedia>,
+    #[schema(required = true)]
+    pub request: Option<NoticeRequest>,
+    #[schema(required = true)]
+    pub issue: Option<NoticeIssue>,
+    #[schema(required = true)]
+    pub comment: Option<NoticeComment>,
+    pub extra: Vec<NoticeField>,
+    /// How many requests wait for approval, for those who approve.
+    #[schema(required = true)]
+    pub pending_requests: Option<u64>,
+    pub recipients: Vec<NoticeRecipient>,
 }

@@ -14,6 +14,8 @@ import type {
   MediaRequestRule,
   MediaRequestRuleInput,
   MediaRequestSettings,
+  TautulliSettings,
+  TautulliTest,
 } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
@@ -175,6 +177,32 @@ function AuthForm({ stored }: { stored: AuthSettings }) {
         checked={draft.newMediaServerUsers}
         onChange={(newMediaServerUsers) => set({ newMediaServerUsers })}
       />
+      <Switch
+        label={t("Offer to reset a forgotten password by email")}
+        help={t("The mail is sent by the first email notification; without one, the sign-in page does not offer it.")}
+        checked={draft.passwordReset}
+        onChange={(passwordReset) => set({ passwordReset })}
+      />
+      <Switch
+        label={t("Users must give an email address")}
+        help={t("Users without one are asked for it in their profile.")}
+        checked={draft.userEmailRequired}
+        onChange={(userEmailRequired) => set({ userEmailRequired })}
+      />
+      <TextField
+        label={t("Jellyfin address users see")}
+        help={t("When users reach Jellyfin at another address than Mediarr does, such as https://jellyfin.example.org.")}
+        value={draft.jellyfinExternalHost}
+        onChange={(event) => set({ jellyfinExternalHost: event.target.value.trim() })}
+        autoComplete="off"
+      />
+      <TextField
+        label={t("Jellyfin forgotten password page")}
+        help={t("Where the sign-in page sends someone who forgot their Jellyfin password. Empty: Jellyfin's own page.")}
+        value={draft.jellyfinForgotPasswordUrl}
+        onChange={(event) => set({ jellyfinForgotPasswordUrl: event.target.value.trim() })}
+        autoComplete="off"
+      />
       <TextField
         label={t("Days a session lasts")}
         inputMode="numeric"
@@ -265,6 +293,12 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
     done: () => t("The request settings were saved"),
     failed: t("The request settings were not saved."),
   });
+  const [keywords, setKeywords] = useState(stored.blocklistedKeywords.join(", "));
+  const runKeywords = useAction(() => apiPost("/command", { name: "BlocklistedKeywords" }), {
+    refresh: ["mediaRequestBlock"],
+    done: () => t("The Blocklisted keywords task was started"),
+    failed: t("The task was not started."),
+  });
   return (
     <form
       className="flex flex-col gap-4"
@@ -282,6 +316,9 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
         <TextField label={t("Region of Discover")} help={t("ISO 3166-1, as US.")} value={draft.discoverRegion} onChange={(event) => set({ discoverRegion: event.target.value.trim().toUpperCase() })} />
         <TextField label={t("Language of Discover")} help={t("ISO 639-1, as en.")} value={draft.discoverLanguage} onChange={(event) => set({ discoverLanguage: event.target.value.trim() })} />
         <TextField label={t("Only titles first made in")} help={t("ISO 639-1 codes separated by |. Empty: all.")} value={draft.originalLanguage} onChange={(event) => set({ originalLanguage: event.target.value.trim() })} />
+        <Switch label={t("Hide what is requested on Discover")} help={t("Titles that wait for approval or are on their way.")} checked={draft.hideRequested} onChange={(hideRequested) => set({ hideRequested })} />
+        <TextField label={t("Streaming region")} help={t("The region whose streaming services are shown, as US. Empty: the region of Discover.")} value={draft.streamingRegion} onChange={(event) => set({ streamingRegion: event.target.value.trim().toUpperCase() })} />
+        <TextField label={t("YouTube address")} help={t("Trailers open at this address followed by the video id, such as https://www.youtube-nocookie.com/embed/. Empty: YouTube.")} value={draft.youtubeUrl} onChange={(event) => set({ youtubeUrl: event.target.value.trim() })} />
         <TextField
           label={t("Days finished requests are kept")}
           help={t("Available or declined requests older than this are removed. 0 keeps them.")}
@@ -290,6 +327,32 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
           onChange={(event) => set({ cleanupDays: numberOrNull(event.target.value) ?? 0 })}
         />
       </div>
+      <fieldset className={`${card} grid gap-4 sm:grid-cols-2`}>
+        <legend className="px-1 text-base font-semibold">{t("Blocklisted keywords")}</legend>
+        <p className="text-sm text-ink-muted sm:col-span-2">{t("The Blocklisted keywords task puts the films and series that carry these keywords on the blocklist, and takes off what keywords no longer named put there.")}</p>
+        <TextField
+          label={t("Keyword ids")}
+          help={t("Ids at the metadata provider, separated by commas.")}
+          value={keywords}
+          onChange={(event) => {
+            setKeywords(event.target.value);
+            set({ blocklistedKeywords: event.target.value.split(",").map((id) => Number(id.trim())).filter((id) => Number.isInteger(id) && id > 0) });
+          }}
+        />
+        <TextField
+          label={t("Pages read of each keyword")}
+          inputMode="numeric"
+          value={String(draft.blocklistedKeywordPages)}
+          onChange={(event) => set({ blocklistedKeywordPages: numberOrNull(event.target.value) ?? 1 })}
+        />
+        <TextField label={t("Region of the keyword lists")} help={t("ISO 3166-1, as US. Independent of Discover.")} value={draft.blocklistRegion} onChange={(event) => set({ blocklistRegion: event.target.value.trim().toUpperCase() })} />
+        <TextField label={t("Original language of the keyword lists")} help={t("ISO 639-1, as en. Empty: any.")} value={draft.blocklistLanguage} onChange={(event) => set({ blocklistLanguage: event.target.value.trim().toLowerCase() })} />
+        <div className="sm:col-span-2">
+          <Button busy={runKeywords.isPending} onClick={() => runKeywords.mutate(undefined)}>
+            {t("Run the task now")}
+          </Button>
+        </div>
+      </fieldset>
       {(mediaTypes.data ?? []).map((type) => {
         const media = draft.media[type.id] ?? { ...DEFAULTS, versionName: type.defaultVersionName };
         const change = (next: Partial<MediaRequestDefaults>) => set({ media: { ...draft.media, [type.id]: { ...media, ...next } } });
@@ -652,6 +715,56 @@ function Sliders() {
   );
 }
 
+/** Where Tautulli is, tried before it is saved. */
+function TautulliForm() {
+  const stored = useQuery({ queryKey: ["settings/tautulli"], queryFn: ({ signal }) => apiGet<TautulliSettings>("/settings/tautulli", signal) });
+  return (
+    <QueryView query={stored} loading={t("Loading the Tautulli settings")} failure={t("The Tautulli settings could not be loaded.")}>
+      {(value) => <TautulliFields key={JSON.stringify(value)} stored={value} />}
+    </QueryView>
+  );
+}
+
+function TautulliFields({ stored }: { stored: TautulliSettings }) {
+  const [draft, setDraft] = useState<TautulliSettings>(stored);
+  const set = (change: Partial<TautulliSettings>) => setDraft({ ...draft, ...change });
+  const save = useAction(() => apiPut<TautulliSettings>("/settings/tautulli", draft), {
+    refresh: ["settings/tautulli"],
+    done: () => t("The Tautulli settings were saved"),
+    failed: t("The Tautulli settings were not saved."),
+  });
+  const test = useAction(() => apiPost<TautulliTest>("/settings/tautulli/test", draft), {
+    refresh: [],
+    done: (found) => t("Tautulli {version} answered", { version: found.version }),
+    failed: t("Tautulli did not answer."),
+  });
+  return (
+    <form
+      className={`${card} grid gap-4 sm:grid-cols-2`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        save.mutate(undefined);
+      }}
+      noValidate
+    >
+      <TextField label={t("Host")} help={t("Empty turns Tautulli off.")} value={draft.hostname} onChange={(event) => set({ hostname: event.target.value.trim() })} autoComplete="off" />
+      <TextField label={t("Port")} inputMode="numeric" value={String(draft.port)} onChange={(event) => set({ port: numberOrNull(event.target.value) ?? 0 })} />
+      <TextField label={t("URL base")} help={t("Such as /tautulli, when it is served under a path.")} value={draft.urlBase} onChange={(event) => set({ urlBase: event.target.value.trim() })} autoComplete="off" />
+      <TextField label={t("API key")} type="password" value={draft.apiKey} onFocus={() => draft.apiKey === "********" && set({ apiKey: "" })} onChange={(event) => set({ apiKey: event.target.value.trim() })} autoComplete="new-password" />
+      <TextField label={t("Address users open")} help={t("For links to Tautulli.")} value={draft.externalUrl} onChange={(event) => set({ externalUrl: event.target.value.trim() })} autoComplete="off" />
+      <Switch label={t("Use SSL")} checked={draft.useSsl} onChange={(useSsl) => set({ useSsl })} />
+      <div className="flex justify-end gap-2 sm:col-span-2">
+        <Button busy={test.isPending} disabled={draft.hostname === ""} onClick={() => test.mutate(undefined)}>
+          {t("Test")}
+        </Button>
+        <Button variant="primary" type="submit" busy={save.isPending}>
+          {t("Save")}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 /** Settings › Users: signing in, what new users may do, requests, rules, blocklist and Discover. */
 export function UsersSettingsPage() {
   usePageTitle(t("Users"), t("Settings"));
@@ -677,6 +790,9 @@ export function UsersSettingsPage() {
       <Rules />
       <Blocklist />
       <Sliders />
+      <Section title={t("Tautulli")} about={t("Tautulli's watch history of Plex users is shown in their profiles.")}>
+        <TautulliForm />
+      </Section>
     </div>
   );
 }

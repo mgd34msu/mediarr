@@ -98,6 +98,17 @@ pub struct AuthSettings {
     pub session_days: u32,
     /// The permissions a new user starts with.
     pub default_permissions: i64,
+    /// The address of the Jellyfin server that users see (in links to it), when it differs
+    /// from the one Mediarr reaches it at.
+    pub jellyfin_external_host: String,
+    /// Where the sign-in page sends someone who forgot their Jellyfin password; empty for the
+    /// Jellyfin server's own page.
+    pub jellyfin_forgot_password_url: String,
+    /// Whether every user is asked for an email address before they can go on.
+    pub user_email_required: bool,
+    /// Whether the sign-in page offers to reset a forgotten password by email (when an email
+    /// notification can send it).
+    pub password_reset: bool,
 }
 
 impl Default for AuthSettings {
@@ -125,6 +136,10 @@ impl Default for AuthSettings {
             oidc_create_users: false,
             session_days: 30,
             default_permissions: permissions::REQUEST | permissions::CREATE_ISSUES | permissions::VIEW_ISSUES,
+            jellyfin_external_host: String::new(),
+            jellyfin_forgot_password_url: String::new(),
+            user_email_required: false,
+            password_reset: true,
         }
     }
 }
@@ -321,6 +336,12 @@ impl Section for AuthSettings {
         {
             return Err("new users cannot start as administrators or with unknown permissions".into());
         }
+        for (url, what) in [
+            (&self.jellyfin_external_host, "the Jellyfin address users see"),
+            (&self.jellyfin_forgot_password_url, "the Jellyfin forgotten password address"),
+        ] {
+            web_address(url, what)?;
+        }
         Ok(())
     }
 }
@@ -402,6 +423,24 @@ pub struct MediaRequestSettings {
     /// Days after which a request that is available, declined or failed is removed; 0 keeps
     /// them.
     pub cleanup_days: u32,
+    /// Whether titles that are requested (pending or processing) are hidden from Discover.
+    pub hide_requested: bool,
+    /// The region whose streaming services are shown and listed (ISO 3166), empty for the
+    /// Discover region.
+    pub streaming_region: String,
+    /// Where trailers on YouTube are opened, followed by the video id (for a privacy
+    /// front end such as `https://www.youtube-nocookie.com/embed/`); empty for YouTube.
+    pub youtube_url: String,
+    /// The region the blocklisted keywords task asks for (ISO 3166), independent of Discover.
+    pub blocklist_region: String,
+    /// The original language the blocklisted keywords task asks for (ISO 639), independent of
+    /// Discover.
+    pub blocklist_language: String,
+    /// Keywords (ids at the metadata provider) whose films and series the blocklisted
+    /// keywords task puts on the blocklist.
+    pub blocklisted_keywords: Vec<i64>,
+    /// How many pages of each list of a keyword the task reads.
+    pub blocklisted_keyword_pages: u32,
 }
 
 impl Default for MediaRequestSettings {
@@ -428,6 +467,13 @@ impl Default for MediaRequestSettings {
             discover_language: String::new(),
             original_language: String::new(),
             cleanup_days: 0,
+            hide_requested: false,
+            streaming_region: String::new(),
+            youtube_url: String::new(),
+            blocklist_region: String::new(),
+            blocklist_language: String::new(),
+            blocklisted_keywords: Vec::new(),
+            blocklisted_keyword_pages: 50,
         }
     }
 }
@@ -473,6 +519,29 @@ impl Section for MediaRequestSettings {
         if self.cleanup_days > 3650 {
             return Err("requests are kept at most 3650 days".into());
         }
+        if self.streaming_region.len() > 2 || self.blocklist_region.len() > 2 || self.blocklist_language.len() > 10 {
+            return Err("give a region as two letters and a language as a code".into());
+        }
+        web_address(&self.youtube_url, "the YouTube address")?;
+        if self.blocklisted_keywords.len() > 200 || self.blocklisted_keywords.iter().any(|k| *k <= 0) {
+            return Err("give at most 200 keywords, by their ids".into());
+        }
+        if !(1..=250).contains(&self.blocklisted_keyword_pages) {
+            return Err("the blocklisted keywords task reads 1 to 250 pages".into());
+        }
         Ok(())
     }
+}
+
+/// Fails unless `url` is empty or an http(s) address.
+fn web_address(url: &str, what: &str) -> std::result::Result<(), String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Ok(());
+    }
+    if url.len() > 500 || !(url.starts_with("http://") || url.starts_with("https://")) || url.contains(char::is_whitespace)
+    {
+        return Err(format!("{what} is an http or https address"));
+    }
+    Ok(())
 }
