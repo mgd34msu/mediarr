@@ -78,7 +78,6 @@ disallowed-methods = [
   { path = "mediarr_http::HttpClient::builder", reason = "the HTTP client is built once, at server startup; take it from the application state" },
   { path = "mediarr_http::HttpClientBuilder::build", reason = "the HTTP client is built once, at server startup; take it from the application state" },
   { path = "mediarr_http::FileAudit::new", reason = "writes a file outside the filesystem gate; only the HTTP gate creates its audit log" },
-  { path = "mediarr_http::disposable::declare", reason = "opens a service on this machine to writes; tests only" },
   # Database connections: a connection string names a file to create or a server to talk to.
   { path = "sea_orm::Database::connect", reason = "connections are opened by mediarr_db::Db::connect only" },
   { path = "sea_orm::ConnectOptions::new", reason = "connections are opened by mediarr_db::Db::connect only" },

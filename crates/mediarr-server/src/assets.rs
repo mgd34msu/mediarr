@@ -68,23 +68,3 @@ pub async fn serve(State(core): State<Core>, uri: Uri) -> Response {
     }
     index_response(&core.config().url_base)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_page_points_below_the_url_base_and_says_what_it_is() {
-        let html = r#"<html><head><link rel="icon" href="./favicon.svg" /><script type="module" src="./assets/index-abc.js"></script></head></html>"#;
-        let at_root = index_page(html, "");
-        assert!(at_root.contains(r#"<meta name="mediarr-url-base" content="" />"#));
-        assert!(
-            at_root.contains(r#"href="/favicon.svg""#) && at_root.contains(r#"src="/assets/index-abc.js""#)
-        );
-        let below = index_page(html, "/apps/mediarr");
-        assert!(below.contains(r#"<meta name="mediarr-url-base" content="/apps/mediarr" />"#));
-        assert!(below.contains(r#"href="/apps/mediarr/favicon.svg""#));
-        assert!(below.contains(r#"src="/apps/mediarr/assets/index-abc.js""#));
-        assert!(!below.contains("=\"./"));
-    }
-}

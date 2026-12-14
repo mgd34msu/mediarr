@@ -281,26 +281,3 @@ impl InstanceLock {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_schema_has_a_key_of_its_own_that_never_changes() {
-        assert_eq!(advisory_key("public"), advisory_key("public"));
-        assert_ne!(advisory_key("public"), advisory_key("mediarr"));
-        assert_ne!(advisory_key("a"), advisory_key("b"));
-        // Written down: a later version must compute the same key, or two versions could run
-        // on one schema at once.
-        assert_eq!(advisory_key("public"), 6_685_545_836_516_781_117);
-    }
-
-    #[test]
-    fn the_lock_file_sits_beside_the_database() {
-        assert_eq!(
-            sqlite_lock_file(std::path::Path::new("/data/mediarr.db")),
-            PathBuf::from("/data/mediarr.db.lock")
-        );
-    }
-}

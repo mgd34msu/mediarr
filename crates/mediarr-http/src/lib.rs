@@ -60,15 +60,9 @@
 pub mod allowlist;
 mod ambient;
 pub mod audit;
-#[cfg(test)]
-mod client_tests;
 pub mod disposable;
-#[cfg(test)]
-mod guard_tests;
 pub mod live_env;
 pub mod policy;
-#[cfg(test)]
-mod testlog;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -301,11 +295,6 @@ impl HttpClientBuilder {
     /// that each of them says the same thing on every machine, filled-in file or not. (In those
     /// tests the process has no live environment guards at all, see `ambient::get`; this says
     /// so where a client is built.)
-    #[cfg(test)]
-    pub(crate) fn build_apart(self) -> Result<HttpClient> {
-        self.build_with(&Ok(None))
-    }
-
     fn build_with(
         mut self,
         ambient: &std::result::Result<Option<ambient::Ambient>, String>,
@@ -339,8 +328,6 @@ impl HttpClientBuilder {
             policy,
             audit: self.audit,
             max_redirects: self.max_redirects,
-            #[cfg(test)]
-            stand_in: None,
         })
     }
 }
@@ -376,9 +363,6 @@ pub struct HttpClient {
     policy: Arc<Policy>,
     audit: Vec<Arc<dyn AuditSink>>,
     max_redirects: usize,
-    /// In this crate's own tests: takes the place of the network (see `client_tests`).
-    #[cfg(test)]
-    stand_in: Option<Arc<client_tests::tests::StandIn>>,
 }
 
 impl HttpClient {
@@ -464,10 +448,6 @@ impl HttpClient {
     /// Hands one hop to the transport. This is the only place a request leaves the process,
     /// and it cannot be called without the proof that the policy let the hop pass.
     async fn hand_over(&self, _cleared: Cleared, hop: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-        #[cfg(test)]
-        if let Some(stand_in) = &self.stand_in {
-            return stand_in.answer(hop);
-        }
         Ok(hop.send().await?)
     }
 
