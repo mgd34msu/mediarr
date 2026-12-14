@@ -409,6 +409,31 @@ impl Gateway {
         crate::providers::acoustid::matches(&found)
     }
 
+    /// The IMDb rating, the Rotten Tomatoes critics' score and the Metascore of a title, from
+    /// OMDb with the user's own key, by the title's IMDb id.
+    pub async fn external_ratings(&self, imdb_id: &str) -> Result<crate::providers::omdb::ExternalRatings> {
+        let imdb_id = imdb_id.trim();
+        if !imdb_id.starts_with("tt") || !imdb_id[2..].chars().all(|c| c.is_ascii_digit()) || imdb_id.len() > 12 {
+            return Err(Error::invalid(format!("{imdb_id} is not an IMDb id")));
+        }
+        let found = self
+            .provider_json(
+                crate::providers::omdb::ID,
+                crate::providers::omdb::API,
+                &[("i", imdb_id)],
+                &[],
+                &[],
+                crate::fetch::Mode::Normal,
+            )
+            .await?;
+        crate::providers::omdb::ratings(imdb_id, &found)
+    }
+
+    /// Whether the user gave an OMDb key.
+    pub fn has_omdb_key(&self) -> bool {
+        self.provider(crate::providers::omdb::ID).is_ok_and(|status| status.configured)
+    }
+
     /// Whether the user gave an AcoustID key.
     pub fn has_acoustid_key(&self) -> bool {
         self.provider(crate::providers::acoustid::ID).is_ok_and(|status| status.configured)

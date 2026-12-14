@@ -196,4 +196,31 @@ impl Users {
             .await?
             .map(|row| row.id))
     }
+
+    /// The ratings of a title on IMDb, Rotten Tomatoes and Metacritic (upstream's
+    /// `ratingscombined`), from OMDb through the metadata gateway. Fails when the gateway has
+    /// no OMDb key or the title has no IMDb id.
+    pub async fn title_ratings(
+        &self,
+        media_type: &str,
+        source: Option<&str>,
+        foreign_id: &str,
+    ) -> Result<mediarr_metadata::providers::omdb::ExternalRatings> {
+        let kind = self.kind_of(media_type)?;
+        if kind == mediarr_metadata::Kind::Music {
+            return Err(Error::invalid("music has no ratings of this kind"));
+        }
+        let gateway = self.gateway()?;
+        if !gateway.has_omdb_key() {
+            return Err(Error::not_found("ratings: give an OMDb key in the metadata settings"));
+        }
+        let source = source.filter(|s| !s.is_empty()).unwrap_or(default_source(kind));
+        let imdb = if source == "imdb" {
+            foreign_id.to_string()
+        } else {
+            let (summary, _) = self.summary(media_type, source, foreign_id).await?;
+            summary.ids.get("imdb").cloned().ok_or_else(|| Error::not_found("an IMDb id of this title"))?
+        };
+        Ok(gateway.external_ratings(&imdb).await?)
+    }
 }

@@ -1,7 +1,7 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, type LinkProps, Outlet, useLocation } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { hasAny, useMe } from "@/lib/auth";
+import { authStatusQuery, hasAny, useMe } from "@/lib/auth";
 import { healthQuery, mediaTypesQuery, queueStatusQuery, settingsQuery, statusQuery } from "@/lib/queries";
 import { setInstanceName, setUiSettings, type UiSettings, useInstanceName, useUiSettings } from "@/lib/uiSettings";
 import { applyDefaultTheme } from "@/lib/theme";
@@ -406,8 +406,10 @@ export function Shell() {
   const me = useMe();
   const admin = hasAny(me.user.permissions, "MANAGE_SETTINGS");
   const status = useQuery(statusQuery());
+  const auth = useQuery(authStatusQuery());
   const ui = useQuery(settingsQuery<UiSettings>("ui"));
   const instanceName = useInstanceName();
+  const emailMissing = auth.data?.userEmailRequired === true && !me.user.email;
   useEffect(() => {
     if (ui.data) {
       setUiSettings(ui.data);
@@ -482,6 +484,15 @@ export function Shell() {
           {/* Inside the content, so that someone moving from landmark to landmark comes past them. The
               words are in the colour of text: the warning colour on its own tint is too faint to read. */}
           <ShellProblems reads={reads} />
+          {emailMissing ? (
+            <p role="note" className="flex flex-wrap items-center justify-center gap-2 bg-accent/15 px-4 py-2 text-center text-sm">
+              <Icon name="info" className="size-4 shrink-0 text-accent" />
+              <span>{t("This installation asks every user for an email address.")}</span>
+              <Link to="/profile" className="font-medium text-accent underline">
+                {t("Add yours in your profile")}
+              </Link>
+            </p>
+          ) : null}
           {status.data?.safeMode ? (
             <p role="note" className="flex items-center justify-center gap-2 bg-warn/15 px-4 py-2 text-center text-sm" data-testid="safe-mode-banner">
               <Icon name="shield" className="size-4 shrink-0 text-warn" />

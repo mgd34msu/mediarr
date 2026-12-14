@@ -405,6 +405,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(discover::list))
         .routes(routes!(discover::music))
         .routes(routes!(discover::title))
+        .routes(routes!(discover::title_ratings))
         .routes(routes!(discover::catalog))
         .routes(routes!(discover::company))
         .routes(routes!(discover::keyword))

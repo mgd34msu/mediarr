@@ -192,6 +192,31 @@ pub async fn title(
     Ok(Json(users(&core)?.discover_title(&media_type, query.source.as_deref(), &id, &me).await?))
 }
 
+/// The ratings of a title on IMDb, Rotten Tomatoes and Metacritic, from OMDb with the key in
+/// the metadata settings. `404` without a key or an IMDb id of the title.
+#[utoipa::path(
+    get,
+    path = "/discover/title/{mediaType}/{id}/ratings",
+    operation_id = "discoverTitleRatings",
+    tag = "Discover",
+    params(("mediaType", description = "The media type"), ("id", description = "The title's id at the source"), DiscoverTitleQuery),
+    responses(
+        (status = 200, description = "The ratings", body = mediarr_metadata::providers::omdb::ExternalRatings),
+        answers::Invalid,
+        Unauthorized,
+        answers::NotFound,
+        Unavailable,
+        answers::Internal
+    )
+)]
+pub async fn title_ratings(
+    State(core): State<Core>,
+    Path((media_type, id)): Path<(String, String)>,
+    Query(query): Query<DiscoverTitleQuery>,
+) -> ApiResult<mediarr_metadata::providers::omdb::ExternalRatings> {
+    Ok(Json(users(&core)?.title_ratings(&media_type, query.source.as_deref(), &id).await?))
+}
+
 #[derive(Debug, Clone, Default, serde::Deserialize, utoipa::IntoParams)]
 #[serde(rename_all = "camelCase", default)]
 #[into_params(parameter_in = Query)]
