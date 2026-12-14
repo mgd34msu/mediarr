@@ -7,7 +7,34 @@ use mediarr_db::sea_orm_migration::schema::*;
 use serde_json::json;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Consumers)]
+    vec![Box::new(Consumers), Box::new(PlexConsumer)]
+}
+
+/// The Plex writer, which writes the `.plexmatch` of a series; off until the user turns it on.
+#[derive(Debug)]
+pub struct PlexConsumer;
+
+impl MigrationName for PlexConsumer {
+    fn name(&self) -> &str {
+        "metafiles_0002_plex_consumer"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for PlexConsumer {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        let insert = Query::insert()
+            .into_table("metadata_consumer")
+            .columns(["implementation", "enabled", "settings"])
+            .values_panic([
+                "PlexMetadata".into(),
+                false.into(),
+                json!({ "seriesPlexMatchFile": true, "episodeMappings": false }).into(),
+            ])
+            .to_owned();
+        m.exec_stmt(insert).await?;
+        Ok(())
+    }
 }
 
 #[derive(Debug)]

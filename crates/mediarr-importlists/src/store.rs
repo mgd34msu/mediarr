@@ -501,6 +501,7 @@ impl Store {
                             links: Set(serde_json::to_value(i.links()).unwrap_or_default()),
                             title: Set(i.title.clone()),
                             year: Set(i.year),
+                            parts: Set((!i.parts.is_empty()).then(|| serde_json::json!(i.parts))),
                             ..Default::default()
                         });
                         item::Entity::insert_many(rows).exec_without_returning(&*txn).await?;

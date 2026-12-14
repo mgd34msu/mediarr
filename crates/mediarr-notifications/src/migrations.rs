@@ -6,7 +6,27 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Notifications), Box::new(SubtitleTrigger)]
+    vec![Box::new(Notifications), Box::new(ImportComplete), Box::new(SubtitleTrigger)]
+}
+
+/// The setting to be told when every file of a download was imported.
+#[derive(Debug)]
+pub struct ImportComplete;
+
+impl MigrationName for ImportComplete {
+    fn name(&self) -> &str {
+        "notifications_0002_import_complete"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for ImportComplete {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(
+            Table::alter().table("notification").add_column(boolean("on_import_complete").default(false)).to_owned(),
+        )
+        .await
+    }
 }
 
 #[derive(Debug)]
@@ -78,7 +98,7 @@ pub struct SubtitleTrigger;
 
 impl MigrationName for SubtitleTrigger {
     fn name(&self) -> &str {
-        "notifications_0002_subtitle_trigger"
+        "notifications_0003_subtitle_trigger"
     }
 }
 

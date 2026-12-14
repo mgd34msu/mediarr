@@ -1,0 +1,1153 @@
+//! Series in the library: adding them from their metadata, the monitoring options, refreshing
+//! them with their seasons and episodes, deleting them, the series editor, the season pass
+//! and taking in folders already on disk (upstream Sonarr's `AddSeriesService`,
+//! `EpisodeMonitoredService`, `RefreshSeriesService`, `RefreshEpisodeService`,
+//! `SeriesService`, `SeriesEditorController`, `SeasonPassController` and the import of
+//! existing series).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, LazyLock};
+
+use chrono::{DateTime, Duration, Utc};
+use mediarr_core::announce::{Body, DeleteReason};
+use mediarr_core::commands::{Priority, Trigger};
+use mediarr_core::media::library::{
+    AddFromSource, ItemChange, NewItem, NewTitle, NewVersion, Title, TitleAdder, TitleChange, TitleDetail,
+    VersionChange,
+};
+use mediarr_core::{Core, Error, Result};
+use mediarr_import::Pipeline;
+use mediarr_metadata::Gateway;
+use mediarr_metadata::fetch::Mode;
+use mediarr_metadata::model::{Episode, Hit, Series};
+use mediarr_metadata::provider::{Query, Scope};
+use mediarr_releases::naming::build_folder_name;
+use mediarr_releases::service::Releases;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use utoipa::ToSchema;
+
+use crate::data::{self, SeriesType};
+use crate::{MEDIA_TYPE, commands};
+
+/// What to monitor of a series (upstream's `MonitorTypes`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = SeriesMonitorType)]
+pub enum MonitorType {
+    #[default]
+    All,
+    Future,
+    Missing,
+    Existing,
+    Recent,
+    Pilot,
+    FirstSeason,
+    LastSeason,
+    MonitorSpecials,
+    UnmonitorSpecials,
+    None,
+    /// Leave the episodes as they are.
+    Skip,
+}
+
+impl MonitorType {
+    pub fn parse(text: &str) -> Option<Self> {
+        serde_json::from_value(Value::String(text.to_string())).ok().or(match text {
+            "latestSeason" => Some(MonitorType::LastSeason),
+            "unknown" => Some(MonitorType::Skip),
+            _ => None,
+        })
+    }
+
+    pub fn of(options: &Value) -> Self {
+        options.get("monitor").and_then(Value::as_str).and_then(Self::parse).unwrap_or_default()
+    }
+}
+
+/// What becomes of seasons that appear later (upstream's `NewItemMonitorTypes`).
+pub fn monitors_new_seasons(version_data: &Value) -> bool {
+    version_data.get("monitorNewItems").and_then(Value::as_str) != Some("none")
+}
+
+fn meta_error(error: mediarr_metadata::Error) -> Error {
+    match error {
+        mediarr_metadata::Error::NotFound(what) => Error::not_found(what),
+        other => Error::Conflict(other.to_string()),
+    }
+}
+
+/// How to delete series.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase", default)]
+#[into_params(parameter_in = Query)]
+#[schema(as = SeriesDeleteOptions)]
+pub struct DeleteOptions {
+    /// Delete the series' folders too (into the recycle bin when one is set).
+    pub delete_files: bool,
+    /// Keep import lists from adding the series again.
+    pub add_import_exclusion: bool,
+}
+
+/// Many series changed at once (upstream's series editor).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+#[schema(as = SeriesEditorChange)]
+pub struct EditorChange {
+    pub title_ids: Vec<i64>,
+    #[schema(required = false)]
+    pub monitored: Option<bool>,
+    /// `all` or `none`.
+    #[schema(required = false)]
+    pub monitor_new_items: Option<String>,
+    #[schema(required = false)]
+    pub profile_id: Option<i64>,
+    #[schema(required = false)]
+    pub series_type: Option<SeriesType>,
+    #[schema(required = false)]
+    pub season_folder: Option<bool>,
+    /// Moves every version to this root folder, keeping its folder name.
+    #[schema(required = false)]
+    pub root_folder_id: Option<i64>,
+    /// With a new root folder: move the files along.
+    pub move_files: bool,
+    #[schema(required = false)]
+    pub tags: Option<Vec<i64>>,
+    /// `add`, `remove` or `replace` (the default).
+    #[schema(required = false)]
+    pub apply_tags: Option<String>,
+}
+
+/// One season's monitoring in the season pass.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SeasonPassSeason {
+    pub season_number: i32,
+    pub monitored: bool,
+}
+
+/// One series in the season pass.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SeasonPassSeries {
+    pub title_id: i64,
+    /// The version the change is for; every version of the series when left out.
+    #[serde(default)]
+    pub version_id: Option<i64>,
+    #[serde(default)]
+    pub monitored: Option<bool>,
+    #[serde(default)]
+    pub seasons: Vec<SeasonPassSeason>,
+}
+
+/// The season pass: seasons monitored for many series at once, or a monitoring option
+/// applied to them (upstream's `SeasonPassResource`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SeasonPass {
+    pub series: Vec<SeasonPassSeries>,
+    #[serde(default)]
+    pub monitor: Option<MonitorType>,
+}
+
+/// A folder of a root folder that no series of the library uses, with what the metadata
+/// providers think it is.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = SeriesImportCandidate)]
+pub struct ImportCandidate {
+    pub name: String,
+    pub path: String,
+    /// The series that fit the folder's name, the likeliest first.
+    pub matches: Vec<Hit>,
+    /// A series of the library already uses the first match's id.
+    #[schema(required = true)]
+    pub existing_title_id: Option<i64>,
+}
+
+/// One folder to take in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schema(as = SeriesImportExisting)]
+pub struct ImportExisting {
+    pub root_folder_id: i64,
+    /// The folder's name inside the root folder.
+    pub folder: String,
+    /// `tvdb`, `tmdb` or `tvmaze`.
+    #[serde(default = "tvdb")]
+    pub source: String,
+    pub id: String,
+    #[serde(default)]
+    pub profile_id: Option<i64>,
+    #[serde(default = "yes")]
+    pub monitored: bool,
+    #[serde(default)]
+    pub monitor: MonitorType,
+    #[serde(default)]
+    pub series_type: SeriesType,
+    #[serde(default = "yes")]
+    pub season_folder: bool,
+    /// `all` or `none`.
+    #[serde(default)]
+    pub monitor_new_items: Option<String>,
+    #[serde(default)]
+    pub search_for_cutoff_unmet_episodes: bool,
+    #[serde(default)]
+    pub tags: Vec<i64>,
+    /// Look for missing episodes right after.
+    #[serde(default)]
+    pub search: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn tvdb() -> String {
+    "tvdb".into()
+}
+
+/// What changed of a series' episodes in a refresh (upstream's `EpisodeInfoRefreshedEvent`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = SeriesEpisodeRefresh)]
+pub struct EpisodeRefresh {
+    pub added: usize,
+    pub updated: usize,
+    pub removed: usize,
+}
+
+static FOLDER_IDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)[\[{(]\s*(tvdb|tmdb|imdb|tvmaze)(?:id)?\s*[-=:]\s*(tt\d+|\d+)\s*[\]})]")
+        .expect("a fixed pattern")
+});
+static FOLDER_YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\((\d{4})\)").expect("a fixed pattern"));
+
+/// What a series folder's name says: ids written into it, the title and the year.
+fn read_folder(name: &str) -> (Vec<(String, String)>, String, Option<i32>) {
+    let ids: Vec<(String, String)> = FOLDER_IDS
+        .captures_iter(name)
+        .filter_map(|c| Some((c.get(1)?.as_str().to_ascii_lowercase(), c.get(2)?.as_str().to_string())))
+        .collect();
+    let year = FOLDER_YEAR.captures(name).and_then(|c| c.get(1)).and_then(|y| y.as_str().parse().ok());
+    let term = FOLDER_YEAR.replace_all(&FOLDER_IDS.replace_all(name, ""), "").replace(['.', '_'], " ");
+    (ids, term.split_whitespace().collect::<Vec<_>>().join(" "), year)
+}
+
+/// What the library knows of series besides the core.
+#[derive(Debug, Clone)]
+pub struct SeriesService {
+    core: Core,
+}
+
+impl SeriesService {
+    pub fn new(core: Core) -> Self {
+        Self { core }
+    }
+
+    pub fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn gateway(&self) -> Result<Arc<Gateway>> {
+        self.core
+            .service::<Gateway>()
+            .ok_or_else(|| Error::Internal("the metadata service is not running".into()))
+    }
+
+    fn pipeline(&self) -> Option<Arc<Pipeline>> {
+        self.core.service::<Pipeline>()
+    }
+
+    /// A series in full from the metadata providers, TVDB first and TMDB and TVmaze after it
+    /// unless the user set another order.
+    pub async fn fetch(&self, source: &str, id: &str, mode: Mode) -> Result<Series> {
+        let (title, _) = self.gateway()?.title(MEDIA_TYPE, source, id, mode).await.map_err(meta_error)?;
+        match title {
+            mediarr_metadata::gateway::Title::Series(series) => Ok(*series),
+            _ => Err(Error::Internal(
+                "the metadata service answered with something that is not a series".into(),
+            )),
+        }
+    }
+
+    /// The series of the library, in full.
+    pub async fn detail(&self, title_id: i64) -> Result<TitleDetail> {
+        let detail = self.core.library().get_title(title_id).await?;
+        if detail.title.media_type != MEDIA_TYPE {
+            return Err(Error::invalid(format!("title {title_id} is not a series")));
+        }
+        Ok(detail)
+    }
+
+    /// The folder name the naming settings give a series.
+    async fn folder_name(&self, series: &Series, series_type: SeriesType) -> Result<String> {
+        let releases = self
+            .core
+            .service::<Releases>()
+            .ok_or_else(|| Error::Internal("the release pipeline is not running".into()))?;
+        let config = releases.naming(MEDIA_TYPE).await?;
+        let mut data = data::title_data(series);
+        data["seriesType"] = json!(series_type.as_str());
+        let title = Title {
+            id: 0,
+            media_type: MEDIA_TYPE.into(),
+            foreign_id: data::foreign_id(series).unwrap_or_default(),
+            name: series.title.clone(),
+            sort_name: series.title.to_lowercase(),
+            year: series.year,
+            overview: None,
+            data,
+            added_at: Utc::now(),
+            updated_at: Utc::now(),
+            tags: Vec::new(),
+            links: data::links_of(series),
+            versions: Vec::new(),
+        };
+        build_folder_name(mediarr_releases::ReleaseKind::Episode, &config, &data::naming_title(&title))
+            .map_err(|e| Error::invalid(format!("the folder name could not be built: {e}")))
+    }
+
+    /// The title of the library a series is already in, by any of its ids.
+    async fn existing(&self, series: &Series) -> Result<Option<i64>> {
+        for scheme in ["tvdb", "tmdb", "tvmaze", "imdb"] {
+            if let Some(id) = series.ids.get(scheme).filter(|v| !v.is_empty() && v.as_str() != "0")
+                && let Some(found) = self.core.library().find_by_link(MEDIA_TYPE, scheme, id).await?
+            {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Adds a series from its metadata, with its seasons and episodes, monitored as the
+    /// options say.
+    pub async fn add_series(&self, request: AddFromSource) -> Result<TitleDetail> {
+        self.core.events().allow_change()?;
+        if request.media_type != MEDIA_TYPE {
+            return Err(Error::invalid(format!("this adds series, not {}", request.media_type)));
+        }
+        let series = self.fetch(&request.source, &request.id, Mode::Normal).await?;
+        if let Some(existing) = self.existing(&series).await? {
+            return Err(Error::Conflict(format!("{} is already in the library (title {existing})", series.title)));
+        }
+        let options = if request.options.is_object() { request.options.clone() } else { json!({}) };
+        let series_type = options
+            .get("seriesType")
+            .and_then(Value::as_str)
+            .and_then(SeriesType::parse)
+            .or_else(|| request.version_data.get("seriesType").and_then(Value::as_str).and_then(SeriesType::parse))
+            .unwrap_or_default();
+        let monitor = MonitorType::of(&options);
+        let folder = match &request.folder {
+            Some(folder) if !folder.trim().is_empty() => folder.trim().to_string(),
+            _ => self.folder_name(&series, series_type).await?,
+        };
+        let descriptor = self.core.library().registry().require(MEDIA_TYPE)?.clone();
+        let mut version_data = json!({});
+        if let Some(object) = request.version_data.as_object() {
+            for (key, value) in object {
+                if descriptor.version_fields.iter().any(|f| &f.key == key) {
+                    version_data[key] = value.clone();
+                }
+            }
+        }
+        for key in ["seasonFolder", "monitorNewItems"] {
+            if version_data.get(key).is_none()
+                && let Some(value) = options.get(key)
+            {
+                version_data[key] = value.clone();
+            }
+        }
+        let mut title_data = data::title_data(&series);
+        title_data["seriesType"] = json!(series_type.as_str());
+        title_data["lastInfoSync"] = json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        if let Some(method) = options.get("addMethod").and_then(Value::as_str) {
+            title_data["addMethod"] = json!(method);
+        }
+        let new = NewTitle {
+            media_type: MEDIA_TYPE.into(),
+            foreign_id: data::foreign_id(&series)
+                .unwrap_or_else(|| format!("{}:{}", request.source, request.id)),
+            name: series.title.clone(),
+            sort_name: None,
+            year: series.year,
+            overview: series.overview.clone(),
+            data: title_data,
+            items: data::new_items(&series, series_type == SeriesType::Anime),
+            versions: vec![NewVersion {
+                name: request
+                    .version_name
+                    .clone()
+                    .unwrap_or_else(|| descriptor.default_version_name.clone()),
+                root_folder_id: request.root_folder_id,
+                folder: Some(folder),
+                profile_id: request.profile_id,
+                monitored: request.monitored,
+                data: version_data,
+                tags: Vec::new(),
+            }],
+            tags: request.tags.clone(),
+            links: data::links_of(&series),
+        };
+        let detail = self.core.library().add_title(new).await?;
+        let title_id = detail.title.id;
+        tracing::info!(series = %series.title, title_id, "added a series");
+        if let Some(version) = detail.title.versions.first() {
+            self.apply_monitoring(title_id, version.id, monitor).await?;
+            // Seasons a list says are monitored or not (another Sonarr's, with season
+            // monitoring synced): those are monitored as it says, with their episodes.
+            if let Some(parts) = options.get("monitoredParts").and_then(Value::as_array) {
+                let seasons = data::seasons(&detail);
+                for part in parts {
+                    let (Some(number), Some(monitored)) =
+                        (part.get("number").and_then(Value::as_i64), part.get("monitored").and_then(Value::as_bool))
+                    else {
+                        continue;
+                    };
+                    if let Some(season) = seasons.iter().find(|s| s.number == Some(number as i32)) {
+                        self.core.library().set_items_monitored(version.id, &[season.id], monitored, true).await?;
+                    }
+                }
+            }
+        }
+        if let Err(error) = crate::scene::update_title(&self.core, title_id).await {
+            tracing::debug!(%error, "the scene mappings of an added series could not be read");
+        }
+        let detail = self.core.library().get_title(title_id).await?;
+        let version = detail.title.versions.first();
+        let info = mediarr_import::announce::title_info(&self.core, &detail.title, version).await;
+        self.core.events().announce(Body::TitleAdded { title: info });
+        if let Err(error) = self.core.apply_auto_tags(&[title_id]).await {
+            tracing::debug!(%error, "auto tags could not be applied to an added series");
+        }
+        // The folder may already hold episodes.
+        if let Some(pipeline) = self.pipeline()
+            && let Err(error) = pipeline.rescan_title(title_id).await
+        {
+            tracing::debug!(%error, "the folder of an added series could not be scanned");
+        }
+        let missing = request.search
+            || options.get("searchForMissingEpisodes").and_then(Value::as_bool).unwrap_or(false);
+        let cutoff = options.get("searchForCutoffUnmetEpisodes").and_then(Value::as_bool).unwrap_or(false);
+        if request.monitored {
+            let mut queued = Vec::new();
+            if missing {
+                queued.push(commands::SERIES_SEARCH);
+            }
+            if cutoff {
+                queued.push(commands::CUTOFF_UNMET_EPISODE_SEARCH);
+            }
+            for name in queued {
+                self.core
+                    .commands()
+                    .push(name, json!({ "seriesId": title_id }), Priority::Normal, Trigger::System)
+                    .await?;
+            }
+        }
+        self.core.library().get_title(title_id).await
+    }
+
+    /// The episodes that have a file in a version.
+    async fn with_files(&self, version_id: i64) -> Result<HashSet<i64>> {
+        Ok(self.core.files().of_version(version_id).await?.into_iter().flat_map(|f| f.item_ids).collect())
+    }
+
+    /// Sets which seasons and episodes are monitored in a version (upstream's
+    /// `EpisodeMonitoredService.SetEpisodeMonitoredStatus`).
+    pub async fn apply_monitoring(&self, title_id: i64, version_id: i64, monitor: MonitorType) -> Result<()> {
+        if monitor == MonitorType::Skip {
+            return Ok(());
+        }
+        let detail = self.detail(title_id).await?;
+        let has_file = self.with_files(version_id).await?;
+        let now = Utc::now();
+        let episodes = data::episodes(&detail);
+        let seasons = data::seasons(&detail);
+        let first_season = seasons.iter().filter_map(|s| s.number).filter(|n| *n > 0).min().unwrap_or(0);
+        let last_season = seasons.iter().filter_map(|s| s.number).max().unwrap_or(0);
+        let mut on: Vec<i64> = Vec::new();
+        let mut off: Vec<i64> = Vec::new();
+        let specials_only = matches!(monitor, MonitorType::MonitorSpecials | MonitorType::UnmonitorSpecials);
+        for episode in &episodes {
+            let air = episode.air_date_utc();
+            let wanted = match monitor {
+                MonitorType::All => episode.season > 0,
+                MonitorType::Future => episode.season > 0 && air.is_none_or(|a| a >= now),
+                MonitorType::Missing => episode.season > 0 && !has_file.contains(&episode.item.id),
+                MonitorType::Existing => episode.season > 0 && has_file.contains(&episode.item.id),
+                MonitorType::Pilot => episode.season > 0 && episode.season == first_season && episode.number == 1,
+                MonitorType::FirstSeason => episode.season > 0 && episode.season == first_season,
+                MonitorType::LastSeason => episode.season > 0 && episode.season == last_season,
+                MonitorType::Recent => {
+                    episode.season > 0
+                        && air.is_none_or(|a| (a < now && now - a <= Duration::days(90)) || a > now)
+                }
+                MonitorType::MonitorSpecials | MonitorType::UnmonitorSpecials => {
+                    if episode.season != 0 {
+                        continue;
+                    }
+                    monitor == MonitorType::MonitorSpecials
+                }
+                MonitorType::None | MonitorType::Skip => false,
+            };
+            if wanted { on.push(episode.item.id) } else { off.push(episode.item.id) }
+        }
+        // The seasons, as upstream decides them once the episodes are set.
+        let status = data::text(&detail.title.data, "status").unwrap_or_default();
+        let monitored_seasons: HashSet<i32> = episodes
+            .iter()
+            .filter(|e| {
+                if on.contains(&e.item.id) {
+                    return true;
+                }
+                // Episodes left alone keep their state.
+                specials_only && e.season != 0 && e.monitored_in(version_id)
+            })
+            .map(|e| e.season)
+            .collect();
+        for season in &seasons {
+            let number = season.number.unwrap_or(0);
+            if specials_only && number != 0 {
+                continue;
+            }
+            let monitored = if number > 0
+                && number == last_season
+                && (monitor == MonitorType::All
+                    || (monitor == MonitorType::Future && matches!(status.as_str(), "continuing" | "upcoming")))
+            {
+                true
+            } else if number == first_season && monitor == MonitorType::Pilot {
+                false
+            } else {
+                monitored_seasons.contains(&number)
+            };
+            if monitored { on.push(season.id) } else { off.push(season.id) }
+        }
+        let library = self.core.library();
+        if !on.is_empty() {
+            library.set_items_monitored(version_id, &on, true, false).await?;
+        }
+        if !off.is_empty() {
+            library.set_items_monitored(version_id, &off, false, false).await?;
+        }
+        Ok(())
+    }
+
+    /// Reads a series from its providers again, with its seasons and episodes (upstream's
+    /// `RefreshSeriesService` and `RefreshEpisodeService`).
+    pub async fn refresh(&self, title_id: i64, trigger: Trigger) -> Result<Title> {
+        let detail = self.detail(title_id).await?;
+        let title = &detail.title;
+        let (source, id) = ["tvdb", "tmdb", "tvmaze", "imdb"]
+            .iter()
+            .find_map(|scheme| title.links.get(*scheme).map(|id| (*scheme, id.clone())))
+            .or_else(|| data::tvdb_id(title).map(|id| ("tvdb", id.to_string())))
+            .or_else(|| title.foreign_id.split_once(':').map(|(s, i)| (s, i.to_string())))
+            .ok_or_else(|| Error::invalid("the series has no id to refresh it by"))?;
+        let series = match self.fetch(source, &id, Mode::Refresh).await {
+            Ok(series) => series,
+            Err(Error::NotFound(what)) => {
+                // Upstream marks a series the provider no longer knows as deleted.
+                if data::text(&title.data, "status").as_deref() != Some("deleted") {
+                    let mut kept = title.data.clone();
+                    kept["status"] = json!("deleted");
+                    self.core
+                        .library()
+                        .update_title(title_id, TitleChange { data: Some(kept), ..Default::default() })
+                        .await?;
+                }
+                return Err(Error::NotFound(what));
+            }
+            Err(other) => return Err(other),
+        };
+        let series_type = SeriesType::of(title);
+        let mut new_data = data::title_data(&series);
+        new_data["lastInfoSync"] = json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        // Keep what is the library's own and not the provider's.
+        if let (Some(object), Some(old)) = (new_data.as_object_mut(), title.data.as_object()) {
+            for (key, value) in old {
+                if !object.contains_key(key) {
+                    object.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        let change = TitleChange {
+            name: Some(series.title.clone()),
+            sort_name: None,
+            year: Some(series.year),
+            overview: Some(series.overview.clone()),
+            data: Some(new_data),
+            links: Some(data::links_of(&series)),
+        };
+        self.core.library().update_title(title_id, change).await?;
+        let outcome = self.refresh_episodes(title_id, &series, series_type).await?;
+        tracing::info!(
+            series = %series.title,
+            added = outcome.added,
+            updated = outcome.updated,
+            removed = outcome.removed,
+            "refreshed a series"
+        );
+        if let Err(error) = crate::scene::update_title(&self.core, title_id).await {
+            tracing::debug!(%error, "the scene mappings of a refreshed series could not be read");
+        }
+        let settings = self.core.settings().get::<mediarr_core::media_settings::MediaManagementSettings>();
+        use mediarr_core::media_settings::RescanAfterRefresh;
+        let rescan = match settings.rescan_after_refresh {
+            RescanAfterRefresh::Always => true,
+            RescanAfterRefresh::AfterManual => trigger == Trigger::Manual,
+            RescanAfterRefresh::Never => false,
+        };
+        if rescan && let Some(pipeline) = self.pipeline() {
+            pipeline.rescan_title(title_id).await?;
+        } else if let Err(error) = self.core.apply_auto_tags(&[title_id]).await {
+            tracing::debug!(%error, "auto tags could not be applied to a refreshed series");
+        }
+        Ok(self.core.library().get_title(title_id).await?.title)
+    }
+
+    /// Brings the seasons and episodes of a series in line with the provider: new ones added,
+    /// known ones updated (an episode the provider moved keeps its files), those gone removed.
+    pub async fn refresh_episodes(
+        &self,
+        title_id: i64,
+        series: &Series,
+        series_type: SeriesType,
+    ) -> Result<EpisodeRefresh> {
+        let library = self.core.library();
+        let detail = self.detail(title_id).await?;
+        let had_episodes = detail.items.iter().any(|i| i.kind == "episode");
+        let status = data::status_of(series);
+        let mut remote = data::distinct_episodes(series, series_type == SeriesType::Anime);
+        adjust_air_times(series, status, &mut remote);
+        let mut outcome = EpisodeRefresh::default();
+
+        // Seasons: new ones added, known ones updated.
+        let mut season_ids: BTreeMap<i32, i64> =
+            data::seasons(&detail).iter().map(|s| (s.number.unwrap_or(0), s.id)).collect();
+        let mut wanted_seasons: Vec<i32> = series.seasons.iter().map(|s| s.number).collect();
+        wanted_seasons.extend(remote.iter().map(|e| e.season));
+        wanted_seasons.retain(|n| *n >= 0);
+        wanted_seasons.sort_unstable();
+        wanted_seasons.dedup();
+        let mut season_changes = Vec::new();
+        let mut new_seasons = Vec::new();
+        for number in &wanted_seasons {
+            let season = series.seasons.iter().find(|s| s.number == *number);
+            match season_ids.get(number) {
+                Some(id) => season_changes.push(ItemChange {
+                    id: *id,
+                    data: Some(data::season_data(season, series)),
+                    ..Default::default()
+                }),
+                None => new_seasons.push(NewItem {
+                    kind: "season".into(),
+                    number: Some(*number),
+                    name: data::season_name(*number),
+                    foreign_id: None,
+                    data: data::season_data(season, series),
+                    children: Vec::new(),
+                }),
+            }
+        }
+        library.update_items(title_id, &season_changes).await?;
+        if !new_seasons.is_empty() {
+            let numbers: Vec<i32> = new_seasons.iter().filter_map(|s| s.number).collect();
+            let ids = library.add_items(title_id, None, new_seasons).await?;
+            // New seasons follow each version's choice for them; specials never start monitored.
+            for version in &detail.title.versions {
+                let off: Vec<i64> = numbers
+                    .iter()
+                    .zip(&ids)
+                    .filter(|(n, _)| **n == 0 || !monitors_new_seasons(&version.data) || !version.monitored)
+                    .map(|(_, id)| *id)
+                    .collect();
+                let on: Vec<i64> = numbers
+                    .iter()
+                    .zip(&ids)
+                    .filter(|(n, _)| **n != 0 && monitors_new_seasons(&version.data) && version.monitored)
+                    .map(|(_, id)| *id)
+                    .collect();
+                if !off.is_empty() {
+                    library.set_items_monitored(version.id, &off, false, false).await?;
+                }
+                if !on.is_empty() {
+                    library.set_items_monitored(version.id, &on, true, false).await?;
+                }
+            }
+            for (number, id) in numbers.iter().zip(ids) {
+                season_ids.insert(*number, id);
+            }
+        }
+
+        // Episodes: matched by their id at the provider, else by their place.
+        let detail = self.detail(title_id).await?;
+        let existing = data::episodes(&detail);
+        let by_foreign: HashMap<String, usize> = existing
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.item.foreign_id.as_ref().map(|f| (f.to_lowercase(), i)))
+            .collect();
+        let by_place: HashMap<(i32, i32), usize> =
+            existing.iter().enumerate().map(|(i, e)| ((e.season, e.number), i)).collect();
+        let mut taken: HashSet<usize> = HashSet::new();
+        let mut changes: Vec<ItemChange> = Vec::new();
+        let mut added: BTreeMap<i32, Vec<&Episode>> = BTreeMap::new();
+        for episode in &remote {
+            let foreign = data::episode_foreign_id(episode);
+            let found = foreign
+                .as_ref()
+                .and_then(|f| by_foreign.get(&f.to_lowercase()))
+                .copied()
+                .filter(|i| !taken.contains(i))
+                .or_else(|| by_place.get(&(episode.season, episode.number)).copied().filter(|i| !taken.contains(i)));
+            let Some(index) = found else {
+                added.entry(episode.season).or_default().push(episode);
+                continue;
+            };
+            taken.insert(index);
+            let current = &existing[index];
+            let mut new_data = data::episode_data(episode, series);
+            // What the library adds to an episode stays: its scene numbering.
+            if let (Some(object), Some(old)) = (new_data.as_object_mut(), current.item.data.as_object()) {
+                for (key, value) in old {
+                    if !object.contains_key(key) {
+                        object.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+            let parent = season_ids.get(&episode.season).copied();
+            changes.push(ItemChange {
+                id: current.item.id,
+                parent_id: parent.filter(|p| Some(*p) != current.item.parent_id),
+                number: (current.number != episode.number).then_some(Some(episode.number)),
+                name: Some(episode.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "TBA".into())),
+                foreign_id: (current.item.foreign_id != foreign).then(|| foreign.clone()),
+                data: Some(new_data),
+            });
+        }
+        let gone: Vec<i64> =
+            existing.iter().enumerate().filter(|(i, _)| !taken.contains(i)).map(|(_, e)| e.item.id).collect();
+        // Episodes that are gone go first: their places may be taken by others.
+        if !gone.is_empty() {
+            self.unlink_files(&detail, &gone).await?;
+            library.remove_items(title_id, &gone).await?;
+            outcome.removed = gone.len();
+        }
+        outcome.updated = changes.len();
+        library.update_items(title_id, &changes).await?;
+        let now = Utc::now();
+        for (season, episodes) in added {
+            let Some(parent) = season_ids.get(&season).copied() else { continue };
+            let new: Vec<NewItem> = episodes.iter().map(|e| data::new_episode(e, series)).collect();
+            let ids = library.add_items(title_id, Some(parent), new).await?;
+            outcome.added += ids.len();
+            let detail = self.detail(title_id).await?;
+            let season_item = detail.items.iter().find(|i| i.id == parent);
+            for version in &detail.title.versions {
+                // Upstream's GetMonitoredStatus: as the season is, but a season's episode 0
+                // (other than season 1's) never; and old episodes appearing for a series that
+                // had none are not monitored, to keep from grabbing a back catalogue.
+                let season_on = season_item.is_some_and(|s| s.monitored_in.contains(&version.id));
+                let mut on = Vec::new();
+                let mut off = Vec::new();
+                for (episode, id) in episodes.iter().zip(&ids) {
+                    let old = !had_episodes
+                        && episode.air_date.is_some_and(|d| {
+                            d.and_hms_opt(0, 0, 0).is_some_and(|d| d.and_utc() < now - Duration::days(1))
+                        });
+                    let monitored = season_on && !(episode.number == 0 && episode.season != 1) && !old;
+                    if monitored { on.push(*id) } else { off.push(*id) }
+                }
+                if !on.is_empty() {
+                    library.set_items_monitored(version.id, &on, true, false).await?;
+                }
+                if !off.is_empty() {
+                    library.set_items_monitored(version.id, &off, false, false).await?;
+                }
+            }
+        }
+        // Seasons the provider no longer has and that hold nothing any more.
+        let detail = self.detail(title_id).await?;
+        let empty: Vec<i64> = data::seasons(&detail)
+            .iter()
+            .filter(|s| !wanted_seasons.contains(&s.number.unwrap_or(0)))
+            .filter(|s| !detail.items.iter().any(|i| i.parent_id == Some(s.id)))
+            .map(|s| s.id)
+            .collect();
+        library.remove_items(title_id, &empty).await?;
+        Ok(outcome)
+    }
+
+    /// Takes episodes that are about to go out of the files that hold them; a file left with
+    /// none is no longer the library's (upstream's `NoLinkedEpisodes`), though it stays on disk.
+    async fn unlink_files(&self, detail: &TitleDetail, gone: &[i64]) -> Result<()> {
+        let files = self.core.files().of_title(detail.title.id).await?;
+        for file in files.into_iter().filter(|f| f.item_ids.iter().any(|i| gone.contains(i))) {
+            let left: Vec<i64> = file.item_ids.iter().copied().filter(|i| !gone.contains(i)).collect();
+            if left.is_empty() {
+                let version = detail.title.versions.iter().find(|v| v.id == file.version_id);
+                let title = mediarr_import::announce::title_info(&self.core, &detail.title, version).await;
+                let info = mediarr_import::announce::file_info(&file, &[], None);
+                let items = mediarr_import::announce::item_infos(&detail.items, &file.item_ids);
+                self.core.files().remove(file.id).await?;
+                self.core.events().announce(Body::FileDelete {
+                    title,
+                    items,
+                    file: info,
+                    reason: DeleteReason::NoLinkedEpisodes,
+                });
+            } else {
+                let mut new = mediarr_core::files::MediaFiles::as_new(&file);
+                new.item_ids = left;
+                self.core.files().update(file.id, new).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Refreshes the series that are due (upstream's `ShouldRefreshSeries`); all of them when
+    /// `force` is set.
+    pub async fn refresh_due(&self, force: bool, trigger: Trigger) -> Result<String> {
+        let now = Utc::now();
+        let mut refreshed = 0;
+        let mut failed = 0;
+        for title in self.core.library().all_titles(MEDIA_TYPE).await? {
+            if !force && !self.should_refresh(&title, now).await {
+                continue;
+            }
+            match self.refresh(title.id, trigger).await {
+                Ok(_) => refreshed += 1,
+                Err(error) => {
+                    failed += 1;
+                    tracing::warn!(series = %title.name, %error, "a series could not be refreshed");
+                }
+            }
+        }
+        Ok(format!(
+            "Refreshed {refreshed} series{}",
+            if failed > 0 { format!(", {failed} failed") } else { String::new() }
+        ))
+    }
+
+    async fn should_refresh(&self, title: &Title, now: DateTime<Utc>) -> bool {
+        let synced = data::moment(&title.data, "lastInfoSync").unwrap_or(title.added_at);
+        if synced < now - Duration::days(30) {
+            return true;
+        }
+        let Ok(detail) = self.core.library().get_title(title.id).await else { return false };
+        let episodes = data::episodes(&detail);
+        if episodes.iter().any(|e| e.season > 0 && e.has_aired(now) && e.item.name == "TBA") {
+            return true;
+        }
+        if synced >= now - Duration::hours(6) {
+            return false;
+        }
+        if data::text(&title.data, "status").as_deref() != Some("ended") {
+            return true;
+        }
+        episodes.iter().filter_map(|e| e.air_date_utc()).max().is_some_and(|last| last > now - Duration::days(30))
+    }
+
+    /// Deletes a series from the library.
+    pub async fn delete(&self, title_id: i64, options: &DeleteOptions) -> Result<()> {
+        self.core.events().allow_change()?;
+        let detail = self.detail(title_id).await?;
+        let info =
+            mediarr_import::announce::title_info(&self.core, &detail.title, detail.title.versions.first()).await;
+        let mut size = 0;
+        for version in &detail.title.versions {
+            size += self.core.files().of_version(version.id).await?.iter().map(|f| f.size).sum::<i64>();
+        }
+        if options.delete_files {
+            let pipeline = self
+                .pipeline()
+                .ok_or_else(|| Error::Internal("the import pipeline is not running".into()))?;
+            pipeline.delete_title_folders(title_id).await?;
+        }
+        if options.add_import_exclusion
+            && let Some(lists) = self.core.service::<mediarr_importlists::ImportLists>()
+        {
+            lists.add_exclusion(MEDIA_TYPE, &detail.title.links, &detail.title.name, detail.title.year).await?;
+        }
+        self.core.library().delete_title(title_id).await?;
+        self.core.events().announce(Body::TitleDelete { title: info, deleted_files: options.delete_files, size });
+        tracing::info!(series = %detail.title.name, files = options.delete_files, "deleted a series");
+        Ok(())
+    }
+
+    /// Changes the library's own data of a series: its type.
+    pub async fn set_series_type(&self, title_id: i64, series_type: SeriesType) -> Result<()> {
+        let detail = self.detail(title_id).await?;
+        if SeriesType::of(&detail.title) == series_type {
+            return Ok(());
+        }
+        let mut data = detail.title.data.clone();
+        data["seriesType"] = json!(series_type.as_str());
+        self.core.library().update_title(title_id, TitleChange { data: Some(data), ..Default::default() }).await?;
+        Ok(())
+    }
+
+    /// Changes many series at once.
+    pub async fn edit(&self, change: EditorChange) -> Result<Vec<Title>> {
+        self.core.events().allow_change()?;
+        if let Some(new_items) = &change.monitor_new_items
+            && !matches!(new_items.as_str(), "all" | "none")
+        {
+            return Err(Error::invalid(format!("{new_items:?} is not a choice for new seasons (all, none)")));
+        }
+        let pipeline = self.pipeline();
+        let mut out = Vec::new();
+        for title_id in &change.title_ids {
+            let detail = self.detail(*title_id).await?;
+            for version in &detail.title.versions {
+                let mut data = json!({});
+                if let Some(new_items) = &change.monitor_new_items {
+                    data["monitorNewItems"] = json!(new_items);
+                }
+                if let Some(folders) = change.season_folder {
+                    data["seasonFolder"] = json!(folders);
+                }
+                let mut version_change = VersionChange {
+                    monitored: change.monitored,
+                    profile_id: change.profile_id,
+                    data: data.as_object().is_some_and(|o| !o.is_empty()).then_some(data),
+                    ..Default::default()
+                };
+                if let Some(root) = change.root_folder_id
+                    && version.root_folder_id != Some(root)
+                {
+                    let folder = self.core.root_folders().get(root).await?;
+                    let name = Path::new(&version.path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let target = Path::new(&folder.path).join(&name).display().to_string();
+                    match (&pipeline, change.move_files) {
+                        (Some(pipeline), true) => {
+                            pipeline.move_version(*title_id, version.id, &target, true).await?;
+                        }
+                        _ => {
+                            version_change.root_folder_id = Some(root);
+                            version_change.folder = Some(name);
+                        }
+                    }
+                }
+                self.core.library().update_version(version.id, version_change).await?;
+            }
+            if let Some(series_type) = change.series_type {
+                self.set_series_type(*title_id, series_type).await?;
+            }
+            if let Some(tags) = &change.tags {
+                let mut current = detail.title.tags.clone();
+                match change.apply_tags.as_deref().unwrap_or("replace") {
+                    "add" => current.extend(tags.iter().copied()),
+                    "remove" => current.retain(|t| !tags.contains(t)),
+                    "replace" => current = tags.clone(),
+                    other => {
+                        return Err(Error::invalid(format!(
+                            "{other:?} is not a way to apply tags (add, remove, replace)"
+                        )));
+                    }
+                }
+                current.sort_unstable();
+                current.dedup();
+                self.core.library().set_tags(*title_id, &current).await?;
+            }
+            out.push(self.core.library().get_title(*title_id).await?.title);
+        }
+        Ok(out)
+    }
+
+    /// The season pass: seasons monitored or not in many series at once, or a monitoring
+    /// option applied to them.
+    pub async fn season_pass(&self, pass: SeasonPass) -> Result<Vec<Title>> {
+        self.core.events().allow_change()?;
+        let library = self.core.library();
+        let mut out = Vec::new();
+        for entry in &pass.series {
+            let detail = self.detail(entry.title_id).await?;
+            let versions: Vec<i64> = detail
+                .title
+                .versions
+                .iter()
+                .filter(|v| entry.version_id.is_none_or(|id| id == v.id))
+                .map(|v| v.id)
+                .collect();
+            if versions.is_empty() {
+                return Err(Error::invalid(format!("version {:?} is not of series {}", entry.version_id, entry.title_id)));
+            }
+            for version_id in &versions {
+                if let Some(monitored) = entry.monitored {
+                    library.update_version(*version_id, VersionChange { monitored: Some(monitored), ..Default::default() }).await?;
+                }
+                for season in &entry.seasons {
+                    let Some(item) = data::seasons(&detail).into_iter().find(|s| s.number == Some(season.season_number))
+                    else {
+                        return Err(Error::invalid(format!(
+                            "{} has no season {}",
+                            detail.title.name, season.season_number
+                        )));
+                    };
+                    library.set_items_monitored(*version_id, &[item.id], season.monitored, true).await?;
+                }
+                if let Some(monitor) = pass.monitor {
+                    self.apply_monitoring(entry.title_id, *version_id, monitor).await?;
+                }
+            }
+            out.push(library.get_title(entry.title_id).await?.title);
+        }
+        Ok(out)
+    }
+
+    /// Monitors or stops monitoring episodes in a version (upstream's `PUT episode/monitor`).
+    pub async fn set_episodes_monitored(
+        &self,
+        title_id: i64,
+        version_id: Option<i64>,
+        episode_ids: &[i64],
+        monitored: bool,
+    ) -> Result<()> {
+        let detail = self.detail(title_id).await?;
+        for version in detail.title.versions.iter().filter(|v| version_id.is_none_or(|id| id == v.id)) {
+            self.core.library().set_items_monitored(version.id, episode_ids, monitored, true).await?;
+        }
+        Ok(())
+    }
+
+    /// The folders of a root folder no series uses, each with the series its name fits.
+    pub async fn import_candidates(&self, root_folder_id: i64) -> Result<Vec<ImportCandidate>> {
+        let root = self.core.root_folders().get(root_folder_id).await?;
+        if root.media_type != MEDIA_TYPE {
+            return Err(Error::invalid("that root folder is not for series"));
+        }
+        let listed = self.core.root_folders().list_with(Some(MEDIA_TYPE), true).await?;
+        let folders =
+            listed.into_iter().find(|r| r.id == root_folder_id).map(|r| r.unmapped_folders).unwrap_or_default();
+        let gateway = self.gateway()?;
+        let mut links: HashMap<(String, String), i64> = HashMap::new();
+        for scheme in ["tvdb", "tmdb", "tvmaze"] {
+            for (id, title) in self.core.library().links_of(MEDIA_TYPE, scheme).await? {
+                links.insert((scheme.to_string(), id), title);
+            }
+        }
+        let mut out = Vec::new();
+        for folder in folders {
+            let (ids, term, year) = read_folder(&folder.name);
+            let matches = match ids.first() {
+                Some((scheme, id)) => gateway.lookup(MEDIA_TYPE, scheme, id).await.map(|(h, _)| h),
+                None => gateway
+                    .search(MEDIA_TYPE, &Query { term, year, scope: Scope::Title, artist: None, limit: 10 })
+                    .await
+                    .map(|(h, _)| h),
+            };
+            let matches = matches.unwrap_or_else(|error| {
+                tracing::debug!(folder = %folder.name, %error, "no series could be looked up for a folder");
+                Vec::new()
+            });
+            let existing_title_id = matches.first().and_then(|hit| {
+                hit.ids.iter().find_map(|(scheme, id)| links.get(&(scheme.clone(), id.clone())).copied())
+            });
+            out.push(ImportCandidate { name: folder.name, path: folder.path, matches, existing_title_id });
+        }
+        Ok(out)
+    }
+
+    /// Takes in folders already on disk as series of the library.
+    pub async fn import_existing(&self, folders: Vec<ImportExisting>) -> Result<Vec<TitleDetail>> {
+        let mut out = Vec::new();
+        for folder in folders {
+            let request = AddFromSource {
+                media_type: MEDIA_TYPE.into(),
+                source: folder.source.clone(),
+                id: folder.id.clone(),
+                root_folder_id: folder.root_folder_id,
+                profile_id: folder.profile_id,
+                monitored: folder.monitored,
+                version_data: json!({
+                    "seasonFolder": folder.season_folder,
+                    "monitorNewItems": folder.monitor_new_items.clone().unwrap_or_else(|| "all".into()),
+                }),
+                version_name: None,
+                folder: Some(folder.folder.clone()),
+                tags: folder.tags.clone(),
+                search: folder.search,
+                options: json!({
+                    "monitor": folder.monitor,
+                    "seriesType": folder.series_type,
+                    "searchForCutoffUnmetEpisodes": folder.search_for_cutoff_unmet_episodes,
+                    "addMethod": "import",
+                }),
+            };
+            out.push(self.add_series(request).await?);
+        }
+        Ok(out)
+    }
+}
+
+/// Upstream's `AdjustMultiEpisodeAirTime` and `AdjustDirectToDvdAirDate`: episodes that air
+/// on one day follow each other by the runtime, and a finished series none of whose
+/// episodes has a date gets the day it first aired. The last episode of a series that
+/// ended lately is its finale when the provider did not say.
+fn adjust_air_times(series: &Series, status: &str, episodes: &mut [Episode]) {
+    let runtime = i64::from(series.runtime.unwrap_or(0));
+    let mut groups: BTreeMap<(i32, chrono::NaiveDate), Vec<usize>> = BTreeMap::new();
+    for (i, episode) in episodes.iter().enumerate() {
+        if let Some(day) = episode.air_date {
+            groups.entry((episode.season, day)).or_default().push(i);
+        }
+    }
+    for ((season, _), members) in groups {
+        if members.len() < 2 || (season != 0 && members.len() > 3) {
+            continue;
+        }
+        let mut ordered = members.clone();
+        ordered.sort_by_key(|i| episodes[*i].number);
+        for (n, index) in ordered.into_iter().enumerate() {
+            let episode = &mut episodes[index];
+            if let Some(start) = episode.air_date_utc.or_else(|| {
+                let time = series
+                    .air_time
+                    .as_deref()
+                    .and_then(|t| chrono::NaiveTime::parse_from_str(t.trim(), "%H:%M").ok())
+                    .unwrap_or_default();
+                episode.air_date.map(|d| d.and_time(time).and_utc())
+            }) {
+                episode.air_date_utc = Some(start + Duration::minutes(runtime * n as i64));
+            }
+        }
+    }
+    if status == "ended" && episodes.iter().all(|e| e.air_date.is_none()) && series.first_aired.is_some() {
+        for episode in episodes.iter_mut() {
+            episode.air_date = series.first_aired;
+        }
+    }
+    let last_season = series.seasons.iter().map(|s| s.number).max().unwrap_or(0);
+    if status == "ended"
+        && last_season > 0
+        && !episodes.iter().any(|e| e.season == last_season && e.finale.is_some())
+    {
+        let count = episodes.iter().filter(|e| e.season == last_season).count();
+        let now = Utc::now();
+        if let Some(last) = episodes.iter_mut().filter(|e| e.season == last_season).max_by_key(|e| e.number)
+            && last.number > 1
+            && usize::try_from(last.number).is_ok_and(|n| n == count)
+            && last
+                .air_date_utc
+                .or_else(|| last.air_date.and_then(|d| d.and_hms_opt(0, 0, 0)).map(|d| d.and_utc()))
+                .is_some_and(|d| d > now - Duration::days(14))
+        {
+            last.finale = Some("series".into());
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl TitleAdder for SeriesService {
+    async fn add(&self, request: AddFromSource) -> Result<TitleDetail> {
+        self.add_series(request).await
+    }
+}

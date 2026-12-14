@@ -71,7 +71,6 @@ impl Extension for MediaServersExtension {
                 .min(Duration::from_secs(60))
                 .max(Duration::from_secs(24 * 3600)),
         )?;
-        tasks::follow_imports(servers.clone(), core.events());
         core.provide(Arc::new(servers));
         Ok(())
     }

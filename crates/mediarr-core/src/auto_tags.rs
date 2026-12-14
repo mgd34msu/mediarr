@@ -32,6 +32,7 @@ pub enum AutoTagCondition {
     QualityProfileSpecification,
     RootFolderSpecification,
     RuntimeSpecification,
+    SeriesTypeSpecification,
     StatusSpecification,
     StudioSpecification,
     TagSpecification,
@@ -39,7 +40,7 @@ pub enum AutoTagCondition {
 }
 
 impl AutoTagCondition {
-    pub const ALL: [AutoTagCondition; 11] = [
+    pub const ALL: [AutoTagCondition; 12] = [
         AutoTagCondition::GenreSpecification,
         AutoTagCondition::KeywordSpecification,
         AutoTagCondition::MonitoredSpecification,
@@ -47,6 +48,7 @@ impl AutoTagCondition {
         AutoTagCondition::QualityProfileSpecification,
         AutoTagCondition::RootFolderSpecification,
         AutoTagCondition::RuntimeSpecification,
+        AutoTagCondition::SeriesTypeSpecification,
         AutoTagCondition::StatusSpecification,
         AutoTagCondition::StudioSpecification,
         AutoTagCondition::TagSpecification,
@@ -62,6 +64,7 @@ impl AutoTagCondition {
             AutoTagCondition::QualityProfileSpecification => "Quality Profile",
             AutoTagCondition::RootFolderSpecification => "Root Folder",
             AutoTagCondition::RuntimeSpecification => "Runtime",
+            AutoTagCondition::SeriesTypeSpecification => "Series Type",
             AutoTagCondition::StatusSpecification => "Status",
             AutoTagCondition::StudioSpecification => "Studio",
             AutoTagCondition::TagSpecification => "Tag",
@@ -76,6 +79,7 @@ impl AutoTagCondition {
             AutoTagCondition::GenreSpecification
             | AutoTagCondition::KeywordSpecification
             | AutoTagCondition::OriginalLanguageSpecification
+            | AutoTagCondition::SeriesTypeSpecification
             | AutoTagCondition::StatusSpecification
             | AutoTagCondition::StudioSpecification => "texts",
             AutoTagCondition::QualityProfileSpecification | AutoTagCondition::TagSpecification => "ids",
@@ -219,6 +223,7 @@ fn holds(spec: &AutoTagSpecification, title: &Title, root_paths: &[(i64, String)
         AutoTagCondition::KeywordSpecification => any_text(data_texts(title, "keywords")),
         AutoTagCondition::OriginalLanguageSpecification => any_text(data_texts(title, "originalLanguage")),
         AutoTagCondition::StatusSpecification => any_text(data_texts(title, "status")),
+        AutoTagCondition::SeriesTypeSpecification => any_text(data_texts(title, "seriesType")),
         AutoTagCondition::StudioSpecification => {
             let mut have = data_texts(title, "studio");
             have.extend(data_texts(title, "network"));

@@ -11429,6 +11429,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "monitored",
+            "in": "query",
+            "description": "Only titles with a monitored version (`true`), or with none (`false`).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "description": "Only titles whose data has this value for a sortable field: `<key>:<value>`, such as\n`status:ended`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -21519,6 +21537,1277 @@
         }
       }
     },
+    "/seasonpass": {
+      "post": {
+        "tags": [
+          "Series"
+        ],
+        "summary": "The season pass: seasons monitored or not in many series at once, or a monitoring option\napplied to them.",
+        "operationId": "seasonPass",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeasonPass"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The series as they are now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Title"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/series/editor": {
+      "put": {
+        "tags": [
+          "Series"
+        ],
+        "summary": "Changes many series at once: monitoring, new seasons, profile, series type, season\nfolders, root folder, tags.",
+        "operationId": "editSeries",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeriesEditorChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The series as they are now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Title"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Series"
+        ],
+        "summary": "Deletes many series at once.",
+        "operationId": "deleteManySeries",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeriesEditorDelete"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The series are gone"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/series/import": {
+      "post": {
+        "tags": [
+          "Series"
+        ],
+        "summary": "Takes in folders already on disk as series of the library.",
+        "operationId": "importExistingSeries",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SeriesImportExisting"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The series added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TitleDetail"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/series/import/{rootFolderId}": {
+      "get": {
+        "tags": [
+          "Series"
+        ],
+        "summary": "The folders of a root folder that no series uses, each with the series its name fits.",
+        "operationId": "seriesImportCandidates",
+        "parameters": [
+          {
+            "name": "rootFolderId",
+            "in": "path",
+            "description": "Id of the root folder",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The folders",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SeriesImportCandidate"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/series/statistics": {
+      "get": {
+        "tags": [
+          "Series"
+        ],
+        "summary": "The figures of every series of the library.",
+        "operationId": "allSeriesStatistics",
+        "responses": {
+          "200": {
+            "description": "The figures, one per version of each series",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SeriesStatistics"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/series/{id}": {
+      "delete": {
+        "tags": [
+          "Series"
+        ],
+        "summary": "Deletes a series from the library, with its folders if asked, and keeps lists from adding\nit again if asked.",
+        "operationId": "deleteSeries",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the series' title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "deleteFiles",
+            "in": "query",
+            "description": "Delete the series' folders too (into the recycle bin when one is set).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "addImportExclusion",
+            "in": "query",
+            "description": "Keep import lists from adding the series again.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The series is gone"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/series/{id}/episodes/monitor": {
+      "put": {
+        "tags": [
+          "Series"
+        ],
+        "summary": "Monitors episodes of a series, or stops monitoring them.",
+        "operationId": "monitorEpisodes",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the series' title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EpisodeMonitorChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The series as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TitleDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/series/{id}/episodes/refresh": {
+      "post": {
+        "tags": [
+          "Series"
+        ],
+        "summary": "Reads the episodes of a series from its providers again, without the rest of a refresh.",
+        "operationId": "refreshEpisodes",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the series' title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesEpisodeRefresh"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/series/{id}/episodes/{episodeId}/scene": {
+      "put": {
+        "tags": [
+          "Series"
+        ],
+        "summary": "Sets the scene numbers of an episode by hand; all left out takes them back to what\nTheXEM says.",
+        "operationId": "setSceneNumbering",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the series' title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "episodeId",
+            "in": "path",
+            "description": "Id of the episode",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeriesSceneOverride"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The series as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TitleDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/series/{id}/monitor": {
+      "put": {
+        "tags": [
+          "Series"
+        ],
+        "summary": "Sets which episodes of a series are monitored by one of the monitoring options: all,\nfuture, missing, existing, recent, pilot, first season, last season, specials or none.",
+        "operationId": "monitorSeries",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the series' title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeriesMonitorChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The series as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TitleDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/series/{id}/refresh": {
+      "post": {
+        "tags": [
+          "Series"
+        ],
+        "summary": "Reads a series from its providers again, with its seasons and episodes, and rescans its\nfolder when the media management settings say so.",
+        "operationId": "refreshSeries",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the series' title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The series as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Title"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/series/{id}/scenenames": {
+      "get": {
+        "tags": [
+          "Series"
+        ],
+        "summary": "The names the scene and AniDB give a series, which releases are searched and matched by.",
+        "operationId": "seriesSceneNames",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the series' title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The names",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SeriesSceneName"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/series/{id}/statistics": {
+      "get": {
+        "tags": [
+          "Series"
+        ],
+        "summary": "The figures of each version of a series: episodes, files, size, next and last airing,\nand the same for each season.",
+        "operationId": "seriesStatistics",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the series' title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The figures, one per version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SeriesStatistics"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/series/{id}/type": {
+      "put": {
+        "tags": [
+          "Series"
+        ],
+        "summary": "Sets how a series numbers its episodes: standard, daily or anime.",
+        "operationId": "setSeriesType",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the series' title",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeriesTypeChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The series as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Title"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/settings": {
       "get": {
         "tags": [
@@ -28166,6 +29455,7 @@
           "healthRestored",
           "applicationUpdate",
           "manualInteractionRequired",
+          "importComplete",
           "subtitleDownload"
         ]
       },
@@ -28784,6 +30074,7 @@
           "QualityProfileSpecification",
           "RootFolderSpecification",
           "RuntimeSpecification",
+          "SeriesTypeSpecification",
           "StatusSpecification",
           "StudioSpecification",
           "TagSpecification",
@@ -30781,7 +32072,8 @@
           "kind",
           "inList",
           "inDetail",
-          "sortable"
+          "sortable",
+          "choices"
         ],
         "properties": {
           "key": {
@@ -30812,6 +32104,13 @@
           "sortable": {
             "type": "boolean",
             "description": "Whether lists can be ordered by this field. For a field of a title this makes\n`data.<key>` one of the list's sort keys."
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Choice"
+            },
+            "description": "The values the field takes, when they are a fixed set: lists of titles can be\nfiltered by them (sortable fields only)."
           }
         }
       },
@@ -32339,6 +33638,33 @@
             }
           }
         }
+      },
+      "EpisodeMonitorChange": {
+        "type": "object",
+        "required": [
+          "episodeIds",
+          "monitored"
+        ],
+        "properties": {
+          "episodeIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "versionId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "monitored": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "ErrorBody": {
         "type": "object",
@@ -38036,7 +39362,11 @@
           "titleFields",
           "versionFields",
           "settings",
-          "sortKeys"
+          "sortKeys",
+          "api",
+          "idSchemes",
+          "addOptions",
+          "titleSettings"
         ],
         "properties": {
           "id": {
@@ -38113,6 +39443,31 @@
               "$ref": "#/components/schemas/CalendarDate"
             },
             "description": "The dates the calendar shows for titles of this type."
+          },
+          "api": {
+            "type": "string",
+            "description": "The first segment of the addresses of the media type's own endpoints (`movie` gives\n`/movie/{id}/refresh`, `/movie/editor`, `/movie/import`); empty when it has none."
+          },
+          "idSchemes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The providers whose ids name a title of this type, the one titles are added by first."
+          },
+          "addOptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingField"
+            },
+            "description": "What is chosen once, when a title is added (given as the request's `options`), such\nas what of it to monitor."
+          },
+          "titleSettings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingField"
+            },
+            "description": "The settings each title has, kept in its data, chosen when it is added and changed in\nthe editor (given by their keys)."
           }
         }
       },
@@ -38946,8 +40301,7 @@
         "description": "One folder to take in.",
         "required": [
           "rootFolderId",
-          "folder",
-          "tmdbId"
+          "folder"
         ],
         "properties": {
           "rootFolderId": {
@@ -38959,8 +40313,25 @@
             "description": "The folder's name inside the root folder."
           },
           "tmdbId": {
-            "type": "integer",
-            "format": "int64"
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The film's TMDB id; or give `source` and `id`."
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`tmdb` or `imdb`, with `id`."
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "profileId": {
             "type": [
@@ -39877,6 +41248,11 @@
                 "type": "boolean",
                 "default": false
               },
+              "onImportComplete": {
+                "type": "boolean",
+                "description": "Every file of a download was imported (upstream's `OnImportComplete`).",
+                "default": false
+              },
               "onSubtitleDownload": {
                 "type": "boolean",
                 "description": "When a subtitle is downloaded, upgraded, uploaded or translated.",
@@ -40097,6 +41473,11 @@
               },
               "onManualInteractionRequired": {
                 "type": "boolean",
+                "default": false
+              },
+              "onImportComplete": {
+                "type": "boolean",
+                "description": "Every file of a download was imported (upstream's `OnImportComplete`).",
                 "default": false
               },
               "onSubtitleDownload": {
@@ -43453,6 +44834,84 @@
           }
         }
       },
+      "SeasonPass": {
+        "type": "object",
+        "description": "The season pass: seasons monitored for many series at once, or a monitoring option\napplied to them (upstream's `SeasonPassResource`).",
+        "required": [
+          "series"
+        ],
+        "properties": {
+          "series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeasonPassSeries"
+            }
+          },
+          "monitor": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SeriesMonitorType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SeasonPassSeason": {
+        "type": "object",
+        "description": "One season's monitoring in the season pass.",
+        "required": [
+          "seasonNumber",
+          "monitored"
+        ],
+        "properties": {
+          "seasonNumber": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "monitored": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SeasonPassSeries": {
+        "type": "object",
+        "description": "One series in the season pass.",
+        "required": [
+          "titleId"
+        ],
+        "properties": {
+          "titleId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "versionId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The version the change is for; every version of the series when left out."
+          },
+          "monitored": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "seasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeasonPassSeason"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "SeasonPresence": {
         "type": "object",
         "required": [
@@ -43472,6 +44931,78 @@
           "watched": {
             "type": "integer",
             "format": "int32"
+          }
+        }
+      },
+      "SeasonStatistics": {
+        "type": "object",
+        "description": "The figures of one season in one version.",
+        "required": [
+          "seasonNumber",
+          "seasonId",
+          "monitored",
+          "episodeCount",
+          "episodeFileCount",
+          "totalEpisodeCount",
+          "sizeOnDisk",
+          "percentOfEpisodes",
+          "nextAiring",
+          "previousAiring",
+          "releaseGroups"
+        ],
+        "properties": {
+          "seasonNumber": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "seasonId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "monitored": {
+            "type": "boolean"
+          },
+          "episodeCount": {
+            "type": "integer",
+            "description": "Episodes that are monitored and have aired, and those that have a file.",
+            "minimum": 0
+          },
+          "episodeFileCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "totalEpisodeCount": {
+            "type": "integer",
+            "description": "Every episode of the season.",
+            "minimum": 0
+          },
+          "sizeOnDisk": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "percentOfEpisodes": {
+            "type": "number",
+            "format": "double"
+          },
+          "nextAiring": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "previousAiring": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "releaseGroups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -43690,6 +45221,416 @@
           }
         }
       },
+      "SeriesEditorChange": {
+        "type": "object",
+        "description": "Many series changed at once (upstream's series editor).",
+        "properties": {
+          "titleIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "default": []
+          },
+          "monitored": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "monitorNewItems": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`all` or `none`.",
+            "default": null
+          },
+          "profileId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null
+          },
+          "seriesType": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TvSeriesType"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "seasonFolder": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "rootFolderId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Moves every version to this root folder, keeping its folder name.",
+            "default": null
+          },
+          "moveFiles": {
+            "type": "boolean",
+            "description": "With a new root folder: move the files along.",
+            "default": false
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "default": null
+          },
+          "applyTags": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`add`, `remove` or `replace` (the default).",
+            "default": null
+          }
+        },
+        "additionalProperties": false
+      },
+      "SeriesEditorDelete": {
+        "type": "object",
+        "required": [
+          "titleIds"
+        ],
+        "properties": {
+          "titleIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "deleteFiles": {
+            "type": "boolean"
+          },
+          "addImportExclusion": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SeriesEpisodeRefresh": {
+        "type": "object",
+        "description": "What changed of a series' episodes in a refresh (upstream's `EpisodeInfoRefreshedEvent`).",
+        "required": [
+          "added",
+          "updated",
+          "removed"
+        ],
+        "properties": {
+          "added": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "updated": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "removed": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "SeriesImportCandidate": {
+        "type": "object",
+        "description": "A folder of a root folder that no series of the library uses, with what the metadata\nproviders think it is.",
+        "required": [
+          "name",
+          "path",
+          "matches",
+          "existingTitleId"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Hit"
+            },
+            "description": "The series that fit the folder's name, the likeliest first."
+          },
+          "existingTitleId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "A series of the library already uses the first match's id."
+          }
+        }
+      },
+      "SeriesImportExisting": {
+        "type": "object",
+        "description": "One folder to take in.",
+        "required": [
+          "rootFolderId",
+          "folder",
+          "id"
+        ],
+        "properties": {
+          "rootFolderId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "folder": {
+            "type": "string",
+            "description": "The folder's name inside the root folder."
+          },
+          "source": {
+            "type": "string",
+            "description": "`tvdb`, `tmdb` or `tvmaze`."
+          },
+          "id": {
+            "type": "string"
+          },
+          "profileId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "monitored": {
+            "type": "boolean"
+          },
+          "monitor": {
+            "$ref": "#/components/schemas/SeriesMonitorType"
+          },
+          "seriesType": {
+            "$ref": "#/components/schemas/TvSeriesType"
+          },
+          "seasonFolder": {
+            "type": "boolean"
+          },
+          "monitorNewItems": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`all` or `none`."
+          },
+          "searchForCutoffUnmetEpisodes": {
+            "type": "boolean"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "search": {
+            "type": "boolean",
+            "description": "Look for missing episodes right after."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SeriesMonitorChange": {
+        "type": "object",
+        "required": [
+          "monitor"
+        ],
+        "properties": {
+          "versionId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The version whose monitoring changes; every version when left out."
+          },
+          "monitor": {
+            "$ref": "#/components/schemas/SeriesMonitorType"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SeriesMonitorType": {
+        "type": "string",
+        "description": "What to monitor of a series (upstream's `MonitorTypes`).",
+        "enum": [
+          "all",
+          "future",
+          "missing",
+          "existing",
+          "recent",
+          "pilot",
+          "firstSeason",
+          "lastSeason",
+          "monitorSpecials",
+          "unmonitorSpecials",
+          "none",
+          "skip"
+        ]
+      },
+      "SeriesSceneName": {
+        "type": "object",
+        "description": "One scene name of a series, as the interface shows it.",
+        "required": [
+          "title",
+          "season",
+          "source"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "season": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "SeriesSceneOverride": {
+        "type": "object",
+        "description": "The scene numbers a person sets for an episode; all left out takes the person's numbers\naway again.",
+        "properties": {
+          "sceneSeasonNumber": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "sceneEpisodeNumber": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "sceneAbsoluteNumber": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SeriesStatistics": {
+        "type": "object",
+        "description": "The figures of a series in one version.",
+        "required": [
+          "titleId",
+          "versionId",
+          "seasonCount",
+          "episodeCount",
+          "episodeFileCount",
+          "totalEpisodeCount",
+          "sizeOnDisk",
+          "percentOfEpisodes",
+          "nextAiring",
+          "previousAiring",
+          "lastAired",
+          "releaseGroups",
+          "seasons"
+        ],
+        "properties": {
+          "titleId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "versionId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "seasonCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "episodeCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "episodeFileCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "totalEpisodeCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sizeOnDisk": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "percentOfEpisodes": {
+            "type": "number",
+            "format": "double"
+          },
+          "nextAiring": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "previousAiring": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "lastAired": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "releaseGroups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "seasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeasonStatistics"
+            }
+          }
+        }
+      },
       "SeriesTitleInfo": {
         "type": "object",
         "description": "How the series title of an episode release breaks down.",
@@ -43720,6 +45661,18 @@
             "description": "Every title the release names the series by."
           }
         }
+      },
+      "SeriesTypeChange": {
+        "type": "object",
+        "required": [
+          "seriesType"
+        ],
+        "properties": {
+          "seriesType": {
+            "$ref": "#/components/schemas/TvSeriesType"
+          }
+        },
+        "additionalProperties": false
       },
       "SettingField": {
         "type": "object",
@@ -47061,6 +49014,15 @@
           "system"
         ]
       },
+      "TvSeriesType": {
+        "type": "string",
+        "description": "How a series numbers its episodes (upstream's `SeriesTypes`).",
+        "enum": [
+          "standard",
+          "daily",
+          "anime"
+        ]
+      },
       "UnmappedFolder": {
         "type": "object",
         "required": [
@@ -48166,6 +50128,10 @@
     {
       "name": "Movies",
       "description": "Movies: refreshing from TMDB, the movie editor, importing existing folders, collections"
+    },
+    {
+      "name": "Series",
+      "description": "Series: refreshing from TheTVDB, TMDB and TVmaze, monitoring, scene numbering, the series editor and season pass, importing existing folders"
     },
     {
       "name": "Metadata files",

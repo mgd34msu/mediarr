@@ -116,6 +116,25 @@ pub struct MediaTypeDescriptor {
     /// The dates the calendar shows for titles of this type.
     #[serde(default)]
     pub calendar: Vec<CalendarDate>,
+    /// The first segment of the addresses of the media type's own endpoints (`movie` gives
+    /// `/movie/{id}/refresh`, `/movie/editor`, `/movie/import`); empty when it has none.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub api: String,
+    /// The providers whose ids name a title of this type, the one titles are added by first.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub id_schemes: Vec<String>,
+    /// What is chosen once, when a title is added (given as the request's `options`), such
+    /// as what of it to monitor.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub add_options: Vec<SettingField>,
+    /// The settings each title has, kept in its data, chosen when it is added and changed in
+    /// the editor (given by their keys).
+    #[serde(default)]
+    #[schema(required = true)]
+    pub title_settings: Vec<SettingField>,
 }
 
 fn is_slug(s: &str) -> bool {
@@ -193,6 +212,11 @@ impl MediaTypeDescriptor {
         fields::check_icon_path(&self.icon_path).map_err(|why| self.wrong(why))?;
         self.data_fields("the title", &self.title_fields)?;
         self.setting_fields("a version", &self.version_fields)?;
+        self.setting_fields("adding a title", &self.add_options)?;
+        self.setting_fields("a title", &self.title_settings)?;
+        if !self.api.is_empty() && !is_slug(&self.api) {
+            return Err(self.wrong(format!("the address segment {:?} is not a valid name", self.api)));
+        }
         for (i, section) in self.settings.iter().enumerate() {
             if !is_slug(&section.key) {
                 return Err(self.wrong(format!("the settings section {:?} is not a valid name", section.key)));

@@ -63,7 +63,7 @@ impl Pipeline {
         for version in detail.title.versions.iter().filter(|v| version_id.is_none_or(|id| id == v.id)) {
             for file in self.core().files().of_version(version.id).await? {
                 let local = self.local_of(&detail, &file).await?;
-                let new = self.file_name_for(&detail, &file.item_ids, &local, &formats).await?;
+                let new = self.file_name_for(&detail, version, &file.item_ids, &local, &formats).await?;
                 if new != file.relative_path {
                     out.push(RenamePreview {
                         title_id,

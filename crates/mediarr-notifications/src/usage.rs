@@ -29,6 +29,26 @@ pub struct KodiLibrary {
     pub source: &'static str,
 }
 
+/// How a media type's items are named in payloads and a script's variables, when messages
+/// can be about some items of a title rather than the whole of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemNames {
+    /// The key of the list of items in a webhook's payload: `episodes`.
+    pub list: &'static str,
+    /// What one item is called in a script's variables: `Episode`, giving
+    /// `Sonarr_Release_EpisodeNumbers` and `Sonarr_EpisodeFile_EpisodeTitles`.
+    pub env: &'static str,
+    /// What the parent of an item is called in a script's variables: `Season`, giving
+    /// `Sonarr_Release_SeasonNumber`.
+    pub parent_env: &'static str,
+    /// What a file is named after, in place of the title's label: `Episode`, giving
+    /// `Sonarr_EpisodeFile_Path`, `episodeFile` and the `EpisodeFileDelete` event.
+    pub file: &'static str,
+    /// The event of a title that was added: `SeriesAdd` where upstream does not call it
+    /// `<Label>Added`.
+    pub added_event: &'static str,
+}
+
 /// A media type's use of the notifications.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotificationUse {
@@ -55,9 +75,31 @@ pub struct NotificationUse {
     pub notifiarr_app: &'static str,
     /// The pages a message can link to.
     pub links: &'static [LinkTemplate],
+    /// How the items are named, for media types whose messages can be about some of them.
+    pub items: Option<ItemNames>,
 }
 
 impl NotificationUse {
+    /// What files are named after: `Movie`, `Episode`.
+    pub fn file_label(&self) -> &'static str {
+        self.items.map(|i| i.file).unwrap_or(self.label)
+    }
+
+    /// The file label starting with a lower case letter: `movie`, `episode`.
+    pub fn file_camel(&self) -> String {
+        let label = self.file_label();
+        let mut chars = label.chars();
+        match chars.next() {
+            Some(first) => first.to_lowercase().chain(chars).collect(),
+            None => String::new(),
+        }
+    }
+
+    /// The event of an added title: `MovieAdded`, `SeriesAdd`.
+    pub fn added_event(&self) -> String {
+        self.items.map(|i| i.added_event.to_string()).unwrap_or_else(|| format!("{}Added", self.label))
+    }
+
     /// The label in lower case, for sentences.
     pub fn noun(&self) -> String {
         self.label.to_lowercase()

@@ -19,11 +19,11 @@ const API: &str = "https://api.simkl.com";
 pub const USER: Implementation = Implementation {
     id: "SimklUserImport",
     name: "Simkl User Watchlist",
-    description: "The movies, or the anime movies, in one of the lists of a Simkl account.",
+    description: "The movies or shows, or the anime, in one of the lists of a Simkl account.",
     info_url: "https://simkl.com",
     list_type: ListType::Simkl,
     min_refresh: hours(6),
-    serves: &[ListKind::Movie],
+    serves: &[ListKind::Movie, ListKind::Series],
     fields: || {
         vec![
             Field::text(
@@ -35,9 +35,9 @@ pub const USER: Implementation = Implementation {
             .required(),
             Field::select(
                 "movieType",
-                "Movie type",
-                "Whether to read movies or anime (only anime that are movies are added).",
-                &[("movies", "Movies"), ("anime", "Anime")],
+                "Type",
+                "Whether to read movies (shows, for series) or anime; for movies only anime that are movies are added, for series only anime that are not.",
+                &[("movies", "Movies or shows"), ("anime", "Anime")],
                 "movies",
             ),
             Field::select(
@@ -71,30 +71,43 @@ fn headers<'a>(client_id: &'a str, bearer: &'a str) -> Vec<(&'a str, &'a str)> {
     headers
 }
 
-fn parse(answer: &Value) -> Vec<ListItem> {
+fn parse(answer: &Value, kind: ListKind) -> Vec<ListItem> {
     let mut items = Vec::new();
     let mut push = |props: &Value| {
         let ids = &props["ids"];
         let item = ListItem {
+            others: Default::default(), parts: Vec::new(),
             tmdb_id: int(&ids["tmdb"]).filter(|id| *id > 0),
             imdb_id: Some(string(&ids["imdb"])).filter(|id| !id.is_empty()),
             title: string(&props["title"]),
             year: int(&props["year"]).map(|y| y as i32),
-        };
+        }
+        .with("tvdb", int(&ids["tvdb"]))
+        .with("mal", int(&ids["mal"]))
+        .with("anilist", int(&ids["anilist"]));
         if item.is_valid() {
             items.push(item);
         }
     };
     for entry in answer["anime"].as_array().into_iter().flatten() {
-        // Only anime that are movies, and that Simkl knows at TMDb.
-        if entry["anime_type"].as_str() == Some("movie")
-            && int(&entry["show"]["ids"]["tmdb"]).is_some_and(|id| id > 0)
-        {
-            push(&entry["show"]);
+        let is_movie = entry["anime_type"].as_str() == Some("movie");
+        match kind {
+            // Only anime that are movies, and that Simkl knows at TMDb.
+            ListKind::Movie if is_movie && int(&entry["show"]["ids"]["tmdb"]).is_some_and(|id| id > 0) => {
+                push(&entry["show"])
+            }
+            ListKind::Series if !is_movie => push(&entry["show"]),
+            _ => {}
         }
     }
-    for entry in answer["movies"].as_array().into_iter().flatten() {
-        push(&entry["movie"]);
+    if kind == ListKind::Movie {
+        for entry in answer["movies"].as_array().into_iter().flatten() {
+            push(&entry["movie"]);
+        }
+    } else {
+        for entry in answer["shows"].as_array().into_iter().flatten() {
+            push(&entry["show"]);
+        }
     }
     items
 }
@@ -121,7 +134,11 @@ impl Source for Simkl {
         if let Some(last) = cx.last_sync {
             let activity = cx.json(&format!("{API}/sync/activities"), &headers(client_id, &bearer)).await;
             if let Ok(activity) = activity {
-                let kind = if anime { "anime" } else { "movies" };
+                let kind = match (anime, cx.kind) {
+                    (true, _) => "anime",
+                    (false, ListKind::Series) => "tv_shows",
+                    (false, ListKind::Movie) => "movies",
+                };
                 let at = DateTime::parse_from_rfc3339(&string(&activity[kind]["all"]))
                     .map(|d| d.with_timezone(&Utc));
                 if at.is_ok_and(|at| at < last - chrono::Duration::hours(2)) {
@@ -136,9 +153,9 @@ impl Source for Simkl {
             "dropped" => "dropped",
             _ => "watching",
         };
-        let url = format!("{API}/sync/all-items/{}/{list}", if anime { "anime" } else { "movies" });
+        let url = format!("{API}/sync/all-items/{}/{list}", if anime { "anime" } else { cx.kind.segment() });
         let answer = cx.json(&url, &headers(client_id, &bearer)).await?;
-        Ok(Fetched::of(util::capped(parse(&answer), MAX_ITEMS)))
+        Ok(Fetched::of(util::capped(parse(&answer, cx.kind), MAX_ITEMS)))
     }
 
     async fn action(&self, cx: &Context, name: &str, s: &Value, query: &Value) -> Result<ActionOutcome> {

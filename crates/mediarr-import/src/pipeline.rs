@@ -344,13 +344,17 @@ impl Pipeline {
         if specs::grabbed_quality_differs(local) {
             tracing::debug!(file = %local.path.display(), "the quality of the grabbed release differs from the file's");
         }
-        specs::evaluate(local, &ctx).await
+        let mut rejections = specs::evaluate(local, &ctx).await;
+        let naming = self.releases.naming(&detail.title.media_type).await.ok();
+        rejections.extend(handler.reject(detail, local, items, &ctx.existing, naming.as_ref()));
+        rejections
     }
 
     /// The name a file of a title gets below its version's folder.
     pub async fn file_name_for(
         &self,
         detail: &TitleDetail,
+        version: &Version,
         items: &[i64],
         local: &LocalFile,
         formats: &[CustomFormat],
@@ -358,8 +362,17 @@ impl Pipeline {
         let handler = self.handler(&detail.title.media_type)?;
         let config = self.releases.naming(&detail.title.media_type).await?;
         let original = local.file_name();
+        if !config.rename && local.existing_file {
+            // Files are not renamed: one already in place stays where it is.
+            return Ok(relative_to(&version.path, &local.path).unwrap_or(original));
+        }
+        let folder = handler.subfolder(detail, version, items, &config).filter(|f| !f.trim().is_empty());
+        let within = |name: String| match &folder {
+            Some(folder) if !name.contains('/') => format!("{folder}/{name}"),
+            _ => name,
+        };
         if !config.rename {
-            return Ok(original);
+            return Ok(within(original));
         }
         let file = NamingFile {
             existing: local.existing_file,
@@ -383,6 +396,7 @@ impl Pipeline {
         };
         let subject = handler.naming_subject(detail, items, file);
         build_file_name(handler.kind(), &config, &subject, &extension_of(&local.path))
+            .map(within)
             .map_err(|e| Error::invalid(format!("the file name could not be built: {e}")))
     }
 
@@ -399,7 +413,33 @@ impl Pipeline {
             };
             results.push(result);
         }
+        self.scan_media_servers(&request.items, &results).await;
         results
+    }
+
+    /// Asks the media servers set to scan after imports to look at the folders that gained
+    /// files (upstream's `MediaServerUpdate` on `DownloadedEpisodesImportedEvent`): the
+    /// folder of each version a file went into, once.
+    async fn scan_media_servers(&self, items: &[ImportItem], results: &[ImportResult]) {
+        let Some(servers) = self.core.service::<mediarr_mediaservers::MediaServers>() else { return };
+        let mut folders: Vec<String> = Vec::new();
+        for (item, result) in items.iter().zip(results) {
+            if !result.imported {
+                continue;
+            }
+            let Ok(detail) = self.core.library().get_title(item.title_id).await else { continue };
+            let Ok(version) = pick_version(&detail, item.version_id) else { continue };
+            if !folders.contains(&version.path) {
+                folders.push(version.path);
+            }
+        }
+        if folders.is_empty() {
+            return;
+        }
+        tokio::spawn(async move {
+            let result = servers.scan_paths(&folders).await;
+            tracing::debug!(?result, "media servers asked to scan after an import");
+        });
     }
 
     async fn import_one(&self, request: &ImportRequest, item: &ImportItem) -> Result<ImportResult> {
@@ -428,7 +468,7 @@ impl Pipeline {
         }
         let items = match &item.item_ids {
             Some(ids) => ids.clone(),
-            None => match handler.items_of(&detail, local.best_info()) {
+            None => match handler.items_of(&detail, &local) {
                 Ok(ids) => ids,
                 Err(reason) => {
                     return Ok(ImportResult {
@@ -451,7 +491,7 @@ impl Pipeline {
                 rejections,
             });
         }
-        let relative = self.file_name_for(&detail, &items, &local, &formats).await?;
+        let relative = self.file_name_for(&detail, &version, &items, &local, &formats).await?;
         let destination = PathBuf::from(mediarr_core::files::join_path(&version.path, &relative));
         let replaced: Vec<MediaFile> = existing
             .iter()
@@ -612,6 +652,58 @@ impl Pipeline {
             rejections: Vec::new(),
             errors: Vec::new(),
         })
+    }
+
+    /// Tells that every file of a download was imported (upstream's `DownloadCompletedEvent`
+    /// and `OnImportComplete`): one announcement with all the files and what they hold.
+    async fn announce_complete(&self, job: &ImportJob, title_id: i64, results: &[ImportResult], grab: Option<&GrabInfo>) {
+        let Ok(detail) = self.core.library().get_title(title_id).await else { return };
+        let mut records = Vec::new();
+        for id in results.iter().filter(|r| r.imported).filter_map(|r| r.file_id) {
+            if let Ok(record) = self.core.files().get(id).await {
+                records.push(record);
+            }
+        }
+        let Some(first) = records.first() else { return };
+        let version = detail.title.versions.iter().find(|v| v.id == first.version_id).cloned();
+        let formats = self.releases.custom_formats(&detail.title.media_type).await.unwrap_or_default();
+        let mut item_ids: Vec<i64> = Vec::new();
+        for record in &records {
+            for id in &record.item_ids {
+                if !item_ids.contains(id) {
+                    item_ids.push(*id);
+                }
+            }
+        }
+        let source_path = job.output_path.clone();
+        let destination_path = results
+            .iter()
+            .filter_map(|r| r.destination.as_deref())
+            .filter_map(|d| Path::new(d).parent())
+            .map(|p| p.display().to_string())
+            .next()
+            .or_else(|| version.as_ref().map(|v| v.path.clone()))
+            .unwrap_or_default();
+        let files: Vec<FileInfo> = records
+            .iter()
+            .map(|record| {
+                let source = results
+                    .iter()
+                    .find(|r| r.file_id == Some(record.id))
+                    .map(|r| r.path.clone());
+                file_info(record, &format_names(&formats, &record.custom_formats), source)
+            })
+            .collect();
+        let title = title_info(&self.core, &detail.title, version.as_ref()).await;
+        let release = grab.map(|g| release_info(g, Some(first.quality_name.clone()), &[], 0));
+        self.core.events().announce(Body::ImportComplete {
+            title,
+            items: item_infos(&detail.items, &item_ids),
+            files,
+            release,
+            source_path,
+            destination_path,
+        });
     }
 
     /// Transfers the file, through the import script when one is set.
@@ -878,6 +970,13 @@ impl Importer for DownloadImporter {
         // Samples and other files the decisions turned down permanently do not hold the
         // download back once something of it was imported.
         let imported_any = results.iter().any(|r| r.imported);
+        let complete = imported_any
+            && results
+                .iter()
+                .all(|r| r.imported || (r.errors.is_empty() && r.rejections.iter().all(|x| x.kind != "temporary")));
+        if complete {
+            pipeline.announce_complete(job, title_id, &results, announced_grab.as_ref()).await;
+        }
         let already = !imported_any
             && results.iter().all(|r| r.rejections.iter().any(|x| x.reason == "alreadyImported"));
         let files: Vec<ImportedFile> = results

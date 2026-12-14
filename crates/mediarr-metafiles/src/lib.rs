@@ -1,5 +1,6 @@
 //! Metadata files: the files media players read beside a title's media files, and the
-//! writers that make them (Kodi and Emby's `.nfo`, Emby's legacy `movie.xml`, Roksbox and WDTV).
+//! writers that make them (Kodi and Emby's `.nfo`, Emby's legacy `movie.xml`, Roksbox, WDTV and
+//! Plex's `.plexmatch`).
 //!
 //! - [`consumers`] are the writers: what each is set to, which files it names, what goes in them
 //! - [`fields`] describes each writer's settings, from which the interface builds its form
@@ -137,7 +138,7 @@ impl MetadataFiles {
             {
                 continue;
             }
-            let media_file_id = match consumers::role_of_extension(&extension) {
+            let media_file_id = match consumers::role_of(&relative) {
                 consumers::FileRole::PerMediaFile => media
                     .iter()
                     .find(|m| stem_of(&m.relative_path).eq_ignore_ascii_case(&stem))

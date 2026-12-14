@@ -52,6 +52,58 @@ impl ReleaseParsing for TitleParser {
     }
 }
 
+/// What a media type adds to finding its releases, for what the pipeline cannot know by
+/// itself: the names the release scene gives its titles, how the scene numbers their items,
+/// and which searches cover a request (upstream Sonarr's `SceneMappingService`,
+/// `ReleaseSearchService` and `ParsingService.GetEpisodes`). Every method may decline, and
+/// the pipeline then does what it does for every media type of the kind.
+pub trait SearchPlanner: std::fmt::Debug + Send + Sync + 'static {
+    /// Names releases of the title go by besides its own and its alternate titles.
+    fn release_names(&self, _title: &mediarr_core::media::library::Title) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The items a request stands for, in a version: what is asked for broken down into the
+    /// items releases hold (a season into its episodes), and for a request of the whole title
+    /// the items that are wanted.
+    fn expand(&self, _detail: &TitleDetail, _version_id: i64, _asked: &[i64]) -> Option<Vec<i64>> {
+        None
+    }
+
+    /// What the asked-for items amount to.
+    fn scope(&self, _detail: &TitleDetail, _asked: &[i64]) -> Option<SearchScope> {
+        None
+    }
+
+    /// The indexer searches that cover a request, each sent on its own; the releases they
+    /// find are decided on together.
+    fn queries(
+        &self,
+        _detail: &TitleDetail,
+        _scope: &SearchScope,
+        _asked: &[i64],
+        _interactive: bool,
+    ) -> Option<Vec<SearchQuery>> {
+        None
+    }
+
+    /// The items of the title a release holds, with where its numbering came from; an error
+    /// saying why it is not of the title.
+    #[allow(clippy::type_complexity)]
+    fn map_items(
+        &self,
+        _detail: &TitleDetail,
+        _scope: &SearchScope,
+        _asked: &[i64],
+        _parsed: &ParsedRelease,
+        _release: &mediarr_indexers::model::Release,
+    ) -> Option<std::result::Result<(Vec<i64>, Option<crate::decision::SceneMappingInfo>), String>> {
+        None
+    }
+}
+
+type Planners = Arc<std::sync::RwLock<HashMap<String, Arc<dyn SearchPlanner>>>>;
+
 /// What to search for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -141,7 +193,11 @@ struct TitleIndex {
 }
 
 impl TitleIndex {
-    fn new(kind: ReleaseKind, titles: &[mediarr_core::media::library::Title]) -> Self {
+    fn new(
+        kind: ReleaseKind,
+        titles: &[mediarr_core::media::library::Title],
+        planner: Option<&dyn SearchPlanner>,
+    ) -> Self {
         let mut index = Self {
             by_name: HashMap::new(),
             by_tmdb: HashMap::new(),
@@ -158,6 +214,9 @@ impl TitleIndex {
                         .map(str::to_string)
                         .or_else(|| a.get("title").and_then(Value::as_str).map(str::to_string))
                 }));
+            }
+            if let Some(planner) = planner {
+                names.extend(planner.release_names(title));
             }
             for name in names {
                 let clean = clean_title_for(kind, &name);
@@ -250,11 +309,27 @@ pub struct ReleaseSearch {
     releases: Arc<Releases>,
     uses: Arc<HashMap<String, IndexerUse>>,
     cache: Arc<Mutex<HashMap<String, Cached>>>,
+    planners: Planners,
 }
 
 impl ReleaseSearch {
     pub fn new(core: Core, releases: Arc<Releases>, uses: HashMap<String, IndexerUse>) -> Self {
-        Self { core, releases, uses: Arc::new(uses), cache: Arc::new(Mutex::new(HashMap::new())) }
+        Self {
+            core,
+            releases,
+            uses: Arc::new(uses),
+            cache: Arc::new(Mutex::new(HashMap::new())),
+            planners: Planners::default(),
+        }
+    }
+
+    /// Lets a media type take part in finding its releases.
+    pub fn set_planner(&self, media_type: &str, planner: Arc<dyn SearchPlanner>) {
+        self.planners.write().unwrap_or_else(|e| e.into_inner()).insert(media_type.to_string(), planner);
+    }
+
+    fn planner(&self, media_type: &str) -> Option<Arc<dyn SearchPlanner>> {
+        self.planners.read().unwrap_or_else(|e| e.into_inner()).get(media_type).cloned()
     }
 
     /// The media types that search indexers for releases.
@@ -403,7 +478,8 @@ impl ReleaseSearch {
             let known: HashMap<i64, IndexerResource> =
                 indexers.for_use(usage).await?.into_iter().map(|i| (i.id, i)).collect();
             let titles = self.core.library().all_titles(media_type).await?;
-            let index = TitleIndex::new(kind, &titles);
+            let planner = self.planner(media_type);
+            let index = TitleIndex::new(kind, &titles, planner.as_deref());
             let mut by_title: HashMap<i64, Vec<(ReleaseResource, ParsedRelease)>> = HashMap::new();
             for resource in results.releases {
                 let name = resource.release.title.clone().unwrap_or_default();
@@ -431,8 +507,14 @@ impl ReleaseSearch {
                     };
                     let mut candidates = Vec::new();
                     for (resource, parsed) in &releases {
-                        let Ok(items) = map_items(kind, &detail, &SearchScope::Title, &[], parsed, resource)
-                        else {
+                        let mapped = match planner.as_ref().and_then(|p| {
+                            p.map_items(&detail, &SearchScope::Title, &[], parsed, &resource.release)
+                        }) {
+                            Some(mapped) => mapped,
+                            None => map_items(kind, &detail, &SearchScope::Title, &[], parsed, resource)
+                                .map(|items| (items, None)),
+                        };
+                        let Ok((items, scene_mapping)) = mapped else {
                             continue;
                         };
                         let indexer = candidate_indexer(resource, known.get(&resource.indexer_id));
@@ -446,7 +528,7 @@ impl ReleaseSearch {
                             languages,
                             Vec::new(),
                         );
-                        candidates.push(Candidate { item_ids: items, ..candidate });
+                        candidates.push(Candidate { item_ids: items, scene_mapping, ..candidate });
                     }
                     let decisions = prioritize(evaluate(&ctx, candidates).await, &ctx);
                     let mut result = AutomaticSearchResult::default();
@@ -482,7 +564,15 @@ impl ReleaseSearch {
                 return Err(Error::invalid(format!("item {id} is not of title {}", detail.title.id)));
             }
         }
-        let scope = scope_of(kind, &detail, &request.item_ids);
+        let planner = self.planner(&media_type);
+        let asked = planner
+            .as_ref()
+            .and_then(|p| p.expand(&detail, version.id, &request.item_ids))
+            .unwrap_or_else(|| request.item_ids.clone());
+        let scope = planner
+            .as_ref()
+            .and_then(|p| p.scope(&detail, &asked))
+            .unwrap_or_else(|| scope_of(kind, &detail, &asked));
         let criteria = SearchCriteria {
             title_id: detail.title.id,
             scope: scope.clone(),
@@ -492,7 +582,7 @@ impl ReleaseSearch {
             ),
             interactive,
             monitored_only: !interactive,
-            item_ids: request.item_ids.clone(),
+            item_ids: asked.clone(),
         };
         let ctx = self.context(kind, &detail, version, source, Some(criteria)).await?;
         let usage = self
@@ -500,17 +590,42 @@ impl ReleaseSearch {
             .get(&media_type)
             .cloned()
             .ok_or_else(|| Error::invalid(format!("{media_type} does not search indexers")))?;
-        let query = query_of(kind, &detail, &scope, &request.item_ids, interactive);
+        let queries = planner
+            .as_ref()
+            .and_then(|p| p.queries(&detail, &scope, &asked, interactive))
+            .filter(|q| !q.is_empty())
+            .unwrap_or_else(|| vec![query_of(kind, &detail, &scope, &asked, interactive)]);
         let mode = if interactive { SearchMode::Interactive } else { SearchMode::Automatic };
         let indexers = self.indexers()?;
-        let results = indexers.search_for(&usage, query, mode, "releases").await?;
-        let found = results.releases.len();
+        // Each search on its own; a release more than one of them found counts once.
+        let mut releases: Vec<ReleaseResource> = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for query in queries {
+            let results = indexers.search_for(&usage, query, mode, "releases").await?;
+            for resource in results.releases {
+                let key = format!(
+                    "{}:{}",
+                    resource.indexer_id,
+                    resource
+                        .release
+                        .guid
+                        .clone()
+                        .or_else(|| resource.release.download_url.clone())
+                        .or_else(|| resource.release.title.clone())
+                        .unwrap_or_default()
+                );
+                if seen.insert(key) {
+                    releases.push(resource);
+                }
+            }
+        }
+        let found = releases.len();
         let known: HashMap<i64, IndexerResource> =
             indexers.for_use(&usage).await?.into_iter().map(|i| (i.id, i)).collect();
         let mut candidates = Vec::with_capacity(found);
         let mut unmapped = Vec::new();
-        for resource in results.releases {
-            match self.candidate(&ctx, &detail, &scope, &request.item_ids, resource, &known) {
+        for resource in releases {
+            match self.candidate(&ctx, &detail, &scope, &asked, resource, &known, planner.as_deref()) {
                 Ok(candidate) => candidates.push(candidate),
                 Err(rejected) => unmapped.push(*rejected),
             }
@@ -575,6 +690,7 @@ impl ReleaseSearch {
     }
 
     /// A release mapped to the title, or the decision that it is not of the title.
+    #[allow(clippy::too_many_arguments)]
     fn candidate(
         &self,
         ctx: &DecisionContext,
@@ -583,16 +699,20 @@ impl ReleaseSearch {
         asked: &[i64],
         resource: ReleaseResource,
         known: &HashMap<i64, IndexerResource>,
+        planner: Option<&dyn SearchPlanner>,
     ) -> std::result::Result<Candidate, Box<Decision>> {
         let title = resource.release.title.clone().unwrap_or_default();
         let parsed = parser::parse(ctx.kind, &title);
         let indexer = candidate_indexer(&resource, known.get(&resource.indexer_id));
         let languages = languages_of(&parsed, &resource);
-        let mapped = map_items(ctx.kind, detail, scope, asked, &parsed, &resource);
+        let mapped = match planner.and_then(|p| p.map_items(detail, scope, asked, &parsed, &resource.release)) {
+            Some(mapped) => mapped,
+            None => map_items(ctx.kind, detail, scope, asked, &parsed, &resource).map(|items| (items, None)),
+        };
         let candidate =
             Candidate::new(ctx, resource.release, indexer, resource.protocol, parsed, languages, Vec::new());
         match mapped {
-            Ok(items) => Ok(Candidate { item_ids: items, ..candidate }),
+            Ok((items, scene_mapping)) => Ok(Candidate { item_ids: items, scene_mapping, ..candidate }),
             Err(reason) => Err(Box::new(Decision {
                 candidate,
                 rejections: vec![Rejection {

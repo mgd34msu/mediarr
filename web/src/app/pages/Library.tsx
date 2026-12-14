@@ -1,10 +1,10 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import type { TitleStats } from "@/lib/api-types";
 import { formatBytes, formatRelative } from "@/lib/format";
-import { statsQuery } from "@/lib/library";
+import { dataImages, dataText, pickDataImage, pictureSrc, statsQuery } from "@/lib/library";
 import { metadataMediaTypesQuery } from "@/lib/metadata";
 import { libraryQuery, mediaTypesQuery, PAGE_SIZE } from "@/lib/queries";
 import { usePageWithinRange } from "@/lib/usePageWithinRange";
@@ -17,8 +17,10 @@ import { Icon } from "@/ui/Icon";
 import { PageHeader } from "@/ui/PageHeader";
 import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
-import { MovieEditor } from "./movies/MovieEditor";
+import { SelectField } from "@/ui/form";
+import { Artwork } from "./MetadataSearch";
 import { NotFound } from "./NotFound";
+import { TitleEditor } from "./title/TitleEditor";
 
 const secondaryLink = "inline-flex min-h-11 items-center gap-2 rounded-lg border border-line px-4 text-sm font-medium";
 
@@ -60,6 +62,19 @@ function columns(type: MediaTypeDescriptor, stats: Map<number, TitleStats>): Col
       ),
     },
     { id: "year", header: "Year", cell: (title) => title.year ?? "" },
+    ...type.titleFields
+      .filter((field) => field.inList)
+      .map(
+        (field): Column<Title> => ({
+          id: `data.${field.key}`,
+          header: field.label,
+          wideOnly: true,
+          cell: (title) => {
+            const value = dataText(title, field.key);
+            return field.choices.find((choice) => choice.value === value)?.label ?? value ?? "";
+          },
+        }),
+      ),
     {
       id: "versions",
       header: "Versions",
@@ -87,6 +102,75 @@ function columns(type: MediaTypeDescriptor, stats: Map<number, TitleStats>): Col
   ];
 }
 
+type Layout = "table" | "posters" | "overview";
+
+/** How a person last looked at the library of a media type: kept in the browser, per area. */
+interface LibraryLook {
+  layout: Layout;
+  sortBy: string;
+  descending: boolean;
+  monitored: "" | "true" | "false";
+  filter: string;
+}
+
+function useLook(area: string, firstSortKey: string): [LibraryLook, (change: Partial<LibraryLook>) => void] {
+  const key = `mediarr.library.${area}`;
+  const initial = (): LibraryLook => {
+    const fallback: LibraryLook = { layout: "table", sortBy: firstSortKey, descending: false, monitored: "", filter: "" };
+    try {
+      const stored = JSON.parse(window.localStorage.getItem(key) ?? "null") as Partial<LibraryLook> | null;
+      return stored && typeof stored === "object" ? { ...fallback, ...stored } : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const [look, setLook] = useState<LibraryLook>(initial);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(key, JSON.stringify(look));
+    } catch {
+      // A browser that keeps nothing still shows the library; it just forgets the choice.
+    }
+  }, [key, look]);
+  return [look, (change) => setLook((current) => ({ ...current, ...change }))];
+}
+
+/** The titles as posters, or as posters beside what they are about. */
+function Gallery({ type, titles, stats, overview }: { type: MediaTypeDescriptor; titles: Title[]; stats: Map<number, TitleStats>; overview: boolean }) {
+  return (
+    <ul className={overview ? "flex flex-col gap-3" : "grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6"}>
+      {titles.map((title) => {
+        const poster = pickDataImage(dataImages(title), "poster", "cover", "thumb");
+        const stat = stats.get(title.id);
+        const monitored = title.versions.some((version) => version.monitored);
+        const status = dataText(title, "status");
+        return (
+          <li key={title.id} className={overview ? "flex gap-4 rounded-xl border border-line bg-surface p-3" : ""}>
+            <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(title.id) }} className={overview ? "shrink-0" : "block"}>
+              <Artwork
+                src={poster ? pictureSrc(poster.url, overview ? 250 : 360) : undefined}
+                alt={overview ? "" : title.name}
+                icon={type.icon}
+                className={`aspect-[2/3] ${overview ? "w-24" : "w-full"} ${monitored ? "" : "opacity-60"}`}
+              />
+            </Link>
+            <div className={overview ? "min-w-0 flex-1" : "mt-2"}>
+              <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(title.id) }} className="font-medium underline-offset-4 hover:underline">
+                {title.name}
+              </Link>
+              <p className="text-sm text-ink-muted">
+                {[title.year, status, stat && stat.fileCount > 0 ? formatBytes(stat.sizeOnDisk) : undefined].filter((part) => part !== undefined && part !== null && part !== "").join(" · ")}
+              </p>
+              {overview && title.overview ? <p className="mt-2 line-clamp-3 text-sm leading-relaxed">{title.overview}</p> : null}
+              {!monitored ? <Badge tone="neutral">Not monitored</Badge> : null}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /** The library of one media type. What it is called and how it reads comes from the type's own description. */
 export function LibraryPage() {
   const { area } = useParams({ from: "/$area" });
@@ -96,7 +180,18 @@ export function LibraryPage() {
 
   const metadata = useQuery(metadataMediaTypesQuery());
   const hasMetadata = type !== undefined && (metadata.data ?? []).some((candidate) => candidate.id === type.id);
-  const list = useQuery({ ...libraryQuery(type?.id ?? "", { page: view.page, search: view.q }), enabled: type !== undefined });
+  const [look, setLook] = useLook(area, type?.sortKeys[0]?.id ?? "name");
+  const sortBy = type?.sortKeys.some((key) => key.id === look.sortBy) ? look.sortBy : (type?.sortKeys[0]?.id ?? "name");
+  const filterable = (type?.titleFields ?? []).filter((field) => field.sortable && field.choices.length > 0);
+  const filter = filterable.some((field) => look.filter.startsWith(`${field.key}:`)) ? look.filter : "";
+  const list = useQuery({
+    ...libraryQuery(type?.id ?? "", { page: view.page, search: view.q, sortBy, descending: look.descending, monitored: look.monitored, filter }),
+    enabled: type !== undefined,
+  });
+  const choose = (change: Partial<LibraryLook>) => {
+    setLook(change);
+    if (view.page !== 1) void navigate({ search: { page: 1, q: view.q } });
+  };
   const stats = useQuery({ ...statsQuery(type?.id ?? ""), enabled: type !== undefined });
   const byTitle = new Map((stats.data ?? []).map((stat) => [stat.titleId, stat]));
   const [selected, setSelected] = useState<Set<string | number>>(() => new Set());
@@ -115,16 +210,22 @@ export function LibraryPage() {
         actions={
           <>
             {type.id === "movie" ? (
-              <>
-                <Link to="/$area/collections" params={{ area: type.area }} className={secondaryLink}>
-                  <Icon name="library" className="size-4" />
-                  Collections
-                </Link>
-                <Link to="/$area/import" params={{ area: type.area }} className={secondaryLink}>
-                  <Icon name="folder" className="size-4" />
-                  Import existing
-                </Link>
-              </>
+              <Link to="/$area/collections" params={{ area: type.area }} className={secondaryLink}>
+                <Icon name="library" className="size-4" />
+                Collections
+              </Link>
+            ) : null}
+            {type.itemKinds.length > 0 ? (
+              <Link to="/$area/pass" params={{ area: type.area }} className={secondaryLink}>
+                <Icon name="check" className="size-4" />
+                {type.itemKinds[0]?.label} pass
+              </Link>
+            ) : null}
+            {type.api !== "" ? (
+              <Link to="/$area/import" params={{ area: type.area }} className={secondaryLink}>
+                <Icon name="folder" className="size-4" />
+                Import existing
+              </Link>
             ) : null}
             {hasMetadata ? (
               <Link
@@ -140,13 +241,60 @@ export function LibraryPage() {
           </>
         }
       />
-      <SearchBox
-        key={view.q}
-        label={`Search ${type.plural.toLowerCase()}`}
-        value={view.q}
-        onSearch={(q) => void navigate({ search: { page: 1, q } })}
-        className="mb-4 sm:max-w-sm"
-      />
+      <div className="mb-4 flex flex-wrap items-end gap-3">
+        <SearchBox
+          key={view.q}
+          label={`Search ${type.plural.toLowerCase()}`}
+          value={view.q}
+          onSearch={(q) => void navigate({ search: { page: 1, q } })}
+          className="w-full sm:max-w-sm"
+        />
+        <div className="w-40">
+          <SelectField label="Show as" value={look.layout} onChange={(event) => setLook({ layout: event.target.value as Layout })}>
+            <option value="table">Table</option>
+            <option value="posters">Posters</option>
+            <option value="overview">Overview</option>
+          </SelectField>
+        </div>
+        <div className="w-44">
+          <SelectField label="Sort by" value={sortBy} onChange={(event) => choose({ sortBy: event.target.value })}>
+            {type.sortKeys.map((key) => (
+              <option key={key.id} value={key.id}>
+                {key.label}
+              </option>
+            ))}
+          </SelectField>
+        </div>
+        <div className="w-36">
+          <SelectField label="Order" value={look.descending ? "desc" : "asc"} onChange={(event) => choose({ descending: event.target.value === "desc" })}>
+            <option value="asc">Ascending</option>
+            <option value="desc">Descending</option>
+          </SelectField>
+        </div>
+        <div className="w-40">
+          <SelectField label="Monitored" value={look.monitored} onChange={(event) => choose({ monitored: event.target.value as LibraryLook["monitored"] })}>
+            <option value="">All</option>
+            <option value="true">Monitored</option>
+            <option value="false">Not monitored</option>
+          </SelectField>
+        </div>
+        {filterable.map((field) => (
+          <div key={field.key} className="w-40">
+            <SelectField
+              label={field.label}
+              value={filter.startsWith(`${field.key}:`) ? filter.slice(field.key.length + 1) : ""}
+              onChange={(event) => choose({ filter: event.target.value ? `${field.key}:${event.target.value}` : "" })}
+            >
+              <option value="">All</option>
+              {field.choices.map((choice) => (
+                <option key={choice.value} value={choice.value}>
+                  {choice.label}
+                </option>
+              ))}
+            </SelectField>
+          </div>
+        ))}
+      </div>
       <QueryView query={list} loading={`Loading ${type.plural.toLowerCase()}`} failure={`${type.plural} could not be loaded.`}>
         {(page) =>
           page.total > 0 && page.records.length === 0 ? (
@@ -164,7 +312,7 @@ export function LibraryPage() {
             )
           ) : (
             <>
-              {type.id === "movie" && selected.size > 0 ? (
+              {type.api !== "" && selected.size > 0 ? (
                 <div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-surface p-3">
                   <span className="text-sm">{selected.size} chosen</span>
                   <Button icon="edit" onClick={() => setEditing(true)}>
@@ -175,19 +323,23 @@ export function LibraryPage() {
                   </Button>
                 </div>
               ) : null}
-              <DataList
-                label={type.plural}
-                columns={columns(type, byTitle)}
-                rows={page.records}
-                rowKey={(title) => title.id}
-                {...(type.id === "movie" ? { selection: { selected, onChange: setSelected, label: (title: Title) => `Choose ${title.name}` } } : {})}
-              />
+              {look.layout === "table" ? (
+                <DataList
+                  label={type.plural}
+                  columns={columns(type, byTitle)}
+                  rows={page.records}
+                  rowKey={(title) => title.id}
+                  {...(type.api !== "" ? { selection: { selected, onChange: setSelected, label: (title: Title) => `Choose ${title.name}` } } : {})}
+                />
+              ) : (
+                <Gallery type={type} titles={page.records} stats={byTitle} overview={look.layout === "overview"} />
+              )}
               <Pagination page={page.page} pageSize={PAGE_SIZE} total={page.total} onPage={(next) => void navigate({ search: { page: next, q: view.q } })} />
             </>
           )
         }
       </QueryView>
-      {editing ? <MovieEditor type={type} ids={[...selected].map(Number)} onClose={() => setEditing(false)} onDone={() => setSelected(new Set())} /> : null}
+      {editing ? <TitleEditor type={type} ids={[...selected].map(Number)} onClose={() => setEditing(false)} onDone={() => setSelected(new Set())} /> : null}
     </>
   );
 }

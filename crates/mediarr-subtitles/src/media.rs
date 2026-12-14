@@ -308,7 +308,7 @@ impl LibraryFiles {
                         data_int(&first.data, &["absoluteEpisodeNumber", "absoluteNumber"]).map(|n| n as i32);
                     media.imdb_id = data_str(&first.data, &["imdbId"]);
                     media.tvdb_id = data_int(&first.data, &["tvdbId"])
-                        .or_else(|| first.foreign_id.as_deref().and_then(|f| f.rsplit(':').next()).and_then(|n| n.parse().ok()));
+                        .or_else(|| first.foreign_id.as_deref().and_then(|f| f.strip_prefix("tvdb:")).and_then(|n| n.parse().ok()));
                     media.tmdb_id = data_int(&first.data, &["tmdbId"]);
                     media.anidb_episode_id = data_int(&first.data, &["anidbId", "anidbEpisodeId"]);
                 }

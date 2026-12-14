@@ -58,16 +58,39 @@ impl SyncReport {
     }
 }
 
+/// The providers whose ids tell titles apart, the likeliest to be known first.
+const SCHEMES: [&str; 6] = ["tvdb", "tmdb", "imdb", "tvmaze", "mal", "anilist"];
+
 /// How a title is told apart from the others in one round.
 fn key_of(links: &BTreeMap<String, String>, title: &str, year: Option<i32>) -> String {
-    links
-        .get("tmdb")
-        .map(|v| format!("tmdb:{v}"))
-        .or_else(|| links.get("imdb").map(|v| format!("imdb:{v}")))
+    SCHEMES
+        .iter()
+        .find_map(|scheme| links.get(*scheme).map(|v| format!("{scheme}:{v}")))
         .unwrap_or_else(|| format!("title:{}:{}", title.to_lowercase(), year.unwrap_or(0)))
 }
 
+/// Whether a title of the library is one of `links`, by any provider both know.
+fn same_title(title_links: &BTreeMap<String, String>, known: &HashMap<String, HashSet<String>>) -> bool {
+    title_links.iter().any(|(scheme, id)| known.get(scheme).is_some_and(|ids| ids.contains(id)))
+}
+
+/// Puts an id at a provider into a list's title.
+fn set_id(item: &mut ListItem, scheme: &str, id: &str) {
+    match scheme {
+        "tmdb" => item.tmdb_id = id.parse().ok(),
+        "imdb" => item.imdb_id = Some(id.to_string()),
+        other => {
+            item.others.insert(other.to_string(), id.to_string());
+        }
+    }
+}
+
 impl ImportLists {
+    /// What the titles of a media type are, for the lists.
+    fn kind_of(&self, media_type: &str) -> crate::model::ListKind {
+        self.inner.media.iter().find(|m| m.id == media_type).map(|m| m.kind).unwrap_or(crate::model::ListKind::Movie)
+    }
+
     /// Reads the lists. With `only`, just that list, and at once.
     pub async fn sync(&self, only: Option<i64>, ctx: Option<&CommandContext>) -> Result<SyncReport> {
         let _round = self.inner.syncing.lock().await;
@@ -83,14 +106,16 @@ impl ImportLists {
         let mut any_failure = false;
         let mut lookups = 0usize;
 
-        // Known matches from the last rounds, so that a title is looked up once.
-        let mut known: HashMap<String, i64> = HashMap::new();
+        // Known matches from the last rounds, so that a title is looked up once: an id at
+        // another provider, to the id at the provider a media type adds titles by.
+        let mut known: HashMap<String, String> = HashMap::new();
         for row in self.store().items().await? {
             let links = links_of(&row.links);
-            if let (Some(tmdb), Some(imdb)) = (links.get("tmdb"), links.get("imdb"))
-                && let Ok(tmdb) = tmdb.parse()
-            {
-                known.insert(imdb.clone(), tmdb);
+            let primary = self.kind_of(&row.media_type).primary();
+            if let Some(id) = links.get(primary) {
+                for (scheme, other) in links.iter().filter(|(s, _)| s.as_str() != primary) {
+                    known.insert(format!("{primary}|{scheme}:{other}"), id.clone());
+                }
             }
         }
 
@@ -165,38 +190,44 @@ impl ImportLists {
         Ok(report)
     }
 
-    /// Gives the titles a TMDb id where the providers know one, and drops titles that tell
+    /// Gives the titles the id of the provider their media type adds titles by (TMDb for
+    /// movies, TheTVDB for series) where the providers know one, and drops titles that tell
     /// nothing. Titles the library has are not looked up.
     async fn resolve(
         &self,
         list: &Stored,
         items: Vec<ListItem>,
-        known: &mut HashMap<String, i64>,
+        known: &mut HashMap<String, String>,
         lookups: &mut usize,
     ) -> Vec<ListItem> {
         let media_type = &list.row.media_type;
-        let in_library = self.inner.library.links_of(media_type, "imdb").await.unwrap_or_default();
-        let tmdb_library = self.inner.library.links_of(media_type, "tmdb").await.unwrap_or_default();
+        let primary = self.kind_of(media_type).primary();
+        let mut library: HashMap<String, HashSet<String>> = HashMap::new();
+        for scheme in SCHEMES {
+            let ids = self.inner.library.links_of(media_type, scheme).await.unwrap_or_default();
+            library.insert(scheme.to_string(), ids.into_keys().collect());
+        }
         let mut out = Vec::with_capacity(items.len());
         for mut item in items {
-            if item.tmdb_id.is_none()
-                && let Some(imdb) = &item.imdb_id
-                && let Some(tmdb) = known.get(imdb)
+            let links = item.links();
+            if item.id_at(primary).is_none()
+                && let Some(id) = links
+                    .iter()
+                    .find_map(|(scheme, other)| known.get(&format!("{primary}|{scheme}:{other}")))
             {
-                item.tmdb_id = Some(*tmdb);
+                set_id(&mut item, primary, id);
             }
-            let present = item.imdb_id.as_ref().is_some_and(|i| in_library.contains_key(i))
-                || item.tmdb_id.is_some_and(|t| tmdb_library.contains_key(&t.to_string()));
-            if item.tmdb_id.is_none() && !present && *lookups < MAX_LOOKUPS {
+            let present = same_title(&item.links(), &library);
+            if item.id_at(primary).is_none() && !present && *lookups < MAX_LOOKUPS {
                 *lookups += 1;
-                if let Some(tmdb) = self.find_tmdb(media_type, &item).await {
-                    item.tmdb_id = Some(tmdb);
-                    if let Some(imdb) = &item.imdb_id {
-                        known.insert(imdb.clone(), tmdb);
+                if let Some(id) = self.find_id(media_type, primary, &item).await {
+                    for (scheme, other) in &item.links() {
+                        known.insert(format!("{primary}|{scheme}:{other}"), id.clone());
                     }
+                    set_id(&mut item, primary, &id);
                 }
             }
-            if item.tmdb_id.is_some() || item.imdb_id.is_some() {
+            if !item.links().is_empty() {
                 out.push(item);
             } else {
                 tracing::debug!(title = %item.title, "an import list title could not be identified and is left out");
@@ -205,27 +236,32 @@ impl ImportLists {
         out
     }
 
-    async fn find_tmdb(&self, media_type: &str, item: &ListItem) -> Option<i64> {
+    /// The id at `primary` of a list's title, from the providers: by another id they know,
+    /// else by its name and year.
+    async fn find_id(&self, media_type: &str, primary: &str, item: &ListItem) -> Option<String> {
         let gateway = self.inner.gateway.as_ref()?;
-        let hits = if let Some(imdb) = &item.imdb_id {
-            gateway.lookup(media_type, "imdb", imdb).await.ok()?.0
-        } else if !item.title.trim().is_empty() {
-            let query = mediarr_metadata::provider::Query {
-                term: item.title.clone(),
-                year: item.year,
-                limit: 5,
-                ..Default::default()
-            };
-            let hits = gateway.search(media_type, &query).await.ok()?.0;
-            // A search by title is only trusted when the year agrees, or none was given.
-            hits.into_iter()
-                .filter(|h| item.year.is_none() || h.year.is_none() || h.year == item.year)
-                .filter(|h| h.title.eq_ignore_ascii_case(item.title.trim()))
-                .collect()
-        } else {
+        for (scheme, id) in item.links() {
+            if let Ok((hits, _)) = gateway.lookup(media_type, &scheme, &id).await
+                && let Some(found) = hits.iter().find_map(|h| h.ids.get(primary))
+            {
+                return Some(found.clone());
+            }
+        }
+        if item.title.trim().is_empty() {
             return None;
+        }
+        let query = mediarr_metadata::provider::Query {
+            term: item.title.clone(),
+            year: item.year,
+            limit: 5,
+            ..Default::default()
         };
-        hits.iter().find_map(|h| h.ids.get("tmdb")).and_then(|id| id.parse().ok())
+        let hits = gateway.search(media_type, &query).await.ok()?.0;
+        // A search by title is only trusted when the year agrees, or none was given.
+        hits.into_iter()
+            .filter(|h| item.year.is_none() || h.year.is_none() || h.year == item.year)
+            .filter(|h| h.title.eq_ignore_ascii_case(item.title.trim()))
+            .find_map(|h| h.ids.get(primary).cloned())
     }
 
     /// Handles the titles of the library that no list returns.
@@ -239,19 +275,17 @@ impl ImportLists {
         let items: Vec<_> =
             self.store().items().await?.into_iter().filter(|i| enabled.contains(&i.list_id)).collect();
         for media_type in media_types {
-            let mut tmdb = HashSet::new();
-            let mut imdb = HashSet::new();
+            let mut listed: HashMap<String, HashSet<String>> = HashMap::new();
             for item in items.iter().filter(|i| i.media_type == media_type) {
-                let links = links_of(&item.links);
-                tmdb.extend(links.get("tmdb").cloned());
-                imdb.extend(links.get("imdb").cloned());
+                for (scheme, id) in links_of(&item.links) {
+                    listed.entry(scheme).or_default().insert(id);
+                }
             }
             for title in self.inner.library.all_titles(&media_type).await? {
-                let (t, i) = (title.links.get("tmdb"), title.links.get("imdb"));
-                if t.is_none() && i.is_none() {
+                if !title.links.keys().any(|k| SCHEMES.contains(&k.as_str())) {
                     continue;
                 }
-                if t.is_some_and(|t| tmdb.contains(t)) || i.is_some_and(|i| imdb.contains(i)) {
+                if same_title(&title.links, &listed) {
                     continue;
                 }
                 match level {
@@ -295,14 +329,18 @@ impl ImportLists {
             return Ok(());
         }
         let mut seen: HashSet<String> = HashSet::new();
-        let mut in_library: HashMap<String, (HashSet<String>, HashSet<String>)> = HashMap::new();
+        let mut in_library: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
         let mut excluded = HashMap::new();
         for list in lists {
             let media_type = list.row.media_type.clone();
+            let primary = self.kind_of(&media_type).primary();
             if !in_library.contains_key(&media_type) {
-                let tmdb = self.inner.library.links_of(&media_type, "tmdb").await?.into_keys().collect();
-                let imdb = self.inner.library.links_of(&media_type, "imdb").await?.into_keys().collect();
-                in_library.insert(media_type.clone(), (tmdb, imdb));
+                let mut known = HashMap::new();
+                for scheme in SCHEMES {
+                    let ids = self.inner.library.links_of(&media_type, scheme).await?.into_keys().collect();
+                    known.insert(scheme.to_string(), ids);
+                }
+                in_library.insert(media_type.clone(), known);
                 excluded.insert(media_type.clone(), self.inner.exclusions.set(&media_type).await?);
             }
             let Some(root_folder_id) = list.row.root_folder_id else {
@@ -312,14 +350,13 @@ impl ImportLists {
             let monitored = list.row.monitor != "none";
             for row in self.store().items_of(list.row.id).await? {
                 let links: BTreeMap<String, String> = links_of(&row.links).into_iter().collect();
-                let (source, id) = match (links.get("tmdb"), links.get("imdb")) {
-                    (Some(id), _) if id != "0" => ("tmdb", id.clone()),
-                    (_, Some(id)) => ("imdb", id.clone()),
-                    _ => continue,
+                let Some((source, id)) = [primary, "tmdb", "tvdb", "imdb", "tvmaze"]
+                    .into_iter()
+                    .find_map(|scheme| links.get(scheme).filter(|v| v.as_str() != "0").map(|v| (scheme, v.clone())))
+                else {
+                    continue;
                 };
-                let (tmdb, imdb) = &in_library[&media_type];
-                if links.get("tmdb").is_some_and(|v| tmdb.contains(v))
-                    || links.get("imdb").is_some_and(|v| imdb.contains(v))
+                if same_title(&links, &in_library[&media_type])
                     || excluded[&media_type].contains(&links)
                     || !seen.insert(key_of(&links, &row.title, row.year))
                 {
@@ -337,14 +374,15 @@ impl ImportLists {
                     folder: None,
                     tags: list.tags.clone(),
                     search: monitored && list.row.search_on_add,
-                    options: json!({ "monitor": list.row.monitor }),
+                    options: add_options(&list.row.monitor, row.parts.as_ref()),
                 };
                 match self.inner.library.add_from_source(request).await {
                     Ok(_) => {
                         report.added += 1;
-                        if let Some((tmdb, imdb)) = in_library.get_mut(&media_type) {
-                            tmdb.extend(links.get("tmdb").cloned());
-                            imdb.extend(links.get("imdb").cloned());
+                        if let Some(known) = in_library.get_mut(&media_type) {
+                            for (scheme, id) in &links {
+                                known.entry(scheme.clone()).or_default().insert(id.clone());
+                            }
                         }
                     }
                     Err(error) => {
@@ -355,6 +393,20 @@ impl ImportLists {
         }
         Ok(())
     }
+}
+
+/// What a title of a list is added with: the list's monitoring, or the parts the list says
+/// are monitored when it says (another Sonarr's seasons, upstream's `MonitorTypes.Skip` with
+/// the seasons given).
+fn add_options(monitor: &str, parts: Option<&serde_json::Value>) -> serde_json::Value {
+    let parts: Vec<(i32, bool)> =
+        parts.and_then(|p| serde_json::from_value(p.clone()).ok()).unwrap_or_default();
+    if parts.is_empty() {
+        return json!({ "monitor": monitor, "addMethod": "importList" });
+    }
+    let listed: Vec<serde_json::Value> =
+        parts.iter().map(|(number, monitored)| json!({ "number": number, "monitored": monitored })).collect();
+    json!({ "monitor": "all", "monitoredParts": listed, "addMethod": "importList" })
 }
 
 /// The command: reads the lists, all or the one named in `{"listId": 3}`.

@@ -6,7 +6,24 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Lists), Box::new(Items), Box::new(Exclusions)]
+    vec![Box::new(Lists), Box::new(Items), Box::new(Exclusions), Box::new(ItemParts)]
+}
+
+/// What a list says of the monitoring of a title's parts (another Sonarr's seasons).
+#[derive(Debug)]
+pub struct ItemParts;
+
+impl MigrationName for ItemParts {
+    fn name(&self) -> &str {
+        "importlists_0004_item_parts"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for ItemParts {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.alter_table(Table::alter().table("import_list_item").add_column(json_binary_null("parts")).to_owned()).await
+    }
 }
 
 #[derive(Debug)]

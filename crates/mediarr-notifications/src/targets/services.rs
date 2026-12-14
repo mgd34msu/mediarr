@@ -169,6 +169,7 @@ pub const SLACK: Kind = Kind {
         AnnouncementKind::HealthRestored,
         AnnouncementKind::ApplicationUpdate,
         AnnouncementKind::ManualInteractionRequired,
+        AnnouncementKind::ImportComplete,
         AnnouncementKind::SubtitleDownload,
     ],
     fields: |_| {
@@ -240,7 +241,7 @@ impl Target for Slack {
                 )
                 .await
             }
-            Body::Download { title, .. } => {
+            Body::Download { title, .. } | Body::ImportComplete { title, .. } => {
                 self.push(
                     ctx,
                     &format!("Imported: {}", note.body),

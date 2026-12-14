@@ -151,7 +151,7 @@ impl Users {
             name: row.version_name.clone(),
             root_folder_id,
             folder: None,
-            profile_id: None,
+            profile_id: row.profile_id,
             monitored: true,
             data: serde_json::json!({}),
             tags: tags.clone(),
@@ -162,6 +162,47 @@ impl Users {
             .await?;
         let existing = self.library_title(&row.media_type, summary).await?;
         let (title_id, version_id, fresh_version) = match existing {
+            None if library.can_add_from_source(&row.media_type) => {
+                // The media type builds its own titles: data, items, the folder name.
+                let scheme = preferred_schemes(summary.kind)
+                    .iter()
+                    .find(|scheme| summary.ids.contains_key(**scheme))
+                    .ok_or_else(|| {
+                        Error::invalid(format!("{} has no id the library can keep it by", summary.title))
+                    })?;
+                let request = mediarr_core::media::library::AddFromSource {
+                    media_type: row.media_type.clone(),
+                    source: scheme.to_string(),
+                    id: summary.ids[*scheme].clone(),
+                    root_folder_id,
+                    profile_id: row.profile_id,
+                    monitored: true,
+                    version_data: serde_json::json!({}),
+                    version_name: Some(row.version_name.clone()),
+                    folder: None,
+                    tags: Vec::new(),
+                    search: false,
+                    options: serde_json::json!({ "addMethod": "request" }),
+                };
+                let detail = library.add_from_source(request).await?;
+                let version = detail
+                    .title
+                    .versions
+                    .first()
+                    .ok_or_else(|| Error::Internal("the new title has no version".into()))?;
+                if !tags.is_empty() {
+                    library
+                        .update_version(
+                            version.id,
+                            mediarr_core::media::library::VersionChange {
+                                tags: Some(tags.clone()),
+                                ..Default::default()
+                            },
+                        )
+                        .await?;
+                }
+                (detail.title.id, version.id, true)
+            }
             None => {
                 let new = new_title(&row.media_type, summary, version, Vec::new())?;
                 let detail = library.add_title(new).await?;
@@ -200,7 +241,7 @@ impl Users {
                         name: row.version_name.clone(),
                         root_folder_id,
                         folder: None,
-                        profile_id: None,
+                        profile_id: row.profile_id,
                         monitored: true,
                         data: serde_json::json!({}),
                         tags: Vec::new(),

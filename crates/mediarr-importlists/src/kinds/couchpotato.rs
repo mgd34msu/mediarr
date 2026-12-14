@@ -85,6 +85,7 @@ impl Source for CouchPotato {
                 continue;
             }
             let item = ListItem {
+                others: Default::default(), parts: Vec::new(),
                 tmdb_id: int(&movie["info"]["tmdb_id"]).filter(|id| *id > 0),
                 imdb_id: util::imdb_id(&string(&movie["info"]["imdb"])),
                 title: string(&movie["title"]),

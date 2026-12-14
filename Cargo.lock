@@ -2362,6 +2362,7 @@ dependencies = [
  "mediarr-db",
  "mediarr-downloads",
  "mediarr-fs",
+ "mediarr-mediaservers",
  "mediarr-releases",
  "regex",
  "serde",
@@ -2651,11 +2652,22 @@ dependencies = [
 name = "mediarr-tv"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "chrono",
  "mediarr-core",
+ "mediarr-db",
+ "mediarr-import",
+ "mediarr-importlists",
  "mediarr-indexers",
  "mediarr-metadata",
+ "mediarr-metafiles",
+ "mediarr-notifications",
  "mediarr-releases",
+ "regex",
+ "serde",
  "serde_json",
+ "tracing",
+ "utoipa",
 ]
 
 [[package]]

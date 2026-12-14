@@ -107,6 +107,7 @@ impl Source for StevenLu {
             .iter()
             .filter_map(|entry| {
                 let item = ListItem {
+                    others: Default::default(), parts: Vec::new(),
                     tmdb_id: None,
                     imdb_id: util::imdb_id(&string(&entry["imdb_id"])),
                     title: string(&entry["title"]),

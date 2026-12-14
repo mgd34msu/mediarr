@@ -37,11 +37,30 @@ pub struct DataField {
     /// Whether lists can be ordered by this field. For a field of a title this makes
     /// `data.<key>` one of the list's sort keys.
     pub sortable: bool,
+    /// The values the field takes, when they are a fixed set: lists of titles can be
+    /// filtered by them (sortable fields only).
+    #[serde(default)]
+    #[schema(required = true)]
+    pub choices: Vec<Choice>,
 }
 
 impl DataField {
     pub fn new(key: &str, label: &str, kind: DataKind) -> Self {
-        Self { key: key.into(), label: label.into(), kind, in_list: false, in_detail: true, sortable: false }
+        Self {
+            key: key.into(),
+            label: label.into(),
+            kind,
+            in_list: false,
+            in_detail: true,
+            sortable: false,
+            choices: Vec::new(),
+        }
+    }
+
+    /// The fixed set of values the field takes, as (value, label).
+    pub fn choices(mut self, choices: &[(&str, &str)]) -> Self {
+        self.choices = choices.iter().map(|(value, label)| Choice::new(value, label)).collect();
+        self
     }
 
     pub fn in_list(mut self) -> Self {

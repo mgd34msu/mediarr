@@ -2,10 +2,12 @@
 //! is what the media type's module keeps from the metadata providers. Every part is optional;
 //! a title that has none of it still gets files with what it has.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Utc};
-use mediarr_core::media::library::Title;
+use mediarr_core::files::MediaFile;
+use mediarr_core::media::library::{Item, Title};
 use regex::Regex;
 use serde_json::Value;
 
@@ -57,6 +59,10 @@ pub struct Facts {
     pub status: Option<String>,
     pub tmdb_id: Option<String>,
     pub imdb_id: Option<String>,
+    pub tvdb_id: Option<String>,
+    pub tvmaze_id: Option<String>,
+    /// The rating of the first source that has one, for writers that keep a single rating.
+    pub rating: Option<Rating>,
     pub imdb: Option<Rating>,
     pub tmdb: Option<Rating>,
     pub rotten_tomatoes: Option<f64>,
@@ -64,6 +70,10 @@ pub struct Facts {
     pub collection_tmdb_id: Option<String>,
     /// `YYYY-MM-DD`.
     pub in_cinemas: Option<String>,
+    /// The day a series first aired, `YYYY-MM-DD`.
+    pub first_aired: Option<String>,
+    /// The day a series last aired, `YYYY-MM-DD`.
+    pub last_aired: Option<String>,
     /// The identifier of the trailer on YouTube.
     pub trailer: Option<String>,
     pub pictures: Vec<Picture>,
@@ -146,6 +156,15 @@ fn rating_of(ratings: Option<&Value>, sources: &[&str]) -> Option<Rating> {
     }
 }
 
+/// The first rating that has votes, of whichever source.
+fn first_rating(ratings: Option<&Value>) -> Option<Rating> {
+    match ratings? {
+        Value::Array(items) => items.iter().filter_map(rating_from).find(|r| r.votes > 0),
+        Value::Object(map) => map.values().filter_map(rating_from).find(|r| r.votes > 0),
+        _ => None,
+    }
+}
+
 fn certification(data: &Value) -> Option<String> {
     if let Some(one) = text(data.get("certification")) {
         return Some(one);
@@ -178,7 +197,9 @@ impl Facts {
         let collection_tmdb_id = collection
             .and_then(|c| id_of(c.get("ids"), "tmdb").or_else(|| text(c.get("tmdbId"))))
             .or_else(|| text(data.get("collectionTmdbId")));
-        let studio = text(data.get("studio")).or_else(|| strings(data.get("studios")).into_iter().next());
+        let studio = text(data.get("studio"))
+            .or_else(|| strings(data.get("studios")).into_iter().next())
+            .or_else(|| text(data.get("network")));
         let people = match data.get("credits") {
             Some(Value::Array(items)) => items
                 .iter()
@@ -191,7 +212,8 @@ impl Facts {
                         headshot: pictures(item.get("images"))
                             .into_iter()
                             .find(|p| p.kind == "headshot")
-                            .map(|p| p.url),
+                            .map(|p| p.url)
+                            .or_else(|| text(item.get("image"))),
                     })
                 })
                 .collect(),
@@ -228,12 +250,17 @@ impl Facts {
             status: text(data.get("status")),
             tmdb_id,
             imdb_id,
+            tvdb_id: link("tvdb").or_else(|| text(data.get("tvdbId"))),
+            tvmaze_id: link("tvmaze").or_else(|| text(data.get("tvMazeId"))),
+            rating: first_rating(ratings),
             imdb: rating_of(ratings, &["imdb"]),
             tmdb: rating_of(ratings, &["tmdb", "themoviedb"]),
             rotten_tomatoes: rating_of(ratings, &["rottentomatoes", "tomatometer"]).map(|r| r.value),
             collection_title,
             collection_tmdb_id,
             in_cinemas: day(data.get("inCinemas")),
+            first_aired: day(data.get("firstAired")),
+            last_aired: day(data.get("lastAired")),
             trailer: text(data.get("trailer")).or_else(|| text(data.get("youTubeTrailerId"))),
             pictures: pictures(data.get("images")),
             people,
@@ -261,6 +288,107 @@ impl Facts {
             .iter()
             .find(|t| t.language.replace('_', "-").eq_ignore_ascii_case(&wanted))
             .or_else(|| self.translations.iter().find(|t| base(&t.language) == base(&wanted)))
+    }
+}
+
+/// One item of a title that a media file holds (an episode), as the writers use it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemFacts {
+    pub id: i64,
+    /// The number of the item it belongs to (the season).
+    pub parent_number: i32,
+    pub number: i32,
+    pub name: String,
+    /// `YYYY-MM-DD`.
+    pub air_date: Option<String>,
+    pub overview: Option<String>,
+    pub screenshot: Option<String>,
+    pub rating: Option<Rating>,
+    pub tvdb_id: Option<String>,
+    pub airs_after_season: Option<i64>,
+    pub airs_before_season: Option<i64>,
+    pub airs_before_episode: Option<i64>,
+}
+
+/// An item that holds others (a season), as the writers use it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupFacts {
+    pub number: i32,
+    pub pictures: Vec<Picture>,
+    /// The folder below the version's folder its media files are in, when they are in one.
+    pub folder: Option<String>,
+}
+
+/// The items of a title that has them, by the media files that hold them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Contents {
+    /// The items each media file holds, in order.
+    pub by_file: HashMap<i64, Vec<ItemFacts>>,
+    pub groups: Vec<GroupFacts>,
+}
+
+impl Contents {
+    /// What the media files of a version hold, from the items of its title.
+    pub fn of(items: &[Item], media: &[MediaFile]) -> Self {
+        let by_id: HashMap<i64, &Item> = items.iter().map(|item| (item.id, item)).collect();
+        let parent_number =
+            |item: &Item| item.parent_id.and_then(|p| by_id.get(&p)).and_then(|p| p.number).unwrap_or(0);
+        let facts_of = |item: &Item| {
+            let data = &item.data;
+            ItemFacts {
+                id: item.id,
+                parent_number: parent_number(item),
+                number: item.number.unwrap_or(0),
+                name: item.name.clone(),
+                air_date: day(data.get("airDate")),
+                overview: text(data.get("overview")),
+                screenshot: pictures(data.get("images"))
+                    .into_iter()
+                    .find(|p| p.kind == "screenshot")
+                    .map(|p| p.url),
+                rating: first_rating(data.get("ratings")),
+                tvdb_id: text(data.get("tvdbId")),
+                airs_after_season: whole(data.get("airsAfterSeason")),
+                airs_before_season: whole(data.get("airsBeforeSeason")),
+                airs_before_episode: whole(data.get("airsBeforeEpisode")),
+            }
+        };
+        let mut by_file = HashMap::new();
+        let mut folders: HashMap<i64, String> = HashMap::new();
+        for file in media {
+            let mut held: Vec<ItemFacts> = file
+                .item_ids
+                .iter()
+                .filter_map(|id| by_id.get(id))
+                .filter(|item| item.parent_id.is_some())
+                .map(|item| facts_of(item))
+                .collect();
+            held.sort_by_key(|item| (item.parent_number, item.number));
+            let directory = file.relative_path.rfind('/').map(|slash| file.relative_path[..slash].to_string());
+            for item in file.item_ids.iter().filter_map(|id| by_id.get(id)) {
+                if let (Some(parent), Some(directory)) = (item.parent_id, &directory) {
+                    folders.entry(parent).or_insert_with(|| directory.clone());
+                }
+            }
+            if !held.is_empty() {
+                by_file.insert(file.id, held);
+            }
+        }
+        let mut groups: Vec<GroupFacts> = items
+            .iter()
+            .filter(|item| item.parent_id.is_none() && items.iter().any(|child| child.parent_id == Some(item.id)))
+            .map(|item| GroupFacts {
+                number: item.number.unwrap_or(0),
+                pictures: pictures(item.data.get("images")),
+                folder: folders.get(&item.id).cloned(),
+            })
+            .collect();
+        groups.sort_by_key(|group| group.number);
+        Self { by_file, groups }
+    }
+
+    pub fn of_file(&self, file_id: i64) -> &[ItemFacts] {
+        self.by_file.get(&file_id).map(Vec::as_slice).unwrap_or_default()
     }
 }
 

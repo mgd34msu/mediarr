@@ -4,9 +4,8 @@
 use std::sync::Arc;
 
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity};
-use mediarr_core::{Core, Error};
+use mediarr_core::Core;
 use mediarr_import::Pipeline;
-use mediarr_import::manual::ManualImport;
 use mediarr_import::transfer::ImportMode;
 use mediarr_releases::decision::DecisionSource;
 use mediarr_releases::search::{ReleaseSearch, SearchRequest};
@@ -17,7 +16,6 @@ use crate::service::MovieService;
 
 pub const REFRESH_MOVIE: &str = "RefreshMovie";
 pub const RESCAN_MOVIE: &str = "RescanMovie";
-pub const RENAME_FILES: &str = "RenameFiles";
 pub const RENAME_MOVIE: &str = "RenameMovie";
 pub const RENAME_MOVIE_FOLDER: &str = "RenameMovieFolder";
 pub const MOVE_MOVIE: &str = "MoveMovie";
@@ -26,7 +24,6 @@ pub const MOVIES_SEARCH: &str = "MoviesSearch";
 pub const MISSING_MOVIES_SEARCH: &str = "MissingMoviesSearch";
 pub const CUTOFF_UNMET_MOVIES_SEARCH: &str = "CutoffUnmetMoviesSearch";
 pub const DOWNLOADED_MOVIES_SCAN: &str = "DownloadedMoviesScan";
-pub const MANUAL_IMPORT: &str = "ManualImport";
 pub const REFRESH_COLLECTIONS: &str = "RefreshCollections";
 
 type Outcome = std::result::Result<Option<String>, String>;
@@ -59,7 +56,6 @@ pub fn all(core: &Core, movies: &Arc<MovieService>) -> Vec<Arc<dyn CommandHandle
     vec![
         Arc::new(RefreshMovie(movies.clone())),
         Arc::new(RescanMovie(core.clone())),
-        Arc::new(RenameFiles(core.clone())),
         Arc::new(RenameMovie(core.clone())),
         Arc::new(RenameMovieFolder(core.clone())),
         Arc::new(MoveMovie(core.clone())),
@@ -68,7 +64,6 @@ pub fn all(core: &Core, movies: &Arc<MovieService>) -> Vec<Arc<dyn CommandHandle
         Arc::new(WantedSearch { core: core.clone(), cutoff: false }),
         Arc::new(WantedSearch { core: core.clone(), cutoff: true }),
         Arc::new(DownloadedMoviesScan(core.clone())),
-        Arc::new(ManualImportCommand(core.clone())),
         Arc::new(RefreshCollections(movies.clone())),
     ]
 }
@@ -134,29 +129,6 @@ impl CommandHandler for RescanMovie {
                 Ok(Some(format!("Scanned {count} movies")))
             }
         }
-    }
-}
-
-struct RenameFiles(Core);
-
-#[async_trait::async_trait]
-impl CommandHandler for RenameFiles {
-    fn name(&self) -> &'static str {
-        RENAME_FILES
-    }
-
-    fn validate(&self, body: &Value) -> std::result::Result<(), String> {
-        if body.get("movieId").and_then(Value::as_i64).is_none() {
-            return Err("RenameFiles needs movieId".into());
-        }
-        Ok(())
-    }
-
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
-        let movie = body.get("movieId").and_then(Value::as_i64).ok_or("RenameFiles needs movieId")?;
-        let files = ids(&body, "files", "fileId");
-        let count = pipeline(&self.0)?.rename_files(movie, &files).await.map_err(|e| e.to_string())?;
-        Ok(Some(format!("Renamed {count} files")))
     }
 }
 
@@ -353,47 +325,6 @@ impl CommandHandler for DownloadedMoviesScan {
         let results =
             pipeline(&self.0)?.import_folder(path, download_id, mode).await.map_err(|e| e.to_string())?;
         let imported = results.iter().filter(|r| r.imported).count();
-        Ok(Some(format!("Imported {imported} of {} files", results.len())))
-    }
-}
-
-struct ManualImportCommand(Core);
-
-#[async_trait::async_trait]
-impl CommandHandler for ManualImportCommand {
-    fn name(&self) -> &'static str {
-        MANUAL_IMPORT
-    }
-
-    fn validate(&self, body: &Value) -> std::result::Result<(), String> {
-        serde_json::from_value::<ManualImport>(body.clone())
-            .map(|_| ())
-            .map_err(|e| format!("the manual import is not well formed: {e}"))
-    }
-
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
-        let request: ManualImport = serde_json::from_value(body).map_err(|e| e.to_string())?;
-        let results = pipeline(&self.0)?.manual_import(request).await.map_err(|e: Error| e.to_string())?;
-        let imported = results.iter().filter(|r| r.imported).count();
-        let failures: Vec<String> = results
-            .iter()
-            .filter(|r| !r.imported)
-            .map(|r| {
-                format!(
-                    "{}: {}",
-                    r.path,
-                    r.errors
-                        .iter()
-                        .cloned()
-                        .chain(r.rejections.iter().map(|x| x.message.clone()))
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                )
-            })
-            .collect();
-        if imported == 0 && !failures.is_empty() {
-            return Err(failures.join("\n"));
-        }
         Ok(Some(format!("Imported {imported} of {} files", results.len())))
     }
 }

@@ -74,6 +74,7 @@ impl MediaModule for Movies {
                         url: "https://trakt.tv/movies/{}",
                     },
                 ],
+                items: None,
             })
     }
 
@@ -124,6 +125,20 @@ impl MediaModule for Movies {
                 mediarr_core::media::CalendarDate::of_title("digitalRelease", "Digital release"),
                 mediarr_core::media::CalendarDate::of_title("physicalRelease", "Physical release"),
             ],
+            api: "movie".into(),
+            id_schemes: vec!["tmdb".into(), "imdb".into()],
+            add_options: vec![SettingField::one_of(
+                "monitor",
+                "Monitor",
+                "What is monitored once the movie is added.",
+                &[
+                    ("movieOnly", "This movie"),
+                    ("movieAndCollection", "This movie and its collection"),
+                    ("none", "Nothing"),
+                ],
+                "movieOnly",
+            )],
+            title_settings: Vec::new(),
         }
     }
 

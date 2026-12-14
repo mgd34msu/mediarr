@@ -58,13 +58,14 @@ export function AddToLibraryDialog({ type, source, id, name, onClose }: { type: 
   const [folder, setFolder] = useState("");
   const [profile, setProfile] = useState("");
   const [monitored, setMonitored] = useState(true);
-  const [monitor, setMonitor] = useState("movieOnly");
+  const [options, setOptions] = useState<Record<string, unknown>>(() => defaultsOf([...type.addOptions, ...type.titleSettings]));
   const [search, setSearch] = useState(true);
   const [tags, setTags] = useState<number[]>([]);
   const [data, setData] = useState<Record<string, unknown>>(() => defaultsOf(type.versionFields));
   const rootFolderId = Number(folder || mine[0]?.id || 0);
   const profileId = Number(profile || profiles.data?.[0]?.id || 0);
-  const movie = type.id === "movie";
+  const monitor = typeof options.monitor === "string" ? options.monitor : "";
+  const choosesMonitor = type.addOptions.some((field) => field.key === "monitor");
   const add = useAction(
     () =>
       apiPost<TitleDetail>("/title/from-source", {
@@ -77,7 +78,7 @@ export function AddToLibraryDialog({ type, source, id, name, onClose }: { type: 
         versionData: data,
         tags,
         search,
-        options: movie ? { monitor } : {},
+        options,
       }),
     {
       refresh: ["title", "collection"],
@@ -130,15 +131,10 @@ export function AddToLibraryDialog({ type, source, id, name, onClose }: { type: 
                   </option>
                 ))}
               </SelectField>
-              {movie ? (
-                <SelectField label="Monitor" value={monitor} onChange={(event) => setMonitor(event.target.value)}>
-                  <option value="movieOnly">This movie</option>
-                  <option value="movieAndCollection">This movie and its collection</option>
-                  <option value="none">Nothing</option>
-                </SelectField>
-              ) : (
-                <Switch label="Monitored" checked={monitored} onChange={setMonitored} />
-              )}
+              {choosesMonitor ? null : <Switch label="Monitored" checked={monitored} onChange={setMonitored} />}
+              {[...type.addOptions, ...type.titleSettings].map((field) => (
+                <VersionFieldInput key={field.key} field={field} value={options[field.key]} onChange={(value) => setOptions({ ...options, [field.key]: value })} />
+              ))}
               {type.versionFields.map((field) => (
                 <VersionFieldInput key={field.key} field={field} value={data[field.key]} onChange={(value) => setData({ ...data, [field.key]: value })} />
               ))}

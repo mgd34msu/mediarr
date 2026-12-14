@@ -108,7 +108,14 @@ pub struct ImportExisting {
     pub root_folder_id: i64,
     /// The folder's name inside the root folder.
     pub folder: String,
-    pub tmdb_id: i64,
+    /// The film's TMDB id; or give `source` and `id`.
+    #[serde(default)]
+    pub tmdb_id: Option<i64>,
+    /// `tmdb` or `imdb`, with `id`.
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub id: Option<String>,
     #[serde(default)]
     pub profile_id: Option<i64>,
     #[serde(default = "yes")]
@@ -511,10 +518,20 @@ impl MovieService {
     pub async fn import_existing(&self, folders: Vec<ImportExisting>) -> Result<Vec<TitleDetail>> {
         let mut out = Vec::new();
         for folder in folders {
+            let (source, id) = match (folder.tmdb_id, &folder.source, &folder.id) {
+                (Some(tmdb), _, _) => ("tmdb".to_string(), tmdb.to_string()),
+                (None, Some(source), Some(id)) => (source.clone(), id.clone()),
+                _ => {
+                    return Err(Error::invalid(format!(
+                        "the folder {} needs a tmdbId, or a source and an id",
+                        folder.folder
+                    )));
+                }
+            };
             let request = AddFromSource {
                 media_type: MEDIA_TYPE.into(),
-                source: "tmdb".into(),
-                id: folder.tmdb_id.to_string(),
+                source,
+                id,
                 root_folder_id: folder.root_folder_id,
                 profile_id: folder.profile_id,
                 monitored: folder.monitored,

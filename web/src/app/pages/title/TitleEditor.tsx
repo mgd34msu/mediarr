@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { TagPicker } from "@/app/TagPicker";
 import { apiDelete, apiPut } from "@/lib/api";
-import type { MediaTypeDescriptor, Title } from "@/lib/api-types";
+import type { MediaTypeDescriptor, SettingField, Title } from "@/lib/api-types";
 import { rootFoldersQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
@@ -12,15 +12,40 @@ import { qualityProfilesQuery } from "../settings/profiles/common";
 
 const KEEP = "";
 
-/** Changes several movies at once, or removes them (upstream's movie editor). */
-export function MovieEditor({ type, ids, onClose, onDone }: { type: MediaTypeDescriptor; ids: number[]; onClose: () => void; onDone: () => void }) {
+/** A setting of the editor, which leaves the value alone unless a new one is chosen. */
+function KeepOrSet({ field, value, onChange }: { field: SettingField; value: string; onChange: (value: string) => void }) {
+  const kind = field.kind;
+  const options = kind.type === "oneOf" ? kind.options : kind.type === "boolean" ? [{ value: "true", label: "Yes" }, { value: "false", label: "No" }] : [];
+  if (options.length === 0) return null;
+  return (
+    <SelectField label={field.label} value={value} onChange={(event) => onChange(event.target.value)}>
+      <option value={KEEP}>No change</option>
+      {options.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </SelectField>
+  );
+}
+
+/** What a chosen value of a setting is sent as. */
+function valueOf(field: SettingField, chosen: string): unknown {
+  return field.kind.type === "boolean" ? chosen === "true" : chosen;
+}
+
+/**
+ * Changes several titles of a media type at once, or removes them (upstream's movie and series
+ * editors): monitoring, profile, the settings of its versions and titles, root folder, tags.
+ */
+export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDescriptor; ids: number[]; onClose: () => void; onDone: () => void }) {
   const folders = useQuery(rootFoldersQuery());
   const profiles = useQuery(qualityProfilesQuery(type.id));
   const mine = (folders.data ?? []).filter((folder) => folder.mediaType === type.id);
-  const availability = type.versionFields.find((field) => field.key === "minimumAvailability");
+  const settings = [...type.versionFields, ...type.titleSettings];
   const [monitored, setMonitored] = useState(KEEP);
   const [profile, setProfile] = useState(KEEP);
-  const [minimum, setMinimum] = useState(KEEP);
+  const [chosen, setChosen] = useState<Record<string, string>>({});
   const [root, setRoot] = useState(KEEP);
   const [moveFiles, setMoveFiles] = useState(true);
   const [tags, setTags] = useState<number[]>([]);
@@ -28,41 +53,42 @@ export function MovieEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
   const [removing, setRemoving] = useState(false);
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [exclude, setExclude] = useState(false);
+  const plural = type.titlePlural.toLowerCase();
   const finish = () => {
     onDone();
     onClose();
   };
   const save = useAction(
     () =>
-      apiPut<Title[]>("/movie/editor", {
+      apiPut<Title[]>(`/${type.api}/editor`, {
         titleIds: ids,
         monitored: monitored === KEEP ? null : monitored === "yes",
         profileId: profile === KEEP ? null : Number(profile),
-        minimumAvailability: minimum === KEEP ? null : minimum,
+        ...Object.fromEntries(settings.filter((field) => (chosen[field.key] ?? KEEP) !== KEEP).map((field) => [field.key, valueOf(field, chosen[field.key] ?? KEEP)])),
         rootFolderId: root === KEEP ? null : Number(root),
         moveFiles,
         tags: applyTags === KEEP ? null : tags,
         applyTags: applyTags === KEEP ? null : applyTags,
       }),
-    { refresh: ["title", "mediaFile"], done: (list) => `${list.length} movies were changed`, failed: "The movies were not changed.", onDone: finish },
+    { refresh: ["title", "mediaFile"], done: (list) => `${list.length} ${plural} were changed`, failed: `The ${plural} were not changed.`, onDone: finish },
   );
-  const remove = useAction(() => apiDelete("/movie/editor", { titleIds: ids, deleteFiles, addImportExclusion: exclude }), {
+  const remove = useAction(() => apiDelete(`/${type.api}/editor`, { titleIds: ids, deleteFiles, addImportExclusion: exclude }), {
     refresh: ["title", "mediaFile"],
-    done: () => `${ids.length} movies were removed`,
-    failed: "The movies were not removed.",
+    done: () => `${ids.length} ${plural} were removed`,
+    failed: `The ${plural} were not removed.`,
     onDone: finish,
   });
   if (removing) {
     return (
       <Dialog
         open
-        title={`Remove ${ids.length} movies?`}
+        title={`Remove ${ids.length} ${plural}?`}
         onClose={() => setRemoving(false)}
         footer={
           <>
             <Button onClick={() => setRemoving(false)}>Back</Button>
             <Button variant="danger" busy={remove.isPending} onClick={() => remove.mutate(undefined)}>
-              Remove movies
+              Remove {plural}
             </Button>
           </>
         }
@@ -77,7 +103,7 @@ export function MovieEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
   return (
     <Dialog
       open
-      title={`Edit ${ids.length} movies`}
+      title={`Edit ${ids.length} ${plural}`}
       onClose={onClose}
       footer={
         <>
@@ -105,16 +131,9 @@ export function MovieEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
             </option>
           ))}
         </SelectField>
-        {availability && availability.kind.type === "oneOf" ? (
-          <SelectField label={availability.label} value={minimum} onChange={(event) => setMinimum(event.target.value)}>
-            <option value={KEEP}>No change</option>
-            {availability.kind.options.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </SelectField>
-        ) : null}
+        {settings.map((field) => (
+          <KeepOrSet key={field.key} field={field} value={chosen[field.key] ?? KEEP} onChange={(value) => setChosen({ ...chosen, [field.key]: value })} />
+        ))}
         <SelectField label="Root folder" value={root} onChange={(event) => setRoot(event.target.value)}>
           <option value={KEEP}>No change</option>
           {mine.map((folder) => (

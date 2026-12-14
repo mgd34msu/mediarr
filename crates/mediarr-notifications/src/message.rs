@@ -1,7 +1,7 @@
 //! The words of a notification, said once for every target that sends text: its title, its
 //! line of text and the pages it links to.
 
-use mediarr_core::announce::{Announcement, AnnouncementKind, Body, DeleteReason, Image, TitleInfo};
+use mediarr_core::announce::{Announcement, AnnouncementKind, Body, DeleteReason, Image, ItemInfo, TitleInfo};
 
 use crate::model::AppInfo;
 use crate::usage::NotificationUse;
@@ -45,6 +45,46 @@ pub fn release_line(title: &TitleInfo, quality: Option<&str>, version: i32) -> S
     }
     if let Some(imdb) = title.links.get("imdb").filter(|id| !id.is_empty()) {
         text.push_str(&format!(" https://www.imdb.com/title/{imdb}/"));
+    }
+    text
+}
+
+/// What items of a title a message is about, as upstream writes them: `1x01x02 - Pilot +
+/// Second` for episodes of one season, the day an episode aired for a daily show, else the
+/// items' names. Empty when the message is about the whole title.
+pub fn items_text(items: &[ItemInfo]) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).filter(|n| !n.trim().is_empty()).collect();
+    let names = names.join(" + ");
+    let numbered = items.iter().all(|i| i.number.is_some() && i.parent_number.is_some());
+    let place = if numbered {
+        let season = items[0].parent_number.unwrap_or(0);
+        let numbers: String = items.iter().map(|i| format!("x{:02}", i.number.unwrap_or(0))).collect();
+        format!("{season}{numbers}")
+    } else if let Some(date) = items.iter().find_map(|i| i.date.as_deref()).filter(|_| items.len() == 1) {
+        date.to_string()
+    } else {
+        String::new()
+    };
+    match (place.is_empty(), names.is_empty()) {
+        (false, false) => format!("{place} - {names}"),
+        (false, true) => place,
+        (true, _) => names,
+    }
+}
+
+/// The line of text of a release of some items of a title: `Name - 1x01 - Pilot [HDTV-720p]`;
+/// of a whole title, the [`release_line`].
+pub fn items_release_line(title: &TitleInfo, items: &[ItemInfo], quality: Option<&str>, version: i32) -> String {
+    if items.is_empty() {
+        return release_line(title, quality, version);
+    }
+    let mut text = format!("{} - {}", title.name, items_text(items));
+    if let Some(quality) = quality {
+        let proper = if version > 1 { " Proper" } else { "" };
+        text.push_str(&format!(" [{quality}{proper}]"));
     }
     text
 }
@@ -115,13 +155,13 @@ pub fn describe(announcement: &Announcement, usage: &NotificationUse, app: &AppI
     let kind = announcement.kind();
     let label = usage.label;
     let (title, body) = match &announcement.body {
-        Body::Grab { title, release, .. } => (
+        Body::Grab { title, items, release } => (
             format!("{label} Grabbed"),
-            release_line(title, release.quality.as_deref(), release.quality_version),
+            items_release_line(title, items, release.quality.as_deref(), release.quality_version),
         ),
-        Body::Download { title, file, is_upgrade, .. } => (
+        Body::Download { title, items, file, is_upgrade, .. } => (
             format!("{label} {}", if *is_upgrade { "Upgraded" } else { "Downloaded" }),
-            release_line(title, file.quality.as_deref(), file.quality_version),
+            items_release_line(title, items, file.quality.as_deref(), file.quality_version),
         ),
         Body::Rename { title, files } => (
             format!("{label} Renamed"),
@@ -139,9 +179,9 @@ pub fn describe(announcement: &Announcement, usage: &NotificationUse, app: &AppI
         Body::TitleDelete { title, deleted_files, .. } => {
             (format!("{label} Deleted"), format!("{} - {}", title.name, deleted_text(usage, *deleted_files)))
         }
-        Body::FileDelete { title, file, .. } => (
+        Body::FileDelete { title, items, file, .. } => (
             format!("{label} File Deleted"),
-            release_line(title, file.quality.as_deref(), file.quality_version),
+            items_release_line(title, items, file.quality.as_deref(), file.quality_version),
         ),
         Body::HealthIssue { issue } => ("Health Check Failure".to_string(), issue.message.clone()),
         Body::HealthRestored { issue } => (
@@ -149,6 +189,14 @@ pub fn describe(announcement: &Announcement, usage: &NotificationUse, app: &AppI
             format!("The following issue is now resolved: {}", issue.message),
         ),
         Body::ApplicationUpdate { message, .. } => ("Application Updated".to_string(), message.clone()),
+        Body::ImportComplete { title, items, files, release, .. } => {
+            let (quality, version) = match (release, files.first()) {
+                (Some(release), _) if release.quality.is_some() => (release.quality.as_deref(), release.quality_version),
+                (_, Some(file)) => (file.quality.as_deref(), file.quality_version),
+                _ => (None, 1),
+            };
+            ("Import Complete".to_string(), items_release_line(title, items, quality, version))
+        }
         Body::ManualInteractionRequired { title, release, .. } => (
             "Manual Interaction".to_string(),
             match title {

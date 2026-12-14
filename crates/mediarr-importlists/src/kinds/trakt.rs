@@ -52,7 +52,7 @@ pub const LIST: Implementation = Implementation {
     info_url: INFO,
     list_type: ListType::Trakt,
     min_refresh: hours(12),
-    serves: &[ListKind::Movie],
+    serves: &[ListKind::Movie, ListKind::Series],
     fields: || {
         let mut fields = vec![
             Field::text("username", "Username", "Username of the owner of the list.", "").required(),
@@ -77,7 +77,7 @@ pub const USER: Implementation = Implementation {
     info_url: INFO,
     list_type: ListType::Trakt,
     min_refresh: hours(12),
-    serves: &[ListKind::Movie],
+    serves: &[ListKind::Movie, ListKind::Series],
     fields: || {
         let mut fields = vec![
             Field::select(
@@ -114,7 +114,7 @@ pub const POPULAR: Implementation = Implementation {
     info_url: INFO,
     list_type: ListType::Trakt,
     min_refresh: hours(12),
-    serves: &[ListKind::Movie],
+    serves: &[ListKind::Movie, ListKind::Series],
     fields: || {
         let mut fields = vec![
             Field::select(
@@ -175,7 +175,7 @@ pub const SMART: Implementation = Implementation {
     info_url: INFO,
     list_type: ListType::Trakt,
     min_refresh: hours(12),
-    serves: &[ListKind::Movie],
+    serves: &[ListKind::Movie, ListKind::Series],
     fields: || {
         let mut fields = vec![
             Field::text(
@@ -283,23 +283,24 @@ impl Trakt {
         Ok(Some(out))
     }
 
-    fn path(&self, s: &Value) -> String {
+    fn path(&self, s: &Value, kind: ListKind) -> String {
         let limit = crate::fields::number(s, "limit").clamp(1, 1000);
+        let segment = kind.segment();
         match self.0 {
             Variant::List => format!(
-                "users/{}/lists/{}/items/movies?limit={limit}",
+                "users/{}/lists/{}/items/{segment}?limit={limit}",
                 text(s, "username"),
                 slug(text(s, "listname"))
             ),
             Variant::Smart => {
-                format!("smart-lists/{}/items/movies?limit={limit}", smart_slug(text(s, "smartListId")))
+                format!("smart-lists/{}/items/{segment}?limit={limit}", smart_slug(text(s, "smartListId")))
             }
             Variant::User => {
                 let user =
                     if text(s, "username").is_empty() { text(s, "authUser") } else { text(s, "username") };
                 match text(s, "traktListType") {
-                    "watched" => format!("users/{user}/watched/movies?limit={limit}"),
-                    "collection" => format!("users/{user}/collection/movies?limit={limit}"),
+                    "watched" => format!("users/{user}/watched/{segment}?limit={limit}"),
+                    "collection" => format!("users/{user}/collection/{segment}?limit={limit}"),
                     _ => {
                         let sorting = match text(s, "traktWatchSorting") {
                             "added" => "added",
@@ -307,15 +308,16 @@ impl Trakt {
                             "released" => "released",
                             _ => "rank",
                         };
-                        format!("users/{user}/watchlist/movies/{sorting}?limit={limit}")
+                        format!("users/{user}/watchlist/{segment}/{sorting}?limit={limit}")
                     }
                 }
             }
             Variant::Popular => {
-                let kind = match text(s, "traktListType") {
+                let chart = match text(s, "traktListType") {
                     "trending" => "trending",
                     "anticipated" => "anticipated",
-                    "boxoffice" => "boxoffice",
+                    // Trakt has no box office of shows.
+                    "boxoffice" if kind == ListKind::Movie => "boxoffice",
                     "watchedWeekly" => "watched/weekly",
                     "watchedMonthly" => "watched/monthly",
                     "watchedAll" => "watched/all",
@@ -340,31 +342,36 @@ impl Trakt {
                         ));
                     }
                 }
-                format!("movies/{kind}?limit={limit}{query}{}", text(s, "traktAdditionalParameters"))
+                format!("{segment}/{chart}?limit={limit}{query}{}", text(s, "traktAdditionalParameters"))
             }
         }
     }
 }
 
-/// The movies of a Trakt answer: entries holding a `movie`, or movies themselves.
-fn parse(answer: &Value) -> Vec<ListItem> {
+/// The titles of a Trakt answer: entries holding a `movie` (a `show`), or the titles
+/// themselves.
+fn parse(answer: &Value, kind: ListKind) -> Vec<ListItem> {
+    let key = if kind == ListKind::Series { "show" } else { "movie" };
     answer
         .as_array()
         .map(|entries| {
             entries
                 .iter()
                 .filter_map(|entry| {
-                    let movie = if entry["movie"].is_object() { &entry["movie"] } else { entry };
+                    let movie = if entry[key].is_object() { &entry[key] } else { entry };
                     let ids = &movie["ids"];
                     if !ids.is_object() {
                         return None;
                     }
                     let item = ListItem {
+                        others: Default::default(), parts: Vec::new(),
                         tmdb_id: int(&ids["tmdb"]).filter(|id| *id > 0),
                         imdb_id: Some(string(&ids["imdb"])).filter(|id| !id.is_empty()),
                         title: string(&movie["title"]),
                         year: int(&movie["year"]).map(|y| y as i32),
-                    };
+                    }
+                    .with("tvdb", int(&ids["tvdb"]))
+                    .with("trakt", int(&ids["trakt"]).filter(|_| kind == ListKind::Series));
                     item.is_valid().then_some(item)
                 })
                 .collect()
@@ -441,13 +448,13 @@ impl Source for Trakt {
         let s = renewed.as_ref().unwrap_or(s);
         let access = text(s, "accessToken");
         let bearer = if access.is_empty() { String::new() } else { format!("Bearer {access}") };
-        let url = format!("{API}/{}", self.path(s));
+        let url = format!("{API}/{}", self.path(s, cx.kind));
         let answer = cx.json(&url, &headers(text(s, "clientId"), &bearer)).await?;
         if !answer.is_array() {
             return Err(Error::fetch("Trakt did not answer with a list"));
         }
         Ok(Fetched {
-            items: util::capped(parse(&answer), super::MAX_ITEMS),
+            items: util::capped(parse(&answer, cx.kind), super::MAX_ITEMS),
             settings: renewed,
             unchanged: false,
         })

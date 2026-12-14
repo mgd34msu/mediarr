@@ -64,6 +64,7 @@ const FALLBACK: NotificationUse = NotificationUse {
     trakt_list: None,
     notifiarr_app: "mediarr",
     links: &[],
+    items: None,
 };
 
 /// A target made from settings, ready to be told things.
@@ -130,6 +131,7 @@ pub const COMMON: &[AnnouncementKind] = &[
     AnnouncementKind::HealthRestored,
     AnnouncementKind::ApplicationUpdate,
     AnnouncementKind::ManualInteractionRequired,
+    AnnouncementKind::ImportComplete,
     AnnouncementKind::SubtitleDownload,
 ];
 

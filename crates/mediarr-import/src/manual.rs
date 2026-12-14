@@ -175,7 +175,7 @@ impl Pipeline {
                 item.title_id = Some(title_id);
                 item.title_name = Some(detail.title.name.clone());
                 item.version_id = Some(version.id);
-                let items = match handler.items_of(&detail, local.best_info()) {
+                let items = match handler.items_of(&detail, &local) {
                     Ok(items) => items,
                     Err(reason) => {
                         item.rejections.push(Rejection::permanent("unknownItems", reason));

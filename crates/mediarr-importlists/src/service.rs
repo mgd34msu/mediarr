@@ -492,6 +492,7 @@ impl ImportLists {
             gateway: self.inner.gateway.clone(),
             name: name.to_string(),
             media_type: media_type.to_string(),
+            kind: self.inner.media.iter().find(|m| m.id == media_type).map(|m| m.kind).unwrap_or(ListKind::Movie),
             last_sync,
             safe_mode: self.safe_mode(),
         }
@@ -694,12 +695,7 @@ impl ImportLists {
             .into_iter()
             .map(|row| {
                 let links = store::links_of(&row.links);
-                ListItem {
-                    tmdb_id: links.get("tmdb").and_then(|v| v.parse().ok()),
-                    imdb_id: links.get("imdb").cloned(),
-                    title: row.title,
-                    year: row.year,
-                }
+                ListItem::from_links(&links, row.title, row.year)
             })
             .collect())
     }

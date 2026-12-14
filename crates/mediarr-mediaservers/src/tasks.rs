@@ -2,7 +2,6 @@
 //! look at the new files.
 
 use mediarr_core::commands::{CommandContext, CommandHandler, Exclusivity};
-use mediarr_core::events::{EventBus, Received};
 
 use crate::service::MediaServers;
 
@@ -66,51 +65,3 @@ impl CommandHandler for SyncCommand {
     }
 }
 
-/// The folders the files of an import went to, from the event the downloads announce.
-fn imported_folders(body: &serde_json::Value) -> Vec<String> {
-    let mut folders: Vec<String> = body
-        .get("files")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|file| file.get("imported").and_then(serde_json::Value::as_bool) == Some(true))
-        .filter_map(|file| file.get("destination").and_then(serde_json::Value::as_str))
-        .filter_map(|destination| {
-            let normal = destination.replace('\\', "/");
-            normal.rsplit_once('/').map(|(folder, _)| folder.to_string())
-        })
-        .collect();
-    folders.sort();
-    folders.dedup();
-    folders
-}
-
-/// Has the media servers look at the folders of every import, for as long as the process runs.
-pub fn follow_imports(servers: MediaServers, events: &EventBus) {
-    let mut subscription = events.subscribe();
-    let standing = events.clone();
-    tokio::spawn(async move {
-        loop {
-            match subscription.recv().await {
-                Received::Event(event) if event.resource == "downloadImported" => {
-                    if standing.restart_required().is_some() {
-                        continue;
-                    }
-                    let folders = imported_folders(&event.body);
-                    if folders.is_empty() {
-                        continue;
-                    }
-                    let result = servers.scan_paths(&folders).await;
-                    for name in &result.scanned {
-                        tracing::info!(server = %name, folders = ?folders, "media server asked to look at imported files");
-                    }
-                    for reason in &result.skipped {
-                        tracing::debug!(%reason, "media server not asked to look at imported files");
-                    }
-                }
-                Received::Event(_) | Received::Skipped(_) => {}
-                Received::Closed => return,
-            }
-        }
-    });
-}

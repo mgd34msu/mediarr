@@ -76,6 +76,13 @@ export const libraryCountsQuery = () =>
 export interface LibraryView {
   page: number;
   search: string;
+  /** One of the media type's sort keys; the first when left out. */
+  sortBy?: string;
+  descending?: boolean;
+  /** Only titles with a monitored version ("true"), or with none ("false"). */
+  monitored?: "" | "true" | "false";
+  /** `<field>:<value>` of a sortable field of the titles' data. */
+  filter?: string;
 }
 
 export const PAGE_SIZE = 50;
@@ -93,7 +100,15 @@ export const libraryQuery = (mediaType: string, view: LibraryView) =>
   queryOptions({
     queryKey: ["title", "list", mediaType, view],
     queryFn: ({ signal }) =>
-      apiGet<Page<Title>>(withQuery(`/library/${encodeURIComponent(mediaType)}`, { page: view.page, pageSize: PAGE_SIZE, search: view.search }), signal),
+      apiGet<Page<Title>>(withQuery(`/library/${encodeURIComponent(mediaType)}`, {
+          page: view.page,
+          pageSize: PAGE_SIZE,
+          search: view.search,
+          sortBy: view.sortBy,
+          descending: view.descending ? "true" : undefined,
+          monitored: view.monitored,
+          filter: view.filter,
+        }), signal),
     // The page that was showing stays while the next one loads.
     placeholderData: keepPreviousData,
   });

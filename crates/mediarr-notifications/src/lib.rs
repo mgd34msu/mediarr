@@ -33,7 +33,7 @@ pub mod usage;
 
 pub use error::{Error, Result};
 pub use service::Notifications;
-pub use usage::{KodiLibrary, LinkTemplate, NotificationUse};
+pub use usage::{ItemNames, KodiLibrary, LinkTemplate, NotificationUse};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NotificationsExtension;

@@ -359,6 +359,11 @@ impl Target for Discord {
                     &Detail { title, release: release.as_ref(), file: Some(file) },
                 );
             }
+            Body::ImportComplete { title, files, release, .. } => {
+                embed["description"] = headline(title).into();
+                embed["color"] = COLOR_SUCCESS.into();
+                fill(&mut embed, "importFields", &Detail { title, release: release.as_ref(), file: files.first() });
+            }
             Body::ManualInteractionRequired { title, release, messages } => {
                 embed["description"] = format!(
                     "{}\n{}",
@@ -454,6 +459,7 @@ pub const PLEX: Kind = Kind {
         AnnouncementKind::TitleDelete,
         AnnouncementKind::FileDelete,
         AnnouncementKind::FileDeleteForUpgrade,
+        AnnouncementKind::ImportComplete,
     ],
     fields: |_| {
         vec![
@@ -626,9 +632,10 @@ impl Target for Plex {
     async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
         let usage = ctx.usage_of(announcement);
         match &announcement.body {
-            Body::Download { title, .. } | Body::Rename { title, .. } | Body::FileDelete { title, .. } => {
-                self.refresh(ctx, &usage, title).await
-            }
+            Body::Download { title, .. }
+            | Body::ImportComplete { title, .. }
+            | Body::Rename { title, .. }
+            | Body::FileDelete { title, .. } => self.refresh(ctx, &usage, title).await,
             Body::TitleDelete { title, deleted_files, .. } if *deleted_files => {
                 self.refresh(ctx, &usage, title).await
             }
@@ -755,6 +762,7 @@ pub const MEDIA_BROWSER: Kind = Kind {
         AnnouncementKind::HealthIssue,
         AnnouncementKind::HealthRestored,
         AnnouncementKind::ApplicationUpdate,
+        AnnouncementKind::ImportComplete,
     ],
     fields: |_| {
         vec![
@@ -864,6 +872,7 @@ impl Target for MediaBrowser {
             Body::Download { title, is_upgrade, .. } => {
                 self.update(ctx, vec![(path(title), if *is_upgrade { "Modified" } else { "Created" })]).await
             }
+            Body::ImportComplete { title, .. } => self.update(ctx, vec![(path(title), "Created")]).await,
             Body::Rename { title, .. } => self.update(ctx, vec![(path(title), "Modified")]).await,
             Body::FileDelete { title, .. } => self.update(ctx, vec![(path(title), "Modified")]).await,
             Body::TitleDelete { title, .. } => self.update(ctx, vec![(path(title), "Deleted")]).await,
@@ -913,6 +922,7 @@ pub const XBMC: Kind = Kind {
         AnnouncementKind::HealthRestored,
         AnnouncementKind::ApplicationUpdate,
         AnnouncementKind::ManualInteractionRequired,
+        AnnouncementKind::ImportComplete,
     ],
     fields: |_| {
         vec![
@@ -1038,6 +1048,7 @@ impl Target for Xbmc {
         let shown = self.show(ctx, &note.branded, &note.body).await;
         let library = match &announcement.body {
             Body::Download { title, .. }
+            | Body::ImportComplete { title, .. }
             | Body::Rename { title, .. }
             | Body::FileDelete { title, .. }
             | Body::TitleDelete { title, .. } => self.update(ctx, &usage, title).await,
@@ -1075,6 +1086,7 @@ pub const SYNOLOGY: Kind = Kind {
         AnnouncementKind::TitleDelete,
         AnnouncementKind::FileDelete,
         AnnouncementKind::FileDeleteForUpgrade,
+        AnnouncementKind::ImportComplete,
     ],
     fields: |_| {
         vec![Field::checkbox(
@@ -1123,6 +1135,13 @@ impl Target for Synology {
                 }
                 self.index(ctx, "-A", title.path.as_deref().unwrap_or("")).await?;
                 self.index(ctx, "-a", &file.path).await
+            }
+            Body::ImportComplete { title, files, .. } => {
+                self.index(ctx, "-A", title.path.as_deref().unwrap_or("")).await?;
+                for file in files {
+                    self.index(ctx, "-a", &file.path).await?;
+                }
+                Ok(())
             }
             Body::Rename { title, .. } => self.index(ctx, "-A", title.path.as_deref().unwrap_or("")).await,
             Body::FileDelete { file, .. } => self.index(ctx, "-d", &file.path).await,

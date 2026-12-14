@@ -64,6 +64,9 @@ impl Extension for ImportExtension {
         core.health().register(Arc::new(RecyclingBinCheck(core.clone())));
         core.housekeeping().register(Arc::new(OrphanedSubtitlesJob(core.clone())));
         core.commands().register(Arc::new(WantedSearch(pipeline.clone())))?;
+        core.commands().register(Arc::new(TitleSearch(core.clone())))?;
+        core.commands().register(Arc::new(RenameFiles(pipeline.clone())))?;
+        core.commands().register(Arc::new(ManualImportCommand(pipeline.clone())))?;
         core.provide(pipeline);
         Ok(())
     }
@@ -182,5 +185,145 @@ impl mediarr_core::commands::CommandHandler for WantedSearch {
         let cutoff = body.get("cutoff").and_then(serde_json::Value::as_bool).unwrap_or(false);
         let user = ctx.trigger == mediarr_core::commands::Trigger::Manual;
         self.0.search_wanted(media_type, cutoff, user).await.map(Some).map_err(|e| e.to_string())
+    }
+}
+
+/// Looks for releases of one title of any media type, in some of its versions or all of
+/// them, and grabs what is wanted (what approved requests start).
+struct TitleSearch(Core);
+
+#[async_trait::async_trait]
+impl mediarr_core::commands::CommandHandler for TitleSearch {
+    fn name(&self) -> &'static str {
+        "TitleSearch"
+    }
+
+    fn validate(&self, body: &serde_json::Value) -> std::result::Result<(), String> {
+        match body.get("titleId").and_then(serde_json::Value::as_i64) {
+            Some(_) => Ok(()),
+            None => Err("TitleSearch needs a titleId".into()),
+        }
+    }
+
+    async fn run(
+        &self,
+        ctx: &mediarr_core::commands::CommandContext,
+        body: serde_json::Value,
+    ) -> std::result::Result<Option<String>, String> {
+        use mediarr_releases::decision::DecisionSource;
+        use mediarr_releases::search::{ReleaseSearch, SearchRequest};
+        let title_id = body.get("titleId").and_then(serde_json::Value::as_i64).ok_or("TitleSearch needs titleId")?;
+        let search =
+            self.0.service::<ReleaseSearch>().ok_or_else(|| "the release search is not running".to_string())?;
+        let detail = self.0.library().get_title(title_id).await.map_err(|e| e.to_string())?;
+        let asked: Vec<i64> = body
+            .get("versionIds")
+            .and_then(serde_json::Value::as_array)
+            .map(|a| a.iter().filter_map(serde_json::Value::as_i64).collect())
+            .unwrap_or_default();
+        let item_ids: Vec<i64> = body
+            .get("itemIds")
+            .and_then(serde_json::Value::as_array)
+            .map(|a| a.iter().filter_map(serde_json::Value::as_i64).collect())
+            .unwrap_or_default();
+        let source = if ctx.trigger == mediarr_core::commands::Trigger::Manual {
+            DecisionSource::UserInvokedSearch
+        } else {
+            DecisionSource::Search
+        };
+        let mut grabbed = 0;
+        for version in detail.title.versions.iter().filter(|v| asked.is_empty() || asked.contains(&v.id)) {
+            let request =
+                SearchRequest { title_id, version_id: Some(version.id), item_ids: item_ids.clone() };
+            let result = search.automatic(&request, source).await.map_err(|e| e.to_string())?;
+            grabbed += result.grabbed.len();
+        }
+        Ok(Some(format!("Searched for {}, grabbed {grabbed}", detail.title.name)))
+    }
+}
+
+/// The id of the title a command names, by the name each media type's API used for it.
+fn title_id_of(body: &serde_json::Value) -> Option<i64> {
+    ["titleId", "movieId", "seriesId", "artistId"]
+        .iter()
+        .find_map(|key| body.get(*key).and_then(serde_json::Value::as_i64))
+}
+
+/// Renames files of one title as the naming settings say: those named, or all of them.
+struct RenameFiles(Arc<Pipeline>);
+
+#[async_trait::async_trait]
+impl mediarr_core::commands::CommandHandler for RenameFiles {
+    fn name(&self) -> &'static str {
+        "RenameFiles"
+    }
+
+    fn validate(&self, body: &serde_json::Value) -> std::result::Result<(), String> {
+        match title_id_of(body) {
+            Some(_) => Ok(()),
+            None => Err("RenameFiles needs the title: movieId, seriesId, artistId or titleId".into()),
+        }
+    }
+
+    async fn run(
+        &self,
+        _ctx: &mediarr_core::commands::CommandContext,
+        body: serde_json::Value,
+    ) -> std::result::Result<Option<String>, String> {
+        let title = title_id_of(&body).ok_or("RenameFiles needs the title")?;
+        let mut files: Vec<i64> = body
+            .get("files")
+            .and_then(serde_json::Value::as_array)
+            .map(|a| a.iter().filter_map(serde_json::Value::as_i64).collect())
+            .unwrap_or_default();
+        files.extend(body.get("fileId").and_then(serde_json::Value::as_i64));
+        let count = self.0.rename_files(title, &files).await.map_err(|e| e.to_string())?;
+        Ok(Some(format!("Renamed {count} files")))
+    }
+}
+
+/// Imports the files a person chose, for any media type.
+struct ManualImportCommand(Arc<Pipeline>);
+
+#[async_trait::async_trait]
+impl mediarr_core::commands::CommandHandler for ManualImportCommand {
+    fn name(&self) -> &'static str {
+        "ManualImport"
+    }
+
+    fn validate(&self, body: &serde_json::Value) -> std::result::Result<(), String> {
+        serde_json::from_value::<manual::ManualImport>(body.clone())
+            .map(|_| ())
+            .map_err(|e| format!("the manual import is not well formed: {e}"))
+    }
+
+    async fn run(
+        &self,
+        _ctx: &mediarr_core::commands::CommandContext,
+        body: serde_json::Value,
+    ) -> std::result::Result<Option<String>, String> {
+        let request: manual::ManualImport = serde_json::from_value(body).map_err(|e| e.to_string())?;
+        let results = self.0.manual_import(request).await.map_err(|e| e.to_string())?;
+        let imported = results.iter().filter(|r| r.imported).count();
+        let failures: Vec<String> = results
+            .iter()
+            .filter(|r| !r.imported)
+            .map(|r| {
+                format!(
+                    "{}: {}",
+                    r.path,
+                    r.errors
+                        .iter()
+                        .cloned()
+                        .chain(r.rejections.iter().map(|x| x.message.clone()))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                )
+            })
+            .collect();
+        if imported == 0 && !failures.is_empty() {
+            return Err(failures.join("\n"));
+        }
+        Ok(Some(format!("Imported {imported} of {} files", results.len())))
     }
 }
