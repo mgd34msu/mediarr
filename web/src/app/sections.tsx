@@ -9,7 +9,11 @@ const SYSTEM: SectionTab[] = [
   { to: "/system/health", label: t("Health"), icon: "health" },
   { to: "/system/tasks", label: t("Tasks"), icon: "tasks" },
   { to: "/system/queue", label: t("Queue"), icon: "queue" },
-  { to: "/system/subtitle-providers", label: t("Subtitle providers"), icon: "server" },
+  {
+    to: "/system/subtitle-providers",
+    label: t("Subtitle providers"),
+    icon: "server",
+  },
   { to: "/system/logs", label: t("Logs"), icon: "logs" },
   { to: "/system/parse", label: t("Parse"), icon: "search" },
   { to: "/system/backups", label: t("Backups"), icon: "backup" },
@@ -27,17 +31,34 @@ const INDEXERS: SectionTab[] = [
 ];
 
 const SETTINGS: SectionTab[] = [
+  {
+    to: "/settings/migration",
+    label: t("Migrate from arr apps"),
+    icon: "restore",
+  },
   { to: "/settings/general", label: t("General"), icon: "settings" },
   { to: "/settings/ui", label: t("Interface"), icon: "settings" },
-  { to: "/settings/media-management", label: t("Media management"), icon: "folder" },
+  {
+    to: "/settings/media-management",
+    label: t("Media management"),
+    icon: "folder",
+  },
   { to: "/settings/profiles", label: t("Profiles"), icon: "tasks" },
   { to: "/settings/quality", label: t("Quality"), icon: "stats" },
   { to: "/settings/custom-formats", label: t("Custom formats"), icon: "edit" },
   { to: "/settings/root-folders", label: t("Root folders"), icon: "folder" },
-  { to: "/settings/download-clients", label: t("Download clients"), icon: "download" },
+  {
+    to: "/settings/download-clients",
+    label: t("Download clients"),
+    icon: "download",
+  },
   { to: "/settings/connect", label: t("Connect"), icon: "indexer" },
   { to: "/settings/import-lists", label: t("Import lists"), icon: "library" },
-  { to: "/settings/remote-path-mappings", label: t("Remote path mappings"), icon: "folder" },
+  {
+    to: "/settings/remote-path-mappings",
+    label: t("Remote path mappings"),
+    icon: "folder",
+  },
   { to: "/settings/tags", label: t("Tags"), icon: "tag" },
   { to: "/settings/metadata", label: t("Metadata"), icon: "library" },
   { to: "/settings/media-servers", label: t("Media servers"), icon: "server" },
@@ -45,7 +66,6 @@ const SETTINGS: SectionTab[] = [
   { to: "/settings/users", label: t("Users"), icon: "users" },
   { to: "/settings/trash-guides", label: t("TRaSH Guides"), icon: "star" },
   { to: "/settings/maintenance", label: t("Maintenance rules"), icon: "tasks" },
-  { to: "/settings/migration", label: t("Migration"), icon: "restore" },
 ];
 
 const ACTIVITY: SectionTab[] = [
@@ -62,9 +82,19 @@ const WANTED: SectionTab[] = [
   { to: "/wanted/manual-import", label: t("Manual import"), icon: "folder" },
 ];
 
-function Section({ title, tabs, icon }: { title: string; tabs: SectionTab[]; icon: string }) {
+function Section({
+  title,
+  tabs,
+  icon,
+}: {
+  title: string;
+  tabs: SectionTab[];
+  icon: string;
+}) {
   const { pathname } = useLocation();
-  const current = tabs.find((tab) => pathname === tab.to || pathname.startsWith(`${tab.to}/`));
+  const current = tabs.find(
+    (tab) => pathname === tab.to || pathname.startsWith(`${tab.to}/`),
+  );
   usePageTitle(current?.label, title);
   return (
     <>
@@ -75,8 +105,18 @@ function Section({ title, tabs, icon }: { title: string; tabs: SectionTab[]; ico
   );
 }
 
-export const SystemSection = () => <Section title={t("System")} icon="system" tabs={SYSTEM} />;
-export const IndexersSection = () => <Section title={t("Indexers")} icon="indexer" tabs={INDEXERS} />;
-export const SettingsSection = () => <Section title={t("Settings")} icon="settings" tabs={SETTINGS} />;
-export const ActivitySection = () => <Section title={t("Activity")} icon="download" tabs={ACTIVITY} />;
-export const WantedSection = () => <Section title={t("Wanted")} icon="search" tabs={WANTED} />;
+export const SystemSection = () => (
+  <Section title={t("System")} icon="system" tabs={SYSTEM} />
+);
+export const IndexersSection = () => (
+  <Section title={t("Indexers")} icon="indexer" tabs={INDEXERS} />
+);
+export const SettingsSection = () => (
+  <Section title={t("Settings")} icon="settings" tabs={SETTINGS} />
+);
+export const ActivitySection = () => (
+  <Section title={t("Activity")} icon="download" tabs={ACTIVITY} />
+);
+export const WantedSection = () => (
+  <Section title={t("Wanted")} icon="search" tabs={WANTED} />
+);
