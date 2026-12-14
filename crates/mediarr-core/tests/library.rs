@@ -846,3 +846,31 @@ async fn unmapped_folders_of_every_root_folder_are_found_in_work_that_grows_line
     assert!(plain.iter().all(|r| r.unmapped_folders.is_empty()));
     assert_eq!(bed.roots.discovery_work() - before, work);
 }
+
+/// Root folders are listed in one order on every engine: by their path read as text, without
+/// regard to case or to how an accented letter was typed, never in the byte order of one
+/// database or the collation of another.
+#[tokio::test]
+async fn root_folders_are_listed_in_the_same_order_on_every_engine() {
+    let bed = Bed::new().await;
+    let base = bed.folder("order");
+    // Decomposed on purpose: the same folder name typed the other way sorts the same.
+    for name in ["ab", "a-c", "b", "10", "9", "a-b-c", "abc", "E\u{301}te\u{301}", "Zz", "e"] {
+        let path = base.join(name);
+        std::fs::create_dir(&path).unwrap();
+        bed.roots
+            .add(NewRootFolder { media_type: "film".into(), path: text(&path), name: None })
+            .await
+            .unwrap();
+    }
+    let listed: Vec<String> = bed
+        .roots
+        .list(None)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|root| root.path.rsplit('/').next().unwrap().to_string())
+        .collect();
+    // Read without case and composed, the accented name begins with a letter after `z`.
+    assert_eq!(listed, ["10", "9", "a-b-c", "a-c", "ab", "abc", "b", "e", "Zz", "E\u{301}te\u{301}"]);
+}
