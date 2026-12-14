@@ -243,7 +243,7 @@ impl Addic7ed {
         Ok(id)
     }
 
-    fn found(&self, video: &Video, lang: SubLang, page_link: String, download: String, version: &str, uploader: Option<String>, title: Option<&str>) -> Found {
+    fn found(video: &Video, lang: SubLang, page_link: String, download: String, version: &str, uploader: Option<String>, title: Option<&str>) -> Found {
         let mut matches = Vec::new();
         if video.is_episode() {
             matches.extend(["series", "season", "episode", "year"]);
@@ -291,7 +291,7 @@ impl Addic7ed {
             let Some(page_link) = first(cells[2], "a").and_then(|a| attr(a, "href")).map(|h| format!("{SERVER}{}", h.trim_start_matches('/'))) else { continue };
             let Some(download) = first(cells[9], "a").and_then(|a| attr(a, "href")).map(|h| h.trim_start_matches('/').to_string()) else { continue };
             let title = text(cells[2]);
-            out.push(self.found(video, lang, page_link, download, &text(cells[4]), None, Some(&title)));
+            out.push(Self::found(video, lang, page_link, download, &text(cells[4]), None, Some(&title)));
         }
         Ok(out)
     }
@@ -324,7 +324,7 @@ impl Addic7ed {
                 continue;
             };
             let uploader = first(table, "a[href^=\"/user/\"]").map(text).filter(|u| !u.is_empty());
-            out.push(self.found(video, lang, page_link.clone(), download, version.as_deref().unwrap_or_default(), uploader, None));
+            out.push(Self::found(video, lang, page_link.clone(), download, version.as_deref().unwrap_or_default(), uploader, None));
         }
         Ok(out)
     }

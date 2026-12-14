@@ -29,7 +29,8 @@ impl Subx {
         Ok(key)
     }
 
-    async fn query(&self, cx: &Cx, query: &str, video: &Video, kind: &str, season: Option<i32>, episode: Option<i32>, languages: &[SubLang]) -> PResult<Vec<Found>> {
+    async fn query(&self, cx: &Cx, query: &str, video: &Video, season: Option<i32>, episode: Option<i32>, languages: &[SubLang]) -> PResult<Vec<Found>> {
+        let kind = if video.is_episode() { "episode" } else { "movie" };
         let mut params: Vec<(&str, String)> = vec![("limit", "200".into()), ("video_type", kind.into())];
         if let Some(imdb) = &video.imdb_id {
             params.push(("imdb_id", imdb.clone()));
@@ -179,16 +180,16 @@ impl Provider for Subx {
             let found = if video.is_episode() {
                 let title = sanitize_series(raw);
                 let (s, e) = (video.season.unwrap_or(0), video.episode.unwrap_or(0));
-                let mut found = self.query(cx, &format!("{title} S{s:02}E{e:02}"), video, "episode", video.season, video.episode, languages).await?;
+                let mut found = self.query(cx, &format!("{title} S{s:02}E{e:02}"), video, video.season, video.episode, languages).await?;
                 if found.is_empty() {
-                    found = self.query(cx, &format!("{title} S{s:02}"), video, "episode", video.season, None, languages).await?;
+                    found = self.query(cx, &format!("{title} S{s:02}"), video, video.season, None, languages).await?;
                 }
                 if found.is_empty() {
-                    found = self.query(cx, &title, video, "episode", video.season, None, languages).await?;
+                    found = self.query(cx, &title, video, video.season, None, languages).await?;
                 }
                 found
             } else {
-                self.query(cx, raw, video, "movie", None, None, languages).await?
+                self.query(cx, raw, video, None, None, languages).await?
             };
             if !found.is_empty() {
                 return Ok(found);

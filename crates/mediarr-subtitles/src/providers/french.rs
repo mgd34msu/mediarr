@@ -191,7 +191,7 @@ impl Subsynchro {
         cx.text_of(self.req(cx, mediarr_http::Method::GET, url)?).await
     }
 
-    async fn from_film(&self, cx: &Cx, page: &str, matches: &[&str], lang: SubLang) -> PResult<Vec<Found>> {
+    async fn film_entries(&self, cx: &Cx, page: &str, matches: &[&str], lang: SubLang) -> PResult<Vec<Found>> {
         let releases: Vec<(String, String)> = {
             let html = parse_html(page);
             doc_all(&html, "table.liste_release tr.ligne")
@@ -253,7 +253,7 @@ impl Subsynchro {
                 matches.push("year");
             }
             let film = if direct { page.clone() } else { self.soup(cx, &url).await? };
-            out.extend(self.from_film(cx, &film, &matches, lang).await?);
+            out.extend(self.film_entries(cx, &film, &matches, lang).await?);
         }
         Ok(out)
     }

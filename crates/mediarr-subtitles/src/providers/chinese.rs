@@ -78,8 +78,7 @@ fn matches_of(video: &Video, release: &str, year: Option<i32>) -> Vec<String> {
     matches.into_iter().collect()
 }
 
-fn found(provider: &'static str, id: String, lang: SubLang, release: &str, link: &str, video: &Video, year: Option<i32>, data: Value) -> Found {
-    let matches = matches_of(video, release, year);
+fn found(provider: &'static str, id: String, lang: SubLang, release: &str, link: &str, matches: &[String], data: Value) -> Found {
     let keys: Vec<&str> = matches.iter().map(String::as_str).collect();
     let mut found = Found::new(provider, id, lang).release(release.to_string()).link(link.to_string()).matched(&keys).data(data);
     found.own_matches = true;
@@ -153,7 +152,7 @@ impl SubHd {
                 let Some(language) = Language::from_code2(code) else { continue };
                 let Some(lang) = super::util::asked_as(languages, &language, false, false) else { continue };
                 let data = json!({ "sid": sid, "language": code, "episode": video.episode });
-                out.push(found("subhd", format!("{sid}:{code}"), lang, &release, &page_link, video, year, data));
+                out.push(found("subhd", format!("{sid}:{code}"), lang, &release, &page_link, &matches_of(video, &release, year), data));
             }
         }
         Ok(out)
@@ -568,7 +567,7 @@ fn zimuku_pick(members: &[Member], code: &str, mixed: bool) -> Option<Vec<u8>> {
     {
         candidates.retain(|c| c.3 == [w]);
     }
-    candidates.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    candidates.sort_by_key(|c| std::cmp::Reverse((c.0, c.1)));
     let language = Language::from_code2(code);
     candidates.into_iter().map(|c| c.2).find(|m| readable(&m.data, language.as_ref())).map(|m| m.data.clone())
 }
@@ -719,7 +718,7 @@ impl Zimuku {
                 let Some(language) = Language::from_code2(code) else { continue };
                 let Some(lang) = super::util::asked_as(languages, &language, false, false) else { continue };
                 let data = json!({ "page": sub_page, "referer": link, "language": code, "mixed": china && hongkong });
-                out.push(found("zimuku", format!("{sub_page}#{code}"), lang, &name, &sub_page, video, year, data));
+                out.push(found("zimuku", format!("{sub_page}#{code}"), lang, &name, &sub_page, &matches_of(video, &name, year), data));
             }
         }
         Ok(out)

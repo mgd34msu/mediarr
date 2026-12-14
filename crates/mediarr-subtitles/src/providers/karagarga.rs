@@ -79,7 +79,7 @@ impl Karagarga {
         Ok(page)
     }
 
-    async fn from_forum(&self, cx: &Cx, url: &str, lang: SubLang) -> PResult<Vec<(i64, Found)>> {
+    async fn forum_entries(&self, cx: &Cx, url: &str, lang: SubLang) -> PResult<Vec<(i64, Found)>> {
         let page = self.cached_get(cx, url, &[]).await?;
         let html = parse_html(&page);
         let mut seen = Vec::new();
@@ -153,7 +153,7 @@ impl Provider for Karagarga {
         };
         let mut found = Vec::new();
         for url in urls {
-            found.extend(self.from_forum(cx, &url, lang).await?);
+            found.extend(self.forum_entries(cx, &url, lang).await?);
         }
         found.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
         Ok(found.into_iter().take(1).map(|(_, f)| f).collect())
