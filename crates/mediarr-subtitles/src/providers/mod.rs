@@ -21,6 +21,7 @@ mod betaseries;
 mod bsplayer;
 mod bulgarian;
 pub mod captcha;
+mod chinese;
 mod classic;
 mod embedded;
 mod french;
@@ -638,6 +639,12 @@ impl Req {
         if header.is_empty() { self } else { self.header("Cookie", &header) }
     }
 
+    /// Hands back a redirect as it is, for reading the cookies it sets.
+    pub fn without_redirects(mut self) -> Self {
+        self.inner = self.inner.without_redirects();
+        self
+    }
+
     pub fn browser(self) -> Self {
         self.header("User-Agent", BROWSER_AGENT)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -690,6 +697,8 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(bulgarian::VladoonMooo),
         Arc::new(bulgarian::YavkaNet),
         Arc::new(embedded::Embedded),
+        Arc::new(chinese::SubHd),
+        Arc::new(chinese::Zimuku),
         Arc::new(classic::Shooter),
         Arc::new(classic::TvSubtitles),
         Arc::new(classic::YifySubtitles),

@@ -131,6 +131,8 @@ pub struct Request {
     pub headers: HeaderMap,
     pub body: Option<Bytes>,
     pub timeout: Option<Duration>,
+    /// Whether [`HttpClient::execute`] follows redirects (it does unless told otherwise).
+    pub follow_redirects: bool,
 }
 
 impl Request {
@@ -139,7 +141,7 @@ impl Request {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(Error::InvalidUrl(url.to_string()));
         }
-        Ok(Self { method, url, headers: HeaderMap::new(), body: None, timeout: None })
+        Ok(Self { method, url, headers: HeaderMap::new(), body: None, timeout: None, follow_redirects: true })
     }
 
     pub fn get(url: &str) -> Result<Self> {
@@ -200,6 +202,13 @@ impl Request {
 
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    /// Hands back a redirect as it is instead of following it, for callers that must read
+    /// what the redirect itself says (its cookies, where it points).
+    pub fn without_redirects(mut self) -> Self {
+        self.follow_redirects = false;
         self
     }
 }
@@ -651,7 +660,7 @@ impl HttpClient {
 
             let status = response.status();
             let location = response.headers().get(LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string);
-            let (true, Some(location)) = (status.is_redirection(), location) else {
+            let (true, true, Some(location)) = (req.follow_redirects, status.is_redirection(), location) else {
                 return Ok(Response { inner: response });
             };
             let Ok(next) = req.url.join(&location) else {

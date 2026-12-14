@@ -68,7 +68,7 @@ fn collect(bytes: &[u8], prefix: &str, depth: u8, out: &mut Vec<Member>) -> Resu
                 if file.is_dir() {
                     continue;
                 }
-                let name = file.name().map(|n| n.to_string()).unwrap_or_default();
+                let name = zip_name(file.name_raw()).unwrap_or_else(|| file.name().map(|n| n.to_string()).unwrap_or_default());
                 let mut data = Vec::new();
                 if file.take(MEMBER_LIMIT).read_to_end(&mut data).is_ok() {
                     found.push(Member { name, data });
@@ -118,6 +118,18 @@ fn collect(bytes: &[u8], prefix: &str, depth: u8, out: &mut Vec<Member>) -> Resu
         }
     }
     Ok(())
+}
+
+/// A ZIP member's name as written: UTF-8 when it is, otherwise in the local code page of the
+/// machine that made the archive (GBK, Big5, Shift_JIS, Windows code pages), as guessed.
+fn zip_name(raw: &[u8]) -> Option<String> {
+    if let Ok(name) = std::str::from_utf8(raw) {
+        return Some(name.to_string());
+    }
+    let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
+    detector.feed(raw, true);
+    let (name, _, bad) = detector.guess(None, chardetng::Utf8Detection::Deny).decode(raw);
+    (!bad).then(|| name.into_owned())
 }
 
 fn kind_of_name(name: &str) -> bool {
