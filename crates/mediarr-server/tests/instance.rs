@@ -438,6 +438,7 @@ fn a_started_program_ends_with_a_killed_test_and_never_holds_its_lock() {
         std::thread::sleep(Duration::from_secs(120));
         // Not reached when the test passes: the outer test kills this process long before.
         let _ = started.kill();
+        let _ = started.wait();
         panic!("this copy was not killed");
     }
 

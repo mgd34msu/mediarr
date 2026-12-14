@@ -123,7 +123,9 @@ pub async fn lift_safe_mode(overrides: &Overrides) -> Result<Lifted, StartError>
     let db_lock = match mediarr_db::lock_instance(&database, &fs).await {
         Ok(held) => held,
         Err(mediarr_db::Error::InUse(who)) => {
-            return Err(StartError::Core(mediarr_core::Error::AlreadyRunning(format!("{who}; stop it first"))));
+            return Err(StartError::Core(mediarr_core::Error::AlreadyRunning(format!(
+                "{who}; stop it first"
+            ))));
         }
         Err(e) => return Err(StartError::Core(e.into())),
     };
@@ -264,6 +266,7 @@ pub async fn serve(
         data_dir = %config.data_dir.display(),
         database = ?config.database,
         safe_mode = config.safe_mode,
+        workers = config.workers,
         version = env!("CARGO_PKG_VERSION"),
         "mediarr listening"
     );

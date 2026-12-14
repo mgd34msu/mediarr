@@ -656,6 +656,102 @@ fn cleansing_replaces_exactly_the_secret_and_leaves_the_rest_of_the_message() {
     }
 }
 
+/// Every name a secret is given under, written every way names are written, in every place a
+/// name and its value stand: the value goes, the name and everything around it stay. Names
+/// that only look alike keep their values.
+#[test]
+fn every_secret_name_is_removed_in_every_place_and_spelling() {
+    let words = [
+        "secret",
+        "token",
+        "password",
+        "passwd",
+        "passwrd",
+        "apikey",
+        "passkey",
+        "authkey",
+        "rsskey",
+        "privatekey",
+        "authorization",
+        "cookie",
+        "session",
+        "credential",
+    ];
+    // How a name is built around the word: alone, with a prefix and a suffix, capitalised.
+    let spellings = |word: &str| {
+        let upper = word.to_uppercase();
+        let title = format!("{}{}", word[..1].to_uppercase(), &word[1..]);
+        vec![
+            word.to_string(),
+            upper.clone(),
+            format!("client_{word}"),
+            format!("x-{word}"),
+            format!("my{title}"),
+            format!("{word}_id"),
+            format!("PG{upper}"),
+        ]
+    };
+    // Where a name and its value stand, with the value written `V`. What is before the name
+    // and after the value stays; the value goes, with its quotes or without them.
+    let places = [
+        "http://host/api?{name}=V&mode=queue",
+        "http://host/api?mode=queue&{name}=V",
+        "Host=db;{name}=V;Port=5432",
+        "{name} = \"V\" in the file",
+        "{name}='V'",
+        "{\"{name}\":\"V\",\"other\":\"kept\"}",
+        "{\"{name}\": V}",
+        "body {\\\"{name}\\\":\\\"V\\\"}",
+        "{name}: V",
+    ];
+    let mut checked = 0;
+    for word in words {
+        for name in spellings(word) {
+            for written in places {
+                // A JSON number is a value too.
+                let value = if written.ends_with(": V}") { "7300042" } else { "73s3cr3t" };
+                let message = written.replace('V', value).replace("{name}", &name);
+                let cleansed = cleanse(&message);
+                let what = format!("the value under {name:?} in {written:?}: {cleansed:?}");
+                let (before, after) = written.split_once('V').unwrap();
+                let after = after.trim_start_matches(['"', '\\', '\'']);
+                assert!(!cleansed.contains(value) && cleansed.contains("(removed)"), "{what}");
+                let before = before.replace("{name}", &name);
+                assert!(cleansed.starts_with(before.trim_end_matches(['"', '\\', '\''])), "{what}");
+                assert!(cleansed.ends_with(after), "{what}");
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 14 * 7 * 9);
+
+    // The name and password in front of the host of any address.
+    for address in [
+        "postgres://mediarr:s3cr3t@db:5432/mediarr",
+        "http://user:s3cr3t@host/x",
+        "ftp://s3cr3t@host",
+        "sftp://a.b-c:s3cr3t@host:22/",
+    ] {
+        let cleansed = cleanse(&format!("connecting to {address} now"));
+        assert!(!cleansed.contains("s3cr3t") && cleansed.contains("(removed)@"), "{cleansed}");
+        assert!(cleansed.ends_with(" now"), "{cleansed}");
+        checked += 1;
+    }
+    // Names that are not names of secrets keep their values.
+    for (message, why) in [
+        ("usetoken=yes", "a switch that mentions a token"),
+        ("get_token=yes", "a switch that mentions a token"),
+        ("mode=queue&title=Secretary", "a value that contains a word, under another name"),
+        ("tokens_left == 3", "a comparison"),
+        ("http://host/path", "an address without a name in front of the host"),
+        ("keypass=open", "a word that is not one of the secret words"),
+    ] {
+        assert_eq!(cleanse(message), message, "{why}");
+        checked += 1;
+    }
+    assert_eq!(checked, 14 * 7 * 9 + 4 + 6);
+}
+
 #[tokio::test]
 async fn secrets_reach_neither_the_log_file_nor_the_database() {
     let rig = Rig::new().await;
@@ -822,6 +918,45 @@ async fn records_are_paged_newest_first_and_filtered_by_lowest_level() {
         .unwrap();
     assert_eq!(both.total, 4);
     assert_eq!(numbers(&both.records), ["event 13"]);
+}
+
+/// A page past every list is refused as invalid, and up to it an empty page, never a crash.
+#[tokio::test]
+async fn page_numbers_beyond_any_log_are_answered_not_crashed_on() {
+    let rig = Rig::new().await;
+    rig.report(|| tracing::warn!("the only record"));
+    rig.logs.flush().await;
+    let max = mediarr_core::paging::MAX_PAGE;
+    for (page, page_size) in [(max, 1000), (max, u64::MAX), (2, u64::MAX)] {
+        let found = rig.logs.list(&LogQuery { page, page_size, ..LogQuery::default() }).await.unwrap();
+        assert_eq!((found.total, found.records.len()), (1, 0), "page {page} of {page_size}");
+    }
+    for page in [max + 1, i64::MAX as u64, u64::MAX] {
+        let logs = rig.logs.clone();
+        let outcome = tokio::spawn(async move {
+            logs.list(&LogQuery { page, page_size: 1000, ..LogQuery::default() }).await
+        })
+        .await
+        .expect("listing does not panic");
+        assert!(matches!(outcome, Err(Error::Invalid(_))), "page {page}: {outcome:?}");
+    }
+}
+
+/// A NUL cannot be stored in PostgreSQL text: a message with one is kept with the
+/// replacement character in its place, and a search with one finds it on both engines,
+/// rather than failing on one of them.
+#[tokio::test]
+async fn a_search_with_a_nul_finds_what_was_stored_with_one() {
+    let rig = Rig::new().await;
+    rig.report(|| {
+        tracing::info!("before\0after");
+        tracing::info!("before and after");
+    });
+    rig.logs.flush().await;
+    let found =
+        rig.logs.list(&LogQuery { search: Some("e\0a".into()), ..LogQuery::default() }).await.unwrap();
+    let messages: Vec<String> = found.records.into_iter().map(|r| r.message).collect();
+    assert_eq!(messages, ["before\u{fffd}after"]);
 }
 
 #[tokio::test]

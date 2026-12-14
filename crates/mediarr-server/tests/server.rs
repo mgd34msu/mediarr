@@ -84,14 +84,26 @@ fn every_option_can_be_given_on_the_command_line() {
 
 #[tokio::test]
 async fn the_configuration_file_in_the_data_directory_is_used() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = mediarr_testkit::scratch();
     std::fs::write(
         dir.path().join("config.toml"),
         "safe-mode = true\nworkers = 2\n[server]\nurl-base = \"apps/mediarr/\"\n",
     )
     .unwrap();
-    let overrides = Overrides { data_dir: Some(dir.path().to_path_buf()), ..Default::default() };
-    // The file decides which database is used, so this test is about the default one.
+    let mut overrides = Overrides { data_dir: Some(dir.path().to_path_buf()), ..Default::default() };
+    // On the database under test: on PostgreSQL the test's own, given as the environment
+    // would give it, so that no run opens a database of the other engine.
+    let _database = match mediarr_testkit::backend_under_test() {
+        mediarr_db::Backend::Sqlite => None,
+        mediarr_db::Backend::Postgres => {
+            let database = mediarr_testkit::TestDb::empty().await;
+            let mediarr_db::DbConfig::Postgres { url, schema } = database.config().clone() else {
+                panic!("the PostgreSQL test database has a PostgreSQL configuration")
+            };
+            (overrides.postgres_url, overrides.postgres_schema) = (Some(url), schema);
+            Some(database)
+        }
+    };
     let core = mediarr_server::open(&overrides, mediarr_server::media_modules()).await.unwrap();
     assert!(core.config().safe_mode && core.fs().safe_mode());
     assert_eq!((core.config().workers, core.config().url_base.as_str()), (2, "/apps/mediarr"));
@@ -110,7 +122,7 @@ async fn safe_mode_closes_the_filesystem_and_outbound_writes_together() {
         .respond_with(wiremock::ResponseTemplate::new(200))
         .mount(&elsewhere)
         .await;
-    let outside = tempfile::tempdir().unwrap();
+    let outside = mediarr_testkit::scratch();
     let file = outside.path().join("library-file.mkv");
     std::fs::write(&file, b"original").unwrap();
     let post =
@@ -157,7 +169,7 @@ async fn safe_mode_closes_the_filesystem_and_outbound_writes_together() {
 /// A data directory that holds imported data stays in safe mode whatever the command line says.
 #[tokio::test]
 async fn a_marked_data_directory_is_always_in_safe_mode() {
-    let outside = tempfile::tempdir().unwrap();
+    let outside = mediarr_testkit::scratch();
     let file = outside.path().join("library-file.mkv");
     std::fs::write(&file, b"original").unwrap();
 

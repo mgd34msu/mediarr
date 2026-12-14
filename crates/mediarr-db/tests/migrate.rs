@@ -261,7 +261,7 @@ async fn configuration_errors_are_reported_without_leaking_the_password() {
 /// This holds whichever database the rest of the suite runs on; it opens no database.
 #[tokio::test]
 async fn safe_mode_keeps_a_sqlite_database_inside_the_data_directory() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = mediarr_testkit::scratch();
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let data = root.join("data");
     std::fs::create_dir(&data).unwrap();
@@ -370,4 +370,67 @@ async fn a_rule_checked_before_writing_holds_when_two_write_at_once() {
     }
     assert!(emptied.is_empty(), "rounds in which the rule did not hold: {emptied:?}");
     assert_eq!(count(test.db(), "widget").await.unwrap(), 40);
+}
+
+/// A PostgreSQL server that takes the connection and never answers is given up on within a
+/// short time, with a message that says which server and what to check, instead of the pool
+/// waiting half a minute and reporting a timeout of its own.
+#[tokio::test]
+async fn a_postgres_server_that_does_not_answer_is_named_within_seconds() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Takes connections and keeps them open without a word.
+    let held = std::thread::spawn(move || {
+        let mut open = Vec::new();
+        for stream in listener.incoming().take(4) {
+            open.push(stream);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    });
+    let config =
+        DbConfig::Postgres { url: format!("postgres://mediarr:pw@127.0.0.1:{port}/mediarr"), schema: None };
+    let started = std::time::Instant::now();
+    let outcome = Db::connect(&config, &mediarr_testkit::fs()).await;
+    let waited = started.elapsed();
+    match outcome {
+        Err(Error::Unreachable(message)) => {
+            assert!(
+                message.contains(&format!("127.0.0.1:{port}")) && message.contains("did not answer"),
+                "{message}"
+            );
+            assert!(!message.contains("pw@"), "{message}");
+        }
+        other => panic!("expected the server to be reported as not answering, got {other:?}"),
+    }
+    assert!(waited < std::time::Duration::from_secs(20), "it took {waited:?}");
+    drop(held);
+}
+
+/// A schema that does not exist is named as such, with what to do about it, before anything
+/// is created; and so is a schema name that is not one.
+#[tokio::test]
+async fn a_postgres_schema_that_does_not_exist_is_named_as_missing() {
+    if mediarr_testkit::backend_under_test() != Backend::Postgres {
+        // Without a server there is no schema to look for; the name is still checked first.
+        let config = DbConfig::Postgres {
+            url: "postgres://mediarr@127.0.0.1:1/mediarr".into(),
+            schema: Some("not a name; DROP".into()),
+        };
+        let outcome = Db::connect(&config, &mediarr_testkit::fs()).await;
+        assert!(matches!(&outcome, Err(Error::Config(m)) if m.contains("not a name; DROP")), "{outcome:?}");
+        return;
+    }
+    let db = TestDb::empty().await;
+    let DbConfig::Postgres { url, .. } = db.config().clone() else {
+        unreachable!("the backend is PostgreSQL")
+    };
+    let missing = format!("absent_{}", std::process::id());
+    let config = DbConfig::Postgres { url, schema: Some(missing.clone()) };
+    match Db::connect(&config, &mediarr_testkit::fs()).await {
+        Err(Error::Config(message)) => {
+            assert!(message.contains(&format!("the schema {missing} does not exist")), "{message}");
+            assert!(message.contains("CREATE SCHEMA"), "{message}");
+        }
+        other => panic!("expected the schema to be reported missing, got {other:?}"),
+    }
 }

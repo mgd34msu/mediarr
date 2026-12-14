@@ -17,7 +17,7 @@ struct World {
 
 /// A data directory and, beside it, a "library" holding one file and one directory with a file.
 fn world() -> World {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap()).unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let app_data = root.join("config");
     let library = root.join("library");
@@ -227,6 +227,33 @@ async fn a_gate_that_only_reads_refuses_every_change_everywhere() {
         assert!(!fs.is_app_data(&w.app_data));
         assert_eq!(fs.read(&w.library.join("file.mkv")).await.unwrap(), b"original");
     }
+
+    // The calls that make the same kinds of change by other means.
+    let w = world();
+    let fs = Fs::read_only();
+    let mut refused = 0;
+    for base in [&w.library, &w.app_data] {
+        let before = snapshot(base);
+        let file = base.join("file.mkv");
+        let results = [
+            ("write_atomic", fs.write_atomic(&file, b"changed").await),
+            ("create_new", fs.create_new(&base.join("new.bin")).await.map(drop)),
+            ("open_append", fs.open_append(&file).await.map(drop)),
+            ("create_dir", fs.create_dir(&base.join("made")).await),
+            ("database_file", fs.database_file(&file).map(drop)),
+            ("lock_exclusive", fs.lock_exclusive(&base.join("app.lock")).await.map(drop)),
+        ];
+        for (name, result) in results {
+            assert!(
+                matches!(result, Err(FsError::SafeMode { .. })),
+                "{name} in {}: {result:?}",
+                base.display()
+            );
+            refused += 1;
+        }
+        assert_eq!(before, snapshot(base), "something changed {}", base.display());
+    }
+    assert_eq!((refused, fs.refused_count()), (12, 12));
 }
 
 /// Every way of naming a path that leads out of the data directory through a link inside it.
@@ -587,7 +614,7 @@ async fn a_data_directory_that_is_a_filesystem_root_makes_safe_mode_refuse_every
 
 #[tokio::test]
 async fn safe_mode_creates_its_own_data_directory_and_nothing_beside_it() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap()).unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let app_data = root.join("not/yet/there");
     let fs = Fs::new(FsConfig { safe_mode: true, app_data: app_data.clone() });
@@ -677,7 +704,7 @@ async fn swapping_a_parent_of_the_data_directory_does_not_carry_its_creation_els
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap()).unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let (parent, aside, elsewhere) = (root.join("parent"), root.join("parent-aside"), root.join("library"));
     std::fs::create_dir(&parent).unwrap();

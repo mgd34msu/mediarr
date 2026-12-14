@@ -1,5 +1,6 @@
 //! Mediarr with the test media type added, for tests of the interface. Not shipped.
 
+use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -10,7 +11,8 @@ use mediarr_server::{Cli, finish_logging, init_logging, media_modules, serve, st
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     if let Err(e) = init_logging(&cli).await {
-        eprintln!("mediarr: {e}");
+        // Logging is what could not be set up, so this is said without it.
+        let _ = writeln!(std::io::stderr(), "mediarr: {e}");
         return ExitCode::FAILURE;
     }
     let mut modules = media_modules();
