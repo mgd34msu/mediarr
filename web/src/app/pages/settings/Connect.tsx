@@ -32,6 +32,7 @@ const notificationsQuery = () =>
 const TRIGGERS = [
   { key: "onGrab", announcement: "grab", label: "On Grab", help: "When a release is sent to a download client" },
   { key: "onDownload", announcement: "download", label: "On Import", help: "When a file is imported" },
+  { key: "onImportComplete", announcement: "importComplete", label: "On Import Complete", help: "When every file of a download has been imported" },
   { key: "onUpgrade", announcement: "upgrade", label: "On Upgrade", help: "When a file is imported in place of another", needs: "onDownload" },
   { key: "onRename", announcement: "rename", label: "On Rename", help: "When files are renamed" },
   { key: "onTitleAdded", announcement: "titleAdded", label: "On Title Added", help: "When a title is added to the library" },

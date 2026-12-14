@@ -65,6 +65,7 @@ pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
         AnnouncementKind::HealthRestored => t.on_health_restored,
         AnnouncementKind::ApplicationUpdate => t.on_application_update,
         AnnouncementKind::ManualInteractionRequired => t.on_manual_interaction_required,
+        AnnouncementKind::ImportComplete => t.on_import_complete,
     };
     if !on {
         return false;

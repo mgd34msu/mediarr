@@ -175,6 +175,62 @@ fn environment(ctx: &Ctx, announcement: &Announcement, usage: &NotificationUse) 
             env.put("Release_CustomFormatScore", &release.custom_format_score.to_string());
             env
         }
+        Body::ImportComplete { title, items, files, release, source_path, destination_path } => {
+            let mut env = Env::new(usage, ctx, "Download");
+            env.title(usage, title, true, false, false);
+            let group = format!("{}File", usage.file_label());
+            let joined = |f: &dyn Fn(&FileInfo) -> String| files.iter().map(f).collect::<Vec<_>>().join("|");
+            env.file_var("Ids", &joined(&|f| f.id.to_string()));
+            env.file_var("Count", &files.len().to_string());
+            env.file_var("RelativePaths", &joined(&|f| f.relative_path.clone()));
+            env.file_var("Paths", &joined(&|f| f.path.clone()));
+            env.items(usage, &group, items, true);
+            env.file_var("Qualities", &joined(&|f| f.quality.clone().unwrap_or_default()));
+            env.file_var("QualityVersions", &joined(&|f| f.quality_version.to_string()));
+            env.file_var("ReleaseGroups", &joined(&|f| f.release_group.clone().unwrap_or_default()));
+            env.file_var("SceneNames", &joined(&|f| f.scene_name.clone().unwrap_or_default()));
+            env.client(release.as_ref());
+            let first = files.first();
+            env.put(
+                "Release_Group",
+                release
+                    .as_ref()
+                    .and_then(|r| r.release_group.as_deref())
+                    .or_else(|| first.and_then(|f| f.release_group.as_deref()))
+                    .unwrap_or(""),
+            );
+            env.put(
+                "Release_Quality",
+                release
+                    .as_ref()
+                    .and_then(|r| r.quality.as_deref())
+                    .or_else(|| first.and_then(|f| f.quality.as_deref()))
+                    .unwrap_or(""),
+            );
+            env.put(
+                "Release_QualityVersion",
+                &release
+                    .as_ref()
+                    .map(|r| r.quality_version)
+                    .or_else(|| first.map(|f| f.quality_version))
+                    .unwrap_or(1)
+                    .to_string(),
+            );
+            match release {
+                Some(release) => env.release(release),
+                None => {
+                    env.put("Release_Indexer", "");
+                    env.put("Release_Size", "");
+                    env.put("Release_Title", "");
+                }
+            }
+            let folder_of = |path: &str| Path::new(path).parent().and_then(Path::to_str).unwrap_or("").to_string();
+            env.put("SourcePath", source_path);
+            env.put("SourceFolder", &folder_of(source_path));
+            env.put("DestinationPath", destination_path);
+            env.put("DestinationFolder", &folder_of(destination_path));
+            env
+        }
         Body::Download { title, items, file, release, deleted_files, is_upgrade } => {
             let mut env = Env::new(usage, ctx, "Download");
             env.put("IsUpgrade", if *is_upgrade { "True" } else { "False" });
@@ -521,6 +577,20 @@ pub fn payload(ctx: &Ctx, announcement: &Announcement) -> Value {
             put("downloadClientType", release.download_client_type.clone().into());
             put("downloadId", release.download_id.clone().into());
             put("customFormatInfo", format_info(&release.custom_formats, release.custom_format_score));
+        }
+        Body::ImportComplete { title, items, files, release, source_path, destination_path } => {
+            put("eventType", event("Download"));
+            put(&camel, title_object(title));
+            if let Some(names) = usage.items {
+                put(names.list, item_list(title, items));
+            }
+            put(&format!("{}Files", usage.file_camel()), files.iter().map(file_object).collect::<Vec<_>>().into());
+            put("release", grabbed_release(release.as_ref()));
+            put("downloadClient", release.as_ref().and_then(|r| r.download_client.clone()).into());
+            put("downloadClientType", release.as_ref().and_then(|r| r.download_client_type.clone()).into());
+            put("downloadId", release.as_ref().and_then(|r| r.download_id.clone()).into());
+            put("sourcePath", source_path.clone().into());
+            put("destinationPath", destination_path.clone().into());
         }
         Body::Download { title, items, file, release, deleted_files, is_upgrade } => {
             put("eventType", event("Download"));

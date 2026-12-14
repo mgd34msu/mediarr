@@ -30,6 +30,7 @@ pub mod notification {
         pub on_health_restored: bool,
         pub on_application_update: bool,
         pub on_manual_interaction_required: bool,
+        pub on_import_complete: bool,
         /// Ids of the tags that limit the titles it is told about.
         pub tags: Json,
         pub created_at: DateTimeUtc,

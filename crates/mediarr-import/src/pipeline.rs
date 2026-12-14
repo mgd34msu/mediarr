@@ -654,6 +654,58 @@ impl Pipeline {
         })
     }
 
+    /// Tells that every file of a download was imported (upstream's `DownloadCompletedEvent`
+    /// and `OnImportComplete`): one announcement with all the files and what they hold.
+    async fn announce_complete(&self, job: &ImportJob, title_id: i64, results: &[ImportResult], grab: Option<&GrabInfo>) {
+        let Ok(detail) = self.core.library().get_title(title_id).await else { return };
+        let mut records = Vec::new();
+        for id in results.iter().filter(|r| r.imported).filter_map(|r| r.file_id) {
+            if let Ok(record) = self.core.files().get(id).await {
+                records.push(record);
+            }
+        }
+        let Some(first) = records.first() else { return };
+        let version = detail.title.versions.iter().find(|v| v.id == first.version_id).cloned();
+        let formats = self.releases.custom_formats(&detail.title.media_type).await.unwrap_or_default();
+        let mut item_ids: Vec<i64> = Vec::new();
+        for record in &records {
+            for id in &record.item_ids {
+                if !item_ids.contains(id) {
+                    item_ids.push(*id);
+                }
+            }
+        }
+        let source_path = job.output_path.clone();
+        let destination_path = results
+            .iter()
+            .filter_map(|r| r.destination.as_deref())
+            .filter_map(|d| Path::new(d).parent())
+            .map(|p| p.display().to_string())
+            .next()
+            .or_else(|| version.as_ref().map(|v| v.path.clone()))
+            .unwrap_or_default();
+        let files: Vec<FileInfo> = records
+            .iter()
+            .map(|record| {
+                let source = results
+                    .iter()
+                    .find(|r| r.file_id == Some(record.id))
+                    .map(|r| r.path.clone());
+                file_info(record, &format_names(&formats, &record.custom_formats), source)
+            })
+            .collect();
+        let title = title_info(&self.core, &detail.title, version.as_ref()).await;
+        let release = grab.map(|g| release_info(g, Some(first.quality_name.clone()), &[], 0));
+        self.core.events().announce(Body::ImportComplete {
+            title,
+            items: item_infos(&detail.items, &item_ids),
+            files,
+            release,
+            source_path,
+            destination_path,
+        });
+    }
+
     /// Transfers the file, through the import script when one is set.
     #[allow(clippy::too_many_arguments)]
     async fn put_in_place(
@@ -918,6 +970,13 @@ impl Importer for DownloadImporter {
         // Samples and other files the decisions turned down permanently do not hold the
         // download back once something of it was imported.
         let imported_any = results.iter().any(|r| r.imported);
+        let complete = imported_any
+            && results
+                .iter()
+                .all(|r| r.imported || (r.errors.is_empty() && r.rejections.iter().all(|x| x.kind != "temporary")));
+        if complete {
+            pipeline.announce_complete(job, title_id, &results, announced_grab.as_ref()).await;
+        }
         let already = !imported_any
             && results.iter().all(|r| r.rejections.iter().any(|x| x.reason == "alreadyImported"));
         let files: Vec<ImportedFile> = results

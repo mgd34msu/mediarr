@@ -27,6 +27,8 @@ pub struct Triggers {
     pub on_health_restored: bool,
     pub on_application_update: bool,
     pub on_manual_interaction_required: bool,
+    /// Every file of a download was imported (upstream's `OnImportComplete`).
+    pub on_import_complete: bool,
 }
 
 impl Triggers {
@@ -44,6 +46,7 @@ impl Triggers {
             || self.on_health_restored
             || self.on_application_update
             || self.on_manual_interaction_required
+            || self.on_import_complete
     }
 }
 

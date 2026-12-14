@@ -170,6 +170,14 @@ pub fn describe(announcement: &Announcement, usage: &NotificationUse, app: &AppI
             format!("The following issue is now resolved: {}", issue.message),
         ),
         Body::ApplicationUpdate { message, .. } => ("Application Updated".to_string(), message.clone()),
+        Body::ImportComplete { title, items, files, release, .. } => {
+            let (quality, version) = match (release, files.first()) {
+                (Some(release), _) if release.quality.is_some() => (release.quality.as_deref(), release.quality_version),
+                (_, Some(file)) => (file.quality.as_deref(), file.quality_version),
+                _ => (None, 1),
+            };
+            ("Import Complete".to_string(), items_release_line(title, items, quality, version))
+        }
         Body::ManualInteractionRequired { title, release, .. } => (
             "Manual Interaction".to_string(),
             match title {

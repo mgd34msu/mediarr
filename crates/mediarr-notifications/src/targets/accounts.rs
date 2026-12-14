@@ -203,7 +203,7 @@ impl Target for Twitter {
         let app = &ctx.app.name;
         let text = match &announcement.body {
             Body::Grab { .. } => format!("[{app}] Grabbed: {}", note.body),
-            Body::Download { .. } => format!("[{app}] Imported: {}", note.body),
+            Body::Download { .. } | Body::ImportComplete { .. } => format!("[{app}] Imported: {}", note.body),
             Body::TitleAdded { title } => format!("[{app}] Added: {}", title.name),
             Body::FileDelete { .. } => format!("{}: {}", note.title, note.body),
             Body::TitleDelete { .. } => format!("{}: {}", note.title, note.body),
@@ -298,6 +298,7 @@ pub const TRAKT: Kind = Kind {
         AnnouncementKind::FileDelete,
         AnnouncementKind::FileDeleteForUpgrade,
         AnnouncementKind::TitleDelete,
+        AnnouncementKind::ImportComplete,
     ],
     fields: |_| {
         vec![
@@ -524,6 +525,10 @@ impl Target for Trakt {
         match &announcement.body {
             Body::Download { title, file, .. } => {
                 self.collection(ctx, false, vec![trakt_added(title, file)], list).await
+            }
+            Body::ImportComplete { title, files, .. } if !files.is_empty() => {
+                let added = files.iter().map(|file| trakt_added(title, file)).collect();
+                self.collection(ctx, false, added, list).await
             }
             Body::FileDelete { title, .. } | Body::TitleDelete { title, .. } => {
                 let item = json!({ "title": title.name, "year": title.year, "ids": trakt_ids(title) });

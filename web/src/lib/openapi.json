@@ -26491,7 +26491,8 @@
           "healthIssue",
           "healthRestored",
           "applicationUpdate",
-          "manualInteractionRequired"
+          "manualInteractionRequired",
+          "importComplete"
         ]
       },
       "AppProfile": {
@@ -38282,6 +38283,11 @@
               "onManualInteractionRequired": {
                 "type": "boolean",
                 "default": false
+              },
+              "onImportComplete": {
+                "type": "boolean",
+                "description": "Every file of a download was imported (upstream's `OnImportComplete`).",
+                "default": false
               }
             }
           },
@@ -38498,6 +38504,11 @@
               },
               "onManualInteractionRequired": {
                 "type": "boolean",
+                "default": false
+              },
+              "onImportComplete": {
+                "type": "boolean",
+                "description": "Every file of a download was imported (upstream's `OnImportComplete`).",
                 "default": false
               }
             }

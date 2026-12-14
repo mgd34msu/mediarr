@@ -131,6 +131,7 @@ pub const COMMON: &[AnnouncementKind] = &[
     AnnouncementKind::HealthRestored,
     AnnouncementKind::ApplicationUpdate,
     AnnouncementKind::ManualInteractionRequired,
+    AnnouncementKind::ImportComplete,
 ];
 
 /// Everything.

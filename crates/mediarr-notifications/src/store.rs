@@ -46,6 +46,7 @@ impl Stored {
             on_health_restored: r.on_health_restored,
             on_application_update: r.on_application_update,
             on_manual_interaction_required: r.on_manual_interaction_required,
+            on_import_complete: r.on_import_complete,
         }
     }
 
@@ -113,6 +114,7 @@ fn fill(active: &mut notification::ActiveModel, checked: &Checked) {
     active.on_health_restored = Set(t.on_health_restored);
     active.on_application_update = Set(t.on_application_update);
     active.on_manual_interaction_required = Set(t.on_manual_interaction_required);
+    active.on_import_complete = Set(t.on_import_complete);
     active.tags = Set(Value::from(checked.tags.clone()));
 }
 

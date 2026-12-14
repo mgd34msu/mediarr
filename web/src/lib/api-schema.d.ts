@@ -4931,7 +4931,7 @@ export interface components {
          * @description The kinds of announcement, each of which a notification can be set to send.
          * @enum {string}
          */
-        AnnouncementKind: "grab" | "download" | "upgrade" | "rename" | "titleAdded" | "titleDelete" | "fileDelete" | "fileDeleteForUpgrade" | "healthIssue" | "healthRestored" | "applicationUpdate" | "manualInteractionRequired";
+        AnnouncementKind: "grab" | "download" | "upgrade" | "rename" | "titleAdded" | "titleDelete" | "fileDelete" | "fileDeleteForUpgrade" | "healthIssue" | "healthRestored" | "applicationUpdate" | "manualInteractionRequired" | "importComplete";
         /** @description Which kinds of search an indexer takes part in. */
         AppProfile: {
             /** Format: int64 */
@@ -9067,6 +9067,11 @@ export interface components {
             onApplicationUpdate: boolean;
             /** @default false */
             onManualInteractionRequired: boolean;
+            /**
+             * @description Every file of a download was imported (upstream's `OnImportComplete`).
+             * @default false
+             */
+            onImportComplete: boolean;
         } & {
             name: string;
             /** @description The kind of target: one of the `id`s of the kinds. */
@@ -9146,6 +9151,11 @@ export interface components {
             onApplicationUpdate: boolean;
             /** @default false */
             onManualInteractionRequired: boolean;
+            /**
+             * @description Every file of a download was imported (upstream's `OnImportComplete`).
+             * @default false
+             */
+            onImportComplete: boolean;
         } & {
             /** Format: int64 */
             id: number;

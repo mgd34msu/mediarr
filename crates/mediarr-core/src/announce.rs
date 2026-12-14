@@ -41,10 +41,12 @@ pub enum AnnouncementKind {
     ApplicationUpdate,
     /// A download finished but cannot be imported without a person deciding.
     ManualInteractionRequired,
+    /// Every file of a download was imported.
+    ImportComplete,
 }
 
 impl AnnouncementKind {
-    pub const ALL: [AnnouncementKind; 12] = [
+    pub const ALL: [AnnouncementKind; 13] = [
         AnnouncementKind::Grab,
         AnnouncementKind::Download,
         AnnouncementKind::Upgrade,
@@ -57,6 +59,7 @@ impl AnnouncementKind {
         AnnouncementKind::HealthRestored,
         AnnouncementKind::ApplicationUpdate,
         AnnouncementKind::ManualInteractionRequired,
+        AnnouncementKind::ImportComplete,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -73,6 +76,7 @@ impl AnnouncementKind {
             AnnouncementKind::HealthRestored => "healthRestored",
             AnnouncementKind::ApplicationUpdate => "applicationUpdate",
             AnnouncementKind::ManualInteractionRequired => "manualInteractionRequired",
+            AnnouncementKind::ImportComplete => "importComplete",
         }
     }
 }
@@ -299,6 +303,19 @@ pub enum Body {
         /// Why the download waits.
         messages: Vec<String>,
     },
+    /// Every file of a download was imported: one announcement for the whole download, after
+    /// the `Download` of each file.
+    #[serde(rename_all = "camelCase")]
+    ImportComplete {
+        title: TitleInfo,
+        items: Vec<ItemInfo>,
+        files: Vec<FileInfo>,
+        release: Option<ReleaseInfo>,
+        /// The folder or file of the download.
+        source_path: String,
+        /// The folder the files went into.
+        destination_path: String,
+    },
 }
 
 /// One thing that happened, to be told to whoever listens.
@@ -329,6 +346,7 @@ impl Announcement {
             Body::HealthRestored { .. } => AnnouncementKind::HealthRestored,
             Body::ApplicationUpdate { .. } => AnnouncementKind::ApplicationUpdate,
             Body::ManualInteractionRequired { .. } => AnnouncementKind::ManualInteractionRequired,
+            Body::ImportComplete { .. } => AnnouncementKind::ImportComplete,
         }
     }
 
@@ -340,7 +358,8 @@ impl Announcement {
             | Body::Rename { title, .. }
             | Body::TitleAdded { title }
             | Body::TitleDelete { title, .. }
-            | Body::FileDelete { title, .. } => Some(title),
+            | Body::FileDelete { title, .. }
+            | Body::ImportComplete { title, .. } => Some(title),
             Body::ManualInteractionRequired { title, .. } => title.as_ref(),
             Body::HealthIssue { .. } | Body::HealthRestored { .. } | Body::ApplicationUpdate { .. } => None,
         }
