@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use mediarr_fs::Fs;
+use mediarr_http::ReadAllowlist;
 use serde_json::Value;
 
 use crate::connection::Connection;
@@ -16,8 +17,14 @@ use crate::fields::{Field, Scope};
 use crate::model::{AddRequest, ClientItem, ClientStatus, Protocol, TestFailure};
 use crate::paths::Remap;
 
+pub mod folder;
+pub mod nzbget;
+pub mod nzbvortex;
+pub mod pneumatic;
 pub mod qbittorrent;
 pub mod sabnzbd;
+pub mod torrent_blackhole;
+pub mod usenet_blackhole;
 
 /// What the shared code knows of the client definition a working client was made from.
 #[derive(Debug, Clone)]
@@ -129,6 +136,11 @@ pub struct ClientKind {
     pub info_url: &'static str,
     /// The settings, with a value per scope where a field has one.
     pub fields: fn(&[Scope]) -> Vec<Field>,
+    /// The reads safe mode lets through to the client: never an add, a removal or a change.
+    pub allowlist: fn() -> ReadAllowlist,
+    /// The address it is reached at, from complete settings; none for one that is not
+    /// reached over the network.
+    pub service_url: fn(&Value) -> Option<String>,
     /// The host remote path mappings are looked up by, from complete settings.
     pub host: fn(&Value) -> String,
     /// Makes a working client from complete, checked settings.
@@ -139,6 +151,20 @@ impl std::fmt::Debug for ClientKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClientKind").field("id", &self.id).finish_non_exhaustive()
     }
+}
+
+/// The address of a client from the usual settings: `useSsl`, `host`, `port`, `urlBase`.
+pub fn usual_service_url(settings: &Value) -> Option<String> {
+    let host = settings.get("host")?.as_str()?;
+    let port = u16::try_from(settings.get("port")?.as_i64()?).ok()?;
+    let ssl = settings.get("useSsl").and_then(Value::as_bool).unwrap_or(false);
+    let base = settings.get("urlBase").and_then(Value::as_str).unwrap_or("");
+    Some(crate::connection::base_url(ssl, host, port, base))
+}
+
+/// Not reached over the network.
+pub fn no_service(_: &Value) -> Option<String> {
+    None
 }
 
 /// The host from the usual `host` setting.
@@ -153,7 +179,15 @@ pub fn no_host(_: &Value) -> String {
 
 /// Every kind of download client, torrent clients first.
 pub fn kinds() -> Vec<ClientKind> {
-    vec![qbittorrent::kind(), sabnzbd::kind()]
+    vec![
+        qbittorrent::kind(),
+        torrent_blackhole::kind(),
+        sabnzbd::kind(),
+        nzbget::kind(),
+        nzbvortex::kind(),
+        pneumatic::kind(),
+        usenet_blackhole::kind(),
+    ]
 }
 
 /// The kind with `id`.

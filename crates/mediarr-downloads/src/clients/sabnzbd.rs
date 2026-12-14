@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use mediarr_http::ReadAllowlist;
 use mediarr_http::Request;
 use serde::Deserialize;
 use serde_json::Value;
@@ -34,9 +35,15 @@ pub fn kind() -> ClientKind {
         description: "A free usenet downloader with a web interface.",
         info_url: "https://sabnzbd.org/",
         fields: settings_fields,
+        allowlist,
+        service_url: super::usual_service_url,
         host: usual_host,
         build,
     }
+}
+
+fn allowlist() -> ReadAllowlist {
+    mediarr_http::allowlist::services::sabnzbd()
 }
 
 fn settings_fields(scopes: &[Scope]) -> Vec<Field> {
