@@ -269,7 +269,10 @@ impl Store {
                 .column(cache::Column::Class)
                 .column(cache::Column::Found)
                 .column_as(cache::Column::Id.count(), "entries")
-                .column_as(Expr::from(Func::cast_as(Func::sum(Expr::col(cache::Column::Size)), "bigint")), "bytes")
+                .column_as(
+                    Expr::from(Func::cast_as(Func::sum(Expr::col(cache::Column::Size)), "bigint")),
+                    "bytes",
+                )
                 .group_by(cache::Column::Provider)
                 .group_by(cache::Column::Class)
                 .group_by(cache::Column::Found);
@@ -372,7 +375,10 @@ impl Store {
     pub async fn total_bytes(&self) -> Result<u64> {
         let total: Option<Option<i64>> = cache::Entity::find()
             .select_only()
-            .column_as(Expr::from(Func::cast_as(Func::sum(Expr::col(cache::Column::Size)), "bigint")), "bytes")
+            .column_as(
+                Expr::from(Func::cast_as(Func::sum(Expr::col(cache::Column::Size)), "bigint")),
+                "bytes",
+            )
             .into_tuple()
             .one(self.db.conn())
             .await?;

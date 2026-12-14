@@ -1443,4 +1443,3 @@ fn changed_reason(name: &str) -> String {
         "{name} has pointed at different kinds of destination since this process started; it is refused until restart"
     )
 }
-

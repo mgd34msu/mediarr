@@ -326,12 +326,7 @@ impl HttpClientBuilder {
             .cookie_store(true)
             .danger_accept_invalid_certs(self.accept_invalid_certs)
             .build()?;
-        Ok(HttpClient {
-            inner,
-            policy,
-            audit: self.audit,
-            max_redirects: self.max_redirects,
-        })
+        Ok(HttpClient { inner, policy, audit: self.audit, max_redirects: self.max_redirects })
     }
 }
 

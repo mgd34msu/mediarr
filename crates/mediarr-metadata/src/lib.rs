@@ -41,8 +41,10 @@ pub mod settings;
 pub mod tasks;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use mediarr_core::Extension;
+use mediarr_core::scheduler::TaskDefinition;
 use mediarr_db::sea_orm_migration::MigrationTrait;
 use mediarr_http::{GuardError, Policy, WebContent};
 
@@ -130,6 +132,12 @@ impl Extension for Metadata {
         core.commands().register(Arc::new(tasks::RefreshCommand(gateway.clone())))?;
         core.commands().register(Arc::new(tasks::PurgeCommand(gateway.clone())))?;
         core.housekeeping().register(Arc::new(tasks::CacheJob(gateway.clone())));
+        // Answers past their time are asked for again in the background, so that what the
+        // library shows stays current and is there when a provider cannot be reached.
+        core.scheduler().register(
+            TaskDefinition::every(tasks::REFRESH, Duration::from_secs(12 * 3600))
+                .min(Duration::from_secs(3600)),
+        )?;
         core.health().register(Arc::new(health::KeyRejectedCheck(gateway.clone())));
         core.health().register(Arc::new(health::NoUsableProviderCheck(gateway.clone())));
         core.health().register(Arc::new(health::ContactMissingCheck(gateway.clone())));

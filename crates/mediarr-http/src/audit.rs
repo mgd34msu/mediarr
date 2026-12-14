@@ -213,4 +213,3 @@ fn percent_decode_lossy(text: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
-

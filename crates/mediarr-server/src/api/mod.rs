@@ -129,6 +129,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(metadata::list_providers))
         .routes(routes!(metadata::get_provider, metadata::set_credentials))
         .routes(routes!(metadata::test_provider))
+        .routes(routes!(metadata::media_types))
         .routes(routes!(metadata::get_settings, metadata::put_settings))
         .routes(routes!(metadata::search))
         .routes(routes!(metadata::lookup))

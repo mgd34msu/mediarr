@@ -144,4 +144,3 @@ mod switch {
         Ok(addresses)
     }
 }
-

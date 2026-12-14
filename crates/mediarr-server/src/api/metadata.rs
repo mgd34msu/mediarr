@@ -11,8 +11,10 @@ use axum::response::{IntoResponse, Response};
 use mediarr_core::Core;
 use mediarr_core::commands::{Command, Priority, Trigger};
 use mediarr_metadata::fetch::ProviderStatus;
-use mediarr_metadata::gateway::{CacheStatistics, SettingsView, TestResult, Title};
-use mediarr_metadata::model::{Album, AnimeEntry, Artist, Credit, Freshness, Hit, Image, Movie, SceneName, SceneNumber, Series};
+use mediarr_metadata::gateway::{CacheStatistics, MediaSources, SettingsView, TestResult, Title};
+use mediarr_metadata::model::{
+    Album, AnimeEntry, Artist, Credit, Freshness, Hit, Image, Movie, SceneName, SceneNumber, Series,
+};
 use mediarr_metadata::provider::Scope;
 use mediarr_metadata::tasks::{PURGE, PurgeRequest, REFRESH, RefreshRequest};
 use mediarr_metadata::{Error, Gateway};
@@ -31,7 +33,11 @@ impl From<Error> for ApiError {
             | Error::Unexpected { .. }
             | Error::Unavailable { .. } => {
                 // The gateway takes the user's keys out of everything it says.
-                Self { status: StatusCode::SERVICE_UNAVAILABLE, code: "unavailable", message: error.to_string() }
+                Self {
+                    status: StatusCode::SERVICE_UNAVAILABLE,
+                    code: "unavailable",
+                    message: error.to_string(),
+                }
             }
             Error::Internal(_) => mediarr_core::Error::Internal(error.to_string()).into(),
         }
@@ -152,6 +158,22 @@ pub async fn test_provider(State(core): State<Core>, Path(id): Path<String>) -> 
     Ok(Json(gateway(&core)?.test(&id).await?))
 }
 
+/// Every media type that has metadata, with the providers each of its lists can hold and
+/// the order it uses until the user sets one.
+#[utoipa::path(
+    get,
+    path = "/metadata/mediatype",
+    operation_id = "listMetadataMediaTypes",
+    tag = "Metadata",
+    responses(
+        (status = 200, description = "The media types that have metadata", body = Vec<MediaSources>),
+        answers::Internal
+    )
+)]
+pub async fn media_types(State(core): State<Core>) -> ApiResult<Vec<MediaSources>> {
+    Ok(Json(gateway(&core)?.media_sources()))
+}
+
 // ----- settings ------------------------------------------------------------------------------
 
 /// The settings of the gateway: the contact sent to providers that ask for one, how long to
@@ -190,7 +212,10 @@ pub async fn get_settings(State(core): State<Core>) -> ApiResult<SettingsView> {
         answers::Internal
     )
 )]
-pub async fn put_settings(State(core): State<Core>, Body(view): Body<SettingsView>) -> ApiResult<SettingsView> {
+pub async fn put_settings(
+    State(core): State<Core>,
+    Body(view): Body<SettingsView>,
+) -> ApiResult<SettingsView> {
     Ok(Json(gateway(&core)?.set_settings(view).await?))
 }
 
@@ -335,7 +360,8 @@ pub async fn title(
     Path((kind, source, id)): Path<(String, String, String)>,
 ) -> ApiResult<TitleAnswer> {
     media_type(&core, &kind)?;
-    let (title, freshness) = gateway(&core)?.title(&kind, &source, &id, mediarr_metadata::fetch::Mode::Normal).await?;
+    let (title, freshness) =
+        gateway(&core)?.title(&kind, &source, &id, mediarr_metadata::fetch::Mode::Normal).await?;
     let mut answer = TitleAnswer { movie: None, series: None, artist: None, freshness };
     match title {
         Title::Movie(movie) => answer.movie = Some(*movie),
@@ -378,7 +404,8 @@ pub async fn album(
     Path((kind, source, id)): Path<(String, String, String)>,
 ) -> ApiResult<AlbumAnswer> {
     media_type(&core, &kind)?;
-    let (album, freshness) = gateway(&core)?.album(&kind, &source, &id, mediarr_metadata::fetch::Mode::Normal).await?;
+    let (album, freshness) =
+        gateway(&core)?.album(&kind, &source, &id, mediarr_metadata::fetch::Mode::Normal).await?;
     Ok(Json(AlbumAnswer { album, freshness }))
 }
 

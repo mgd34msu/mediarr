@@ -269,4 +269,3 @@ pub(crate) fn get() -> &'static Result<Option<Ambient>, String> {
         Ok(loaded)
     })
 }
-

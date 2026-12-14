@@ -120,6 +120,22 @@ pub struct SettingsView {
     pub cache: CacheLimits,
 }
 
+/// A media type that has metadata, and the providers it can take it from.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaSources {
+    /// The identifier of the media type.
+    pub id: String,
+    /// What its titles are called: `Movies`.
+    pub plural: String,
+    /// The kind of metadata it takes.
+    pub kind: Kind,
+    /// The order the media type declared, used until the user sets one.
+    pub declared: SourceOrder,
+    /// Every provider each list may hold, in no particular order.
+    pub choices: SourceOrder,
+}
+
 /// What became of testing a provider.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -376,6 +392,40 @@ impl Gateway {
     /// The providers named in a list that exist, in the order of the list.
     fn ordered(&self, names: &[String]) -> Vec<Arc<Runtime>> {
         names.iter().filter_map(|name| self.runtime(name).ok().cloned()).collect()
+    }
+
+    /// Every media type that has metadata, with the order it declared and the providers
+    /// each of its lists can hold.
+    pub fn media_sources(&self) -> Vec<MediaSources> {
+        self.media
+            .iter()
+            .map(|media| {
+                let kind = media.needs.kind;
+                let able = |can: Ability| -> Vec<String> {
+                    self.runtimes
+                        .iter()
+                        .filter(|runtime| {
+                            let provider = runtime.provider.as_ref();
+                            provider.info().kinds.contains(&kind) && can(provider, kind)
+                        })
+                        .map(|runtime| runtime.id().to_string())
+                        .collect()
+                };
+                MediaSources {
+                    id: media.id.clone(),
+                    plural: media.plural.clone(),
+                    kind,
+                    declared: SourceOrder::from(&media.needs),
+                    choices: SourceOrder {
+                        lookup: able(has_details),
+                        artwork: able(|provider, _| provider.artwork().is_some()),
+                        mappings: able(|provider, _| {
+                            provider.scene_mappings().is_some() || provider.anime_mappings().is_some()
+                        }),
+                    },
+                }
+            })
+            .collect()
     }
 
     /// Why an order cannot be used for a media type, when it cannot.
