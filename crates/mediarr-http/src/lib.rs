@@ -70,6 +70,7 @@ mod ambient;
 pub mod audit;
 pub mod disposable;
 pub mod live_env;
+pub mod mail;
 pub mod policy;
 
 use std::sync::Arc;

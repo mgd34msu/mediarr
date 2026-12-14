@@ -1,0 +1,663 @@
+//! The targets that hand the whole event to another program: Custom Script (as environment
+//! variables), Webhook and Notifiarr (as JSON).
+
+use std::path::Path;
+use std::time::Duration;
+
+use mediarr_core::announce::{Announcement, Body, FileInfo, ReleaseInfo, TitleInfo};
+use mediarr_fs::Program;
+use mediarr_http::{Method, Request};
+use serde_json::{Map, Value, json};
+
+use crate::error::{Error, Result};
+use crate::fields::{Cfg, Field};
+use crate::message::reason_text;
+use crate::model::{ALL, Ctx, Kind, Target};
+use crate::net::{self, built};
+use crate::usage::NotificationUse;
+
+type Problems = Vec<(String, String)>;
+
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+// ----- Custom Script ------------------------------------------------------------------------
+
+pub const CUSTOM_SCRIPT: Kind = Kind {
+    id: "CustomScript",
+    name: "Custom Script",
+    link: "https://wiki.servarr.com/radarr/settings#connections",
+    message: Some("Testing will execute the script with the EventType set to Test, ensure your script handles this correctly"),
+    supports: ALL,
+    fields: |_| {
+        vec![
+            Field::path("path", "Path", "").required(),
+            Field::text("arguments", "Arguments", "Arguments to pass to the script").hidden(),
+        ]
+    },
+    validate: |settings| {
+        let c = Cfg(settings.clone());
+        let mut out: Problems = Vec::new();
+        if !c.text("arguments").is_empty() {
+            out.push(("arguments".into(), "Arguments are no longer supported for custom scripts".into()));
+        }
+        if !c.text("path").is_empty() && !Path::new(c.str("path")).is_absolute() {
+            out.push(("path".into(), "must be the full path of the script".into()));
+        }
+        out
+    },
+    build: |settings| Ok(Box::new(CustomScript(Cfg(settings.clone())))),
+};
+
+struct CustomScript(Cfg);
+
+/// The environment variables of a script.
+struct Env {
+    list: Vec<(String, String)>,
+    prefix: String,
+    title: String,
+}
+
+impl Env {
+    fn new(usage: &NotificationUse, ctx: &Ctx, event: &str) -> Self {
+        let mut env = Self { list: Vec::new(), prefix: usage.env_prefix.into(), title: usage.env_title.into() };
+        env.put("EventType", event);
+        env.put("InstanceName", &ctx.app.name);
+        env.put("ApplicationUrl", &ctx.app.application_url);
+        env
+    }
+
+    fn put(&mut self, name: &str, value: &str) {
+        self.list.push((format!("{}_{name}", self.prefix), value.to_string()));
+    }
+
+    /// `Radarr_Movie_<name>`.
+    fn title_var(&mut self, name: &str, value: &str) {
+        let key = format!("{}_{name}", self.title);
+        self.put(&key, value);
+    }
+
+    /// `Radarr_MovieFile_<name>`.
+    fn file_var(&mut self, name: &str, value: &str) {
+        let key = format!("{}File_{name}", self.title);
+        self.put(&key, value);
+    }
+
+    fn title(&mut self, usage: &NotificationUse, title: &TitleInfo, path: bool, overview: bool, dates: bool) {
+        self.title_var("Id", &title.id.to_string());
+        self.title_var("Title", &title.name);
+        self.title_var("Year", &title.year.map(|y| y.to_string()).unwrap_or_default());
+        self.title_var("OriginalLanguage", title.original_language.as_deref().unwrap_or(""));
+        self.title_var("Genres", &title.genres.join("|"));
+        let mut tags = title.tags.clone();
+        tags.sort();
+        self.title_var("Tags", &tags.join("|"));
+        if path {
+            self.title_var("Path", title.path.as_deref().unwrap_or(""));
+        }
+        for (source, id) in &title.links {
+            self.title_var(&format!("{}Id", capitalised(source)), id);
+        }
+        if dates {
+            for (index, name) in usage.date_variables.iter().enumerate() {
+                let value = if index == 0 { title.release_date.clone().unwrap_or_default() } else { String::new() };
+                self.title_var(name, &value);
+            }
+        }
+        if overview {
+            self.title_var("Overview", title.overview.as_deref().unwrap_or(""));
+        }
+    }
+
+    fn release(&mut self, release: &ReleaseInfo) {
+        self.put("Release_Title", &release.title);
+        self.put("Release_Indexer", release.indexer.as_deref().unwrap_or(""));
+        self.put("Release_Size", &release.size.map(|s| s.to_string()).unwrap_or_default());
+    }
+
+    fn client(&mut self, release: Option<&ReleaseInfo>) {
+        self.put("Download_Client", release.and_then(|r| r.download_client.as_deref()).unwrap_or(""));
+        self.put("Download_Client_Type", release.and_then(|r| r.download_client_type.as_deref()).unwrap_or(""));
+        self.put("Download_Id", release.and_then(|r| r.download_id.as_deref()).unwrap_or(""));
+    }
+}
+
+fn environment(ctx: &Ctx, announcement: &Announcement, usage: &NotificationUse) -> Env {
+    let label = usage.env_title;
+    match &announcement.body {
+        Body::Grab { title, release, .. } => {
+            let mut env = Env::new(usage, ctx, "Grab");
+            env.title(usage, title, false, true, true);
+            env.put("Release_Title", &release.title);
+            env.put("Release_Indexer", release.indexer.as_deref().unwrap_or(""));
+            env.put("Release_Size", &release.size.map(|s| s.to_string()).unwrap_or_default());
+            env.put("Release_ReleaseGroup", release.release_group.as_deref().unwrap_or(""));
+            env.put("Release_Quality", release.quality.as_deref().unwrap_or(""));
+            env.put("Release_QualityVersion", &release.quality_version.to_string());
+            env.put("IndexerFlags", &release.indexer_flags.join(", "));
+            env.client(Some(release));
+            env.put("Release_CustomFormat", &release.custom_formats.join("|"));
+            env.put("Release_CustomFormatScore", &release.custom_format_score.to_string());
+            env
+        }
+        Body::Download { title, file, release, deleted_files, is_upgrade, .. } => {
+            let mut env = Env::new(usage, ctx, "Download");
+            env.put("IsUpgrade", if *is_upgrade { "True" } else { "False" });
+            env.title(usage, title, true, true, true);
+            env.file_var("Id", &file.id.to_string());
+            env.file_var("RelativePath", &file.relative_path);
+            env.file_var("Path", &file.path);
+            env.file_var("Quality", file.quality.as_deref().unwrap_or(""));
+            env.file_var("QualityVersion", &file.quality_version.to_string());
+            env.file_var("ReleaseGroup", file.release_group.as_deref().unwrap_or(""));
+            env.file_var("SceneName", file.scene_name.as_deref().unwrap_or(""));
+            let source = file.source_path.as_deref().unwrap_or("");
+            env.file_var("SourcePath", source);
+            env.file_var("SourceFolder", Path::new(source).parent().and_then(Path::to_str).unwrap_or(""));
+            env.client(release.as_ref());
+            if let Some(info) = &file.media_info {
+                env.file_var("MediaInfo_AudioChannels", &info.audio_channels.map(|c| format!("{c:.1}")).unwrap_or_default());
+                env.file_var("MediaInfo_AudioCodec", info.audio_codec.as_deref().unwrap_or(""));
+                let mut distinct: Vec<&str> = Vec::new();
+                for language in &info.audio_languages {
+                    if !distinct.contains(&language.as_str()) {
+                        distinct.push(language);
+                    }
+                }
+                env.file_var("MediaInfo_AudioLanguages", &distinct.join(" / "));
+                env.file_var("MediaInfo_Languages", &info.audio_languages.join(" / "));
+                env.file_var("MediaInfo_Height", &info.height.map(|h| h.to_string()).unwrap_or_default());
+                env.file_var("MediaInfo_Width", &info.width.map(|w| w.to_string()).unwrap_or_default());
+                env.file_var("MediaInfo_Subtitles", &info.subtitles.join(" / "));
+                env.file_var("MediaInfo_VideoCodec", info.video_codec.as_deref().unwrap_or(""));
+                env.file_var("MediaInfo_VideoDynamicRangeType", info.video_dynamic_range.as_deref().unwrap_or(""));
+            }
+            env.file_var("CustomFormat", &file.custom_formats.join("|"));
+            env.file_var("CustomFormatScore", &file.custom_format_score.to_string());
+            if let Some(release) = release {
+                env.release(release);
+            }
+            if !deleted_files.is_empty() {
+                env.put("DeletedRelativePaths", &deleted_files.iter().map(|f| f.relative_path.clone()).collect::<Vec<_>>().join("|"));
+                env.put("DeletedPaths", &deleted_files.iter().map(|f| f.path.clone()).collect::<Vec<_>>().join("|"));
+                env.put("DeletedDateAdded", &deleted_files.iter().map(|f| f.added_at.to_rfc3339()).collect::<Vec<_>>().join("|"));
+                env.put("DeletedRecycleBinPaths", &deleted_files.iter().map(|_| String::new()).collect::<Vec<_>>().join("|"));
+            }
+            env
+        }
+        Body::Rename { title, files } => {
+            let mut env = Env::new(usage, ctx, "Rename");
+            env.title(usage, title, true, false, true);
+            env.file_var("Ids", &files.iter().map(|f| f.file.id.to_string()).collect::<Vec<_>>().join(","));
+            env.file_var("RelativePaths", &files.iter().map(|f| f.file.relative_path.clone()).collect::<Vec<_>>().join("|"));
+            env.file_var("Paths", &files.iter().map(|f| f.file.path.clone()).collect::<Vec<_>>().join("|"));
+            env.file_var("PreviousRelativePaths", &files.iter().map(|f| f.previous_relative_path.clone()).collect::<Vec<_>>().join("|"));
+            env.file_var("PreviousPaths", &files.iter().map(|f| f.previous_path.clone()).collect::<Vec<_>>().join("|"));
+            env
+        }
+        Body::TitleAdded { title } => {
+            let mut env = Env::new(usage, ctx, &format!("{label}Added"));
+            env.title(usage, title, true, false, false);
+            env.title_var("AddMethod", "");
+            env
+        }
+        Body::FileDelete { title, file, reason, .. } => {
+            let mut env = Env::new(usage, ctx, &format!("{label}FileDelete"));
+            env.file_var("DeleteReason", reason_text(*reason));
+            env.title(usage, title, true, true, false);
+            env.file_var("Id", &file.id.to_string());
+            env.file_var("RelativePath", &file.relative_path);
+            env.file_var("Path", &file.path);
+            env.file_var("Size", &file.size.to_string());
+            env.file_var("Quality", file.quality.as_deref().unwrap_or(""));
+            env.file_var("QualityVersion", &file.quality_version.to_string());
+            env.file_var("ReleaseGroup", file.release_group.as_deref().unwrap_or(""));
+            env.file_var("SceneName", file.scene_name.as_deref().unwrap_or(""));
+            env
+        }
+        Body::TitleDelete { title, deleted_files, size } => {
+            let mut env = Env::new(usage, ctx, &format!("{label}Delete"));
+            env.title(usage, title, true, true, false);
+            env.title_var("DeletedFiles", if *deleted_files { "True" } else { "False" });
+            if *deleted_files {
+                env.title_var("Folder_Size", &size.to_string());
+            }
+            env
+        }
+        Body::HealthIssue { issue } => {
+            let mut env = Env::new(usage, ctx, "HealthIssue");
+            env.put("Health_Issue_Level", &capitalised(&issue.level));
+            env.put("Health_Issue_Message", &issue.message);
+            env.put("Health_Issue_Type", &issue.source);
+            env.put("Health_Issue_Wiki", "");
+            env
+        }
+        Body::HealthRestored { issue } => {
+            let mut env = Env::new(usage, ctx, "HealthRestored");
+            env.put("Health_Restored_Level", &capitalised(&issue.level));
+            env.put("Health_Restored_Message", &issue.message);
+            env.put("Health_Restored_Type", &issue.source);
+            env.put("Health_Restored_Wiki", "");
+            env
+        }
+        Body::ApplicationUpdate { message, previous_version, new_version } => {
+            let mut env = Env::new(usage, ctx, "ApplicationUpdate");
+            env.put("Update_Message", message);
+            env.put("Update_NewVersion", new_version);
+            env.put("Update_PreviousVersion", previous_version);
+            env
+        }
+        Body::ManualInteractionRequired { title, release, .. } => {
+            let mut env = Env::new(usage, ctx, "ManualInteractionRequired");
+            if let Some(title) = title {
+                env.title(usage, title, true, true, false);
+            }
+            env.client(Some(release));
+            env.put("Download_Size", &release.size.map(|s| s.to_string()).unwrap_or_default());
+            env.put("Download_Title", &release.title);
+            env
+        }
+    }
+}
+
+impl CustomScript {
+    async fn run(&self, ctx: &Ctx, env: Env) -> Result<()> {
+        let mut program = Program::new().timeout(Duration::from_secs(300));
+        for (name, value) in env.list {
+            program = program.env(name, value);
+        }
+        let path = self.0.text("path");
+        let output = ctx.fs.run_program(Path::new(&path), program).await?;
+        if output.status == Some(0) {
+            return Ok(());
+        }
+        let said = String::from_utf8_lossy(if output.stderr.is_empty() { &output.stdout } else { &output.stderr }).trim().to_string();
+        let said: String = said.chars().take(300).collect();
+        Err(Error::service(
+            "the script",
+            match output.status {
+                Some(code) if said.is_empty() => format!("exited with code {code}"),
+                Some(code) => format!("exited with code {code}: {said}"),
+                None => "was stopped by a signal".to_string(),
+            },
+        ))
+    }
+}
+
+#[async_trait::async_trait]
+impl Target for CustomScript {
+    async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
+        let usage = ctx.usage_of(announcement);
+        self.run(ctx, environment(ctx, announcement, &usage)).await
+    }
+
+    async fn test(&self, ctx: &Ctx) -> Result<()> {
+        let path = self.0.text("path");
+        if !Path::new(&path).is_file() {
+            return Err(Error::invalid("the script does not exist: File does not exist"));
+        }
+        let usage = ctx.usage(None);
+        self.run(ctx, Env::new(&usage, ctx, "Test")).await
+    }
+}
+
+// ----- Webhook and Notifiarr ----------------------------------------------------------------
+
+fn image_list(title: &TitleInfo) -> Vec<Value> {
+    title
+        .images
+        .iter()
+        .map(|i| json!({ "coverType": capitalised(&i.kind), "url": i.url, "remoteUrl": i.url }))
+        .collect()
+}
+
+fn language(name: &str) -> Value {
+    json!({ "name": name })
+}
+
+fn title_object(title: &TitleInfo) -> Value {
+    let mut object = Map::new();
+    object.insert("id".into(), title.id.into());
+    object.insert("title".into(), title.name.clone().into());
+    object.insert("year".into(), title.year.unwrap_or(0).into());
+    object.insert("releaseDate".into(), title.release_date.clone().unwrap_or_default().into());
+    object.insert("folderPath".into(), title.path.clone().unwrap_or_default().into());
+    for (source, id) in &title.links {
+        let value: Value = match id.parse::<i64>() {
+            Ok(n) if source != "imdb" => n.into(),
+            _ => id.clone().into(),
+        };
+        object.insert(format!("{source}Id"), value);
+    }
+    object.insert("overview".into(), title.overview.clone().unwrap_or_default().into());
+    object.insert("genres".into(), title.genres.clone().into());
+    object.insert("images".into(), image_list(title).into());
+    let mut tags = title.tags.clone();
+    tags.sort();
+    object.insert("tags".into(), tags.into());
+    object.insert("originalLanguage".into(), language(title.original_language.as_deref().unwrap_or("")));
+    Value::Object(object)
+}
+
+fn remote_title(title: &TitleInfo) -> Value {
+    let mut object = Map::new();
+    for (source, id) in &title.links {
+        let value: Value = match id.parse::<i64>() {
+            Ok(n) if source != "imdb" => n.into(),
+            _ => id.clone().into(),
+        };
+        object.insert(format!("{source}Id"), value);
+    }
+    object.insert("title".into(), title.name.clone().into());
+    object.insert("year".into(), title.year.unwrap_or(0).into());
+    Value::Object(object)
+}
+
+fn file_object(file: &FileInfo) -> Value {
+    let mut object = json!({
+        "id": file.id,
+        "relativePath": file.relative_path,
+        "path": file.path,
+        "quality": file.quality,
+        "qualityVersion": file.quality_version,
+        "releaseGroup": file.release_group,
+        "sceneName": file.scene_name,
+        "indexerFlags": "",
+        "size": file.size,
+        "dateAdded": file.added_at,
+        "languages": file.languages.iter().map(|l| language(l)).collect::<Vec<_>>(),
+    });
+    if let Some(info) = &file.media_info {
+        object["mediaInfo"] = json!({
+            "audioChannels": info.audio_channels.unwrap_or(0.0),
+            "audioCodec": info.audio_codec,
+            "audioLanguages": info.audio_languages,
+            "height": info.height.unwrap_or(0),
+            "width": info.width.unwrap_or(0),
+            "subtitles": info.subtitles,
+            "videoCodec": info.video_codec,
+            "videoDynamicRange": info.video_dynamic_range,
+            "videoDynamicRangeType": info.video_dynamic_range,
+        });
+    }
+    object
+}
+
+fn grab_release(release: &ReleaseInfo) -> Value {
+    json!({
+        "quality": release.quality,
+        "qualityVersion": release.quality_version,
+        "releaseGroup": release.release_group,
+        "releaseTitle": release.title,
+        "indexer": release.indexer,
+        "size": release.size.unwrap_or(0),
+        "customFormatScore": release.custom_format_score,
+        "customFormats": release.custom_formats,
+        "languages": release.languages.iter().map(|l| language(l)).collect::<Vec<_>>(),
+        "indexerFlags": release.indexer_flags,
+    })
+}
+
+fn grabbed_release(release: Option<&ReleaseInfo>) -> Value {
+    match release {
+        Some(r) => json!({ "releaseTitle": r.title, "indexer": r.indexer, "size": r.size.unwrap_or(0), "indexerFlags": r.indexer_flags }),
+        None => json!({ "releaseTitle": null, "indexer": null, "size": 0, "indexerFlags": [] }),
+    }
+}
+
+fn format_info(names: &[String], score: i32) -> Value {
+    json!({
+        "customFormats": names.iter().enumerate().map(|(i, n)| json!({ "id": i + 1, "name": n })).collect::<Vec<_>>(),
+        "customFormatScore": score,
+    })
+}
+
+/// The JSON a webhook is sent for an announcement, as upstream's applications write it.
+pub fn payload(ctx: &Ctx, announcement: &Announcement) -> Value {
+    let usage = ctx.usage_of(announcement);
+    let (label, camel) = (usage.label, usage.camel());
+    let mut out = Map::new();
+    let mut put = |key: &str, value: Value| {
+        out.insert(key.to_string(), value);
+    };
+    let event = |name: &str| -> Value { name.into() };
+    match &announcement.body {
+        Body::Grab { title, release, .. } => {
+            put("eventType", event("Grab"));
+            put(&camel, title_object(title));
+            put(&format!("remote{label}"), remote_title(title));
+            put("release", grab_release(release));
+            put("downloadClient", release.download_client.clone().into());
+            put("downloadClientType", release.download_client_type.clone().into());
+            put("downloadId", release.download_id.clone().into());
+            put("customFormatInfo", format_info(&release.custom_formats, release.custom_format_score));
+        }
+        Body::Download { title, file, release, deleted_files, is_upgrade, .. } => {
+            put("eventType", event("Download"));
+            put(&camel, title_object(title));
+            put(&format!("remote{label}"), remote_title(title));
+            let mut file_value = file_object(file);
+            file_value["sourcePath"] = file.source_path.clone().into();
+            put(&format!("{camel}File"), file_value);
+            put("release", grabbed_release(release.as_ref()));
+            put("isUpgrade", (*is_upgrade).into());
+            put("downloadClient", release.as_ref().and_then(|r| r.download_client.clone()).into());
+            put("downloadClientType", release.as_ref().and_then(|r| r.download_client_type.clone()).into());
+            put("downloadId", release.as_ref().and_then(|r| r.download_id.clone()).into());
+            if !deleted_files.is_empty() {
+                put("deletedFiles", deleted_files.iter().map(file_object).collect::<Vec<_>>().into());
+            }
+            put("customFormatInfo", format_info(&file.custom_formats, file.custom_format_score));
+        }
+        Body::Rename { title, files } => {
+            put("eventType", event("Rename"));
+            put(&camel, title_object(title));
+            let renamed: Vec<Value> = files
+                .iter()
+                .map(|f| {
+                    let mut value = file_object(&f.file);
+                    value["previousRelativePath"] = f.previous_relative_path.clone().into();
+                    value["previousPath"] = f.previous_path.clone().into();
+                    value
+                })
+                .collect();
+            put(&format!("renamed{label}Files"), renamed.into());
+        }
+        Body::TitleAdded { title } => {
+            put("eventType", event(&format!("{label}Added")));
+            put(&camel, title_object(title));
+            put("addMethod", "unknown".into());
+        }
+        Body::TitleDelete { title, deleted_files, size } => {
+            put("eventType", event(&format!("{label}Delete")));
+            put(&camel, title_object(title));
+            put("deletedFiles", (*deleted_files).into());
+            if *deleted_files {
+                put(&format!("{camel}FolderSize"), (*size).into());
+            }
+        }
+        Body::FileDelete { title, file, reason, .. } => {
+            put("eventType", event(&format!("{label}FileDelete")));
+            put(&camel, title_object(title));
+            put(&format!("{camel}File"), file_object(file));
+            put("deleteReason", reason_text(*reason).into());
+        }
+        Body::HealthIssue { issue } => {
+            put("eventType", event("Health"));
+            put("level", capitalised(&issue.level).into());
+            put("message", issue.message.clone().into());
+            put("type", issue.source.clone().into());
+            put("wikiUrl", Value::Null);
+        }
+        Body::HealthRestored { issue } => {
+            put("eventType", event("HealthRestored"));
+            put("level", capitalised(&issue.level).into());
+            put("message", issue.message.clone().into());
+            put("type", issue.source.clone().into());
+            put("wikiUrl", Value::Null);
+        }
+        Body::ApplicationUpdate { message, previous_version, new_version } => {
+            put("eventType", event("ApplicationUpdate"));
+            put("message", message.clone().into());
+            put("previousVersion", previous_version.clone().into());
+            put("newVersion", new_version.clone().into());
+        }
+        Body::ManualInteractionRequired { title, release, messages } => {
+            put("eventType", event("ManualInteractionRequired"));
+            put(&camel, title.as_ref().map(title_object).unwrap_or(Value::Null));
+            put(
+                "downloadInfo",
+                json!({
+                    "quality": release.quality,
+                    "qualityVersion": release.quality_version,
+                    "title": release.title,
+                    "indexer": release.indexer,
+                    "size": release.size.unwrap_or(0),
+                }),
+            );
+            put("downloadClient", release.download_client.clone().into());
+            put("downloadClientType", release.download_client_type.clone().into());
+            put("downloadId", release.download_id.clone().into());
+            put("downloadStatus", "Warning".into());
+            put("downloadStatusMessages", json!([{ "title": release.title, "messages": messages }]));
+            put("customFormatInfo", format_info(&release.custom_formats, release.custom_format_score));
+            put("release", grabbed_release(Some(release)));
+        }
+    }
+    let mut full = Map::new();
+    full.insert("eventType".into(), out.remove("eventType").unwrap_or(Value::Null));
+    full.insert("instanceName".into(), ctx.app.name.clone().into());
+    full.insert("applicationUrl".into(), ctx.app.application_url.clone().into());
+    full.extend(out);
+    Value::Object(full)
+}
+
+/// What a test sends.
+fn test_payload(ctx: &Ctx) -> Value {
+    let usage = ctx.usage(None);
+    let camel = usage.camel();
+    let mut out = Map::new();
+    out.insert("eventType".into(), "Test".into());
+    out.insert("instanceName".into(), ctx.app.name.clone().into());
+    out.insert("applicationUrl".into(), ctx.app.application_url.clone().into());
+    out.insert(
+        camel,
+        json!({
+            "id": 1,
+            "title": "Test Title",
+            "year": 1970,
+            "folderPath": "C:\\testpath",
+            "releaseDate": "1970-01-01",
+            "tags": ["test-tag"],
+        }),
+    );
+    out.insert(format!("remote{}", usage.label), json!({ "tmdbId": 1234, "imdbId": "5678", "title": "Test title", "year": 1970 }));
+    out.insert(
+        "release".into(),
+        json!({
+            "indexer": "Test Indexer",
+            "quality": "Test Quality",
+            "qualityVersion": 1,
+            "releaseGroup": "Test Group",
+            "releaseTitle": "Test Title",
+            "size": 9999999,
+        }),
+    );
+    Value::Object(out)
+}
+
+pub const WEBHOOK: Kind = Kind {
+    id: "Webhook",
+    name: "Webhook",
+    link: "",
+    message: None,
+    supports: ALL,
+    fields: |_| {
+        vec![
+            Field::url("url", "Webhook URL", "").required(),
+            Field::select("method", "Method", "Which HTTP method to use submit to the Webservice", &[("POST", "POST"), ("PUT", "PUT")], "POST"),
+            Field::text("username", "Username", ""),
+            Field::password("password", "Password", ""),
+            Field::key_values("headers", "Headers", "").advanced(),
+        ]
+    },
+    validate: |_| Vec::new(),
+    build: |settings| Ok(Box::new(Webhook(Cfg(settings.clone())))),
+};
+
+struct Webhook(Cfg);
+
+impl Webhook {
+    async fn post(&self, ctx: &Ctx, body: &Value) -> Result<()> {
+        let c = &self.0;
+        let method = if c.str("method") == "PUT" { Method::PUT } else { Method::POST };
+        let mut request = built(Request::new(method, c.str("url")))?.json(body).map_err(Error::from)?;
+        if !c.str("username").is_empty() || !c.str("password").is_empty() {
+            request = built(request.header("Authorization", &net::basic(c.str("username"), c.str("password"))))?;
+        }
+        for pair in c.pairs("headers") {
+            request = built(request.header(&pair.key, &pair.value))?;
+        }
+        net::send(ctx, "the webhook", request).await.map(drop)
+    }
+}
+
+#[async_trait::async_trait]
+impl Target for Webhook {
+    async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
+        self.post(ctx, &payload(ctx, announcement)).await
+    }
+
+    async fn test(&self, ctx: &Ctx) -> Result<()> {
+        self.post(ctx, &test_payload(ctx)).await
+    }
+}
+
+pub const NOTIFIARR: Kind = Kind {
+    id: "Notifiarr",
+    name: "Notifiarr",
+    link: "https://notifiarr.com",
+    message: None,
+    supports: ALL,
+    fields: |_| {
+        vec![
+            Field::password("apiKey", "API Key", "Your API key from your profile").required().link("https://notifiarr.com"),
+        ]
+    },
+    validate: |_| Vec::new(),
+    build: |settings| Ok(Box::new(Notifiarr(Cfg(settings.clone())))),
+};
+
+struct Notifiarr(Cfg);
+
+impl Notifiarr {
+    async fn post(&self, ctx: &Ctx, body: &Value) -> Result<()> {
+        let app = ctx.usage(None).notifiarr_app;
+        let request = built(Request::post(&format!("https://notifiarr.com/api/v1/notification/{app}")))?
+            .header("X-API-Key", self.0.str("apiKey"))
+            .and_then(|r| r.header("Accept", "application/json"))
+            .and_then(|r| r.json(body))
+            .map_err(Error::from)?;
+        let answer = net::exchange(ctx, "Notifiarr", request).await?;
+        match answer.status.as_u16() {
+            200..=299 => Ok(()),
+            401 => Err(Error::Authentication { service: "Notifiarr".into(), message: "API key is invalid".into() }),
+            400 => Err(Error::invalid(format!("Notifiarr: {}", answer.body.chars().take(300).collect::<String>()))),
+            502 | 503 | 504 | 520..=524 => Err(Error::service("Notifiarr", "the service is not working right now; try again later")),
+            _ => Err(net::failure("Notifiarr", answer.status, &answer.body)),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Target for Notifiarr {
+    async fn send(&self, ctx: &Ctx, announcement: &Announcement) -> Result<()> {
+        self.post(ctx, &payload(ctx, announcement)).await
+    }
+
+    async fn test(&self, ctx: &Ctx) -> Result<()> {
+        self.post(ctx, &test_payload(ctx)).await
+    }
+}

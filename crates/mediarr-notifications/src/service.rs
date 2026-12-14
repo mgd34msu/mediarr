@@ -1,0 +1,396 @@
+//! The notifications: what is stored, what is sent to whom, and how each target is doing.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use mediarr_core::announce::{Announcement, AnnouncementKind, Body};
+use mediarr_core::events::{Action, EventBus};
+use mediarr_db::Db;
+use serde_json::{Map, Value};
+
+use crate::error::{Error, Result};
+use crate::fields::{self, Field, MASK};
+use crate::model::{Ctx, Kind};
+use crate::store::{Checked, Store, Stored};
+use crate::targets;
+use crate::types::{ActionInput, Input, KindView, TestResult, Triggers, View};
+
+/// The resource name of notifications in events.
+pub const RESOURCE: &str = "notification";
+
+/// How long one delivery may take.
+const DELIVERY_TIME: Duration = Duration::from_secs(90);
+
+#[derive(Debug)]
+pub struct Parts {
+    pub db: Db,
+    pub events: EventBus,
+    pub ctx: Ctx,
+}
+
+struct Inner {
+    store: Store,
+    events: EventBus,
+    ctx: Ctx,
+    started: DateTime<Utc>,
+}
+
+#[derive(Clone)]
+pub struct Notifications {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for Notifications {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Notifications")
+    }
+}
+
+/// Whether `stored` is to be told about `announcement`.
+pub fn wanted(stored: &Stored, announcement: &Announcement) -> bool {
+    let t: Triggers = stored.triggers();
+    let kind = announcement.kind();
+    let on = match kind {
+        AnnouncementKind::Grab => t.on_grab,
+        AnnouncementKind::Download => t.on_download,
+        AnnouncementKind::Upgrade => t.on_download && t.on_upgrade,
+        AnnouncementKind::Rename => t.on_rename,
+        AnnouncementKind::TitleAdded => t.on_title_added,
+        AnnouncementKind::TitleDelete => t.on_title_delete,
+        AnnouncementKind::FileDelete => t.on_file_delete,
+        AnnouncementKind::FileDeleteForUpgrade => t.on_file_delete && t.on_file_delete_for_upgrade,
+        AnnouncementKind::HealthIssue => t.on_health_issue,
+        AnnouncementKind::HealthRestored => t.on_health_restored,
+        AnnouncementKind::ApplicationUpdate => t.on_application_update,
+        AnnouncementKind::ManualInteractionRequired => t.on_manual_interaction_required,
+    };
+    if !on {
+        return false;
+    }
+    let Some(implementation) = targets::find(&stored.row.implementation) else { return false };
+    if !implementation.supports(kind) {
+        return false;
+    }
+    match &announcement.body {
+        Body::HealthIssue { issue } | Body::HealthRestored { issue } => {
+            match issue.level.as_str() {
+                "error" => true,
+                "warning" => t.include_health_warnings,
+                _ => false,
+            }
+        }
+        Body::ApplicationUpdate { .. } => true,
+        body => {
+            let tags = stored.tags();
+            if tags.is_empty() {
+                return true;
+            }
+            let title = match body {
+                Body::ManualInteractionRequired { title, .. } => title.as_ref(),
+                _ => announcement.title(),
+            };
+            title.is_some_and(|t| t.tag_ids.iter().any(|id| tags.contains(id)))
+        }
+    }
+}
+
+/// Settings made from the defaults and what was given, without checking that they are
+/// complete; for actions of the form, which are asked before the form is filled in.
+fn lenient(fields: &[Field], given: &Value, stored: Option<&Value>) -> Value {
+    let mut out = Map::new();
+    for field in fields {
+        let before = stored.and_then(|s| s.get(&field.key));
+        let value = match given.get(&field.key) {
+            None | Some(Value::Null) => before.cloned().unwrap_or_else(|| field.default.clone()),
+            Some(Value::String(s)) if s == MASK => before.cloned().unwrap_or_else(|| field.default.clone()),
+            Some(value) => value.clone(),
+        };
+        out.insert(field.key.clone(), value);
+    }
+    Value::Object(out)
+}
+
+impl Notifications {
+    pub fn new(parts: Parts) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                store: Store::new(parts.db),
+                events: parts.events,
+                ctx: parts.ctx,
+                started: mediarr_db::now(),
+            }),
+        }
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.inner.store
+    }
+
+    pub fn started(&self) -> DateTime<Utc> {
+        self.inner.started
+    }
+
+    pub fn ctx(&self) -> &Ctx {
+        &self.inner.ctx
+    }
+
+    fn kind_of(&self, implementation: &str) -> Result<Kind> {
+        targets::find(implementation)
+            .ok_or_else(|| Error::invalid(format!("there is no kind of notification named {implementation}")))
+    }
+
+    fn fields_of(&self, kind: &Kind) -> Vec<Field> {
+        (kind.fields)(&self.inner.ctx)
+    }
+
+    pub fn kinds(&self) -> Vec<KindView> {
+        targets::KINDS
+            .iter()
+            .map(|kind| {
+                let fields = self.fields_of(kind);
+                let mut settings = Map::new();
+                for field in &fields {
+                    settings.insert(field.key.clone(), field.default.clone());
+                }
+                let defaults = serde_json::json!({
+                    "settings": settings,
+                    "triggers": Triggers::default(),
+                });
+                KindView {
+                    id: kind.id.to_string(),
+                    name: kind.name.to_string(),
+                    link: kind.link.to_string(),
+                    message: kind.message.map(str::to_string),
+                    supports: kind.supports.to_vec(),
+                    fields,
+                    defaults,
+                }
+            })
+            .collect()
+    }
+
+    fn view_of(&self, stored: &Stored) -> View {
+        match targets::find(&stored.row.implementation) {
+            Some(kind) => {
+                let settings = fields::masked(&self.fields_of(&kind), &stored.row.settings);
+                stored.view(kind.name, settings)
+            }
+            None => stored.view(&stored.row.implementation, Value::Object(Map::new())),
+        }
+    }
+
+    pub async fn list(&self) -> Result<Vec<View>> {
+        Ok(self.inner.store.all().await?.iter().map(|s| self.view_of(s)).collect())
+    }
+
+    pub async fn get(&self, id: i64) -> Result<View> {
+        Ok(self.view_of(&self.inner.store.get(id).await?))
+    }
+
+    /// Checks `input` against its kind and the stored notification it replaces.
+    fn prepare(&self, input: &Input, stored: Option<&Stored>) -> Result<(Kind, Checked)> {
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err(Error::invalid("name must not be empty"));
+        }
+        if name.chars().count() > 200 {
+            return Err(Error::invalid("name must not be longer than 200 characters"));
+        }
+        let kind = self.kind_of(&input.implementation)?;
+        let settings = fields::complete(&self.fields_of(&kind), &input.settings, stored.map(|s| &s.row.settings))
+            .map_err(|problems| Error::Invalid(problems.to_string()))?;
+        let problems = (kind.validate)(&settings);
+        if !problems.is_empty() {
+            let said: Vec<String> = problems.iter().map(|(key, problem)| format!("{key} {problem}")).collect();
+            return Err(Error::Invalid(said.join("; ")));
+        }
+        let mut tags = input.tags.clone();
+        tags.sort_unstable();
+        tags.dedup();
+        let checked = Checked { name, implementation: kind.id.to_string(), settings, triggers: input.triggers.clone(), tags };
+        Ok((kind, checked))
+    }
+
+    pub async fn create(&self, input: Input) -> Result<View> {
+        self.inner.events.allow_change()?;
+        let (_, checked) = self.prepare(&input, None)?;
+        let id = self.inner.store.create(&checked).await?;
+        let view = self.get(id).await?;
+        self.inner.events.publish(RESOURCE, Action::Created, Some(id), &view);
+        Ok(view)
+    }
+
+    pub async fn update(&self, id: i64, input: Input) -> Result<View> {
+        self.inner.events.allow_change()?;
+        let stored = self.inner.store.get(id).await?;
+        let (_, checked) = self.prepare(&input, Some(&stored))?;
+        self.inner.store.update(id, &checked).await?;
+        let view = self.get(id).await?;
+        self.inner.events.publish(RESOURCE, Action::Updated, Some(id), &view);
+        Ok(view)
+    }
+
+    pub async fn delete(&self, id: i64) -> Result<()> {
+        self.inner.events.allow_change()?;
+        self.inner.store.delete(id).await?;
+        self.inner.events.deleted(RESOURCE, id);
+        Ok(())
+    }
+
+    /// Tries settings that were not saved (or are saved, when `id` is given and secrets are
+    /// sent masked). What the target says is the result; what is wrong with the settings is
+    /// an error.
+    pub async fn test(&self, id: Option<i64>, input: Input) -> Result<TestResult> {
+        let stored = match id {
+            Some(id) => Some(self.inner.store.get(id).await?),
+            None => None,
+        };
+        let (kind, checked) = self.prepare(&input, stored.as_ref())?;
+        let target = (kind.build)(&checked.settings)?;
+        let outcome = self.limited(target.test(&self.inner.ctx)).await;
+        if let Some(id) = id {
+            self.keep_changes(id, target.as_ref()).await;
+        }
+        Ok(result_of(id, checked.name, outcome))
+    }
+
+    pub async fn test_saved(&self, id: i64) -> Result<TestResult> {
+        let stored = self.inner.store.get(id).await?;
+        let kind = self.kind_of(&stored.row.implementation)?;
+        let target = (kind.build)(&stored.row.settings)?;
+        let outcome = self.limited(target.test(&self.inner.ctx)).await;
+        self.keep_changes(id, target.as_ref()).await;
+        Ok(result_of(Some(id), stored.row.name, outcome))
+    }
+
+    pub async fn test_all(&self) -> Result<Vec<TestResult>> {
+        let all = self.inner.store.all().await?;
+        let tests = all.iter().map(|stored| async move {
+            let outcome = match self.kind_of(&stored.row.implementation).and_then(|kind| (kind.build)(&stored.row.settings)) {
+                Ok(target) => {
+                    let outcome = self.limited(target.test(&self.inner.ctx)).await;
+                    self.keep_changes(stored.row.id, target.as_ref()).await;
+                    outcome
+                }
+                Err(error) => Err(error),
+            };
+            result_of(Some(stored.row.id), stored.row.name.clone(), outcome)
+        });
+        Ok(futures_util::future::join_all(tests).await)
+    }
+
+    /// Runs an action of a kind's form: asking the service for choices, a step of signing in.
+    pub async fn action(&self, name: &str, input: ActionInput) -> Result<Value> {
+        let stored = match input.id {
+            Some(id) => Some(self.inner.store.get(id).await?),
+            None => None,
+        };
+        let kind = self.kind_of(&input.implementation)?;
+        let settings = lenient(&self.fields_of(&kind), &input.settings, stored.as_ref().map(|s| &s.row.settings));
+        let target = (kind.build)(&settings)?;
+        self.limited(target.action(&self.inner.ctx, name, &input.query)).await
+    }
+
+    async fn limited<T>(&self, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+        match tokio::time::timeout(DELIVERY_TIME, work).await {
+            Ok(result) => result,
+            Err(_) => Err(Error::Unreachable { service: "the service".into(), message: "it did not answer in time".into() }),
+        }
+    }
+
+    async fn keep_changes(&self, id: i64, target: &dyn crate::model::Target) {
+        if let Some(settings) = target.changed_settings()
+            && let Err(error) = self.inner.store.set_settings(id, settings).await
+        {
+            tracing::warn!(%error, notification = id, "settings a notification changed could not be stored");
+        }
+    }
+
+    /// Tells every notification that wants it about `announcement`, all at once.
+    pub async fn deliver(&self, announcement: &Announcement) {
+        let stored = match self.inner.store.all().await {
+            Ok(stored) => stored,
+            Err(error) => {
+                tracing::warn!(%error, "notifications could not be read");
+                return;
+            }
+        };
+        let now = mediarr_db::now();
+        let deliveries = stored
+            .iter()
+            .filter(|s| wanted(s, announcement) && !s.blocked(now))
+            .map(|s| self.deliver_to(s, announcement));
+        futures_util::future::join_all(deliveries).await;
+    }
+
+    async fn deliver_to(&self, stored: &Stored, announcement: &Announcement) {
+        let id = stored.row.id;
+        let outcome = match self.kind_of(&stored.row.implementation).and_then(|kind| (kind.build)(&stored.row.settings)) {
+            Ok(target) => {
+                let outcome = self.limited(target.send(&self.inner.ctx, announcement)).await;
+                self.keep_changes(id, target.as_ref()).await;
+                outcome
+            }
+            Err(error) => Err(error),
+        };
+        match outcome {
+            Ok(()) => match self.inner.store.record_success(id).await {
+                Ok(true) => self.publish_update(id).await,
+                Ok(false) => {}
+                Err(error) => tracing::warn!(%error, notification = id, "a success could not be recorded"),
+            },
+            Err(error) if error.is_target_failure() => {
+                tracing::warn!(notification = %stored.row.name, %error, "a notification could not be sent");
+                match self.inner.store.record_failure(id, &error.to_string(), self.inner.started).await {
+                    Ok(()) => self.publish_update(id).await,
+                    Err(db) => tracing::warn!(error = %db, notification = id, "a failure could not be recorded"),
+                }
+            }
+            Err(error) => tracing::warn!(notification = %stored.row.name, %error, "a notification was not sent"),
+        }
+    }
+
+    async fn publish_update(&self, id: i64) {
+        if let Ok(view) = self.get(id).await {
+            self.inner.events.publish(RESOURCE, Action::Updated, Some(id), &view);
+        }
+        self.inner.events.publish("health", Action::Sync, None, &Value::Null);
+    }
+
+    /// Starts handing announcements to the notifications.
+    pub fn start(&self) {
+        let service = self.clone();
+        let mut announcements = self.inner.events.subscribe_announcements();
+        tokio::spawn(async move {
+            loop {
+                match announcements.recv().await {
+                    Ok(announcement) => {
+                        let service = service.clone();
+                        tokio::spawn(async move { service.deliver(&announcement).await });
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                        tracing::warn!(missed, "notifications fell behind and missed announcements");
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
+    /// Names of the notifications that are being left alone, and how many there are.
+    pub async fn blocked(&self) -> Result<(Vec<String>, usize)> {
+        let all = self.inner.store.all().await?;
+        let now = mediarr_db::now();
+        let blocked = all.iter().filter(|s| s.blocked(now)).map(|s| s.row.name.clone()).collect();
+        Ok((blocked, all.len()))
+    }
+}
+
+/// The values of `query` a form action was given.
+pub type Query = BTreeMap<String, String>;
+
+fn result_of(id: Option<i64>, name: String, outcome: Result<()>) -> TestResult {
+    TestResult { id, name, is_valid: outcome.is_ok(), error: outcome.err().map(|e| e.to_string()) }
+}

@@ -31,6 +31,7 @@ const SETTINGS: SectionTab[] = [
   { to: "/settings/custom-formats", label: "Custom formats", icon: "edit" },
   { to: "/settings/root-folders", label: "Root folders", icon: "folder" },
   { to: "/settings/download-clients", label: "Download clients", icon: "download" },
+  { to: "/settings/connect", label: "Connect", icon: "indexer" },
   { to: "/settings/remote-path-mappings", label: "Remote path mappings", icon: "folder" },
   { to: "/settings/tags", label: "Tags", icon: "tag" },
   { to: "/settings/metadata", label: "Metadata", icon: "library" },

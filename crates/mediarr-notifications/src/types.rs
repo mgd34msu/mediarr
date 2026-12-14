@@ -1,0 +1,144 @@
+//! What the API shows and takes.
+
+use chrono::{DateTime, Utc};
+use mediarr_core::announce::AnnouncementKind;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use utoipa::ToSchema;
+
+use crate::fields::Field;
+
+/// Which announcements a notification is set to send.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+#[schema(as = NotificationTriggers)]
+pub struct Triggers {
+    pub on_grab: bool,
+    pub on_download: bool,
+    pub on_upgrade: bool,
+    pub on_rename: bool,
+    pub on_title_added: bool,
+    pub on_title_delete: bool,
+    pub on_file_delete: bool,
+    pub on_file_delete_for_upgrade: bool,
+    pub on_health_issue: bool,
+    /// Whether health warnings are sent too, and not only errors.
+    pub include_health_warnings: bool,
+    pub on_health_restored: bool,
+    pub on_application_update: bool,
+    pub on_manual_interaction_required: bool,
+}
+
+impl Triggers {
+    /// Whether any announcement is sent at all.
+    pub fn any(&self) -> bool {
+        self.on_grab
+            || self.on_download
+            || self.on_upgrade
+            || self.on_rename
+            || self.on_title_added
+            || self.on_title_delete
+            || self.on_file_delete
+            || self.on_file_delete_for_upgrade
+            || self.on_health_issue
+            || self.on_health_restored
+            || self.on_application_update
+            || self.on_manual_interaction_required
+    }
+}
+
+/// A notification as it is created or changed.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = NotificationInput)]
+pub struct Input {
+    pub name: String,
+    /// The kind of target: one of the `id`s of the kinds.
+    pub implementation: String,
+    /// The settings of the kind; a secret sent as `********` keeps its stored value.
+    #[serde(default)]
+    pub settings: Value,
+    #[serde(flatten)]
+    #[schema(inline)]
+    pub triggers: Triggers,
+    /// Ids of tags: only titles with one of them are told about.
+    #[serde(default)]
+    pub tags: Vec<i64>,
+}
+
+/// How a notification has been doing.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = NotificationStatus)]
+pub struct StatusView {
+    pub failing_since: Option<DateTime<Utc>>,
+    pub last_failure: Option<DateTime<Utc>>,
+    pub disabled_till: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = NotificationView)]
+pub struct View {
+    pub id: i64,
+    pub name: String,
+    pub implementation: String,
+    pub implementation_name: String,
+    /// Settings with every secret shown as `********`.
+    pub settings: Value,
+    #[serde(flatten)]
+    #[schema(inline)]
+    pub triggers: Triggers,
+    /// Whether any announcement is sent at all.
+    pub enabled: bool,
+    pub tags: Vec<i64>,
+    pub status: Option<StatusView>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// One kind of target and what it asks for.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = NotificationKind)]
+pub struct KindView {
+    pub id: String,
+    pub name: String,
+    pub link: String,
+    /// Said above the form.
+    pub message: Option<String>,
+    /// The announcements the target is told about; the others are greyed in the form.
+    pub supports: Vec<AnnouncementKind>,
+    pub fields: Vec<Field>,
+    /// The settings and triggers a new one starts with.
+    pub defaults: Value,
+}
+
+/// The outcome of a test.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = NotificationTestResult)]
+pub struct TestResult {
+    /// The notification, when it was saved.
+    pub id: Option<i64>,
+    pub name: String,
+    pub is_valid: bool,
+    pub error: Option<String>,
+}
+
+/// What a form action asks.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+#[schema(as = NotificationActionInput)]
+pub struct ActionInput {
+    pub implementation: String,
+    /// The saved notification whose secrets masked settings stand for.
+    #[serde(default)]
+    pub id: Option<i64>,
+    #[serde(default)]
+    pub settings: Value,
+    /// Further values the action is given: what a sign in came back with.
+    #[serde(default)]
+    pub query: std::collections::BTreeMap<String, String>,
+}

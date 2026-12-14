@@ -1,0 +1,74 @@
+//! What a media type tells the notifications about itself: the words its notifications use,
+//! the names of the environment variables a script is given, and where its titles are found
+//! at the services that are told about them. A media type puts one of these into its
+//! declarations; the notifications never name a media type themselves.
+
+/// A page about a title at a metadata provider, linked from messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkTemplate {
+    /// What a setting that picks links calls it: `tmdb`.
+    pub id: &'static str,
+    /// How a message names the link: `TMDb`.
+    pub label: &'static str,
+    /// The key of the title's identifiers (`TitleInfo::links`) the address is made from.
+    pub source: &'static str,
+    /// The address, with `{}` where the identifier goes.
+    pub url: &'static str,
+}
+
+/// How a media type's titles are listed by Kodi, to find the one that was changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KodiLibrary {
+    /// `VideoLibrary.GetMovies`.
+    pub method: &'static str,
+    /// The key of the result that holds the list: `movies`.
+    pub list: &'static str,
+    /// The key of each entry that holds the title's identifier at the provider: `imdbnumber`.
+    pub identifier: &'static str,
+    /// The key of the title's identifiers the Kodi value is compared with: `imdb`.
+    pub source: &'static str,
+}
+
+/// A media type's use of the notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotificationUse {
+    /// What one title is called, capitalised: `Movie`. Titles of messages are built from it
+    /// (`Movie Grabbed`), and so are the names in a webhook's payload.
+    pub label: &'static str,
+    /// What a script's environment variables begin with: `Radarr`.
+    pub env_prefix: &'static str,
+    /// The part of a script's variables that names the title, and of its file: `Movie`,
+    /// giving `Radarr_Movie_Title` and `Radarr_MovieFile_Path`.
+    pub env_title: &'static str,
+    /// The names of the date variables of a title (`Radarr_Movie_In_Cinemas_Date`), of which
+    /// the first holds the title's release date.
+    pub date_variables: &'static [&'static str],
+    /// The type of library of a Plex server that holds the titles: `movie`.
+    pub plex_section: &'static str,
+    /// What Emby and Jellyfin call the titles: `Movie`.
+    pub emby_item: &'static str,
+    /// How Kodi lists the titles, when it holds them.
+    pub kodi: Option<KodiLibrary>,
+    /// The name of the list of titles in a Trakt collection payload, when Trakt has them.
+    pub trakt_list: Option<&'static str>,
+    /// What Notifiarr calls the application that sends: `radarr`.
+    pub notifiarr_app: &'static str,
+    /// The pages a message can link to.
+    pub links: &'static [LinkTemplate],
+}
+
+impl NotificationUse {
+    /// The label in lower case, for sentences.
+    pub fn noun(&self) -> String {
+        self.label.to_lowercase()
+    }
+
+    /// The label starting with a lower case letter, for the names in a payload.
+    pub fn camel(&self) -> String {
+        let mut chars = self.label.chars();
+        match chars.next() {
+            Some(first) => first.to_lowercase().chain(chars).collect(),
+            None => String::new(),
+        }
+    }
+}

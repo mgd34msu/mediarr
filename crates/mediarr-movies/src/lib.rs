@@ -24,6 +24,27 @@ impl MediaModule for Movies {
             .with(mediarr_metadata::Needs::of(mediarr_metadata::Kind::Movie))
             .with(mediarr_indexers::service::IndexerUse { categories: vec![2000] })
             .with(mediarr_releases::ReleasesUse::of(mediarr_releases::ReleaseKind::Movie))
+            .with(mediarr_notifications::NotificationUse {
+                label: "Movie",
+                env_prefix: "Radarr",
+                env_title: "Movie",
+                date_variables: &["In_Cinemas_Date", "Physical_Release_Date"],
+                plex_section: "movie",
+                emby_item: "Movie",
+                kodi: Some(mediarr_notifications::KodiLibrary {
+                    method: "VideoLibrary.GetMovies",
+                    list: "movies",
+                    identifier: "imdbnumber",
+                    source: "imdb",
+                }),
+                trakt_list: Some("movies"),
+                notifiarr_app: "radarr",
+                links: &[
+                    mediarr_notifications::LinkTemplate { id: "tmdb", label: "TMDb", source: "tmdb", url: "https://www.themoviedb.org/movie/{}" },
+                    mediarr_notifications::LinkTemplate { id: "imdb", label: "IMDb", source: "imdb", url: "https://www.imdb.com/title/{}" },
+                    mediarr_notifications::LinkTemplate { id: "trakt", label: "Trakt", source: "imdb", url: "https://trakt.tv/movies/{}" },
+                ],
+            })
     }
 
     fn descriptor(&self) -> MediaTypeDescriptor {
