@@ -1,7 +1,7 @@
 //! Shazbat: a private tracker of curated TV. A search finds shows; the torrents of the first
-//! few are read from their show pages, fetched while the search answer is read.
+//! few are read from their show pages, fetched once the search answer is read.
 
-use std::future::Future;
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -90,8 +90,17 @@ pub struct Shazbat {
     credentials: Credentials,
     show_pages_fetch_limit: Option<i64>,
     info: IndexerInfo,
-    /// The session of the current search, for the show pages fetched while it is read.
-    session: Mutex<Option<Session>>,
+    /// What a search answer leaves for its show pages, by the address of the search.
+    pending: Mutex<HashMap<String, ShowPages>>,
+}
+
+/// The show pages a search answer names, with what fetching them needs.
+#[derive(Debug, Clone)]
+struct ShowPages {
+    ids: Vec<String>,
+    global_freeleech: bool,
+    /// The cookies the search answer set.
+    cookies: Vec<(String, String)>,
 }
 
 impl std::fmt::Debug for Shazbat {
@@ -124,34 +133,6 @@ fn release_categories(title: &str) -> Vec<Category> {
     vec![common::standard(cat::TV), common::standard(quality)]
 }
 
-/// Runs a request's future to its end from the reading of an answer, which is not async.
-fn block_on<F>(future: F) -> Result<F::Output, IndexerError>
-where
-    F: Future + Send,
-    F::Output: Send,
-{
-    use tokio::runtime::{Handle, RuntimeFlavor};
-    if let Ok(handle) = Handle::try_current()
-        && handle.runtime_flavor() == RuntimeFlavor::MultiThread
-    {
-        return Ok(tokio::task::block_in_place(|| handle.block_on(future)));
-    }
-    // A single-threaded runtime cannot be blocked from inside; a runtime of its own on another
-    // thread runs the request.
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map(|rt| rt.block_on(future))
-                    .map_err(|e| IndexerError::Config(format!("the show pages could not be fetched: {e}")))
-            })
-            .join()
-            .map_err(|_| IndexerError::Config("the show pages could not be fetched".into()))?
-    })
-}
-
 fn retry_after(response: &HttpResponse) -> Duration {
     response.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).map_or(Duration::from_secs(3600), Duration::from_secs)
 }
@@ -163,7 +144,7 @@ impl Shazbat {
             credentials: Credentials::of(settings),
             show_pages_fetch_limit: settings.int("showPagesFetchLimit"),
             info: info(),
-            session: Mutex::new(None),
+            pending: Mutex::new(HashMap::new()),
         }
     }
 
@@ -223,7 +204,7 @@ impl Shazbat {
     }
 
     /// Fetches the torrents tab of a show.
-    fn show_page(&self, session: &Session, jar: &CookieJar, id: &str) -> Result<String, IndexerError> {
+    async fn show_page(&self, session: &Session, jar: &CookieJar, id: &str) -> Result<String, IndexerError> {
         let id = escape_data_string(id);
         let show_url = format!("{}show?id={id}", self.base_url);
         let mut req = common::html_get(format!("{}show?id={id}&show_mode=torrents&portlet=true&tab=true", self.base_url))
@@ -233,14 +214,9 @@ impl Shazbat {
         req.rate_limit = RATE_LIMIT;
         req.timeout = Some(session.timeout);
         tracing::debug!(url = %req.url, "downloading a Shazbat show page");
-        let response = block_on(session.http.send(&req))??;
+        let response = session.http.send(&req).await?;
         let text = response.text(encoding_rs::UTF_8);
         if is_login_page(&response, &text) {
-            if let Ok(mut slot) = self.session.lock()
-                && let Some(kept) = slot.as_mut()
-            {
-                kept.cookies = None;
-            }
             return Err(IndexerError::Auth(
                 "We are being redirected to the Shazbat login page. Most likely your session expired or was killed.".into(),
             ));
@@ -269,13 +245,6 @@ impl Indexer for Shazbat {
         RATE_LIMIT
     }
 
-    async fn prepare(&self, session: &Session) -> Result<(), IndexerError> {
-        if let Ok(mut slot) = self.session.lock() {
-            *slot = Some(session.clone());
-        }
-        Ok(())
-    }
-
     fn requests(&self, query: &SearchQuery) -> Result<RequestTiers, IndexerError> {
         match query.kind {
             SearchType::Tv | SearchType::Search => Ok(vec![vec![vec![self.request(&query.sanitized_term())]]]),
@@ -283,12 +252,12 @@ impl Indexer for Shazbat {
         }
     }
 
-    fn parse(&self, _request: &IndexerRequest, response: &HttpResponse, now: DateTime<Utc>) -> Result<Vec<Release>, IndexerError> {
+    fn parse(&self, request: &IndexerRequest, response: &HttpResponse, now: DateTime<Utc>) -> Result<Vec<Release>, IndexerError> {
         common::check_status(response)?;
         let text = response.text(encoding_rs::UTF_8);
         let page = Page::parse(&text);
         let global_freeleech = page.find(page.root(), GLOBAL_FREELEECH)?.is_some();
-        let mut out = self.results(&text, global_freeleech, now)?;
+        let out = self.results(&text, global_freeleech, now)?;
         let shows: Vec<String> = page.find_all(page.root(), "div.show[data-id]")?.into_iter().filter_map(|s| page.attr(s, "data-id")).collect();
         if shows.is_empty() {
             return Ok(out);
@@ -300,19 +269,24 @@ impl Indexer for Shazbat {
         if shows.len() as i64 > limit {
             tracing::debug!(shows = shows.len(), "Your search returned {} shows. Use a more specific search term for more relevant results.", shows.len());
         }
-        let session = self
-            .session
-            .lock()
-            .ok()
-            .and_then(|s| s.clone())
-            .ok_or_else(|| IndexerError::Config("the Shazbat session is not ready; search again".into()))?;
-        let mut jar = CookieJar::from_header(session.cookies.as_deref());
-        jar.take_from(response);
-        for id in shows.iter().take(usize::try_from(limit).unwrap_or(0)) {
-            let show = self.show_page(&session, &jar, id)?;
-            out.extend(self.results(&show, global_freeleech, now)?);
+        let ids = shows.into_iter().take(usize::try_from(limit).unwrap_or(0)).collect();
+        let pending = ShowPages { ids, global_freeleech, cookies: response.set_cookies() };
+        if let Ok(mut slot) = self.pending.lock() {
+            slot.insert(request.http.url.clone(), pending);
         }
         Ok(out)
+    }
+
+    async fn complete(&self, session: &Session, request: &IndexerRequest, mut releases: Vec<Release>) -> Result<Vec<Release>, IndexerError> {
+        let pending = self.pending.lock().ok().and_then(|mut slot| slot.remove(&request.http.url));
+        let Some(pending) = pending else { return Ok(releases) };
+        let mut jar = CookieJar::from_header(session.cookies.as_deref());
+        jar.merge(pending.cookies);
+        for id in &pending.ids {
+            let show = self.show_page(session, &jar, id).await?;
+            releases.extend(self.results(&show, pending.global_freeleech, session.now)?);
+        }
+        Ok(releases)
     }
 
     fn login_needed(&self, response: &HttpResponse) -> bool {
@@ -337,14 +311,6 @@ impl Indexer for Shazbat {
         if self.login_needed(&response) {
             return Err(common::auth_failed(common::page_message(&response.text(encoding_rs::UTF_8), "div#fail .modal-body")));
         }
-        let update = jar.session();
-        if let Ok(mut slot) = self.session.lock() {
-            let mut kept = session.clone();
-            if let Some(cookies) = &update.cookies {
-                kept.cookies = cookies.clone();
-            }
-            *slot = Some(kept);
-        }
-        Ok(update)
+        Ok(jar.session())
     }
 }
