@@ -507,6 +507,36 @@ pub async fn link_plex(
     Ok(Json(users(&core)?.link_plex(me.id(), input).await?))
 }
 
+// ---- what a request would get ----
+
+/// What a request would get, without making it: the best fitting rule, the profile, root
+/// folder and tags, and whether it is approved at once (upstream's advanced request
+/// preview).
+#[utoipa::path(
+    post,
+    path = "/request/preview",
+    operation_id = "previewMediaRequest",
+    tag = "Requests",
+    request_body = mediarr_users::model::MediaRequestPreviewInput,
+    responses(
+        (status = 200, description = "What it would get", body = mediarr_users::model::MediaRequestPreview),
+        answers::Invalid,
+        answers::OtherSite,
+        Unauthorized,
+        Forbidden,
+        answers::NotFound,
+        Unavailable,
+        answers::Internal
+    )
+)]
+pub async fn preview_request(
+    State(core): State<Core>,
+    Caller(me): Caller,
+    Body(input): Body<mediarr_users::model::MediaRequestPreviewInput>,
+) -> ApiResult<mediarr_users::model::MediaRequestPreview> {
+    Ok(Json(users(&core)?.preview_request(input, &me).await?))
+}
+
 // ---- collections on the blocklist ----
 
 /// Puts every film of a collection on the request blocklist.
@@ -811,6 +841,7 @@ pub fn routes() -> utoipa_axum::router::OpenApiRouter<Core> {
         .routes(routes!(link_quick_connect_start))
         .routes(routes!(link_quick_connect_check))
         .routes(routes!(link_plex))
+        .routes(routes!(preview_request))
         .routes(routes!(block_collection, unblock_collection))
         .routes(routes!(list_marks, set_mark))
         .routes(routes!(clear_media))

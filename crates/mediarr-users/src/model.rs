@@ -1410,3 +1410,34 @@ pub struct MediaTitleRef {
     #[serde(default)]
     pub is_4k: bool,
 }
+
+/// A request that might be made, for seeing what it would get (upstream's
+/// `POST /overrideRule/advancedRequest`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaRequestPreviewInput {
+    pub media_type: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    pub foreign_id: String,
+    #[serde(default)]
+    pub is_4k: bool,
+    /// The user it would be made for; the caller when left out.
+    #[serde(default)]
+    pub user_id: Option<i64>,
+}
+
+/// What a request would get: the rule that fits it best, and the profile, root folder, tags
+/// and approval that follow.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaRequestPreview {
+    #[schema(required = true)]
+    pub rule: Option<MediaRequestRule>,
+    #[schema(required = true)]
+    pub profile_id: Option<i64>,
+    #[schema(required = true)]
+    pub root_folder_id: Option<i64>,
+    pub tags: Vec<i64>,
+    pub auto_approve: bool,
+}
