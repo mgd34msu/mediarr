@@ -229,6 +229,9 @@ fn freshness(sources: Vec<SourceReport>) -> Freshness {
     }
 }
 
+/// Whether a provider can stand in a list of a media type's order.
+type Ability = fn(&dyn Provider, Kind) -> bool;
+
 impl Gateway {
     /// Builds the gateway and reads what was saved about each provider.
     pub async fn open(parts: Parts) -> Result<Arc<Self>> {
@@ -378,7 +381,7 @@ impl Gateway {
     /// Why an order cannot be used for a media type, when it cannot.
     fn check_order(&self, media: &MediaType, order: &SourceOrder) -> std::result::Result<(), String> {
         let kind = media.needs.kind;
-        let lists: [(&str, &[String], fn(&dyn Provider, Kind) -> bool); 3] = [
+        let lists: [(&str, &[String], Ability); 3] = [
             ("lookup", &order.lookup, has_details),
             ("artwork", &order.artwork, |provider, _| provider.artwork().is_some()),
             ("mappings", &order.mappings, |provider, _| {

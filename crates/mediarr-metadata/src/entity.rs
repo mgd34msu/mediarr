@@ -5,7 +5,6 @@ pub mod cache {
     use mediarr_db::sea_orm;
     use mediarr_db::sea_orm::entity::prelude::*;
 
-    #[sea_orm::model]
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
     #[sea_orm(table_name = "metadata_cache")]
     pub struct Model {
@@ -33,6 +32,9 @@ pub mod cache {
         pub size: i64,
     }
 
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
     impl ActiveModelBehavior for ActiveModel {}
 }
 
@@ -41,7 +43,6 @@ pub mod image {
     use mediarr_db::sea_orm;
     use mediarr_db::sea_orm::entity::prelude::*;
 
-    #[sea_orm::model]
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
     #[sea_orm(table_name = "metadata_image")]
     pub struct Model {
@@ -66,6 +67,9 @@ pub mod image {
         pub last_used_at: DateTimeUtc,
     }
 
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
     impl ActiveModelBehavior for ActiveModel {}
 }
 
@@ -74,7 +78,6 @@ pub mod provider {
     use mediarr_db::sea_orm;
     use mediarr_db::sea_orm::entity::prelude::*;
 
-    #[sea_orm::model]
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
     #[sea_orm(table_name = "metadata_provider")]
     pub struct Model {
@@ -92,6 +95,9 @@ pub mod provider {
         pub last_error: Option<String>,
         pub updated_at: DateTimeUtc,
     }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
 
     impl ActiveModelBehavior for ActiveModel {}
 }

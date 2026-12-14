@@ -14,6 +14,12 @@ pub const MEDIA_TYPE: &str = "series";
 pub struct Tv;
 
 impl MediaModule for Tv {
+    /// The metadata gateway serves series from the providers it knows for them, in their usual
+    /// order unless the user set another.
+    fn declarations(&self) -> mediarr_core::Declarations {
+        mediarr_core::Declarations::new().with(mediarr_metadata::Needs::of(mediarr_metadata::Kind::Series))
+    }
+
     fn descriptor(&self) -> MediaTypeDescriptor {
         MediaTypeDescriptor {
             id: MEDIA_TYPE.into(),

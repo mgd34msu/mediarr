@@ -487,7 +487,7 @@ impl CrossReferences for Tmdb {
         let own = if scheme == ID {
             number_id(INFO.name, id)?
         } else {
-            let hits = self.lookup(session, kind, scheme, id).await?;
+            let hits = Lookup::lookup(self, session, kind, scheme, id).await?;
             let found = hits.first().and_then(|hit| hit.ids.get(ID).cloned());
             found.ok_or_else(|| {
                 Error::not_found(format!("a title with the {scheme} identifier {id} at TMDB"))

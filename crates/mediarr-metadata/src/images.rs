@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use image::ImageFormat;
-use mediarr_db::sea_orm::sea_query::{Expr, OnConflict};
+use mediarr_db::sea_orm::sea_query::{Expr, Func, OnConflict};
 use mediarr_db::sea_orm::{
     ActiveValue::Set, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
@@ -176,7 +176,7 @@ impl Gateway {
         image_row::Entity::update_many()
             .col_expr(
                 image_row::Column::VariantSize,
-                Expr::col(image_row::Column::VariantSize).add(bytes.len() as i64),
+                mediarr_db::sea_orm::sea_query::ExprTrait::add(Expr::col(image_row::Column::VariantSize), bytes.len() as i64),
             )
             .filter(image_row::Column::Id.eq(row.id))
             .exec(self.shared.db.conn())
@@ -359,8 +359,8 @@ impl Gateway {
         let count = image_row::Entity::find().count(self.shared.db.conn()).await?;
         let sums: Option<(Option<i64>, Option<i64>)> = image_row::Entity::find()
             .select_only()
-            .column_as(Expr::col(image_row::Column::Size).sum().cast_as("bigint"), "size")
-            .column_as(Expr::col(image_row::Column::VariantSize).sum().cast_as("bigint"), "variant_size")
+            .column_as(Expr::from(Func::cast_as(Func::sum(Expr::col(image_row::Column::Size)), "bigint")), "size")
+            .column_as(Expr::from(Func::cast_as(Func::sum(Expr::col(image_row::Column::VariantSize)), "bigint")), "variant_size")
             .into_tuple()
             .one(self.shared.db.conn())
             .await?;

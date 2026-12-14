@@ -30,6 +30,8 @@ pub enum StartError {
     Http(#[from] mediarr_http::Error),
     #[error(transparent)]
     Core(#[from] mediarr_core::Error),
+    #[error("the hosts of the metadata providers could not be registered: {0}")]
+    MetadataHosts(#[from] mediarr_http::GuardError),
     #[error("the data directory could not be created: {0}")]
     DataDir(#[from] mediarr_fs::FsError),
     #[error(
@@ -73,8 +75,11 @@ pub(crate) async fn gates(overrides: &Overrides) -> Result<(Config, Fs, HttpClie
         tracing::warn!(data_dir = %located.display(), "the data directory is marked as holding imported data: safe mode is on");
         config.safe_mode = true;
     }
+    // The hosts of the metadata providers, which are web content: read, and in safe mode
+    // read only from these.
+    let hosts = mediarr_metadata::hosts()?;
     #[allow(clippy::disallowed_methods)] // The one place the HTTP client is built.
-    let http = HttpClient::builder().safe_mode(config.safe_mode).build()?;
+    let http = HttpClient::builder().policy(hosts).safe_mode(config.safe_mode).build()?;
     Ok((config, fs, http))
 }
 
@@ -93,7 +98,7 @@ pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> 
             StartError::DataDir(e)
         }
     })?;
-    let core = Core::open(config, fs, http, modules).await?;
+    let core = Core::open_with(config, fs, http, modules, vec![mediarr_metadata::extension()]).await?;
     use_config_file(&core, overrides);
     Ok(core)
 }
@@ -289,7 +294,7 @@ pub async fn serve(
     })?;
     // Opening takes the data directory and the database for this process alone, and refuses
     // data that carries the safe-mode mark unless safe mode is on.
-    let core = Core::open(config, fs, http, modules).await?;
+    let core = Core::open_with(config, fs, http, modules, vec![mediarr_metadata::extension()]).await?;
     use_config_file(&core, &cli.overrides());
     store_log_of(&core);
     let config = core.config().clone();

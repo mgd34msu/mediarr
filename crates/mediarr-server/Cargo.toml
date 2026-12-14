@@ -21,6 +21,7 @@ mediarr-core.workspace = true
 mediarr-db.workspace = true
 mediarr-fs.workspace = true
 mediarr-http.workspace = true
+mediarr-metadata.workspace = true
 mediarr-movies.workspace = true
 mediarr-music.workspace = true
 mediarr-tv.workspace = true
@@ -49,6 +50,8 @@ wiremock.workspace = true
 http-body-util.workspace = true
 tempfile.workspace = true
 toml.workspace = true
+image.workspace = true
+url.workspace = true
 
 [lints]
 workspace = true

@@ -153,8 +153,8 @@ mod tests {
             registered += provider.info().hosts.len();
         }
         assert_eq!(providers.len(), 8);
-        assert_eq!(registered, 15);
-        assert_eq!(hosts().unwrap().guard_labels().len(), 15);
+        assert_eq!(registered, 13);
+        assert_eq!(hosts().unwrap().guard_labels().len(), 13);
     }
 
     #[test]
@@ -166,7 +166,7 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 15);
+        assert_eq!(checked, 13);
     }
 
     #[test]

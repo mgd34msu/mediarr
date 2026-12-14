@@ -15,6 +15,12 @@ pub const MAX_RUNTIME: i64 = 7 * 24 * 60;
 pub struct Movies;
 
 impl MediaModule for Movies {
+    /// The metadata gateway serves movies from the providers it knows for them, in their usual
+    /// order unless the user set another.
+    fn declarations(&self) -> mediarr_core::Declarations {
+        mediarr_core::Declarations::new().with(mediarr_metadata::Needs::of(mediarr_metadata::Kind::Movie))
+    }
+
     fn descriptor(&self) -> MediaTypeDescriptor {
         MediaTypeDescriptor {
             id: MEDIA_TYPE.into(),

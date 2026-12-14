@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use mediarr_db::Db;
-use mediarr_db::sea_orm::sea_query::{Expr, OnConflict};
+use mediarr_db::sea_orm::sea_query::{Expr, Func, OnConflict};
 use mediarr_db::sea_orm::{
     ActiveValue::Set, ColumnTrait, EntityTrait, FromQueryResult, QueryFilter, QueryOrder, QuerySelect,
 };
@@ -269,7 +269,7 @@ impl Store {
                 .column(cache::Column::Class)
                 .column(cache::Column::Found)
                 .column_as(cache::Column::Id.count(), "entries")
-                .column_as(Expr::col(cache::Column::Size).sum().cast_as("bigint"), "bytes")
+                .column_as(Expr::from(Func::cast_as(Func::sum(Expr::col(cache::Column::Size)), "bigint")), "bytes")
                 .group_by(cache::Column::Provider)
                 .group_by(cache::Column::Class)
                 .group_by(cache::Column::Found);
@@ -279,7 +279,7 @@ impl Store {
             query.into_model::<Counted>().all(self.db.conn())
         };
         let mut out: Vec<ClassStatistics> = Vec::new();
-        let mut slot = |out: &mut Vec<ClassStatistics>, provider: &str, class: &str| -> usize {
+        let slot = |out: &mut Vec<ClassStatistics>, provider: &str, class: &str| -> usize {
             match out.iter().position(|s| s.provider == provider && s.class == class) {
                 Some(index) => index,
                 None => {
@@ -372,7 +372,7 @@ impl Store {
     pub async fn total_bytes(&self) -> Result<u64> {
         let total: Option<Option<i64>> = cache::Entity::find()
             .select_only()
-            .column_as(Expr::col(cache::Column::Size).sum().cast_as("bigint"), "bytes")
+            .column_as(Expr::from(Func::cast_as(Func::sum(Expr::col(cache::Column::Size)), "bigint")), "bytes")
             .into_tuple()
             .one(self.db.conn())
             .await?;

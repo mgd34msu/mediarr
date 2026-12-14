@@ -2206,6 +2206,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "mediarr-livetests"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "image",
+ "mediarr-core",
+ "mediarr-db",
+ "mediarr-fs",
+ "mediarr-http",
+ "mediarr-metadata",
+ "mediarr-testkit",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "mediarr-metadata"
 version = "0.1.0"
 dependencies = [
@@ -2213,7 +2229,6 @@ dependencies = [
  "bytes",
  "chrono",
  "image",
- "mediarr-apptest",
  "mediarr-core",
  "mediarr-db",
  "mediarr-fs",
@@ -2236,6 +2251,7 @@ name = "mediarr-movies"
 version = "0.1.0"
 dependencies = [
  "mediarr-core",
+ "mediarr-metadata",
  "serde_json",
 ]
 
@@ -2244,6 +2260,7 @@ name = "mediarr-music"
 version = "0.1.0"
 dependencies = [
  "mediarr-core",
+ "mediarr-metadata",
  "serde_json",
 ]
 
@@ -2257,11 +2274,13 @@ dependencies = [
  "clap",
  "futures-util",
  "http-body-util",
+ "image",
  "mediarr-apptest",
  "mediarr-core",
  "mediarr-db",
  "mediarr-fs",
  "mediarr-http",
+ "mediarr-metadata",
  "mediarr-movies",
  "mediarr-music",
  "mediarr-testkit",
@@ -2278,6 +2297,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "url",
  "utoipa",
  "utoipa-axum",
  "wiremock",
@@ -2289,8 +2309,11 @@ version = "0.1.0"
 dependencies = [
  "mediarr-db",
  "mediarr-fs",
+ "serde_json",
  "tempfile",
  "tokio",
+ "url",
+ "wiremock",
 ]
 
 [[package]]
@@ -2316,6 +2339,7 @@ name = "mediarr-tv"
 version = "0.1.0"
 dependencies = [
  "mediarr-core",
+ "mediarr-metadata",
  "serde_json",
 ]
 

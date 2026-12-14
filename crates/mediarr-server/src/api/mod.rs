@@ -14,6 +14,7 @@ pub mod commands;
 pub mod events;
 pub mod library;
 pub mod logs;
+pub mod metadata;
 pub mod resources;
 pub mod system;
 
@@ -70,6 +71,7 @@ application's own pages and from programs; a page of another site gets `403`, co
         (name = "Logs", description = "The stored log: records in the database, and the log files"),
         (name = "Backups", description = "Archives of the database and the configuration file"),
         (name = "Events", description = "The realtime channel"),
+        (name = "Metadata", description = "What the metadata providers know about titles, through the gateway and its cache"),
     ),
     components(schemas(
         ErrorBody,
@@ -124,6 +126,21 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(library::add_items))
         .routes(routes!(library::update_version, library::delete_version))
         .routes(routes!(library::set_monitored))
+        .routes(routes!(metadata::list_providers))
+        .routes(routes!(metadata::get_provider, metadata::set_credentials))
+        .routes(routes!(metadata::test_provider))
+        .routes(routes!(metadata::get_settings, metadata::put_settings))
+        .routes(routes!(metadata::search))
+        .routes(routes!(metadata::lookup))
+        .routes(routes!(metadata::title))
+        .routes(routes!(metadata::album))
+        .routes(routes!(metadata::credits))
+        .routes(routes!(metadata::artwork))
+        .routes(routes!(metadata::mappings))
+        .routes(routes!(metadata::image))
+        .routes(routes!(metadata::cache))
+        .routes(routes!(metadata::purge))
+        .routes(routes!(metadata::refresh))
 }
 
 pub fn router() -> Router<Core> {
@@ -144,7 +161,7 @@ pub fn openapi() -> &'static utoipa::openapi::OpenApi {
 #[serde(rename_all = "camelCase")]
 pub struct ErrorBody {
     /// Stable identifier of the kind of error: `not_found`, `invalid`, `conflict`,
-    /// `safe_mode`, `refused` or `internal`.
+    /// `safe_mode`, `refused`, `unavailable` or `internal`.
     pub code: String,
     pub message: String,
 }

@@ -20,6 +20,12 @@ pub const MEDIA_TYPE: &str = "artist";
 pub struct Music;
 
 impl MediaModule for Music {
+    /// The metadata gateway serves music from the providers it knows for them, in their usual
+    /// order unless the user set another.
+    fn declarations(&self) -> mediarr_core::Declarations {
+        mediarr_core::Declarations::new().with(mediarr_metadata::Needs::of(mediarr_metadata::Kind::Music))
+    }
+
     fn descriptor(&self) -> MediaTypeDescriptor {
         MediaTypeDescriptor {
             id: MEDIA_TYPE.into(),

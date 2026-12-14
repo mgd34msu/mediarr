@@ -29,7 +29,6 @@ utoipa.workspace = true
 # The test switch of the HTTP gate: with it, a test can have a server it started answer in
 # place of a provider's public host. Only a test build of this crate has it.
 mediarr-http = { workspace = true, features = ["disposable"] }
-mediarr-apptest.workspace = true
 mediarr-testkit.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

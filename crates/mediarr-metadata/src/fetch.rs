@@ -587,7 +587,7 @@ impl Session {
             return Err(Error::Internal(format!("{} is not a host of {}", ask.host(), self.name())));
         }
         if self.mode == Mode::Probe {
-            let fetched = self.from_provider(class, &ask, &key, None).await?;
+            let fetched = self.ask_provider(class, &ask, &key, None).await?;
             self.note(&fetched);
             return Ok(fetched);
         }
@@ -600,7 +600,7 @@ impl Session {
             self.shared.store.used(row).await?;
             return self.served(row, None);
         }
-        match self.from_provider(class, &ask, &key, cached.as_ref()).await {
+        match self.ask_provider(class, &ask, &key, cached.as_ref()).await {
             Ok(fetched) => {
                 self.note(&fetched);
                 Ok(fetched)
@@ -630,7 +630,7 @@ impl Session {
         if row.found { Ok(fetched) } else { Err(Error::NotFound(format!("{} at {}", row.key, self.name()))) }
     }
 
-    async fn from_provider(
+    async fn ask_provider(
         &self,
         class: Class,
         ask: &Ask,

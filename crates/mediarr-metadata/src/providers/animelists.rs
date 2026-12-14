@@ -35,9 +35,12 @@ static INFO: Info = Info {
 
 /// The list as last read, with the time its text was fetched: it is taken apart once for
 /// every new text, not once for every question.
+/// The entries of the list, and when the text they were read from was fetched.
+type Read = (DateTime<Utc>, Arc<Vec<AnimeEntry>>);
+
 #[derive(Debug, Default)]
 pub struct AnimeLists {
-    read: Mutex<Option<(DateTime<Utc>, Arc<Vec<AnimeEntry>>)>>,
+    read: Mutex<Option<Read>>,
 }
 
 fn numbers<T: std::str::FromStr>(written: Option<&str>) -> Vec<T> {
