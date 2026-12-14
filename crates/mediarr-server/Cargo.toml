@@ -27,6 +27,7 @@ mediarr-downloads.workspace = true
 mediarr-metafiles.workspace = true
 mediarr-indexers.workspace = true
 mediarr-notifications.workspace = true
+mediarr-importlists.workspace = true
 mediarr-releases.workspace = true
 mediarr-movies.workspace = true
 mediarr-import.workspace = true

@@ -20,6 +20,7 @@ mediarr-downloads = { path = "crates/mediarr-downloads" }
 mediarr-metafiles = { path = "crates/mediarr-metafiles" }
 mediarr-indexers = { path = "crates/mediarr-indexers" }
 mediarr-notifications = { path = "crates/mediarr-notifications" }
+mediarr-importlists = { path = "crates/mediarr-importlists" }
 mediarr-releases = { path = "crates/mediarr-releases" }
 mediarr-import = { path = "crates/mediarr-import" }
 mediarr-movies = { path = "crates/mediarr-movies" }
