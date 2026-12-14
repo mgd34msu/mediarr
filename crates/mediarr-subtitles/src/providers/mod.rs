@@ -22,6 +22,7 @@ mod embedded;
 mod greek;
 mod hdbits;
 mod hebrew;
+mod hungarian;
 mod jimaku;
 mod karagarga;
 mod names;
@@ -685,6 +686,8 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(hebrew::Ktuvit),
         Arc::new(hebrew::SubsCenter),
         Arc::new(hebrew::Wizdom),
+        Arc::new(hungarian::Hosszupuska),
+        Arc::new(hungarian::SuperSubtitles),
         Arc::new(portuguese::LegendasDivx),
         Arc::new(portuguese::LegendasNet),
         Arc::new(portuguese::Pipocas),
