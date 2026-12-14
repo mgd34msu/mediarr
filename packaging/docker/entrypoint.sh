@@ -70,4 +70,4 @@ if [ "$(stat -c %u "$DATA_DIR")" != "$PUID" ]; then
     chown "$PUID:$PGID" "$DATA_DIR"
 fi
 
-exec setpriv --reuid="$PUID" --regid="$PGID" --groups="$groups" --inh-caps=-all -- "$@"
+exec setpriv --reuid="$PUID" --regid="$PGID" --groups="$groups" -- "$@"

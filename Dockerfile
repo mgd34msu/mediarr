@@ -75,6 +75,7 @@ RUN set -eux; \
       ffmpeg \
       libchromaprint-tools \
       tini \
+      util-linux \
       tzdata; \
     rm -rf /var/lib/apt/lists/*; \
     install -d -m 0755 /config
