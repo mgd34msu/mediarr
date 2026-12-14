@@ -739,7 +739,7 @@ function Detail({
         <Link
           to="/$area"
           params={{ area: type.area }}
-          search={{ page: 1, q: "" }}
+          search={{ q: "" }}
           className="text-accent underline-offset-4 hover:underline"
         >
           {type.plural}
@@ -805,7 +805,7 @@ function Detail({
             void navigate({
               to: "/$area",
               params: { area: type.area },
-              search: { page: 1, q: "" },
+              search: { q: "" },
             })
           }
         />
@@ -854,7 +854,7 @@ export function TitleDetailPage() {
             <Link
               to="/$area"
               params={{ area: type.area }}
-              search={{ page: 1, q: "" }}
+              search={{ q: "" }}
               className="text-sm font-medium text-accent underline-offset-4 hover:underline"
             >
               {t("Back to {plural}", { plural: type.plural.toLowerCase() })}

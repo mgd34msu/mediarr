@@ -41,13 +41,13 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
   const allId = useId();
   const primary = columns.find((column) => column.primary) ?? columns[0];
   const details = columns.filter((column) => column !== primary && column.wideOnly !== true);
-  const virtual = useWindowVirtual({ count, estimate: wide ? 49 : 56 + details.length * 26, overscan: 8, resetKey: `${resetKey ?? ""}|${wide ? "table" : "cards"}` });
-  const [start, end] = virtual.range;
+  const { attach, items, before, after, measure, range } = useWindowVirtual({ count, estimate: wide ? 49 : 56 + details.length * 26, overscan: 8, resetKey: `${resetKey ?? ""}|${wide ? "table" : "cards"}` });
+  const [start, end] = range;
   useEffect(() => {
     onRange?.([start, end]);
   }, [onRange, start, end]);
 
-  const drawn = virtual.items.map((item) => rowAt(item.index)).filter((row): row is Row => row !== undefined);
+  const drawn = items.map((item) => rowAt(item.index)).filter((row): row is Row => row !== undefined);
   const selectAll = selection ? (
     <SelectShown id={wide ? undefined : `${allId}-cards`} rows={drawn} rowKey={rowKey} selection={selection} />
   ) : null;
@@ -85,17 +85,17 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
               ) : null}
             </tr>
           </thead>
-          <tbody ref={virtual.ref}>
-            {virtual.before > 0 ? (
-              <tr aria-hidden="true" style={{ height: virtual.before }}>
+          <tbody ref={attach}>
+            {before > 0 ? (
+              <tr aria-hidden="true" style={{ height: before }}>
                 <td colSpan={span} />
               </tr>
             ) : null}
-            {virtual.items.map(({ index }) => {
+            {items.map(({ index }) => {
               const row = rowAt(index);
-              if (row !== undefined && hidden?.(row)) return <tr key={`h${index}`} data-index={index} ref={virtual.measure} hidden />;
+              if (row !== undefined && hidden?.(row)) return <tr key={`h${index}`} data-index={index} ref={measure} hidden />;
               return (
-                <tr key={row === undefined ? `p${index}` : rowKey(row)} data-index={index} ref={virtual.measure} aria-rowindex={index + 2} className="border-b border-line last:border-b-0">
+                <tr key={row === undefined ? `p${index}` : rowKey(row)} data-index={index} ref={measure} aria-rowindex={index + 2} className="border-b border-line last:border-b-0">
                   {row === undefined ? (
                     <td colSpan={span} className="px-4 py-4">
                       <Placeholder className="w-2/3" />
@@ -123,8 +123,8 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
                 </tr>
               );
             })}
-            {virtual.after > 0 ? (
-              <tr aria-hidden="true" style={{ height: virtual.after }}>
+            {after > 0 ? (
+              <tr aria-hidden="true" style={{ height: after }}>
                 <td colSpan={span} />
               </tr>
             ) : null}
@@ -144,13 +144,13 @@ export function VirtualDataList<Row>({ label, columns, count, rowAt, rowKey, onR
           </label>
         </div>
       ) : null}
-      <ul ref={virtual.ref} aria-label={label} style={{ paddingTop: virtual.before, paddingBottom: virtual.after }}>
-        {virtual.items.map(({ index }) => {
+      <ul ref={attach} aria-label={label} style={{ paddingTop: before, paddingBottom: after }}>
+        {items.map(({ index }) => {
           const row = rowAt(index);
-          if (row !== undefined && hidden?.(row)) return <li key={`h${index}`} data-index={index} ref={virtual.measure} hidden />;
+          if (row !== undefined && hidden?.(row)) return <li key={`h${index}`} data-index={index} ref={measure} hidden />;
           return (
             // The gap between cards is inside each row, so that it is measured with it.
-            <li key={row === undefined ? `p${index}` : rowKey(row)} data-index={index} ref={virtual.measure} aria-setsize={count} aria-posinset={index + 1} className="pb-2">
+            <li key={row === undefined ? `p${index}` : rowKey(row)} data-index={index} ref={measure} aria-setsize={count} aria-posinset={index + 1} className="pb-2">
               <div className="rounded-xl border border-line bg-surface p-4">
                 {row === undefined ? (
                   <>

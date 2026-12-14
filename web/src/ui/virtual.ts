@@ -14,8 +14,8 @@ export interface VirtualItem {
 }
 
 export interface WindowVirtual {
-  /** Put on the element the rows are in: where it starts on the page is where row 0 starts. */
-  ref: (element: HTMLElement | null) => void;
+  /** The ref of the element the rows are in: where it starts on the page is where row 0 starts. */
+  attach: (element: HTMLElement | null) => void;
   /** The rows to draw, in order. */
   items: VirtualItem[];
   /** Room to leave above the first row drawn, and below the last one. */
@@ -151,7 +151,7 @@ export function useWindowVirtual({ count, estimate, overscan = 6, resetKey }: Wi
     [schedule, sizes],
   );
 
-  const ref = useCallback(
+  const attach = useCallback(
     (list: HTMLElement | null) => {
       element.current = list;
       if (list) schedule();
@@ -173,7 +173,7 @@ export function useWindowVirtual({ count, estimate, overscan = 6, resetKey }: Wi
   const total = offsets[count] ?? 0;
   const before = offsets[start] ?? 0;
   const after = Math.max(0, total - (offsets[end] ?? total));
-  return { ref, items, before, after, measure, range: [start, end] };
+  return { attach, items, before, after, measure, range: [start, end] };
 }
 
 /** Whether a media query matches, kept up to date. */

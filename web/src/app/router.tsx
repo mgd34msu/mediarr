@@ -327,8 +327,8 @@ const area = createRoute({
   getParentRoute: () => root,
   path: "$area",
   component: LibraryPage,
-  validateSearch: (search: { page?: number; q?: string } & SearchSchemaInput) => ({ page: pageFrom(search.page), q: textFrom(search.q) }),
-  search: { middlewares: [stripSearchParams({ page: 1, q: "" })] },
+  validateSearch: (search: { q?: string } & SearchSchemaInput) => ({ q: textFrom(search.q) }),
+  search: { middlewares: [stripSearchParams({ q: "" })] },
 });
 const title = createRoute({ getParentRoute: () => root, path: "$area/$titleId", component: TitleDetailPage });
 // What the metadata providers know, for titles that are not in the library yet.

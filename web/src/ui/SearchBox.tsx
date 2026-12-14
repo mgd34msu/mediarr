@@ -1,9 +1,13 @@
 import { type FormEvent, useId, useState } from "react";
+import { cn } from "./cn";
+import { Icon } from "./Icon";
 
 /**
  * A search field that searches when it is submitted. What is being typed is its own; give it
  * `key={value}` where the value can change from outside (the back button), so that it starts
  * again from the new value.
+ *
+ * `shortcut` makes it the field the `/` key goes to: the page's own search.
  */
 export function SearchBox({
   label,
@@ -11,6 +15,8 @@ export function SearchBox({
   onSearch,
   className,
   describedBy,
+  shortcut = false,
+  large = false,
 }: {
   label: string;
   value: string;
@@ -18,6 +24,9 @@ export function SearchBox({
   className?: string;
   /** The id of text on the page that says what the search covers. */
   describedBy?: string;
+  shortcut?: boolean;
+  /** The size of a search that leads a page. */
+  large?: boolean;
 }) {
   const id = useId();
   const [typed, setTyped] = useState(value);
@@ -26,10 +35,11 @@ export function SearchBox({
     onSearch(typed.trim());
   };
   return (
-    <form role="search" onSubmit={submit} className={className}>
+    <form role="search" onSubmit={submit} className={cn("relative", className)}>
       <label htmlFor={id} className="sr-only">
         {label}
       </label>
+      <Icon name="search" className="pointer-events-none absolute start-3 top-1/2 size-5 -translate-y-1/2 text-ink-muted" />
       <input
         id={id}
         type="search"
@@ -38,8 +48,18 @@ export function SearchBox({
         placeholder={label}
         enterKeyHint="search"
         aria-describedby={describedBy}
-        className="min-h-11 w-full rounded-lg border border-line bg-canvas px-3 text-base text-ink placeholder:text-ink-muted sm:text-sm"
+        aria-keyshortcuts={shortcut ? "/" : undefined}
+        data-search-shortcut={shortcut ? "" : undefined}
+        className={cn(
+          "w-full rounded-lg border border-line bg-canvas/80 ps-10 text-base text-ink backdrop-blur placeholder:text-ink-muted",
+          large ? "min-h-12 pe-12 sm:text-base" : "min-h-11 pe-3 sm:text-sm",
+        )}
       />
+      {shortcut && large ? (
+        <kbd aria-hidden="true" className="pointer-events-none absolute end-3 top-1/2 hidden -translate-y-1/2 rounded border border-line px-1.5 text-xs text-ink-muted sm:block">
+          /
+        </kbd>
+      ) : null}
     </form>
   );
 }

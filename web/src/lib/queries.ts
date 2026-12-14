@@ -83,6 +83,8 @@ export interface LibraryView {
   monitored?: "" | "true" | "false";
   /** `<field>:<value>` of a sortable field of the titles' data. */
   filter?: string;
+  /** Titles on a page; PAGE_SIZE when left out. */
+  pageSize?: number;
 }
 
 export const PAGE_SIZE = 50;
@@ -102,7 +104,7 @@ export const libraryQuery = (mediaType: string, view: LibraryView) =>
     queryFn: ({ signal }) =>
       apiGet<Page<Title>>(withQuery(`/library/${encodeURIComponent(mediaType)}`, {
           page: view.page,
-          pageSize: PAGE_SIZE,
+          pageSize: view.pageSize ?? PAGE_SIZE,
           search: view.search,
           sortBy: view.sortBy,
           descending: view.descending ? "true" : undefined,

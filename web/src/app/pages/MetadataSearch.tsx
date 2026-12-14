@@ -11,6 +11,7 @@ import { SearchBox } from "@/ui/SearchBox";
 import { AreaUnknown, useArea } from "./Library";
 import { NotFound } from "./NotFound";
 import { t } from "@/lib/i18n";
+import { moduleOf } from "@/app/media/registry";
 
 /** A poster, cover or picture of a person, or the media type's sign where there is none. */
 export function Artwork({ src, alt, icon, className }: { src: string | undefined; alt: string; icon: string; className?: string }) {
@@ -27,10 +28,11 @@ export function Artwork({ src, alt, icon, className }: { src: string | undefined
   );
 }
 
-function HitCard({ hit, type, album }: { hit: Hit; type: MediaTypeDescriptor; album: boolean }) {
+/** One answer of the providers, as a picture with its name, leading to all they know of it. */
+export function HitCard({ hit, type, album, className = "flex flex-col" }: { hit: Hit; type: MediaTypeDescriptor; album: boolean; className?: string }) {
   const target = primaryId(hit.source, hit.ids);
   const poster = pickImage(hit.images, "poster", "cover", "thumb", "fanart");
-  const square = type.icon === "music";
+  const square = moduleOf(type).artwork === "square";
   const line = [hit.year ?? hit.date, hit.artist, hit.kind, hit.country].filter((part) => part !== null && part !== undefined && part !== "").join(" · ");
   const body = (
     <>
@@ -42,9 +44,9 @@ function HitCard({ hit, type, album }: { hit: Hit; type: MediaTypeDescriptor; al
       </div>
     </>
   );
-  if (!target) return <li className="flex flex-col">{body}</li>;
+  if (!target) return <li className={className}>{body}</li>;
   return (
-    <li className="flex flex-col">
+    <li className={className}>
       {album ? (
         <Link
           to="/$area/album/$source/$id"

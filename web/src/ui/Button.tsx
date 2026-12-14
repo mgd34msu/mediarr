@@ -17,6 +17,11 @@ const variants: Record<Variant, string> = {
 const base =
   "inline-flex min-h-11 max-w-full shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-1.5 text-sm font-medium select-none disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-progress aria-disabled:opacity-50";
 
+/** The look of a button, for a link that should look like one: it still goes somewhere, as a link does. */
+export function buttonClass(variant: Variant = "secondary", className?: string): string {
+  return cn(base, variants[variant], className);
+}
+
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: Variant;
   icon?: string;
