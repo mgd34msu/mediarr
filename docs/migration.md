@@ -1,0 +1,217 @@
+# Moving to Mediarr
+
+Mediarr imports existing installs of **Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, Jellyseerr and
+Overseerr**: the library with what is monitored, the files already on disk, profiles, custom
+formats, indexers, download clients, notifications, import lists, history, blocklists, tags,
+subtitle settings and history, users and requests. Nothing is downloaded again and no file is
+moved or renamed.
+
+The import is built so that it cannot harm the installs you have:
+
+- **The installs are only read**: over their API with GET requests, or from a copy of their
+  database opened read-only. Nothing is ever sent that changes them.
+- **Mediarr goes into safe mode** before a real import, and stays there until you lift it. In
+  safe mode it changes no file in the library or the downloads and sends nothing that changes
+  state to download clients or media servers. Both setups can run side by side while you
+  compare them.
+- **A dry run comes first**: it reads everything and reports what would be imported, without
+  changing anything.
+
+The usual path is: [prepare](#before-you-start), [dry run](#the-dry-run),
+[import](#importing), [compare in safe mode](#living-with-both),
+[cut over](#cutting-over).
+
+## Before you start
+
+1. Install Mediarr ([install.md](install.md)) on a machine that sees the media and download
+   folders **at the same paths** as the installs you import from. The files are adopted where
+   the installs say they are; if Radarr sees the movies at `/movies` and Mediarr at
+   `/srv/media/movies`, mount or link the folder so that `/movies` exists for Mediarr too.
+   In Docker, use the same container paths as the old containers.
+2. Start Mediarr once and create the owner account.
+3. Note each install's address (with its URL base, like `http://192.168.1.10:8989/sonarr`) and
+   API key (Settings › General in each install).
+4. Optional: list the installs and their download clients in a read-only services file
+   (`.env.live`, see [configuration.md](configuration.md#read-only-services)). Mediarr then
+   refuses, for the whole process, anything but reading from those hosts, and the wizard and
+   the command line can name an install by its entry (`RADARR`, `RADARR_2`) instead of
+   repeating its address and key. In Docker, put the file in `/config` and set
+   `MEDIARR_LIVE_ENV=/config/.env.live`.
+
+### What can be read how
+
+| Install | Over its API | From a database copy |
+|---|---|---|
+| Sonarr, Radarr, Lidarr | everything | everything |
+| Prowlarr | everything | everything |
+| Bazarr | everything | not its settings and provider accounts, which Bazarr keeps in `config.yaml` |
+| Jellyseerr, Overseerr | everything | not their settings and media server connections, which they keep in `settings.json` |
+
+A database copy (`sonarr.db`, `radarr.db`, `lidarr.db`, `prowlarr.db`, `bazarr.db`, `db.sqlite3`)
+is useful when an install is no longer running. Copy the file while the install is stopped;
+Mediarr opens the copy read-only.
+
+Over an API, installs do not give out their secrets: download client passwords, indexer API
+keys and notification tokens come back masked. Those records are imported without the secret
+and listed in the report, so that you can fill them in.
+
+## Several installs of one application
+
+Two Radarr installs (one for 1080p, one for 4K) or two Sonarr installs (TV and anime) become
+**one library with versions**: each title they share is one title in Mediarr with a version
+per install, each with that install's root folder, quality profile and monitored state. Titles
+only one install has get only that version.
+
+Give each install after the first an **instance name**: `4k`, `anime`, `uhd-remux`. The
+install without one is the default instance and its versions get the media type's usual
+version name; the others are named after the instance (`4k` becomes `4K`, `anime` becomes
+`Anime`). Profiles and custom formats of the same name are merged when they are the
+same, and imported side by side with the instance added to the name when they differ, so that
+each version keeps the profile it had. Download clients that several installs point at (the
+same kind, host and port) become one client with a category per media type.
+
+When Prowlarr is among the installs, indexers come from Prowlarr: the copies Prowlarr synced
+into Sonarr, Radarr and Lidarr are matched with Prowlarr's instead of being imported twice.
+Indexers an application has of its own are imported from it.
+
+## The wizard
+
+Settings › Migration in the web interface takes you through it, while Mediarr runs:
+
+1. **Add the installs.** For each: the application, an instance name for the second install of
+   an application, and how to read it: its API (address and API key), an entry of `.env.live`,
+   or a database copy (a path on the server). "Add every entry of .env.live" fills the list
+   from the file. Keys are held in memory for this plan only and never stored.
+2. **Test each connection.** One GET request to each install asks what it is and which version
+   it runs; a database copy is opened and looked at.
+3. **Dry run.** Reads everything and reports what would be imported, merged and skipped.
+4. **Import.** Asks for confirmation, puts this instance into safe mode, and imports.
+5. **Reports and history.** Every dry run and import is kept with its report, and can be
+   exported as JSON or Markdown.
+
+## The command line
+
+`mediarr migrate` does the same while Mediarr is **stopped** (it takes the data directory for
+itself, as the running application does, so it stops at once if Mediarr is running). Give the
+same data directory and database options the application uses, before `migrate`:
+
+```sh
+mediarr --data-dir /var/lib/mediarr migrate --dry-run \
+  --from radarr=http://192.168.1.10:7878,0123456789abcdef0123456789abcdef \
+  --from radarr-4k=http://192.168.1.10:7879,fedcba9876543210fedcba9876543210 \
+  --from sonarr=http://192.168.1.10:8989,00112233445566778899aabbccddeeff \
+  --from prowlarr=http://192.168.1.10:9696,ffeeddccbbaa99887766554433221100 \
+  --from bazarr=http://192.168.1.10:6767,0f1e2d3c4b5a69788796a5b4c3d2e1f0 \
+  --from jellyseerr=http://192.168.1.10:5055,c0ffee00c0ffee00c0ffee00c0ffee00
+```
+
+| Flag | Meaning |
+|---|---|
+| `--from NAME=URL,KEY` | An install read over its API. `NAME` is the application (`radarr`, `sonarr`, `lidarr`, `prowlarr`, `bazarr`, `jellyseerr`, `overseerr`), with an instance after a dash: `radarr-4k`, `sonarr-anime`. |
+| `--from ENTRY` | An install named in `.env.live`, such as `RADARR` or `SONARR_2`: its address and key are read from there. |
+| `--sqlite PATH` or `--sqlite NAME=PATH` | A database copy. Without `NAME`, the application is told from the tables. |
+| `--dry-run` | Read everything and report, import nothing. |
+| `--markdown` | Print the whole report as Markdown instead of a summary. |
+
+Each flag can be repeated. The summary lists, per install and kind of record, how many were
+found, imported, merged, skipped and failed, and how many settings had no place in Mediarr and
+how many credentials were not given out. The exit status is 0 when the run completed.
+
+```sh
+# The full report of a dry run, to read at leisure:
+mediarr --data-dir /var/lib/mediarr migrate --dry-run --markdown --from RADARR --from SONARR > dry-run.md
+
+# Importing from database copies of installs that no longer run:
+mediarr --data-dir /var/lib/mediarr migrate --sqlite /backups/radarr.db --sqlite sonarr-anime=/backups/sonarr-anime.db
+```
+
+With Docker, run it in a one-off container on the same volume while the main container is
+stopped:
+
+```sh
+docker compose stop mediarr
+docker compose run --rm mediarr migrate --dry-run --from radarr=http://192.168.1.10:7878,KEY
+docker compose start mediarr
+```
+
+## The dry run
+
+A dry run reads every install completely and goes through every step of the import without
+writing anything. Its report has:
+
+- **Installs**: whether each was read, and its version.
+- **Counts**: per install and kind of record (titles, versions, files, profiles, custom
+  formats, indexers, download clients, history, and so on): found, would import, would merge
+  (already in Mediarr from an earlier run or from another install), skipped and failed, each
+  skipped and failed record with its reason. Common reasons: a title without a TMDB, TVDB or
+  MusicBrainz id; a file the install lists that is not at its path from Mediarr's view.
+- **Settings with no place in Mediarr**: settings of the installs that Mediarr has no
+  equivalent for, or a second install's value where Mediarr keeps one value for all (naming
+  per media type, media management), with the value that was kept.
+- **Credentials the installs did not give out**: records that will need their secret filled
+  in.
+
+Read the skipped and failed lists. Most issues are fixed on Mediarr's side (a path mapping, a
+mount) or in the old install (an unmatched title), followed by another dry run.
+
+## Importing
+
+The real import runs the same steps and writes. Before it starts, Mediarr marks its data for
+safe mode: the database and the data directory carry the mark, and from then on Mediarr runs on
+this data only in safe mode, whatever its options say.
+
+The import can be run again at any time. Mediarr remembers what each source record became, so
+a second run updates what it imported before and adds what is new in the installs, without
+making anything twice. Run it again just before the cutover to pick up recent changes. History
+is written in batches, each in one transaction with its memory, so an import that stops part
+way can simply be started again.
+
+## Living with both
+
+In safe mode Mediarr shows the imported library, searches indexers, follows the queue of the
+download clients, takes requests and reports what it would do, but it does not grab, import,
+rename, delete, or tell media servers to scan. The old installs keep doing the work. This is the
+time to:
+
+- compare the library, wanted lists and calendars with the old installs;
+- fill in the credentials listed in the report (download client passwords, indexer keys,
+  notification tokens), and the metadata provider keys (Settings › Metadata);
+- check the root folders, profiles and versions of a few titles of each install;
+- add users who did not come from Jellyseerr or Overseerr, and set up sign-in.
+
+System › Status shows that safe mode is on.
+
+## Cutting over
+
+When Mediarr shows what you expect, hand the work over to it:
+
+1. **Run the import once more** to bring in what changed since the last run.
+2. **Stop the old installs**, or at least turn off their automation (RSS sync, searches,
+   completed download handling, import lists). Two programs grabbing and importing for the
+   same library would fight over the same downloads.
+3. **Stop Mediarr.**
+4. **Remove the read-only services file**, or the entries in it for services Mediarr should
+   now control (download clients, media servers). Hosts listed there stay read-only for
+   Mediarr in every mode.
+5. **Lift safe mode** with the same data and database options the application uses:
+
+   ```sh
+   mediarr --data-dir /var/lib/mediarr lift-safe-mode --real-data-may-change
+   # Docker:
+   docker compose run --rm mediarr lift-safe-mode --real-data-may-change
+   ```
+
+   The flag is required: it says that you know Mediarr will from then on change real files and
+   real programs. Lifting is only possible from the command line, on the stopped application.
+6. **Remove `--safe-mode` / `MEDIARR_SAFE_MODE`** from the options if you had set it.
+7. **Start Mediarr.** It now grabs, imports, renames and talks to download clients and media
+   servers.
+8. **Point other programs at Mediarr**: download clients' category paths if they changed,
+   programs that used Prowlarr's Newznab and Torznab feeds (Mediarr serves them in the same
+   form, `/<indexer id>/api` with an `apikey` parameter, where the id is the indexer's id in
+   Mediarr and the key a Mediarr API key), and anything that called the old
+   installs' APIs.
+
+Keep the old installs' data (and a Mediarr backup from before the cutover) until you are sure.
+If something is wrong, stop Mediarr and start the old installs again: nothing of theirs was
+changed by the import.
