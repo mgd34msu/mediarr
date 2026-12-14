@@ -76,6 +76,49 @@ pub async fn title_files(State(core): State<Core>, Path(id): Path<i64>) -> ApiRe
     Ok(Json(core.files().of_title(id).await?))
 }
 
+/// The files beside the media files of a title: subtitles, metadata files and other extras
+/// (upstream's `/extrafile`).
+#[utoipa::path(
+    get,
+    path = "/title/{id}/extras",
+    operation_id = "listTitleExtraFiles",
+    tag = "Library files",
+    params(("id", description = "Id of the title")),
+    responses(
+        (status = 200, description = "The files", body = Vec<mediarr_core::files::ExtraFile>),
+        answers::NotFound,
+        answers::Internal
+    )
+)]
+pub async fn title_extras(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+) -> ApiResult<Vec<mediarr_core::files::ExtraFile>> {
+    core.library().get_title(id).await?;
+    Ok(Json(core.files().extras_of_title(id).await?))
+}
+
+/// One item of a title (an episode, an album or a track), as the calendar and the wanted
+/// lists name it by id.
+#[utoipa::path(
+    get,
+    path = "/item/{id}",
+    operation_id = "getItem",
+    tag = "Library files",
+    params(("id", description = "Id of the item")),
+    responses(
+        (status = 200, description = "The item", body = mediarr_core::media::library::Item),
+        answers::NotFound,
+        answers::Internal
+    )
+)]
+pub async fn get_item(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<mediarr_core::media::library::Item> {
+    let not_found = || ApiError::from(mediarr_core::Error::not_found(format!("item {id}")));
+    let (_, title_id, _) = core.library().titles_of_items(&[id]).await?.into_iter().next().ok_or_else(not_found)?;
+    let detail = core.library().get_title(title_id).await?;
+    detail.items.into_iter().find(|item| item.id == id).map(Json).ok_or_else(not_found)
+}
+
 /// One media file.
 #[utoipa::path(
     get,

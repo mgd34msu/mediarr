@@ -145,6 +145,62 @@ pub struct AutomaticSearchResult {
     pub failed: Vec<String>,
 }
 
+/// A release sent from outside to be decided on and grabbed (upstream's `ReleasePushResource`).
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PushedRelease {
+    pub title: String,
+    #[serde(default)]
+    pub download_url: Option<String>,
+    #[serde(default)]
+    pub magnet_url: Option<String>,
+    /// `torrent` or `usenet`; a torrent when left out.
+    #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(default)]
+    pub guid: Option<String>,
+    #[serde(default)]
+    pub info_hash: Option<String>,
+    #[serde(default)]
+    pub info_url: Option<String>,
+    #[serde(default)]
+    pub size: Option<i64>,
+    #[serde(default)]
+    pub publish_date: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub seeders: Option<i32>,
+    #[serde(default)]
+    pub leechers: Option<i32>,
+    /// The name of one of Mediarr's indexers, when it came from one.
+    #[serde(default)]
+    pub indexer: Option<String>,
+    #[serde(default)]
+    pub indexer_id: Option<i64>,
+    #[serde(default)]
+    pub imdb_id: Option<i64>,
+    #[serde(default)]
+    pub tmdb_id: Option<i64>,
+    #[serde(default)]
+    pub tvdb_id: Option<i64>,
+    /// The media type it is for; every media type is tried when left out.
+    #[serde(default)]
+    pub media_type: Option<String>,
+}
+
+/// What became of a pushed release.
+#[derive(Debug, Clone, Default, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PushResult {
+    pub media_type: String,
+    /// The title of the library it is of, when it is of one.
+    pub title_id: Option<i64>,
+    pub title_name: Option<String>,
+    pub approved: bool,
+    pub grabbed: bool,
+    /// Why it was not taken.
+    pub rejections: Vec<String>,
+}
+
 /// What an RSS sync did.
 #[derive(Debug, Clone, Default, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -546,6 +602,142 @@ impl ReleaseSearch {
             "RSS sync done"
         );
         Ok(total)
+    }
+
+    /// Decides on a release sent from outside (upstream's release push, as autobrr and the
+    /// like send them) and grabs it when the library wants it. With no media type, every
+    /// media type that searches indexers is tried and the first whose library has the title
+    /// decides.
+    pub async fn push(&self, pushed: PushedRelease) -> Result<PushResult> {
+        let title = pushed.title.trim().to_string();
+        if title.is_empty() {
+            return Err(Error::invalid("a pushed release needs a title"));
+        }
+        let download_url = pushed.download_url.clone().filter(|u| !u.trim().is_empty());
+        let magnet_url = pushed.magnet_url.clone().filter(|u| !u.trim().is_empty());
+        if download_url.is_none() && magnet_url.is_none() {
+            return Err(Error::invalid("a pushed release needs a download URL or a magnet link"));
+        }
+        let protocol = match pushed.protocol.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            Some("usenet") => mediarr_indexers::model::Protocol::Usenet,
+            Some("torrent") | None => mediarr_indexers::model::Protocol::Torrent,
+            Some(other) => return Err(Error::invalid(format!("{other} is not a protocol (torrent or usenet)"))),
+        };
+        let indexers = self.indexers()?;
+        let all = indexers.list().await?;
+        let indexer = match (pushed.indexer_id, pushed.indexer.as_deref()) {
+            (Some(id), _) => all.iter().find(|i| i.id == id),
+            (None, Some(name)) => all.iter().find(|i| i.name.eq_ignore_ascii_case(name.trim())),
+            (None, None) => None,
+        };
+        let now = Utc::now();
+        let published = pushed.publish_date.unwrap_or(now);
+        let age = now - published;
+        let resource = ReleaseResource {
+            release: mediarr_indexers::model::Release {
+                guid: Some(pushed.guid.clone().unwrap_or_else(|| download_url.clone().or(magnet_url.clone()).unwrap_or_default())),
+                title: Some(title.clone()),
+                size: pushed.size,
+                download_url: download_url.clone(),
+                magnet_url: magnet_url.clone(),
+                info_hash: pushed.info_hash.clone(),
+                info_url: pushed.info_url.clone(),
+                publish_date: Some(published),
+                seeders: pushed.seeders,
+                peers: pushed.leechers.zip(pushed.seeders).map(|(l, s)| l + s).or(pushed.seeders),
+                imdb_id: pushed.imdb_id.unwrap_or(0),
+                tmdb_id: pushed.tmdb_id.unwrap_or(0),
+                tvdb_id: pushed.tvdb_id.unwrap_or(0),
+                ..Default::default()
+            },
+            indexer_id: indexer.map(|i| i.id).unwrap_or(0),
+            indexer: indexer.map(|i| i.name.clone()).or(pushed.indexer.clone()).unwrap_or_default(),
+            protocol,
+            privacy: mediarr_indexers::model::Privacy::Public,
+            indexer_priority: indexer.map(|i| i.priority).unwrap_or(25),
+            age: age.num_days().max(0),
+            age_hours: (age.num_minutes().max(0) as f64) / 60.0,
+            leechers: pushed.leechers,
+            proxied_download_url: None,
+            file_name: title.clone(),
+        };
+        let mut media_types: Vec<String> = match &pushed.media_type {
+            Some(media_type) => {
+                self.releases.kind_of(media_type)?;
+                vec![media_type.clone()]
+            }
+            None => self.media_types(),
+        };
+        media_types.sort();
+        let mut unmatched = Vec::new();
+        for media_type in media_types {
+            let kind = self.releases.kind_of(&media_type)?;
+            let parsed = parser::parse(kind, &title);
+            let titles = self.core.library().all_titles(&media_type).await?;
+            let planner = self.planner(&media_type);
+            let index = TitleIndex::new(kind, &titles, planner.as_deref());
+            let Some(title_id) = index.find(kind, &parsed, &resource) else {
+                unmatched.push(media_type.clone());
+                continue;
+            };
+            let detail = self.core.library().get_title(title_id).await?;
+            let mut result = PushResult {
+                media_type: media_type.clone(),
+                title_id: Some(title_id),
+                title_name: Some(detail.title.name.clone()),
+                ..Default::default()
+            };
+            for version in detail.title.versions.iter().filter(|v| v.monitored) {
+                let ctx = self.context(kind, &detail, version, DecisionSource::ReleasePush, None).await?;
+                let mapped = match planner.as_ref().and_then(|p| {
+                    p.map_items(&detail, &SearchScope::Title, &[], &parsed, &resource.release)
+                }) {
+                    Some(mapped) => mapped,
+                    None => map_items(kind, &detail, &SearchScope::Title, &[], &parsed, &resource)
+                        .map(|items| (items, None)),
+                };
+                let (items, scene_mapping) = match mapped {
+                    Ok(mapped) => mapped,
+                    Err(reason) => {
+                        result.rejections.push(reason);
+                        continue;
+                    }
+                };
+                let candidate_indexer = candidate_indexer(kind, &resource, indexer);
+                let languages = languages_of(&parsed, &resource, indexer);
+                let candidate = Candidate::new(
+                    &ctx,
+                    resource.release.clone(),
+                    candidate_indexer,
+                    resource.protocol,
+                    parsed.clone(),
+                    languages,
+                    Vec::new(),
+                );
+                let candidates = vec![Candidate { item_ids: items, scene_mapping, ..candidate }];
+                let decisions = prioritize(evaluate(&ctx, candidates).await, &ctx);
+                for decision in &decisions {
+                    result.rejections.extend(decision.rejections.iter().map(|r| r.reason.clone()));
+                }
+                let mut grabbed = AutomaticSearchResult::default();
+                self.grab_best(&ctx, &decisions, DecisionSource::ReleasePush, &mut grabbed).await?;
+                result.approved |= grabbed.approved > 0;
+                result.grabbed |= !grabbed.grabbed.is_empty();
+                result.rejections.extend(grabbed.failed);
+                if result.grabbed {
+                    break;
+                }
+            }
+            if detail.title.versions.iter().all(|v| !v.monitored) {
+                result.rejections.push(format!("{} is not monitored", detail.title.name));
+            }
+            return Ok(result);
+        }
+        Ok(PushResult {
+            media_type: pushed.media_type.unwrap_or_default(),
+            rejections: vec![format!("{title} is of nothing in the library ({})", unmatched.join(", "))],
+            ..Default::default()
+        })
     }
 
     /// The decision context, the prioritised decisions and how many releases were found.

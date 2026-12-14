@@ -363,6 +363,9 @@ pub struct SubtitleSettings {
     pub remove_profile_tags: Vec<String>,
     /// Titles with any of these tags get no subtitles searched automatically.
     pub excluded_tags: Vec<String>,
+    /// Series of these types (`standard`, `daily`, `anime`) get no subtitles searched
+    /// automatically (Bazarr's `excluded_series_types`).
+    pub excluded_series_types: Vec<String>,
     /// Specials (season 0) get no subtitles searched automatically.
     pub exclude_specials: bool,
     /// Only monitored titles and episodes get subtitles searched automatically.
@@ -425,6 +428,7 @@ impl Default for SubtitleSettings {
             default_profiles: BTreeMap::new(),
             remove_profile_tags: Vec::new(),
             excluded_tags: Vec::new(),
+            excluded_series_types: Vec::new(),
             exclude_specials: false,
             only_monitored: true,
             dont_notify_manual_actions: false,

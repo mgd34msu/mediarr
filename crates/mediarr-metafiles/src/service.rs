@@ -218,6 +218,25 @@ impl MetadataFiles {
             .collect()
     }
 
+    /// Checks settings for a writer without saving them: the problems with them, if any.
+    pub async fn test(&self, id: i64, input: &ConsumerInput) -> Result<Option<String>> {
+        let current = self.consumer(id).await?;
+        let consumer = Consumer::from_implementation(&current.implementation)
+            .ok_or_else(|| Error::not_found(format!("metadata consumer {id}")))?;
+        Ok(fields::complete(&consumer.fields(&self.kinds()), &input.settings, Some(&current.settings)).err())
+    }
+
+    /// Checks the saved settings of every writer that is on: each one's problems, if any.
+    pub async fn test_all(&self) -> Result<Vec<(i64, Option<String>)>> {
+        let kinds = self.kinds();
+        let mut out = Vec::new();
+        for view in self.consumers().await?.into_iter().filter(|c| c.enabled) {
+            let Some(consumer) = Consumer::from_implementation(&view.implementation) else { continue };
+            out.push((view.id, fields::complete(&consumer.fields(&kinds), &view.settings, None).err()));
+        }
+        Ok(out)
+    }
+
     /// Turns a writer on or off and changes its settings. The files of every title are
     /// brought up to date afterwards, in the background.
     pub async fn update(&self, id: i64, input: ConsumerInput) -> Result<ConsumerView> {

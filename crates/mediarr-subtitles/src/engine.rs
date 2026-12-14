@@ -299,6 +299,10 @@ impl Subtitles {
     pub(crate) fn excluded(settings: &SubtitleSettings, media: &SubtitleMedia) -> bool {
         (settings.exclude_specials && media.kind == MediaKind::Episode && media.season == Some(0))
             || media
+                .series_type
+                .as_deref()
+                .is_some_and(|t| settings.excluded_series_types.iter().any(|x| x.trim().eq_ignore_ascii_case(t)))
+            || media
                 .tags
                 .iter()
                 .any(|t| settings.excluded_tags.iter().any(|x| x.trim().eq_ignore_ascii_case(t.trim())))

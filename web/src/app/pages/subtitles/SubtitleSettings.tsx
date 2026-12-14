@@ -621,6 +621,23 @@ function Languages({ draft, edit }: { draft: SubtitleSettings; edit: Edit }) {
         })}
         <Chips label="Tags removed once they set a profile" values={draft.removeProfileTags} onChange={(v) => edit((d) => void (d.removeProfileTags = v))} />
         <Chips label="Titles with these tags get no automatic searches" values={draft.excludedTags} onChange={(v) => edit((d) => void (d.excludedTags = v))} />
+        <fieldset className="flex flex-col gap-2">
+          <legend className="text-sm font-medium">Series types that get no automatic searches</legend>
+          {(
+            [
+              ["standard", "Standard"],
+              ["daily", "Daily"],
+              ["anime", "Anime"],
+            ] as const
+          ).map(([type, name]) => (
+            <Switch
+              key={type}
+              label={name}
+              checked={draft.excludedSeriesTypes.includes(type)}
+              onChange={(on) => edit((d) => void (d.excludedSeriesTypes = on ? [...d.excludedSeriesTypes.filter((t) => t !== type), type] : d.excludedSeriesTypes.filter((t) => t !== type)))}
+            />
+          ))}
+        </fieldset>
         <Switch label="Only monitored titles" help="Leave unmonitored titles and episodes out of the wanted searches." checked={draft.onlyMonitored} onChange={(v) => edit((d) => void (d.onlyMonitored = v))} />
         <Switch label="No automatic searches for specials" help="Season 0 of a series is left out of the wanted list." checked={draft.excludeSpecials} onChange={(v) => edit((d) => void (d.excludeSpecials = v))} />
       </Group>

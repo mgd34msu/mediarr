@@ -92,6 +92,8 @@ pub struct SubtitleMedia {
     pub anidb_episode_id: Option<i64>,
     pub anilist_id: Option<i64>,
     pub is_anime: bool,
+    /// The series' type (`standard`, `daily`, `anime`), for an episode.
+    pub series_type: Option<String>,
     /// The release name the file was downloaded as.
     pub scene_name: Option<String>,
     /// The indexer's page of the release the file was downloaded as, when the grab kept it.
@@ -270,6 +272,8 @@ impl LibraryFiles {
             tags,
             item_ids: file.item_ids.clone(),
             is_anime,
+            series_type: (kind == MediaKind::Episode)
+                .then(|| data_str(data, &["seriesType"]).unwrap_or_else(|| "standard".to_string())),
             scene_name: file.scene_name.clone(),
             release_group: file.release_group.clone(),
             edition: file.edition.clone(),

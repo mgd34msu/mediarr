@@ -189,6 +189,41 @@ pub async fn get_root_folder(State(core): State<Core>, Path(id): Path<i64>) -> A
     Ok(Json(core.root_folders().get(id).await?))
 }
 
+/// What a root folder is called.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RootFolderChange {
+    /// At most 190 characters.
+    pub name: String,
+}
+
+/// Renames a root folder; its path cannot be changed (add another root folder instead).
+#[utoipa::path(
+    put,
+    path = "/rootfolder/{id}",
+    operation_id = "renameRootFolder",
+    tag = "Root folders",
+    params(("id", description = "Id of the root folder")),
+    request_body = RootFolderChange,
+    responses(
+        (status = 200, description = "The root folder", body = RootFolder),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn rename_root_folder(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+    Body(change): Body<RootFolderChange>,
+) -> ApiResult<RootFolder> {
+    Ok(Json(core.root_folders().rename(id, &change.name).await?))
+}
+
 /// Makes an existing directory the home of a media type's library.
 ///
 /// The directory must exist, be readable and, outside safe mode, writable. Nothing in it is

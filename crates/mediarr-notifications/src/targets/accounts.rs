@@ -202,7 +202,7 @@ impl Target for Twitter {
         let note = describe(announcement, &ctx.usage_of(announcement), &ctx.app);
         let app = &ctx.app.name;
         let text = match &announcement.body {
-            Body::Grab { .. } => format!("[{app}] Grabbed: {}", note.body),
+            Body::Grab { .. } | Body::ReleaseGrab { .. } => format!("[{app}] Grabbed: {}", note.body),
             Body::Download { .. } | Body::ImportComplete { .. } => format!("[{app}] Imported: {}", note.body),
             Body::TitleAdded { title } => format!("[{app}] Added: {}", title.name),
             Body::FileDelete { .. } => format!("{}: {}", note.title, note.body),

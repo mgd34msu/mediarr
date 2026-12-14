@@ -166,6 +166,15 @@ pub fn describe(announcement: &Announcement, usage: &NotificationUse, app: &AppI
             format!("{label} Grabbed"),
             items_release_line(title, items, release.quality.as_deref(), release.quality_version),
         ),
+        Body::ReleaseGrab { release } => (
+            "Release Grabbed".to_string(),
+            match (&release.indexer, &release.download_client) {
+                (Some(indexer), Some(client)) => format!("{} from {indexer}, sent to {client}", release.title),
+                (Some(indexer), None) => format!("{} from {indexer}", release.title),
+                (None, Some(client)) => format!("{}, sent to {client}", release.title),
+                (None, None) => release.title.clone(),
+            },
+        ),
         Body::Download { title, items, file, is_upgrade, .. } => (
             format!("{label} {}", if *is_upgrade { "Upgraded" } else { "Downloaded" }),
             items_release_line(title, items, file.quality.as_deref(), file.quality_version),

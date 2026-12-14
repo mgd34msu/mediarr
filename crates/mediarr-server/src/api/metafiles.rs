@@ -95,6 +95,62 @@ pub async fn update(
     Ok(Json(service(&core)?.update(id, input).await?))
 }
 
+/// How checking a writer's settings went.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsumerTest {
+    pub id: i64,
+    pub ok: bool,
+    /// What is wrong, when something is.
+    pub message: Option<String>,
+}
+
+/// Checks settings for a writer without saving them. Writers only write files, so nothing is
+/// contacted.
+#[utoipa::path(
+    post,
+    path = "/metadata/consumer/{id}/test",
+    operation_id = "testMetadataConsumer",
+    tag = "Metadata files",
+    params(("id", description = "Id of the writer")),
+    request_body = ConsumerInput,
+    responses(
+        (status = 200, description = "How the check went", body = ConsumerTest),
+        answers::OtherSite,
+        answers::NotFound,
+        answers::BodyTooLarge,
+        answers::BodyNotJson,
+        answers::BodyOfWrongShape,
+        answers::Internal
+    )
+)]
+pub async fn test(
+    State(core): State<Core>,
+    Path(id): Path<i64>,
+    Body(input): Body<ConsumerInput>,
+) -> ApiResult<ConsumerTest> {
+    let message = service(&core)?.test(id, &input).await?;
+    Ok(Json(ConsumerTest { id, ok: message.is_none(), message }))
+}
+
+/// Checks the saved settings of every writer that is on.
+#[utoipa::path(
+    post,
+    path = "/metadata/consumer/testall",
+    operation_id = "testAllMetadataConsumers",
+    tag = "Metadata files",
+    responses((status = 200, description = "How each check went", body = [ConsumerTest]), answers::OtherSite, answers::Internal)
+)]
+pub async fn test_all(State(core): State<Core>) -> ApiResult<Vec<ConsumerTest>> {
+    let results = service(&core)?.test_all().await?;
+    Ok(Json(results.into_iter().map(|(id, message)| ConsumerTest { id, ok: message.is_none(), message }).collect()))
+}
+
 pub fn routes() -> OpenApiRouter<Core> {
-    OpenApiRouter::new().routes(routes!(list)).routes(routes!(schema)).routes(routes!(get, update))
+    OpenApiRouter::new()
+        .routes(routes!(list))
+        .routes(routes!(schema))
+        .routes(routes!(get, update))
+        .routes(routes!(test))
+        .routes(routes!(test_all))
 }

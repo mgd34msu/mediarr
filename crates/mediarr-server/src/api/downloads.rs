@@ -500,11 +500,14 @@ pub struct BlocklistQuery {
     /// Only releases of titles of this media type.
     #[param(value_type = String, required = false)]
     pub media_type: Option<String>,
+    /// Only releases of this title.
+    #[param(value_type = i64, required = false)]
+    pub title_id: Option<i64>,
 }
 
 impl Default for BlocklistQuery {
     fn default() -> Self {
-        Self { page: 1, page_size: 50, media_type: None }
+        Self { page: 1, page_size: 50, media_type: None, title_id: None }
     }
 }
 
@@ -529,7 +532,7 @@ pub async fn blocklist(
     Query(query): Query<BlocklistQuery>,
 ) -> ApiResult<Page<BlocklistItem>> {
     let paging = Paging::new(query.page, query.page_size)?;
-    Ok(Json(downloads(&core)?.blocklist().page(paging, query.media_type.as_deref()).await?))
+    Ok(Json(downloads(&core)?.blocklist().page(paging, query.media_type.as_deref(), query.title_id).await?))
 }
 
 /// Which entries to remove.

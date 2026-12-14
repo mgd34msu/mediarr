@@ -76,7 +76,7 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
                 SETTINGS
             }
         }
-        "library" | "title" | "version" if reads => LIBRARY_READ,
+        "library" | "title" | "version" | "item" if reads => LIBRARY_READ,
         "tag" | "rootfolder" if reads => CHOICES,
         _ => SETTINGS,
     }

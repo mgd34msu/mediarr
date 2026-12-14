@@ -53,7 +53,11 @@ pub fn spawn(pipeline: Arc<Pipeline>) {
 
 async fn grabbed(pipeline: &Pipeline, grab_id: i64) -> mediarr_core::Result<()> {
     let Some(grab) = pipeline.grab_by_id(grab_id).await else { return Ok(()) };
-    let Some(title_id) = grab.title_id else { return Ok(()) };
+    let Some(title_id) = grab.title_id else {
+        // A release grabbed from a search of the indexers, for no title of the library.
+        pipeline.core().events().announce(Body::ReleaseGrab { release: release_info(&grab, None, &[], 0) });
+        return Ok(());
+    };
     let Ok(detail) = pipeline.core().library().get_title(title_id).await else { return Ok(()) };
     let row = {
         use mediarr_db::sea_orm::EntityTrait;

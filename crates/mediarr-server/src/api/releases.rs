@@ -659,6 +659,20 @@ pub async fn search_releases(
     Ok(Json(search(&core)?.interactive(&request).await?))
 }
 
+/// Decides on a release sent from outside (from autobrr and the like) and grabs it when the
+/// library wants it, as an RSS sync would (upstream's release push).
+#[utoipa::path(post, path = "/release/push", operation_id = "pushRelease", tag = "Releases",
+    request_body = mediarr_releases::search::PushedRelease,
+    responses((status = 200, description = "What became of it", body = mediarr_releases::search::PushResult),
+        answers::Invalid, answers::OtherSite, answers::BodyTooLarge, answers::BodyNotJson, answers::BodyOfWrongShape,
+        answers::Internal))]
+pub async fn push_release(
+    State(core): State<Core>,
+    Body(pushed): Body<mediarr_releases::search::PushedRelease>,
+) -> ApiResult<mediarr_releases::search::PushResult> {
+    Ok(Json(search(&core)?.push(pushed).await?))
+}
+
 /// The key of a release a search found.
 #[derive(Debug, Clone, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

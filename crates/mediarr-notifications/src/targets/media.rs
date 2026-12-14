@@ -351,6 +351,23 @@ impl Target for Discord {
                 embed["color"] = COLOR_STANDARD.into();
                 fill(&mut embed, "grabFields", &Detail { title, release: Some(release), file: None });
             }
+            Body::ReleaseGrab { release } => {
+                embed["description"] = note.body.clone().into();
+                embed["color"] = COLOR_STANDARD.into();
+                let mut fields = Vec::new();
+                if let Some(indexer) = &release.indexer {
+                    fields.push(json!({ "name": "Indexer", "value": indexer, "inline": true }));
+                }
+                if let Some(size) = release.size {
+                    fields.push(json!({ "name": "Size", "value": crate::message::size_text(size), "inline": true }));
+                }
+                if let Some(client) = &release.download_client {
+                    fields.push(json!({ "name": "Download client", "value": client, "inline": true }));
+                }
+                if !fields.is_empty() {
+                    embed["fields"] = fields.into();
+                }
+            }
             Body::Download { title, file, release, is_upgrade, .. } => {
                 embed["description"] = headline(title).into();
                 embed["color"] = (if *is_upgrade { COLOR_UPGRADE } else { COLOR_SUCCESS }).into();

@@ -149,6 +149,27 @@ pub async fn delete(State(core): State<Core>, Path(id): Path<i64>) -> Result<Sta
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// A flag an indexer can put on a release (upstream's `/indexerflag`).
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexerFlagInfo {
+    /// What releases and the `requiredFlags` setting carry.
+    pub id: String,
+    pub name: String,
+}
+
+/// The flags indexers put on releases, which an indexer's `requiredFlags` can ask for.
+#[utoipa::path(get, path = "/indexer/flags", operation_id = "listIndexerFlags", tag = "Indexers",
+    responses((status = 200, description = "The flags", body = [IndexerFlagInfo])))]
+pub async fn flags() -> Json<Vec<IndexerFlagInfo>> {
+    Json(
+        mediarr_indexers::service::REQUIRED_FLAGS
+            .iter()
+            .map(|(id, name)| IndexerFlagInfo { id: (*id).into(), name: (*name).into() })
+            .collect(),
+    )
+}
+
 /// Changes several indexers at once.
 #[utoipa::path(put, path = "/indexer/bulk", operation_id = "bulkUpdateIndexers", tag = "Indexers", request_body = BulkChange,
     responses((status = 200, description = "The changed indexers", body = [IndexerResource]), answers::Invalid, answers::OtherSite, answers::NotFound,
