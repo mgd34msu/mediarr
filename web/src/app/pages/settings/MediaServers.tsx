@@ -3,10 +3,10 @@ import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
 import { useMe } from "@/lib/auth";
-import { formatRelative } from "@/lib/format";
-import { statusQuery } from "@/lib/queries";
+import { formatDateTime, formatRelative } from "@/lib/format";
+import { settingsQuery, statusQuery } from "@/lib/queries";
 import { mediaServersQuery, plexDevicesQuery, SERVER_KIND_LABEL } from "@/lib/requests";
-import type { Command, MediaServerInput, MediaServerKind, MediaServerTest, MediaServerView } from "@/lib/shapes";
+import type { Command, MediaServerInput, MediaServerKind, MediaServerTest, MediaServerView, TokenEncryptionResult, TokenEncryptionSettings } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button } from "@/ui/Button";
@@ -326,6 +326,61 @@ function ServerCard({ server, safeMode }: { server: MediaServerView; safeMode: b
   );
 }
 
+const TOKEN_SECTION = "tokenEncryption";
+
+/** The encryption of stored tokens: the record of runs, its switch at start-up, and a run on demand. */
+function TokenEncryption() {
+  const record = useQuery(settingsQuery<TokenEncryptionSettings>(TOKEN_SECTION));
+  const toggle = useAction((disable: boolean) => apiPut<TokenEncryptionSettings>(`/settings/${TOKEN_SECTION}`, { ...record.data, disableAutoMigration: disable }), {
+    refresh: [`settings/${TOKEN_SECTION}`],
+    done: () => t("Token encryption settings were saved"),
+    failed: t("Token encryption settings were not saved."),
+  });
+  const encrypt = useAction(() => apiPost<TokenEncryptionResult>("/mediaserver/encrypt-tokens"), {
+    refresh: [`settings/${TOKEN_SECTION}`],
+    done: (result) => {
+      const count = result.mediaServers + result.users;
+      return count === 0 ? t("Every stored token was encrypted already") : t("{count} stored tokens were encrypted", { count });
+    },
+    failed: t("The stored tokens were not encrypted."),
+  });
+  return (
+    <section className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-4" aria-labelledby="token-encryption">
+      <h2 id="token-encryption" className="text-base font-semibold">
+        {t("Token encryption")}
+      </h2>
+      <p className="max-w-2xl text-sm text-ink-muted">
+        {t("The tokens of media servers and the Plex tokens of users are stored encrypted, with a key kept in the data directory. Backups never hold the key: restored elsewhere, tokens are entered again.")}
+      </p>
+      <QueryView query={record} loading={t("Loading token encryption")} failure={t("Token encryption could not be loaded.")}>
+        {(stored) => (
+          <div className="flex flex-col gap-3">
+            <Switch
+              label={t("Encrypt older tokens at start-up")}
+              help={t("Tokens stored before encryption are encrypted once, when Mediarr starts. Turned off, they are encrypted only with the button below, or when saved again.")}
+              checked={!stored.disableAutoMigration}
+              disabled={toggle.isPending}
+              onChange={(value) => toggle.mutate(!value)}
+            />
+            <p className="text-sm">
+              {!stored.migrationAttempted
+                ? t("Older tokens have not been encrypted yet.")
+                : stored.migrationSuccessful
+                  ? t("Older tokens were encrypted {when}.", { when: stored.migrationTimestamp ? formatDateTime(stored.migrationTimestamp) : t("at an unknown time") })
+                  : t("Encrypting older tokens failed {when}; see the logs.", { when: stored.migrationTimestamp ? formatDateTime(stored.migrationTimestamp) : t("at an unknown time") })}
+            </p>
+            <div>
+              <Button icon="key" busy={encrypt.isPending} onClick={() => encrypt.mutate(undefined)}>
+                {t("Encrypt stored tokens")}
+              </Button>
+            </div>
+          </div>
+        )}
+      </QueryView>
+    </section>
+  );
+}
+
 /** Settings › Media servers: Plex, Jellyfin and Emby, which libraries are synced, scanning. */
 export function MediaServersPage() {
   usePageTitle(t("Media servers"), t("Settings"));
@@ -357,6 +412,7 @@ export function MediaServersPage() {
           )
         }
       </QueryView>
+      <TokenEncryption />
       {adding ? <ServerDialog server={null} onClose={() => setAdding(false)} /> : null}
     </div>
   );

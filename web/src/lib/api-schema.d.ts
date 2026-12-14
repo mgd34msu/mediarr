@@ -3411,6 +3411,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/mediaserver/encrypt-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Encrypts the tokens that were stored before tokens were encrypted at rest: those of the
+         *     media servers and the Plex tokens of users. Tokens stored since are encrypted already. The
+         *     run is recorded in the `tokenEncryption` settings, whose switch also turns off doing this
+         *     by itself at start-up.
+         */
+        post: operations["encryptStoredTokens"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/mediaserver/plex/devices": {
         parameters: {
             query?: never;
@@ -11615,6 +11637,13 @@ export interface components {
              */
             autoRenameFolders: boolean;
             /**
+             * @description Titles keep the folder they were added with: their folders are left as they are when
+             *     renaming folders automatically is on (upstream Radarr's `PathsDefaultStatic`, which
+             *     made the paths of new movies static). Renaming a folder by hand still moves it.
+             * @default false
+             */
+            pathsDefaultStatic: boolean;
+            /**
              * @description Change the permissions of imported files and folders (Linux and macOS).
              * @default false
              */
@@ -16223,8 +16252,8 @@ export interface components {
             /** @description The address it is reached at, when the host settings give one. */
             applicationUrl?: string | null;
             /**
-             * @description How it is run: `service` under a service manager, `docker` in a container, `console`
-             *     otherwise.
+             * @description How it is run: `tray` with an icon in the desktop's system tray, `service` under a
+             *     service manager, `docker` in a container, `console` otherwise.
              */
             runtimeMode: string;
             /**
@@ -16431,6 +16460,49 @@ export interface components {
                 [key: string]: number[];
             };
             releaseGroups: string[];
+        };
+        /** @description What a run of the token encryption did. */
+        TokenEncryptionResult: {
+            /**
+             * Format: int64
+             * @description Media server tokens that were encrypted now.
+             */
+            mediaServers: number;
+            /**
+             * Format: int64
+             * @description Plex tokens of users that were encrypted now.
+             */
+            users: number;
+            /** @description The record of runs, with this one in it. */
+            record: components["schemas"]["TokenEncryptionSettings"];
+        };
+        /**
+         * @description The encryption of tokens stored before encryption: done once by itself at start-up, unless
+         *     that is turned off, and on demand (Bazarr's Plex migration settings).
+         */
+        TokenEncryptionSettings: {
+            /**
+             * @description Do not encrypt the tokens stored before encryption at start-up; they are then
+             *     encrypted only on demand, and each when it is saved again.
+             * @default false
+             */
+            disableAutoMigration: boolean;
+            /**
+             * @description The tokens stored before encryption were set to be encrypted at least once.
+             * @default false
+             */
+            migrationAttempted: boolean;
+            /**
+             * @description The last time they were, it went through.
+             * @default false
+             */
+            migrationSuccessful: boolean;
+            /**
+             * Format: date-time
+             * @description When that was.
+             * @default null
+             */
+            migrationTimestamp: string | null;
         };
         /** @description One track of one medium. */
         Track: {
@@ -32964,6 +33036,59 @@ export interface operations {
              *     instead: anything but text where one of a fixed set of words is expected.)
              */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    encryptStoredTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was encrypted, and the record of runs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenEncryptionResult"];
+                };
+            };
+            /**
+             * @description `unauthorized`: nobody is signed in, or the credentials are not accepted. With
+             *     `setup_required` instead, no owner exists yet.
+             */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they
+             *     have used up what they may request.
+             */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

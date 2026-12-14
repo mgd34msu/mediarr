@@ -145,6 +145,8 @@ export type {
   MediaServerPresence,
   MediaServerTest,
   MediaServerView,
+  TokenEncryptionResult,
+  TokenEncryptionSettings,
   NotificationEvent,
   NotificationType,
   PermissionInfo,

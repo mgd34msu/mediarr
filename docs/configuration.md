@@ -44,6 +44,7 @@ environment is never combined with a SQLite path from the file.
 | `--auth-method METHOD` | `MEDIARR_AUTH_METHOD` | `[auth] method` | the stored setting (`forms`) | Sign-in method: `none`, `basic`, `forms` or `external`. Overrides Settings › Users. |
 | `--trusted-proxy NETWORK` (repeatable) | `MEDIARR_TRUSTED_PROXIES` (comma-separated) | `[auth] trusted-proxies` (list) | none | Address (`192.168.1.2`) or network (`172.16.0.0/12`, `fd00::/8`) of a reverse proxy whose forwarded headers are believed. Added to the proxies named in Settings › Users. |
 | `--auth-user-header HEADER` | `MEDIARR_AUTH_USER_HEADER` | `[auth] user-header` | the stored setting (`Remote-User`) | Header a trusted proxy names the signed-in user in, with the `external` method. |
+| `--tray` | `MEDIARR_TRAY` | | `false` | Show an icon in the desktop's system tray with Open, the status and Quit. Only in builds with the cargo feature `tray`; see [the tray icon](install.md#the-tray-icon). |
 | `--openapi` | | | | Print the description of the HTTP API (OpenAPI 3.1, JSON) and exit. |
 | `--help`, `--version` | | | | Print help or the version and exit. |
 

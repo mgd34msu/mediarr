@@ -18115,6 +18115,57 @@
         }
       }
     },
+    "/mediaserver/encrypt-tokens": {
+      "post": {
+        "tags": [
+          "Media servers"
+        ],
+        "summary": "Encrypts the tokens that were stored before tokens were encrypted at rest: those of the\nmedia servers and the Plex tokens of users. Tokens stored since are encrypted already. The\nrun is recorded in the `tokenEncryption` settings, whose switch also turns off doing this\nby itself at start-up.",
+        "operationId": "encryptStoredTokens",
+        "responses": {
+          "200": {
+            "description": "What was encrypted, and the record of runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenEncryptionResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`: nobody is signed in, or the credentials are not accepted. With\n`setup_required` instead, no owner exists yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the signed-in user lacks the permission this needs; `quota_exceeded`: they\nhave used up what they may request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mediaserver/plex/devices": {
       "get": {
         "tags": [
@@ -50894,6 +50945,11 @@
             "description": "Rename a title's folder when its name format gives another name.",
             "default": false
           },
+          "pathsDefaultStatic": {
+            "type": "boolean",
+            "description": "Titles keep the folder they were added with: their folders are left as they are when\nrenaming folders automatically is on (upstream Radarr's `PathsDefaultStatic`, which\nmade the paths of new movies static). Renaming a folder by hand still moves it.",
+            "default": false
+          },
           "setPermissionsLinux": {
             "type": "boolean",
             "description": "Change the permissions of imported files and folders (Linux and macOS).",
@@ -63336,7 +63392,7 @@
           },
           "runtimeMode": {
             "type": "string",
-            "description": "How it is run: `service` under a service manager, `docker` in a container, `console`\notherwise."
+            "description": "How it is run: `tray` with an icon in the desktop's system tray, `service` under a\nservice manager, `docker` in a container, `console` otherwise."
           },
           "processId": {
             "type": "integer",
@@ -63897,6 +63953,64 @@
             }
           }
         }
+      },
+      "TokenEncryptionResult": {
+        "type": "object",
+        "description": "What a run of the token encryption did.",
+        "required": [
+          "mediaServers",
+          "users",
+          "record"
+        ],
+        "properties": {
+          "mediaServers": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Media server tokens that were encrypted now.",
+            "minimum": 0
+          },
+          "users": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Plex tokens of users that were encrypted now.",
+            "minimum": 0
+          },
+          "record": {
+            "$ref": "#/components/schemas/TokenEncryptionSettings",
+            "description": "The record of runs, with this one in it."
+          }
+        }
+      },
+      "TokenEncryptionSettings": {
+        "type": "object",
+        "description": "The encryption of tokens stored before encryption: done once by itself at start-up, unless\nthat is turned off, and on demand (Bazarr's Plex migration settings).",
+        "properties": {
+          "disableAutoMigration": {
+            "type": "boolean",
+            "description": "Do not encrypt the tokens stored before encryption at start-up; they are then\nencrypted only on demand, and each when it is saved again.",
+            "default": false
+          },
+          "migrationAttempted": {
+            "type": "boolean",
+            "description": "The tokens stored before encryption were set to be encrypted at least once.",
+            "default": false
+          },
+          "migrationSuccessful": {
+            "type": "boolean",
+            "description": "The last time they were, it went through.",
+            "default": false
+          },
+          "migrationTimestamp": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When that was.",
+            "default": null
+          }
+        },
+        "additionalProperties": false
       },
       "Track": {
         "type": "object",
