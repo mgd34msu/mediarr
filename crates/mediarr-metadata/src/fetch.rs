@@ -63,6 +63,7 @@ pub struct Ask {
     headers: Vec<(String, String)>,
     secret_query: Vec<(String, String)>,
     secret_headers: Vec<(String, String)>,
+    user_headers: Vec<(String, String)>,
 }
 
 impl Ask {
@@ -91,6 +92,7 @@ impl Ask {
             headers: Vec::new(),
             secret_query: Vec::new(),
             secret_headers: Vec::new(),
+            user_headers: Vec::new(),
         }
     }
 
@@ -119,6 +121,13 @@ impl Ask {
     /// A header that identifies the user. It is sent and never kept.
     pub fn secret_header(mut self, name: &str, value: &str) -> Self {
         self.secret_headers.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    /// A header that identifies a user of the provider's own (an account's access token),
+    /// sent in place of any header of that name the provider's signing adds. Never kept.
+    pub fn user_header(mut self, name: &str, value: &str) -> Self {
+        self.user_headers.push((name.to_string(), value.to_string()));
         self
     }
 
@@ -719,6 +728,10 @@ impl Session {
                 self.shared.succeeded(&self.runtime).await;
                 return Err(Error::NotFound(format!("{key} at {}", self.name())));
             }
+            if status == StatusCode::UNAUTHORIZED && !ask.user_headers.is_empty() {
+                // The user's own token was refused, which says nothing of the provider's key.
+                return Err(self.unexpected("it refused the access token of the account"));
+            }
             if status == StatusCode::UNAUTHORIZED {
                 if !renewed && self.runtime.provider.renew(self).await {
                     renewed = true;
@@ -769,7 +782,14 @@ impl Session {
         let mut headers =
             vec![("accept".to_string(), signed.accept.clone()), ("user-agent".to_string(), agent)];
         headers.extend(signed.headers.iter().cloned());
-        headers.extend(signed.secret_headers.iter().cloned());
+        headers.extend(
+            signed
+                .secret_headers
+                .iter()
+                .filter(|(name, _)| !signed.user_headers.iter().any(|(own, _)| own.eq_ignore_ascii_case(name)))
+                .cloned(),
+        );
+        headers.extend(signed.user_headers.iter().cloned());
         for (name, value) in &headers {
             request = request.header(name, value).map_err(|_| {
                 self.unexpected(format!("the header {name} cannot be sent with the value it was given"))
@@ -817,6 +837,40 @@ impl Session {
             }
         }
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// One POST of `body` as JSON to a provider address, signed like any request of the
+    /// provider and never cached: for the few calls that make something on the provider's
+    /// side, such as a session for a user's account.
+    pub async fn post_json(&self, ask: Ask, body: &serde_json::Value) -> Result<serde_json::Value> {
+        let covered = self.runtime.provider.info().hosts.iter().any(|host| host.covers(ask.host()));
+        if !covered || ask.url.scheme() != "https" {
+            return Err(Error::Internal(format!("{} is not a host of {}", ask.host(), self.name())));
+        }
+        let patience =
+            Duration::from_secs(self.shared.settings.get::<MetadataSettings>().longest_wait_seconds);
+        let signed = self.runtime.provider.sign(self, ask).await?;
+        self.wait(patience).await?;
+        let request = Request::post(signed.url.as_str()).and_then(|request| request.json(body));
+        let request = self.request(request, &signed)?;
+        let response = match self.shared.http.execute(request).await {
+            Ok(response) => response,
+            Err(error) => {
+                let error = Error::Unreachable {
+                    provider: self.name(),
+                    detail: self.runtime.redact(&error.to_string()),
+                };
+                self.shared.failed(&self.runtime, &error).await;
+                return Err(error);
+            }
+        };
+        let status = response.status();
+        if !status.is_success() {
+            let body = self.body(response).await.unwrap_or_default();
+            return Err(self.unexpected(format!("it answered {status}: {}", body.chars().take(300).collect::<String>())));
+        }
+        let body = self.body(response).await?;
+        serde_json::from_str(&body).map_err(|_| self.unexpected("the answer is not JSON"))
     }
 
     /// Exchanges the user's key for a token: one POST of `body` as JSON to the provider's

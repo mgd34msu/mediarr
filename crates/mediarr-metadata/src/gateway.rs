@@ -313,6 +313,60 @@ impl Gateway {
             .ok_or_else(|| Error::not_found(format!("the metadata provider {id:?}")))
     }
 
+    /// One answer of a provider's API as JSON, through the provider's own session: signed
+    /// with the key the user entered, held to the provider's rate limit, kept in the cache
+    /// as a fallback for when the provider cannot be reached. `address` is a full address
+    /// on one of the provider's hosts. The answer is asked for again each time (`Mode::Refresh`)
+    /// unless `mode` says otherwise. `secrets` are query parameters and `user_headers` headers that
+    /// identify a user of the provider's own: they are sent and never kept.
+    pub async fn provider_json(
+        &self,
+        provider_id: &str,
+        address: &str,
+        query: &[(&str, &str)],
+        secrets: &[(&str, &str)],
+        user_headers: &[(&str, &str)],
+        mode: crate::fetch::Mode,
+    ) -> Result<serde_json::Value> {
+        let runtime = self.runtime(provider_id)?.clone();
+        if let Some(report) = self.unusable(&runtime) {
+            return Err(Error::Unavailable {
+                reason: report.detail.clone().unwrap_or_default(),
+                sources: vec![report],
+            });
+        }
+        let session = self.session(&runtime, mode);
+        let mut ask = crate::fetch::Ask::at(address)?;
+        for (name, value) in query {
+            ask = ask.query(name, value);
+        }
+        for (name, value) in secrets {
+            ask = ask.secret_query(name, value);
+        }
+        for (name, value) in user_headers {
+            ask = ask.user_header(name, value);
+        }
+        session.json(crate::cache::Class::Search, ask).await
+    }
+
+    /// One POST of a provider's API, signed with the user's key and never cached.
+    pub async fn provider_post_json(
+        &self,
+        provider_id: &str,
+        address: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let runtime = self.runtime(provider_id)?.clone();
+        if let Some(report) = self.unusable(&runtime) {
+            return Err(Error::Unavailable {
+                reason: report.detail.clone().unwrap_or_default(),
+                sources: vec![report],
+            });
+        }
+        let session = self.session(&runtime, crate::fetch::Mode::Probe);
+        session.post_json(crate::fetch::Ask::at(address)?, body).await
+    }
+
     pub fn providers(&self) -> Vec<ProviderStatus> {
         self.runtimes.iter().map(|runtime| runtime.status()).collect()
     }
