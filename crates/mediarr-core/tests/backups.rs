@@ -2365,7 +2365,7 @@ async fn a_backup_made_through_the_queue_restores_and_the_next_one_is_made_anew(
             assert!(matches!(&refused, Err(Error::Conflict(_))), "{refused:?}");
             let refused = k.bed.tags.create("after-the-restore").await;
             assert!(matches!(&refused, Err(Error::Conflict(_))), "{refused:?}");
-            assert_eq!(k.backups.list().await.unwrap(), [backup.clone()], "no backup was made");
+            assert_eq!(k.backups.list().await.unwrap(), std::slice::from_ref(&backup), "no backup was made");
         }
         Backend::Sqlite => {
             // Nothing is replaced until the restart; until then the application goes on.
@@ -2410,7 +2410,7 @@ async fn an_upload_that_does_not_fit_is_refused_and_leaves_nothing_behind() {
         matches!(&refused, Err(Error::Conflict(m)) if m.contains("no room for the upload")),
         "{refused:?}"
     );
-    assert_eq!(names(&dir), [good.name.clone()]);
+    assert_eq!(names(&dir), std::slice::from_ref(&good.name));
     // Longer than any backup is: refused as such.
     let refused = k.backups.import_sized("huge.zip", Some(64 << 30 | 1), Cursor::new(bytes.clone())).await;
     assert!(matches!(&refused, Err(Error::Invalid(m)) if m.contains("larger than")), "{refused:?}");
@@ -2735,4 +2735,72 @@ async fn after_a_crash_the_old_log_stays_with_the_old_database_and_away_from_the
     assert_eq!(dump(&previous).await, latest);
     assert_eq!(texts(&previous, "SELECT label FROM tag WHERE label = 'only-in-the-log'").await.len(), 1);
     previous.close().await.unwrap();
+}
+
+/// What a start that died left beside the live database: names and contents, and whether the
+/// waiting database is still staged.
+type Step<'a> = (&'a str, &'a [(&'a str, &'a [u8])], bool);
+
+/// The states a start can leave behind when the waiting database is on another filesystem
+/// than the live one and the start dies at some step of bringing it over: before the copy,
+/// in the middle of it, after it was written and put on disk, after it got its name, and
+/// after the waiting file was removed. From every one of them the next start finishes the
+/// restore, and the restored database is the whole waiting file, never a part of it.
+#[tokio::test]
+async fn a_restore_brought_across_filesystems_is_finished_by_the_next_start_wherever_the_last_one_died() {
+    // More than three of the blocks a copy is made in, and a part of one.
+    let block = 256 * 1024;
+    let mut waiting = b"SQLite format 3\0".to_vec();
+    waiting.extend(std::iter::repeat_n(b'r', block * 3 + 17));
+    let old = b"SQLite format 3\0the database before".to_vec();
+    let steps: [Step; 5] = [
+        ("before anything was copied", &[], true),
+        ("in the middle of the copy", &[("mediarr.db.restore-incoming.partial", &waiting[..block])], true),
+        ("after the copy was on disk", &[("mediarr.db.restore-incoming.partial", &waiting)], true),
+        ("after the copy got its name", &[("mediarr.db.restore-incoming", &waiting)], true),
+        ("after the waiting file was removed", &[("mediarr.db.restore-incoming", &waiting)], false),
+    ];
+    let mut checked = 0;
+    for (when, left, staged) in steps {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (home, restore) = (base.join("database"), base.join("data").join("restore"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&restore).unwrap();
+        let fs = mediarr_fs::Fs::new(mediarr_fs::FsConfig { safe_mode: false, app_data: base.join("data") });
+        std::fs::write(home.join("mediarr.db"), &old).unwrap();
+        for (name, bytes) in left {
+            std::fs::write(home.join(name), bytes).unwrap();
+        }
+        if staged {
+            std::fs::write(restore.join("mediarr.db"), &waiting).unwrap();
+        }
+        std::fs::write(
+            restore.join("pending.json"),
+            r#"{"backup": "the-backup.zip", "requestedAt": "2026-01-02T03:04:05Z"}"#,
+        )
+        .unwrap();
+        let config = DbConfig::Sqlite { path: home.join("mediarr.db") };
+        // Renaming is not tried: every start brings the file over as across filesystems.
+        let applied = Backups::apply_pending_restore_by_copy(&fs, &config).await.unwrap();
+        assert_eq!(
+            applied,
+            StartupRestore::Applied {
+                backup: "the-backup.zip".into(),
+                previous: Some(home.join("mediarr.db.before-restore"))
+            },
+            "{when}"
+        );
+        assert_eq!(std::fs::read(home.join("mediarr.db")).unwrap(), waiting, "{when}");
+        assert_eq!(std::fs::read(home.join("mediarr.db.before-restore")).unwrap(), old, "{when}");
+        let mut beside: Vec<String> = std::fs::read_dir(&home)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        beside.sort();
+        assert_eq!(beside, ["mediarr.db", "mediarr.db.before-restore"], "{when}");
+        assert_eq!(std::fs::read_dir(&restore).unwrap().count(), 0, "{when}");
+        checked += 1;
+    }
+    assert_eq!(checked, 5);
 }

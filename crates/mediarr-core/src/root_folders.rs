@@ -702,11 +702,11 @@ impl RootFolders {
             if with_unmapped && let Some(entries) = probe.entries {
                 let others: HashSet<PathBuf> =
                     all_roots.iter().filter(|(id, _)| *id != row.id).map(|(_, path)| path.clone()).collect();
-                unmapped_folders =
-                    match self.within_limit(self.unmapped(entries, used.get(&row.id), &others)).await {
-                        Some(found) => found,
-                        None => Vec::new(),
-                    };
+                // A look that does not finish in time finds nothing; the folder is still listed.
+                unmapped_folders = self
+                    .within_limit(self.unmapped(entries, used.get(&row.id), &others))
+                    .await
+                    .unwrap_or_default();
             }
             out.push(RootFolder {
                 id: row.id,

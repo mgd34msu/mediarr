@@ -1347,6 +1347,15 @@ impl Backups {
     pub async fn apply_pending_restore(fs: &Fs, database: &DbConfig) -> Result<StartupRestore> {
         apply_restore(fs, database, true).await
     }
+
+    /// [`Backups::apply_pending_restore`] as it goes when the waiting database is on another
+    /// filesystem than the live one: the file is never renamed into place but copied beside
+    /// it, put on disk, and then renamed. A start takes this way only when renaming fails;
+    /// it is offered on its own so that it can be checked from every state a start that died
+    /// on the way leaves behind, on any machine.
+    pub async fn apply_pending_restore_by_copy(fs: &Fs, database: &DbConfig) -> Result<StartupRestore> {
+        apply_restore(fs, database, false).await
+    }
     /// The command that makes a backup, to register with the command queue.
     pub fn command(&self) -> Arc<dyn CommandHandler> {
         Arc::new(BackupCommand { backups: self.clone() })
@@ -2071,73 +2080,6 @@ mod tests {
         // However large the numbers, nothing wraps around into room that is not there.
         assert!(room_for(u64::MAX - 1, u64::MAX, u64::MAX, dir).is_err());
         assert!(room_for(u64::MAX, u64::MAX, 0, dir).is_ok());
-    }
-
-    /// The states a start can leave behind when the waiting database is on another filesystem
-    /// than the live one and the start dies at some step of bringing it over: before the copy,
-    /// in the middle of it, after it was written and put on disk, after it got its name, and
-    /// after the waiting file was removed. From every one of them the next start finishes the
-    /// restore, and the restored database is the whole waiting file, never a part of it.
-    #[tokio::test]
-    #[allow(clippy::disallowed_methods)] // The test lays out the files a start left behind.
-    async fn a_restore_brought_across_filesystems_is_finished_by_the_next_start_wherever_the_last_one_died() {
-        let mut waiting = b"SQLite format 3\0".to_vec();
-        waiting.extend(std::iter::repeat_n(b'r', COPY_BLOCK * 3 + 17));
-        let old = b"SQLite format 3\0the database before".to_vec();
-        let steps: [(&str, &[(&str, &[u8])], bool); 5] = [
-            ("before anything was copied", &[], true),
-            (
-                "in the middle of the copy",
-                &[("mediarr.db.restore-incoming.partial", &waiting[..COPY_BLOCK])],
-                true,
-            ),
-            ("after the copy was on disk", &[("mediarr.db.restore-incoming.partial", &waiting)], true),
-            ("after the copy got its name", &[("mediarr.db.restore-incoming", &waiting)], true),
-            ("after the waiting file was removed", &[("mediarr.db.restore-incoming", &waiting)], false),
-        ];
-        let mut checked = 0;
-        for (when, left, staged) in steps {
-            let dir = tempfile::tempdir().unwrap();
-            let base = dir.path().canonicalize().unwrap();
-            let (home, restore) = (base.join("database"), base.join("data").join(RESTORE_DIR));
-            std::fs::create_dir_all(&home).unwrap();
-            std::fs::create_dir_all(&restore).unwrap();
-            let fs = Fs::new(mediarr_fs::FsConfig { safe_mode: false, app_data: base.join("data") });
-            std::fs::write(home.join("mediarr.db"), &old).unwrap();
-            for (name, bytes) in left {
-                std::fs::write(home.join(name), bytes).unwrap();
-            }
-            if staged {
-                std::fs::write(restore.join(STAGED_DATABASE), &waiting).unwrap();
-            }
-            std::fs::write(
-                restore.join(PENDING_FILE),
-                r#"{"backup": "the-backup.zip", "requestedAt": "2026-01-02T03:04:05Z"}"#,
-            )
-            .unwrap();
-            let config = DbConfig::Sqlite { path: home.join("mediarr.db") };
-            // Renaming is not tried: every start brings the file over as across filesystems.
-            let applied = apply_restore(&fs, &config, false).await.unwrap();
-            assert_eq!(
-                applied,
-                StartupRestore::Applied {
-                    backup: "the-backup.zip".into(),
-                    previous: Some(home.join("mediarr.db.before-restore"))
-                },
-                "{when}"
-            );
-            assert_eq!(std::fs::read(home.join("mediarr.db")).unwrap(), waiting, "{when}");
-            assert_eq!(std::fs::read(home.join("mediarr.db.before-restore")).unwrap(), old, "{when}");
-            let mut beside: Vec<String> = std::fs::read_dir(&home)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .collect();
-            beside.sort();
-            assert_eq!(beside, ["mediarr.db", "mediarr.db.before-restore"], "{when}");
-            assert_eq!(std::fs::read_dir(&restore).unwrap().count(), 0, "{when}");
-            checked += 1;
-        }
-        assert_eq!(checked, 5);
     }
 
     #[test]

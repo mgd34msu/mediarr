@@ -226,8 +226,8 @@ impl Watch<'_> {
         method: Method,
         path: &str,
         body: Option<Value>,
-        status: StatusCode,
-        resource: &str,
+        // The answer the call must get, and the resource the event that follows must name.
+        (status, resource): (StatusCode, &str),
         id: Option<&Value>,
     ) -> Value {
         self.marks += 1;
@@ -274,18 +274,17 @@ async fn every_operation_that_changes_something_announces_it() {
 
     // Tags.
     let tag = w
-        .call("createTag", post.clone(), "/tag", Some(json!({ "label": "kids" })), created, "tag", None)
+        .call("createTag", post.clone(), "/tag", Some(json!({ "label": "kids" })), (created, "tag"), None)
         .await;
     let tag_at = format!("/tag/{}", tag["id"]);
-    w.call("renameTag", put.clone(), &tag_at, Some(json!({ "label": "family" })), ok, "tag", None).await;
+    w.call("renameTag", put.clone(), &tag_at, Some(json!({ "label": "family" })), (ok, "tag"), None).await;
     let spare = app.post("/api/v1/tag", json!({ "label": "spare" })).await.expect(created);
     w.call(
         "deleteTag",
         delete.clone(),
         &format!("/tag/{}", spare["id"]),
         None,
-        gone,
-        "tag",
+        (gone, "tag"),
         Some(&spare["id"]),
     )
     .await;
@@ -298,8 +297,7 @@ async fn every_operation_that_changes_something_announces_it() {
             post.clone(),
             "/rootfolder",
             Some(json!({ "mediaType": "series", "path": mediarr_apptest::shown(&tv) })),
-            created,
-            "rootFolder",
+            (created, "rootFolder"),
             None,
         )
         .await;
@@ -313,8 +311,7 @@ async fn every_operation_that_changes_something_announces_it() {
         delete.clone(),
         &format!("/rootfolder/{}", lost["id"]),
         None,
-        gone,
-        "rootFolder",
+        (gone, "rootFolder"),
         Some(&lost["id"]),
     )
     .await;
@@ -330,8 +327,7 @@ async fn every_operation_that_changes_something_announces_it() {
                 "versions": [{ "name": "HD", "rootFolderId": root["id"] }],
                 "items": [{ "kind": "season", "number": 1, "name": "Season 1" }],
             })),
-            created,
-            "title",
+            (created, "title"),
             None,
         )
         .await;
@@ -341,8 +337,7 @@ async fn every_operation_that_changes_something_announces_it() {
         put.clone(),
         &format!("{title_at}/tags"),
         Some(json!({ "tags": [tag["id"]] })),
-        ok,
-        "title",
+        (ok, "title"),
         Some(&title["id"]),
     )
     .await;
@@ -352,8 +347,7 @@ async fn every_operation_that_changes_something_announces_it() {
             post.clone(),
             &format!("{title_at}/version"),
             Some(json!({ "name": "4K", "rootFolderId": root["id"] })),
-            created,
-            "title",
+            (created, "title"),
             Some(&title["id"]),
         )
         .await;
@@ -363,8 +357,7 @@ async fn every_operation_that_changes_something_announces_it() {
         put.clone(),
         &version_at,
         Some(json!({ "name": "UHD" })),
-        ok,
-        "title",
+        (ok, "title"),
         Some(&title["id"]),
     )
     .await;
@@ -374,8 +367,7 @@ async fn every_operation_that_changes_something_announces_it() {
         post.clone(),
         &format!("{title_at}/items"),
         Some(json!({ "parentId": season, "items": [{ "kind": "episode", "number": 1, "name": "Pilot" }] })),
-        created,
-        "title",
+        (created, "title"),
         Some(&title["id"]),
     )
     .await;
@@ -384,13 +376,12 @@ async fn every_operation_that_changes_something_announces_it() {
         put.clone(),
         &format!("{version_at}/monitored"),
         Some(json!({ "itemIds": [season], "monitored": false, "withDescendants": true })),
-        gone,
-        "title",
+        (gone, "title"),
         Some(&title["id"]),
     )
     .await;
-    w.call("deleteVersion", delete.clone(), &version_at, None, gone, "title", Some(&title["id"])).await;
-    w.call("deleteTitle", delete.clone(), &title_at, None, gone, "title", Some(&title["id"])).await;
+    w.call("deleteVersion", delete.clone(), &version_at, None, (gone, "title"), Some(&title["id"])).await;
+    w.call("deleteTitle", delete.clone(), &title_at, None, (gone, "title"), Some(&title["id"])).await;
 
     // Settings, commands and tasks.
     w.call(
@@ -398,8 +389,7 @@ async fn every_operation_that_changes_something_announces_it() {
         put.clone(),
         "/settings/history",
         Some(json!({ "commandHistoryDays": 9 })),
-        ok,
-        "settings/history",
+        (ok, "settings/history"),
         None,
     )
     .await;
@@ -409,8 +399,7 @@ async fn every_operation_that_changes_something_announces_it() {
             post.clone(),
             "/command",
             Some(json!({ "name": "WaitToBeCancelled" })),
-            created,
-            "command",
+            (created, "command"),
             None,
         )
         .await;
@@ -420,8 +409,7 @@ async fn every_operation_that_changes_something_announces_it() {
         delete.clone(),
         &format!("/command/{}", command["id"]),
         None,
-        ok,
-        "command",
+        (ok, "command"),
         Some(&command["id"]),
     )
     .await;
@@ -430,15 +418,14 @@ async fn every_operation_that_changes_something_announces_it() {
         put.clone(),
         "/task/Housekeeping",
         Some(json!({ "intervalSecs": 7200 })),
-        ok,
-        "task",
+        (ok, "task"),
         None,
     )
     .await;
-    w.call("runTask", post.clone(), "/task/Housekeeping/run", None, created, "command", None).await;
+    w.call("runTask", post.clone(), "/task/Housekeeping/run", None, (created, "command"), None).await;
 
     // Logs.
-    w.call("clearLogRecords", delete.clone(), "/log", None, ok, "log", None).await;
+    w.call("clearLogRecords", delete.clone(), "/log", None, (ok, "log"), None).await;
 
     // Backups; the restore last, as after it nothing changes on PostgreSQL.
     let made = app.core.backups().create(mediarr_core::backups::BackupKind::Manual).await.unwrap();
@@ -463,8 +450,7 @@ async fn every_operation_that_changes_something_announces_it() {
         delete.clone(),
         &format!("/backup/{}", made.id),
         None,
-        gone,
-        "backup",
+        (gone, "backup"),
         Some(&json!(made.id)),
     )
     .await;
@@ -481,8 +467,7 @@ async fn every_operation_that_changes_something_announces_it() {
             post.clone(),
             &format!("/backup/{}/restore", uploaded["id"]),
             None,
-            ok,
-            "system",
+            (ok, "system"),
             None,
         )
         .await;
@@ -493,13 +478,13 @@ async fn every_operation_that_changes_something_announces_it() {
             post.clone(),
             &format!("/backup/{}/restore", uploaded["id"]),
             None,
-            ok,
-            "backup",
+            (ok, "backup"),
             None,
         )
         .await;
-        let given_up =
-            w.call("cancelPendingRestore", delete.clone(), "/backup/restore", None, ok, "backup", None).await;
+        let given_up = w
+            .call("cancelPendingRestore", delete.clone(), "/backup/restore", None, (ok, "backup"), None)
+            .await;
         assert_eq!(given_up["cancelled"], true);
     }
 
