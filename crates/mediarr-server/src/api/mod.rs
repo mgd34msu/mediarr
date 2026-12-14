@@ -13,6 +13,7 @@ pub mod backups;
 pub mod commands;
 pub mod downloads;
 pub mod events;
+pub mod importlists;
 pub mod indexers;
 pub mod library;
 pub mod logs;
@@ -225,6 +226,7 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(indexers::action))
         .routes(routes!(indexers::proxy_action))
         .routes(routes!(indexers::get_proxy, indexers::update_proxy, indexers::delete_proxy))
+        .merge(importlists::routes())
 }
 
 pub fn router() -> Router<Core> {

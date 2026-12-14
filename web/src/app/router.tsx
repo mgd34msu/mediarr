@@ -17,6 +17,7 @@ import { ActivityQueuePage } from "./pages/activity/Queue";
 import { NotFound } from "./pages/NotFound";
 import { CustomFormatsPage } from "./pages/settings/CustomFormats";
 import { DownloadClientsPage } from "./pages/settings/DownloadClients";
+import { ImportListsPage } from "./pages/settings/ImportLists";
 import { GeneralSettingsPage } from "./pages/settings/General";
 import { MediaManagementPage } from "./pages/settings/MediaManagement";
 import { MetadataSettingsPage } from "./pages/settings/Metadata";
@@ -112,6 +113,7 @@ const rootFolders = createRoute({ getParentRoute: () => settings, path: "root-fo
 const tags = createRoute({ getParentRoute: () => settings, path: "tags", component: TagsPage });
 const metadata = createRoute({ getParentRoute: () => settings, path: "metadata", component: MetadataSettingsPage });
 const downloadClients = createRoute({ getParentRoute: () => settings, path: "download-clients", component: DownloadClientsPage });
+const importLists = createRoute({ getParentRoute: () => settings, path: "import-lists", component: ImportListsPage });
 const remotePathMappings = createRoute({ getParentRoute: () => settings, path: "remote-path-mappings", component: RemotePathMappingsPage });
 const mediaManagement = createRoute({ getParentRoute: () => settings, path: "media-management", component: MediaManagementPage });
 const profiles = createRoute({ getParentRoute: () => settings, path: "profiles", component: ProfilesPage });
@@ -178,6 +180,7 @@ const routeTree = root.addChildren([
     customFormats,
     rootFolders,
     downloadClients,
+    importLists,
     remotePathMappings,
     tags,
     metadata,

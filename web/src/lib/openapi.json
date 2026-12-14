@@ -3422,6 +3422,601 @@
         }
       }
     },
+    "/exclusions": {
+      "get": {
+        "tags": [
+          "Import list exclusions"
+        ],
+        "summary": "The exclusions, by title.",
+        "operationId": "listImportListExclusions",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "Page to return, counted from 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 1000000000000,
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "Exclusions per page, at most 1000.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "Only exclusions of this media type.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Only titles that contain this text.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sortBy",
+            "in": "query",
+            "description": "`title`, `year` or `createdAt`; `title` when left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "descending",
+            "in": "query",
+            "description": "Largest first.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of exclusions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_ImportListExclusionResource"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Import list exclusions"
+        ],
+        "summary": "Excludes a title. A title that is excluded already is not added twice; the exclusion that\nis there is returned.",
+        "operationId": "createImportListExclusion",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportListExclusionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The exclusion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportListExclusionResource"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/exclusions/bulk": {
+      "post": {
+        "tags": [
+          "Import list exclusions"
+        ],
+        "summary": "Excludes several titles.",
+        "operationId": "bulkCreateImportListExclusions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ImportListExclusionInput"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The exclusions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ImportListExclusionResource"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Import list exclusions"
+        ],
+        "summary": "Removes several exclusions; ids that do not exist are passed over.",
+        "operationId": "bulkDeleteImportListExclusions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportListIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How many went",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportListExclusionsRemoved"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/exclusions/{id}": {
+      "get": {
+        "tags": [
+          "Import list exclusions"
+        ],
+        "summary": "One exclusion.",
+        "operationId": "getImportListExclusion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the exclusion",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The exclusion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportListExclusionResource"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Import list exclusions"
+        ],
+        "summary": "Changes an exclusion.",
+        "operationId": "updateImportListExclusion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the exclusion",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportListExclusionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The exclusion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportListExclusionResource"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Import list exclusions"
+        ],
+        "summary": "Removes an exclusion; lists may add the title again.",
+        "operationId": "deleteImportListExclusion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the exclusion",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The exclusion is gone"
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -3651,6 +4246,1090 @@
           },
           "400": {
             "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/importlist": {
+      "get": {
+        "tags": [
+          "Import lists"
+        ],
+        "summary": "Every import list, secrets masked.",
+        "operationId": "listImportLists",
+        "responses": {
+          "200": {
+            "description": "The lists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ImportListResource"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Import lists"
+        ],
+        "summary": "Adds an import list. Its settings are checked, the list is not read; test it for that.",
+        "operationId": "createImportList",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportListInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportListResource"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/importlist/action/{name}": {
+      "post": {
+        "tags": [
+          "Import lists"
+        ],
+        "summary": "An action of a list's settings form: `startAuth` and `finishAuth` of the kinds that sign\nin, `getProfiles`, `getTags` and `getRootFolders` of the Radarr kind.",
+        "operationId": "importListAction",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The action",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportListActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What the action found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportListActionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/importlist/bulk": {
+      "put": {
+        "tags": [
+          "Import lists"
+        ],
+        "summary": "Changes several import lists at once; what is left out stays as it is.",
+        "operationId": "bulkUpdateImportLists",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportListBulkChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The lists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ImportListResource"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Import lists"
+        ],
+        "summary": "Removes several import lists.",
+        "operationId": "bulkDeleteImportLists",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportListIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/importlist/movie": {
+      "get": {
+        "tags": [
+          "Import lists"
+        ],
+        "summary": "The titles the enabled lists of a media type returned the last time they were read, each\nonce, with whether the library has it and whether it is excluded.",
+        "operationId": "listImportListTitles",
+        "parameters": [
+          {
+            "name": "mediaType",
+            "in": "query",
+            "description": "The media type.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The titles",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ImportListTitleResource"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/importlist/schema": {
+      "get": {
+        "tags": [
+          "Import lists"
+        ],
+        "summary": "The kinds of import list, with the settings their forms are built from, and the media\ntypes that take lists.",
+        "operationId": "getImportListSchema",
+        "responses": {
+          "200": {
+            "description": "The kinds and media types",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportListSchema"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/importlist/sync": {
+      "post": {
+        "tags": [
+          "Import lists"
+        ],
+        "summary": "Reads the lists now: all that are due, or the one named.",
+        "operationId": "syncImportLists",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportListSyncRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The command that does it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Command"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/importlist/test": {
+      "post": {
+        "tags": [
+          "Import lists"
+        ],
+        "summary": "Tests settings for a new list by reading the list, without storing anything.",
+        "operationId": "testImportList",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportListInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What the test found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportListTestResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/importlist/testall": {
+      "post": {
+        "tags": [
+          "Import lists"
+        ],
+        "summary": "Tests every enabled list.",
+        "operationId": "testAllImportLists",
+        "responses": {
+          "200": {
+            "description": "How each test went",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ImportListTestResult"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/importlist/{id}": {
+      "get": {
+        "tags": [
+          "Import lists"
+        ],
+        "summary": "One import list, secrets masked.",
+        "operationId": "getImportList",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the list",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportListResource"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Import lists"
+        ],
+        "summary": "Changes an import list. A secret sent as `********` keeps the stored one; the kind and the\nmedia type cannot change.",
+        "operationId": "updateImportList",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the list",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportListInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportListResource"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Import lists"
+        ],
+        "summary": "Removes an import list and what it returned. Titles it added stay in the library.",
+        "operationId": "deleteImportList",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the list",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The list is gone"
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/importlist/{id}/test": {
+      "post": {
+        "tags": [
+          "Import lists"
+        ],
+        "summary": "Tests changed settings of a stored list; secrets sent as `********` are the stored ones.",
+        "operationId": "testStoredImportList",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id of the list",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportListInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What the test found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportListTestResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid`: the body was not sent as JSON (`Content-Type: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid`: the body is JSON but not of the described shape: a field is missing, has the\nwrong type, or is not one the operation knows. (One wrong type is answered with `400`\ninstead: anything but text where one of a fixed set of words is expected.)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13448,6 +15127,32 @@
           }
         }
       },
+      "CalendarDate": {
+        "type": "object",
+        "description": "A date of a title or of its items that the calendar shows, and that decides when a\nmonitored title or item is wanted.",
+        "required": [
+          "key",
+          "label",
+          "itemKind"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "The key of a date field: of the title's data, or of the data of items of `itemKind`."
+          },
+          "label": {
+            "type": "string",
+            "description": "What the date is called on the calendar, for example `In cinemas`."
+          },
+          "itemKind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The kind of item whose data holds the date; none for the title's own data."
+          }
+        }
+      },
       "Cancelled": {
         "type": "object",
         "required": [
@@ -13676,6 +15381,17 @@
             "format": "int64"
           }
         }
+      },
+      "CleanLibraryLevel": {
+        "type": "string",
+        "description": "What to do with titles in the library that no list returns any more (upstream\n`CleanLibraryLevel`).",
+        "enum": [
+          "disabled",
+          "logOnly",
+          "keepAndUnmonitor",
+          "removeAndKeep",
+          "removeAndDelete"
+        ]
       },
       "Cleared": {
         "type": "object",
@@ -16364,6 +18080,769 @@
           "other"
         ]
       },
+      "ImportListActionRequest": {
+        "type": "object",
+        "description": "An action of a list's form, with the settings as they stand in it.",
+        "required": [
+          "implementation",
+          "mediaType"
+        ],
+        "properties": {
+          "implementation": {
+            "type": "string",
+            "description": "The kind of list."
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The saved list the form edits, when it edits one."
+          },
+          "settings": {},
+          "query": {
+            "description": "What else the action takes (for example the code of a sign-in)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImportListActionResult": {
+        "type": "object",
+        "description": "What an action of a list answers.",
+        "required": [
+          "data",
+          "settings",
+          "pending"
+        ],
+        "properties": {
+          "data": {
+            "description": "What to show or use: a code to enter, an address to visit, the choices of a field."
+          },
+          "settings": {
+            "type": "object",
+            "description": "Settings to put into the form (what a sign-in gave); secrets are in the clear, as the\nperson who signed in is the one who gets them.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "The person has not finished yet: ask again after a few seconds."
+          }
+        }
+      },
+      "ImportListApplyTags": {
+        "type": "string",
+        "description": "How a bulk change treats the tags it names.",
+        "enum": [
+          "add",
+          "remove",
+          "replace"
+        ]
+      },
+      "ImportListBulkChange": {
+        "type": "object",
+        "description": "A change made to several lists at once; what is left out stays as it is.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "enableAuto": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "monitor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "searchOnAdd": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "rootFolderId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "profileId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "versionData": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Settings of the first version, put over those the lists have.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "applyTags": {
+            "$ref": "#/components/schemas/ImportListApplyTags"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImportListExclusionInput": {
+        "type": "object",
+        "description": "An exclusion as it is added or changed.",
+        "required": [
+          "mediaType",
+          "links",
+          "title"
+        ],
+        "properties": {
+          "mediaType": {
+            "type": "string"
+          },
+          "links": {
+            "type": "object",
+            "description": "At least one identifier, by provider.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImportListExclusionResource": {
+        "type": "object",
+        "description": "An exclusion, as the API gives it out.",
+        "required": [
+          "id",
+          "mediaType",
+          "links",
+          "title",
+          "year",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "links": {
+            "type": "object",
+            "description": "The title's identifiers at metadata providers, by provider (`tmdb`, `imdb`, `tvdb`).",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ImportListExclusionsRemoved": {
+        "type": "object",
+        "description": "How many exclusions were removed.",
+        "required": [
+          "removed"
+        ],
+        "properties": {
+          "removed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ImportListHealth": {
+        "type": "object",
+        "description": "How a list has been doing.",
+        "required": [
+          "lastSync",
+          "failingSince",
+          "lastFailure",
+          "disabledTill",
+          "lastError"
+        ],
+        "properties": {
+          "lastSync": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it was last read in full."
+          },
+          "failingSince": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it started failing, when it is failing."
+          },
+          "lastFailure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "disabledTill": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Until when it is left alone."
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ImportListIds": {
+        "type": "object",
+        "description": "Ids of import lists.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImportListInput": {
+        "type": "object",
+        "description": "An import list as it is added or changed.",
+        "required": [
+          "name",
+          "implementation",
+          "mediaType"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "implementation": {
+            "type": "string",
+            "description": "The kind's id, for example `TraktListImport`. Cannot be changed later."
+          },
+          "mediaType": {
+            "type": "string",
+            "description": "The media type the list adds titles of. Cannot be changed later."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "enableAuto": {
+            "type": "boolean"
+          },
+          "monitor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What is monitored of a title that is added; the media type's first choice when left out."
+          },
+          "searchOnAdd": {
+            "type": "boolean"
+          },
+          "rootFolderId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Where added titles go. Needed for a list that adds automatically."
+          },
+          "profileId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The quality profile of added titles; the media type's first when left out."
+          },
+          "versionData": {},
+          "settings": {
+            "description": "Settings by field key; left-out fields get their default, and a secret sent as\n`********` keeps the stored one."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImportListKindResource": {
+        "type": "object",
+        "description": "A kind of import list, as the interface offers it.",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "infoUrl",
+          "listType",
+          "minRefreshInterval",
+          "mediaTypes",
+          "fields"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stored with every list of this kind."
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "infoUrl": {
+            "type": "string",
+            "description": "The service's own site."
+          },
+          "listType": {
+            "$ref": "#/components/schemas/ListType"
+          },
+          "minRefreshInterval": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The least time between two readings, in seconds.",
+            "minimum": 0
+          },
+          "mediaTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The media types it can add titles of."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListField"
+            }
+          }
+        }
+      },
+      "ImportListMediaKind": {
+        "type": "string",
+        "description": "What a list is made of, which decides the media types it can add to. Each media type that\ntakes lists declares one ([`ImportListUse`]); a list kind says which kinds it serves.",
+        "enum": [
+          "movie",
+          "series"
+        ]
+      },
+      "ImportListMediaType": {
+        "type": "object",
+        "description": "A media type that takes import lists, with what its lists can monitor.",
+        "required": [
+          "id",
+          "label",
+          "kind",
+          "monitorOptions"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ImportListMediaKind"
+          },
+          "monitorOptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportListMonitorOption"
+            }
+          }
+        }
+      },
+      "ImportListMonitorOption": {
+        "type": "object",
+        "description": "One thing that can be monitored of a title a list adds.",
+        "required": [
+          "value",
+          "label"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
+      "ImportListResource": {
+        "type": "object",
+        "description": "An import list, as the API gives it out: secrets masked.",
+        "required": [
+          "id",
+          "name",
+          "mediaType",
+          "implementation",
+          "implementationName",
+          "listType",
+          "enabled",
+          "enableAuto",
+          "monitor",
+          "searchOnAdd",
+          "rootFolderId",
+          "profileId",
+          "versionData",
+          "listOrder",
+          "minRefreshInterval",
+          "settings",
+          "tags",
+          "health",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "mediaType": {
+            "type": "string",
+            "description": "The media type the list adds titles of."
+          },
+          "implementation": {
+            "type": "string",
+            "description": "The kind's id."
+          },
+          "implementationName": {
+            "type": "string",
+            "description": "The kind's name."
+          },
+          "listType": {
+            "$ref": "#/components/schemas/ListType"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "enableAuto": {
+            "type": "boolean",
+            "description": "Add what the list returns without being asked."
+          },
+          "monitor": {
+            "type": "string",
+            "description": "What is monitored of a title that is added."
+          },
+          "searchOnAdd": {
+            "type": "boolean"
+          },
+          "rootFolderId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "profileId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "versionData": {
+            "description": "Settings of the first version of a title that is added (for movies the minimum\navailability)."
+          },
+          "listOrder": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "minRefreshInterval": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The least time between two readings of the list, in seconds.",
+            "minimum": 0
+          },
+          "settings": {
+            "description": "The settings, with every secret that is set shown as `********`."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "health": {
+            "$ref": "#/components/schemas/ImportListHealth"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ImportListSchema": {
+        "type": "object",
+        "description": "What the interface needs to offer lists: the kinds and the media types that take them.",
+        "required": [
+          "kinds",
+          "mediaTypes"
+        ],
+        "properties": {
+          "kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportListKindResource"
+            }
+          },
+          "mediaTypes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportListMediaType"
+            }
+          }
+        }
+      },
+      "ImportListSettings": {
+        "type": "object",
+        "properties": {
+          "listSyncLevel": {
+            "$ref": "#/components/schemas/CleanLibraryLevel",
+            "description": "What happens to titles that are in the library but on no list. Only acted on when\nevery list could be read.",
+            "default": "disabled"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImportListSyncRequest": {
+        "type": "object",
+        "description": "Which list to read.",
+        "properties": {
+          "listId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Only this list, and at once; all lists that are due when left out."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImportListTestFailure": {
+        "type": "object",
+        "description": "One thing a test of a list found wrong.",
+        "required": [
+          "field",
+          "message",
+          "warning"
+        ],
+        "properties": {
+          "field": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The setting it is about, when it is about one."
+          },
+          "message": {
+            "type": "string"
+          },
+          "warning": {
+            "type": "boolean",
+            "description": "It works, but not as well as it could."
+          }
+        }
+      },
+      "ImportListTestResult": {
+        "type": "object",
+        "description": "The result of testing a list.",
+        "required": [
+          "id",
+          "name",
+          "ok",
+          "failures",
+          "count"
+        ],
+        "properties": {
+          "id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Id of the saved list, when a saved list was tested."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "Nothing but warnings, if anything, was found."
+          },
+          "failures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportListTestFailure"
+            }
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many titles the list gave.",
+            "minimum": 0
+          }
+        }
+      },
+      "ImportListTitleResource": {
+        "type": "object",
+        "description": "A title that lists returned, with what is known of it here.",
+        "required": [
+          "mediaType",
+          "links",
+          "title",
+          "year",
+          "lists",
+          "isExisting",
+          "titleId",
+          "isExcluded"
+        ],
+        "properties": {
+          "mediaType": {
+            "type": "string"
+          },
+          "links": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The lists that returned it."
+          },
+          "isExisting": {
+            "type": "boolean",
+            "description": "It is in the library already."
+          },
+          "titleId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "isExcluded": {
+            "type": "boolean",
+            "description": "It is on the exclusions."
+          }
+        }
+      },
       "IndexerFlag": {
         "type": "string",
         "description": "A mark an indexer puts on a release.",
@@ -17301,6 +19780,225 @@
           }
         }
       },
+      "ListField": {
+        "type": "object",
+        "description": "One setting of an import list, as the interface should offer it.",
+        "required": [
+          "key",
+          "label",
+          "help",
+          "kind",
+          "default",
+          "advanced",
+          "hidden",
+          "required",
+          "placeholder"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Name of the property in the settings object."
+          },
+          "label": {
+            "type": "string"
+          },
+          "help": {
+            "type": "string",
+            "description": "A sentence or two for whoever fills it in."
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "type": "object",
+                "description": "One line of text.",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "text"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "description": "A secret: shown as [`MASK`] once set.",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "password"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "description": "A whole number from `min` to `max`.",
+                "required": [
+                  "min",
+                  "max",
+                  "type"
+                ],
+                "properties": {
+                  "min": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "max": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "number"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "checkbox"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "description": "One of the listed values.",
+                "required": [
+                  "options",
+                  "type"
+                ],
+                "properties": {
+                  "options": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ListFieldOption"
+                    }
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "select"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "description": "Several of the values, kept as a list of texts. The choices are `options`, or, when\n`action` is set, what the list's action of that name gives back from the service the\nlist reads (the interface asks for it once the connection settings are filled in).",
+                "required": [
+                  "options",
+                  "action",
+                  "type"
+                ],
+                "properties": {
+                  "options": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ListFieldOption"
+                    }
+                  },
+                  "action": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "multiSelect"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "description": "A button that signs in to the service: the interface runs the list's `startAuth` and\n`finishAuth` actions. Holds no value.",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "signIn"
+                    ]
+                  }
+                }
+              }
+            ],
+            "description": "What kind of value a field takes."
+          },
+          "default": {
+            "description": "The value until it is changed."
+          },
+          "advanced": {
+            "type": "boolean",
+            "description": "Shown only to those who ask for every setting."
+          },
+          "hidden": {
+            "type": "boolean",
+            "description": "Kept by the list itself (a token the sign-in gives): never shown as a field."
+          },
+          "required": {
+            "type": "boolean",
+            "description": "Must not be left empty."
+          },
+          "placeholder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Shown in the empty control as an example."
+          }
+        }
+      },
+      "ListFieldOption": {
+        "type": "object",
+        "description": "One choice of a field that takes one of a fixed set of values.",
+        "required": [
+          "value",
+          "label"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
+      "ListType": {
+        "type": "string",
+        "description": "How the interface groups kinds of list (upstream `ImportListType`).",
+        "enum": [
+          "program",
+          "tmdb",
+          "trakt",
+          "plex",
+          "simkl",
+          "other",
+          "advanced"
+        ]
+      },
       "LogFile": {
         "type": "object",
         "description": "A log file in the log directory.",
@@ -17633,6 +20331,13 @@
               "$ref": "#/components/schemas/SortKey"
             },
             "description": "What the list of titles can be ordered by; the first is the usual order."
+          },
+          "calendar": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CalendarDate"
+            },
+            "description": "The dates the calendar shows for titles of this type."
           }
         }
       },
@@ -18303,6 +21008,16 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          "links": {
+            "type": "object",
+            "description": "The title's identifiers at metadata providers, by provider (`tmdb`, `imdb`, `tvdb`).",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         },
         "additionalProperties": false
@@ -18409,6 +21124,39 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/BlocklistItem"
+            }
+          }
+        }
+      },
+      "Page_ImportListExclusionResource": {
+        "type": "object",
+        "description": "One page of a longer list.",
+        "required": [
+          "page",
+          "pageSize",
+          "total",
+          "records"
+        ],
+        "properties": {
+          "page": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "pageSize": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportListExclusionResource"
             }
           }
         }
@@ -22017,6 +24765,7 @@
           "addedAt",
           "updatedAt",
           "tags",
+          "links",
           "versions"
         ],
         "properties": {
@@ -22063,6 +24812,16 @@
             "items": {
               "type": "integer",
               "format": "int64"
+            }
+          },
+          "links": {
+            "type": "object",
+            "description": "The title's identifiers at metadata providers, by provider.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
             }
           },
           "versions": {
@@ -22469,6 +25228,14 @@
     {
       "name": "Releases",
       "description": "Qualities, quality, release and delay profiles, custom formats, naming, parsing and decisions on releases"
+    },
+    {
+      "name": "Import lists",
+      "description": "Services and programs that tell what to add to the library, and what they returned"
+    },
+    {
+      "name": "Import list exclusions",
+      "description": "Titles that import lists do not add"
     }
   ]
 }
