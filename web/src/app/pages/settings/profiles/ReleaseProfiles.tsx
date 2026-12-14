@@ -1,0 +1,246 @@
+import { useQuery } from "@tanstack/react-query";
+import { type FormEvent, useState } from "react";
+import { QueryView } from "@/app/QueryView";
+import { TagLabels, TagPicker } from "@/app/TagPicker";
+import { apiDelete, apiPost, apiPut } from "@/lib/api";
+import type { PreferredTerm, ReleaseMediaType, ReleaseProfile, ReleaseProfileInput } from "@/lib/api-types";
+import { indexersQuery } from "@/lib/indexers";
+import { tagListQuery } from "@/lib/queries";
+import { useAction } from "@/lib/useAction";
+import { Button, IconButton } from "@/ui/Button";
+import { ConfirmDialog, Dialog } from "@/ui/Dialog";
+import { Badge, EmptyState } from "@/ui/feedback";
+import { SelectField, Switch, TextField } from "@/ui/form";
+import { SectionHeading, TermsField, releaseProfilesQuery, withMediaType } from "./common";
+
+const REFRESH = ["releaseProfile"];
+
+const TERM_HELP = "One per line. A plain term is matched anywhere in the release title, without regard to case; a term written /like this/i is a regular expression.";
+
+/** A preferred term being edited; the key keeps the row while its text changes. */
+interface PreferredRow extends PreferredTerm {
+  key: number;
+}
+
+function PreferredTerms({ rows, onChange }: { rows: PreferredRow[]; onChange: (rows: PreferredRow[]) => void }) {
+  const next = Math.max(0, ...rows.map((row) => row.key)) + 1;
+  const change = (key: number, patch: Partial<PreferredTerm>) => onChange(rows.map((row) => (row.key === key ? { ...row, ...patch } : row)));
+  return (
+    <fieldset className="flex flex-col gap-2">
+      <legend className="text-sm font-medium">Preferred terms</legend>
+      <p className="text-sm text-ink-muted">Each term a release contains adds its score (or takes it away, when negative); releases with a higher total are preferred.</p>
+      {rows.length > 0 ? (
+        <ul className="flex flex-col gap-2">
+          {rows.map((row) => (
+            <li key={row.key} className="flex items-center gap-2">
+              <input
+                value={row.term}
+                aria-label="Preferred term"
+                placeholder="Term or /regular expression/i"
+                spellCheck={false}
+                autoCapitalize="none"
+                onChange={(event) => change(row.key, { term: event.target.value })}
+                className="min-h-11 min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 font-mono text-base sm:text-sm"
+              />
+              <input
+                type="number"
+                step={1}
+                inputMode="numeric"
+                aria-label={`Score of ${row.term || "the term"}`}
+                defaultValue={row.score}
+                onChange={(event) => {
+                  const score = Number.parseInt(event.target.value, 10);
+                  change(row.key, { score: Number.isFinite(score) ? score : 0 });
+                }}
+                className="min-h-11 w-28 rounded-lg border border-line bg-canvas px-3 text-base sm:text-sm"
+              />
+              <IconButton icon="trash" label={`Remove ${row.term || "the term"}`} onClick={() => onChange(rows.filter((other) => other.key !== row.key))} />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div>
+        <Button icon="plus" onClick={() => onChange([...rows, { key: next, term: "", score: 0 }])}>
+          Add preferred term
+        </Button>
+      </div>
+    </fieldset>
+  );
+}
+
+function ReleaseProfileForm({ media, profile, onClose }: { media: ReleaseMediaType; profile: ReleaseProfile | null; onClose: () => void }) {
+  const indexers = useQuery(indexersQuery());
+  const [name, setName] = useState(profile?.name ?? "");
+  const [enabled, setEnabled] = useState(profile?.enabled ?? true);
+  const [required, setRequired] = useState<string[]>(profile?.required ?? []);
+  const [ignored, setIgnored] = useState<string[]>(profile?.ignored ?? []);
+  const [preferred, setPreferred] = useState<PreferredRow[]>(() => (profile?.preferred ?? []).map((term, index) => ({ ...term, key: index + 1 })));
+  const [includePreferred, setIncludePreferred] = useState(profile?.includePreferredWhenRenaming ?? false);
+  const [indexerId, setIndexerId] = useState<number | null>(profile?.indexerId ?? null);
+  const [tags, setTags] = useState<number[]>(profile?.tags ?? []);
+  const terms = preferred.filter((row) => row.term.trim() !== "").map(({ term, score }) => ({ term: term.trim(), score }));
+  const input: ReleaseProfileInput = {
+    name: name.trim(),
+    enabled,
+    required,
+    ignored,
+    preferred: terms,
+    includePreferredWhenRenaming: includePreferred,
+    indexerId,
+    tags,
+  };
+  const save = useAction(
+    () => (profile ? apiPut<ReleaseProfile>(`/releaseprofile/${profile.id}`, input) : apiPost<ReleaseProfile>(withMediaType("/releaseprofile", media.mediaType), input)),
+    {
+      refresh: REFRESH,
+      done: (saved) => `The release profile ${saved.name || "without a name"} was saved`,
+      failed: "The release profile was not saved.",
+      onDone: onClose,
+    },
+  );
+  const ready = required.length > 0 || ignored.length > 0 || terms.length > 0;
+  const formId = "release-profile-form";
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (ready) save.mutate(undefined);
+  };
+  return (
+    <Dialog
+      open
+      title={profile ? "Edit release profile" : "Add a release profile"}
+      onClose={onClose}
+      footer={
+        <>
+          {ready ? null : <span className="mr-auto text-sm text-ink-muted">Give at least one required, ignored or preferred term.</span>}
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" form={formId} busy={save.isPending} disabled={!ready}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={submit} className="flex flex-col gap-5">
+        <TextField label="Name" help="Optional; it only tells profiles apart." value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" />
+        <Switch label="Enabled" checked={enabled} onChange={setEnabled} />
+        <TermsField label="Must contain" help={`The release must contain at least one of these. ${TERM_HELP}`} value={required} onChange={setRequired} />
+        <TermsField label="Must not contain" help={`The release must contain none of these. ${TERM_HELP}`} value={ignored} onChange={setIgnored} />
+        <PreferredTerms rows={preferred} onChange={setPreferred} />
+        <Switch
+          label="Include preferred terms when renaming"
+          help="The {Preferred Words} naming token then names the preferred terms the release contained."
+          checked={includePreferred}
+          onChange={setIncludePreferred}
+        />
+        <SelectField
+          label="Indexer"
+          help="Apply the profile only to releases from this indexer."
+          value={indexerId === null ? "" : String(indexerId)}
+          onChange={(event) => setIndexerId(event.target.value === "" ? null : Number(event.target.value))}
+        >
+          <option value="">Every indexer</option>
+          {(indexers.data ?? []).map((indexer) => (
+            <option key={indexer.id} value={indexer.id}>
+              {indexer.name}
+            </option>
+          ))}
+          {indexerId !== null && indexers.data && !indexers.data.some((indexer) => indexer.id === indexerId) ? <option value={indexerId}>Indexer {indexerId}</option> : null}
+        </SelectField>
+        <TagPicker help="The profile applies to titles with one of these tags; to every title when it has none." value={tags} onChange={setTags} />
+      </form>
+    </Dialog>
+  );
+}
+
+function TermList({ label, terms }: { label: string; terms: string[] }) {
+  if (terms.length === 0) return null;
+  return (
+    <>
+      <dt className="text-ink-muted">{label}</dt>
+      <dd className="flex flex-wrap gap-1">
+        {terms.map((term) => (
+          <Badge key={term}>
+            <span className="font-mono">{term}</span>
+          </Badge>
+        ))}
+      </dd>
+    </>
+  );
+}
+
+export function ReleaseProfiles({ media }: { media: ReleaseMediaType }) {
+  const profiles = useQuery(releaseProfilesQuery(media.mediaType));
+  const tags = useQuery(tagListQuery());
+  const indexers = useQuery(indexersQuery());
+  const [editing, setEditing] = useState<ReleaseProfile | "new" | null>(null);
+  const [removing, setRemoving] = useState<ReleaseProfile | null>(null);
+  const remove = useAction((profile: ReleaseProfile) => apiDelete(`/releaseprofile/${profile.id}`), {
+    refresh: REFRESH,
+    done: () => "The release profile was removed",
+    failed: "The release profile was not removed.",
+    onDone: () => setRemoving(null),
+  });
+  const indexerName = (id: number) => indexers.data?.find((indexer) => indexer.id === id)?.name ?? `Indexer ${id}`;
+  return (
+    <section aria-labelledby="release-profiles-heading" className="flex flex-col gap-3">
+      <SectionHeading
+        id="release-profiles-heading"
+        title="Release profiles"
+        action={
+          <Button icon="plus" onClick={() => setEditing("new")}>
+            Add profile
+          </Button>
+        }
+      >
+        Words a release must contain, must not contain, or is preferred for.
+      </SectionHeading>
+      <QueryView query={profiles} loading="Loading release profiles" failure="The release profiles could not be loaded." compact>
+        {(list) =>
+          list.length === 0 ? (
+            <EmptyState icon="tasks" title="No release profile">
+              Every release is judged on its quality and custom formats alone.
+            </EmptyState>
+          ) : (
+            <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
+              {list.map((profile) => (
+                <li key={profile.id} className="flex items-start justify-between gap-3 px-4 py-3">
+                  <div className="flex min-w-0 flex-1 flex-col gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium wrap-anywhere">{profile.name || "Without a name"}</span>
+                      {profile.enabled ? null : <Badge tone="warn">Disabled</Badge>}
+                      {profile.indexerId ? <Badge>{indexerName(profile.indexerId)}</Badge> : null}
+                    </div>
+                    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+                      <TermList label="Must contain" terms={profile.required} />
+                      <TermList label="Must not contain" terms={profile.ignored} />
+                      <TermList label="Preferred" terms={profile.preferred.map((term) => `${term.term} (${term.score > 0 ? "+" : ""}${term.score})`)} />
+                      <dt className="text-ink-muted">Tags</dt>
+                      <dd>
+                        <TagLabels ids={profile.tags} tags={tags.data} />
+                      </dd>
+                    </dl>
+                  </div>
+                  <div className="flex shrink-0 gap-1">
+                    <IconButton icon="edit" label={`Edit ${profile.name || "the release profile"}`} onClick={() => setEditing(profile)} />
+                    <IconButton icon="trash" label={`Remove ${profile.name || "the release profile"}`} onClick={() => setRemoving(profile)} />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )
+        }
+      </QueryView>
+      {editing !== null ? <ReleaseProfileForm media={media} profile={editing === "new" ? null : editing} onClose={() => setEditing(null)} /> : null}
+      <ConfirmDialog
+        open={removing !== null}
+        title="Remove this release profile?"
+        confirmLabel="Remove profile"
+        destructive
+        busy={remove.isPending}
+        onConfirm={() => removing && remove.mutate(removing)}
+        onClose={() => setRemoving(null)}
+      >
+        Its terms no longer count for any release.
+      </ConfirmDialog>
+    </section>
+  );
+}

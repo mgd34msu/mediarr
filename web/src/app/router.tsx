@@ -15,15 +15,20 @@ import { MetadataSearchPage } from "./pages/MetadataSearch";
 import { ActivityBlocklistPage } from "./pages/activity/Blocklist";
 import { ActivityQueuePage } from "./pages/activity/Queue";
 import { NotFound } from "./pages/NotFound";
+import { CustomFormatsPage } from "./pages/settings/CustomFormats";
 import { DownloadClientsPage } from "./pages/settings/DownloadClients";
 import { GeneralSettingsPage } from "./pages/settings/General";
+import { MediaManagementPage } from "./pages/settings/MediaManagement";
 import { MetadataSettingsPage } from "./pages/settings/Metadata";
+import { ProfilesPage } from "./pages/settings/Profiles";
+import { QualityPage } from "./pages/settings/Quality";
 import { RemotePathMappingsPage } from "./pages/settings/RemotePathMappings";
 import { RootFoldersPage } from "./pages/settings/RootFolders";
 import { TagsPage } from "./pages/settings/Tags";
 import { BackupsPage } from "./pages/system/Backups";
 import { HealthPage } from "./pages/system/Health";
 import { LogsPage } from "./pages/system/Logs";
+import { ParsePage } from "./pages/system/Parse";
 import { QueuePage } from "./pages/system/Queue";
 import { StatusPage } from "./pages/system/Status";
 import { TasksPage } from "./pages/system/Tasks";
@@ -76,6 +81,7 @@ const logs = createRoute({
   search: { middlewares: [stripSearchParams({ page: 1, level: "" as const, q: "" })] },
 });
 const backups = createRoute({ getParentRoute: () => system, path: "backups", component: BackupsPage });
+const parse = createRoute({ getParentRoute: () => system, path: "parse", component: ParsePage });
 
 const indexers = createRoute({ getParentRoute: () => root, path: "indexers", component: IndexersSection });
 const indexersIndex = createRoute({
@@ -107,6 +113,10 @@ const tags = createRoute({ getParentRoute: () => settings, path: "tags", compone
 const metadata = createRoute({ getParentRoute: () => settings, path: "metadata", component: MetadataSettingsPage });
 const downloadClients = createRoute({ getParentRoute: () => settings, path: "download-clients", component: DownloadClientsPage });
 const remotePathMappings = createRoute({ getParentRoute: () => settings, path: "remote-path-mappings", component: RemotePathMappingsPage });
+const mediaManagement = createRoute({ getParentRoute: () => settings, path: "media-management", component: MediaManagementPage });
+const profiles = createRoute({ getParentRoute: () => settings, path: "profiles", component: ProfilesPage });
+const quality = createRoute({ getParentRoute: () => settings, path: "quality", component: QualityPage });
+const customFormats = createRoute({ getParentRoute: () => settings, path: "custom-formats", component: CustomFormatsPage });
 
 const activity = createRoute({ getParentRoute: () => root, path: "activity", component: ActivitySection });
 const activityIndex = createRoute({
@@ -157,9 +167,21 @@ const album = createRoute({ getParentRoute: () => root, path: "$area/album/$sour
 
 const routeTree = root.addChildren([
   home,
-  system.addChildren([systemIndex, status, health, tasks, queue, logs, backups]),
+  system.addChildren([systemIndex, status, health, tasks, queue, logs, parse, backups]),
   indexers.addChildren([indexersIndex, indexerList, indexerSearch, indexerStats, indexerHistory, indexerProxies, indexerProfiles, indexerSettings]),
-  settings.addChildren([settingsIndex, general, rootFolders, downloadClients, remotePathMappings, tags, metadata]),
+  settings.addChildren([
+    settingsIndex,
+    general,
+    mediaManagement,
+    profiles,
+    quality,
+    customFormats,
+    rootFolders,
+    downloadClients,
+    remotePathMappings,
+    tags,
+    metadata,
+  ]),
   activity.addChildren([activityIndex, activityQueue, activityBlocklist]),
   area,
   title,

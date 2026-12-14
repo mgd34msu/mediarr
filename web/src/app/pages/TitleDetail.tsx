@@ -20,6 +20,7 @@ import { Icon } from "@/ui/Icon";
 import { PageHeader } from "@/ui/PageHeader";
 import { AreaUnknown, useArea } from "./Library";
 import { NotFound } from "./NotFound";
+import { ReleaseSearch } from "./ReleaseSearch";
 
 const card = "rounded-xl border border-line bg-surface";
 const REFRESH = ["title"];
@@ -633,6 +634,7 @@ function Detail({
 
       <Versions title={title} type={type} />
       <Items title={title} type={type} />
+      <ReleaseSearch title={title} />
 
       {editingTags ? (
         <TagsEditor title={title} onClose={() => setEditingTags(false)} />

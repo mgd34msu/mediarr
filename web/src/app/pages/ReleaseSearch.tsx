@@ -1,0 +1,301 @@
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { releaseMediaTypesQuery } from "@/app/pages/releaseMediaTypes";
+import { apiPost } from "@/lib/api";
+import type { AutomaticSearchResult, MediaReleaseKind, ReleaseSearchRequest, SearchedRelease } from "@/lib/api-types";
+import { formatBytes, formatDateTime, formatRelative } from "@/lib/format";
+import type { GrabResult, Item, TitleDetail } from "@/lib/shapes";
+import { useAction } from "@/lib/useAction";
+import { Button } from "@/ui/Button";
+import { cn } from "@/ui/cn";
+import { DataList } from "@/ui/DataList";
+import { Badge, Banner, EmptyState, ErrorState } from "@/ui/feedback";
+import { SelectField } from "@/ui/form";
+
+const two = (value: number | null) => String(value ?? 0).padStart(2, "0");
+
+/** What can be searched for apart from the whole title: seasons and episodes, or albums. */
+function targets(kind: MediaReleaseKind, items: Item[]): { id: number; label: string; group: string }[] {
+  if (kind === "episode") {
+    const seasons = new Map(items.filter((item) => item.kind === "season").map((season) => [season.id, season]));
+    const out: { id: number; label: string; group: string }[] = [];
+    for (const season of [...seasons.values()].sort((a, b) => (a.number ?? 0) - (b.number ?? 0))) {
+      const group = season.number === 0 ? "Specials" : `Season ${season.number ?? "?"}`;
+      out.push({ id: season.id, label: `The whole of ${group.toLowerCase()}`, group });
+      const episodes = items.filter((item) => item.kind === "episode" && item.parentId === season.id).sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
+      for (const episode of episodes) {
+        out.push({ id: episode.id, label: `S${two(season.number)}E${two(episode.number)}${episode.name ? ` ${episode.name}` : ""}`, group });
+      }
+    }
+    return out;
+  }
+  if (kind === "music") {
+    return items
+      .filter((item) => item.kind === "album")
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((album) => ({ id: album.id, label: album.name, group: "Albums" }));
+  }
+  return [];
+}
+
+function Status({ release }: { release: SearchedRelease }) {
+  if (release.approved) return <Badge tone="ok">Approved</Badge>;
+  if (release.temporarilyRejected) return <Badge tone="warn">Not yet</Badge>;
+  return <Badge tone="danger">Rejected</Badge>;
+}
+
+function TitleCell({ release }: { release: SearchedRelease }) {
+  const { candidate, rejections } = release.decision;
+  const title = candidate.release.title ?? candidate.parsed.releaseTitle;
+  return (
+    <div className="flex flex-col gap-1">
+      {candidate.release.infoUrl ? (
+        <a href={candidate.release.infoUrl} target="_blank" rel="noreferrer noopener" className="underline-offset-4 hover:underline">
+          {title}
+        </a>
+      ) : (
+        <span>{title}</span>
+      )}
+      {rejections.length > 0 ? (
+        <details className="text-xs font-normal text-ink-muted">
+          <summary className="cursor-pointer">
+            {rejections.length === 1 ? "1 reason" : `${rejections.length} reasons`} it is not taken
+          </summary>
+          <ul className="mt-1 list-disc pl-5">
+            {rejections.map((rejection) => (
+              <li key={`${rejection.spec}:${rejection.reason}`} className={rejection.kind === "temporary" ? "text-warn" : "text-danger"}>
+                {rejection.reason}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+function Formats({ release }: { release: SearchedRelease }) {
+  const { formats, formatScore } = release.decision.candidate;
+  return (
+    <span className="flex flex-wrap items-center gap-1">
+      {formats.map((format) => (
+        <Badge key={format.id}>{format.name}</Badge>
+      ))}
+      <span className={cn("text-xs", formatScore > 0 ? "text-ok" : formatScore < 0 ? "text-danger" : "text-ink-muted")}>{formatScore > 0 ? `+${formatScore}` : formatScore}</span>
+    </span>
+  );
+}
+
+function Peers({ release }: { release: SearchedRelease }) {
+  const { candidate } = release.decision;
+  if (candidate.protocol !== "torrent") return <span className="text-ink-muted">Usenet</span>;
+  const seeders = candidate.release.seeders;
+  const peers = candidate.release.peers;
+  return (
+    <span className={seeders === 0 ? "text-danger" : undefined}>
+      {seeders ?? "?"} / {peers ?? "?"}
+    </span>
+  );
+}
+
+function Results({ releases, onGrab, grabbing }: { releases: SearchedRelease[]; onGrab: (release: SearchedRelease) => void; grabbing: string | undefined }) {
+  const [showRejected, setShowRejected] = useState(false);
+  const approved = releases.filter((release) => release.approved).length;
+  const shown = showRejected ? releases : releases.filter((release) => release.approved || release.temporarilyRejected);
+  if (releases.length === 0) {
+    return (
+      <EmptyState icon="search" title="No releases found">
+        The indexers returned nothing for this search.
+      </EmptyState>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-ink-muted">
+          {releases.length} found, {approved} approved. Best first.
+        </p>
+        <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+          <input type="checkbox" checked={showRejected} onChange={(event) => setShowRejected(event.target.checked)} className="size-5 accent-(--color-accent)" />
+          Show rejected releases
+        </label>
+      </div>
+      {shown.length === 0 ? (
+        <p className="text-sm text-ink-muted">Every release was rejected. Show them to see why.</p>
+      ) : (
+        <DataList
+          label="Releases found"
+          rows={shown}
+          rowKey={(release) => release.key}
+          columns={[
+            { id: "title", header: "Release", primary: true, cell: (release) => <TitleCell release={release} /> },
+            { id: "status", header: "Status", cell: (release) => <Status release={release} /> },
+            { id: "indexer", header: "Indexer", cell: (release) => release.decision.candidate.indexer.name },
+            {
+              id: "age",
+              header: "Age",
+              wideOnly: true,
+              cell: (release) => {
+                const date = release.decision.candidate.release.publishDate;
+                return date ? <time dateTime={date} title={formatDateTime(date)}>{formatRelative(date)}</time> : <span className="text-ink-muted">unknown</span>;
+              },
+            },
+            {
+              id: "size",
+              header: "Size",
+              align: "end",
+              cell: (release) => {
+                const size = release.decision.candidate.release.size;
+                return size === null || size === undefined ? <span className="text-ink-muted">unknown</span> : formatBytes(size);
+              },
+            },
+            { id: "quality", header: "Quality", cell: (release) => release.decision.candidate.parsed.quality.quality.name },
+            {
+              id: "languages",
+              header: "Languages",
+              wideOnly: true,
+              cell: (release) => release.decision.candidate.languages.map((language) => language.name).join(", ") || <span className="text-ink-muted">unknown</span>,
+            },
+            { id: "formats", header: "Custom formats", wideOnly: true, cell: (release) => <Formats release={release} /> },
+            { id: "peers", header: "Peers", wideOnly: true, cell: (release) => <Peers release={release} /> },
+          ]}
+          actions={(release) => (
+            <Button
+              variant={release.approved ? "primary" : "secondary"}
+              icon="download"
+              busy={grabbing === release.key}
+              onClick={() => onGrab(release)}
+              aria-label={`Grab ${release.decision.candidate.release.title ?? release.decision.candidate.parsed.releaseTitle}`}
+            >
+              Grab
+            </Button>
+          )}
+        />
+      )}
+    </div>
+  );
+}
+
+function AutomaticOutcome({ result }: { result: AutomaticSearchResult }) {
+  const tone = result.grabbed.length > 0 ? "ok" : result.failed.length > 0 ? "danger" : "warn";
+  const title =
+    result.grabbed.length > 0
+      ? `${result.grabbed.length === 1 ? "1 release was" : `${result.grabbed.length} releases were`} sent to a download client`
+      : result.failed.length > 0
+        ? "Approved releases could not be sent to a download client"
+        : result.found === 0
+          ? "The indexers found nothing"
+          : "No release was good enough to grab";
+  return (
+    <Banner tone={tone} title={title}>
+      <p>
+        {result.found} found, {result.approved} approved.
+      </p>
+      {result.grabbed.length > 0 ? (
+        <ul className="mt-1 list-disc pl-5">
+          {result.grabbed.map((name) => (
+            <li key={name} className="wrap-anywhere">
+              {name}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {result.failed.length > 0 ? (
+        <ul className="mt-1 list-disc pl-5 text-danger">
+          {result.failed.map((line) => (
+            <li key={line} className="wrap-anywhere">
+              {line}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </Banner>
+  );
+}
+
+/** Searching the indexers for releases of a title, or of some of it, and grabbing them. */
+export function ReleaseSearch({ title }: { title: TitleDetail }) {
+  const types = useQuery(releaseMediaTypesQuery());
+  const releaseType = types.data?.find((type) => type.mediaType === title.mediaType);
+  if (!releaseType) return null;
+  return <SearchPanel title={title} kind={releaseType.kind} />;
+}
+
+function SearchPanel({ title, kind }: { title: TitleDetail; kind: MediaReleaseKind }) {
+  const [versionId, setVersionId] = useState<number | undefined>(title.versions[0]?.id);
+  const [itemId, setItemId] = useState("");
+  const choices = useMemo(() => targets(kind, title.items), [kind, title.items]);
+  const groups = useMemo(() => [...new Set(choices.map((choice) => choice.group))], [choices]);
+  const version = title.versions.find((candidate) => candidate.id === versionId) ?? title.versions[0];
+
+  const request: ReleaseSearchRequest = { titleId: title.id, versionId: version?.id ?? null, itemIds: itemId ? [Number(itemId)] : [] };
+  const what = itemId ? (choices.find((choice) => String(choice.id) === itemId)?.label ?? "the item") : title.name;
+
+  const automatic = useAction((asked: ReleaseSearchRequest) => apiPost<AutomaticSearchResult>("/release/search/automatic", asked), {
+    refresh: ["queue"],
+    failed: `The search for ${what} did not finish.`,
+  });
+  const interactive = useMutation({ mutationFn: (asked: ReleaseSearchRequest) => apiPost<SearchedRelease[]>("/release/search", asked) });
+  const grab = useAction((release: SearchedRelease) => apiPost<GrabResult>("/release/grab", { key: release.key }), {
+    refresh: ["queue", "grab"],
+    done: (result, release) => `${release.decision.candidate.release.title ?? release.decision.candidate.parsed.releaseTitle} was sent to ${result.downloadClient}`,
+    failed: "The release was not grabbed.",
+  });
+
+  const run = (which: "automatic" | "interactive") => {
+    automatic.reset();
+    interactive.reset();
+    if (which === "automatic") automatic.mutate(request);
+    else interactive.mutate(request);
+  };
+
+  return (
+    <section aria-labelledby="title-releases" className="mb-8">
+      <h2 id="title-releases" className="mb-3 text-lg font-semibold">
+        Releases
+      </h2>
+      <div className="mb-4 flex flex-wrap items-end gap-3 rounded-xl border border-line bg-surface p-4">
+        {title.versions.length > 1 ? (
+          <div className="min-w-48">
+            <SelectField label="Version" value={String(version?.id ?? "")} onChange={(event) => setVersionId(Number(event.target.value))}>
+              {title.versions.map((candidate) => (
+                <option key={candidate.id} value={candidate.id}>
+                  {candidate.name}
+                </option>
+              ))}
+            </SelectField>
+          </div>
+        ) : null}
+        {choices.length > 0 ? (
+          <div className="min-w-64 flex-1">
+            <SelectField label="Search for" value={itemId} onChange={(event) => setItemId(event.target.value)}>
+              <option value="">Everything of {title.name}</option>
+              {groups.map((group) => (
+                <optgroup key={group} label={group}>
+                  {choices
+                    .filter((choice) => choice.group === group)
+                    .map((choice) => (
+                      <option key={choice.id} value={choice.id}>
+                        {choice.label}
+                      </option>
+                    ))}
+                </optgroup>
+              ))}
+            </SelectField>
+          </div>
+        ) : null}
+        <div className="flex flex-wrap gap-2">
+          <Button icon="download" busy={automatic.isPending} disabled={interactive.isPending} onClick={() => run("automatic")}>
+            Automatic search
+          </Button>
+          <Button variant="primary" icon="search" busy={interactive.isPending} disabled={automatic.isPending} onClick={() => run("interactive")}>
+            Interactive search
+          </Button>
+        </div>
+      </div>
+      {automatic.data ? <AutomaticOutcome result={automatic.data} /> : null}
+      {interactive.error ? <ErrorState title={`The search for ${what} failed.`} error={interactive.error} onRetry={() => run("interactive")} /> : null}
+      {interactive.data ? <Results releases={interactive.data} onGrab={(release) => grab.mutate(release)} grabbing={grab.isPending ? grab.variables?.key : undefined} /> : null}
+    </section>
+  );
+}
