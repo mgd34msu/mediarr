@@ -198,10 +198,16 @@ async fn a_version_has_settings_and_tags_of_its_own() {
     let kept = app.get(&format!("/api/v1/title/{}", added["id"])).await.expect(StatusCode::OK);
     assert_eq!(kept["versions"][0]["data"], changed["data"]);
     assert_eq!(kept["versions"][0]["tags"], json!([other]));
-    // A tag in use by a version counts as used, and deleting it takes it off the version.
+    // A tag in use by a version counts as used, and is not deleted while the version
+    // carries it; taken off the version, it can be.
     let details = app.get("/api/v1/tag/detail").await.expect(StatusCode::OK);
     let used = details.as_array().unwrap().iter().find(|d| d["id"] == other).unwrap();
     assert_eq!(used["usageCount"], 1, "{used}");
+    let refused = app.delete(&format!("/api/v1/tag/{other}")).await;
+    assert_eq!(refused.error(StatusCode::CONFLICT), "conflict");
+    let still = app.get(&format!("/api/v1/title/{}", added["id"])).await.expect(StatusCode::OK);
+    assert_eq!(still["versions"][0]["tags"], json!([other]));
+    app.put(&at, json!({ "tags": [] })).await.expect(StatusCode::OK);
     app.delete(&format!("/api/v1/tag/{other}")).await.expect(StatusCode::NO_CONTENT);
     let untagged = app.get(&format!("/api/v1/title/{}", added["id"])).await.expect(StatusCode::OK);
     assert_eq!(untagged["versions"][0]["tags"], json!([]));

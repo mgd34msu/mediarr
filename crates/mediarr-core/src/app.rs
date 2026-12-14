@@ -197,13 +197,17 @@ impl Core {
         require_safe_mode_where_marked(&fs, &database).await?;
         // A restore asked for before the last stop takes effect now, before anything reads
         // the database it replaces.
+        let mut restored = false;
         match Backups::apply_pending_restore(&fs, &database).await? {
             StartupRestore::Nothing => {}
-            StartupRestore::Applied { backup, previous } => tracing::warn!(
-                %backup,
-                kept = ?previous,
-                "the database was replaced by the restored backup; the one it replaced was kept"
-            ),
+            StartupRestore::Applied { backup, previous } => {
+                restored = true;
+                tracing::warn!(
+                    %backup,
+                    kept = ?previous,
+                    "the database was replaced by the restored backup; the one it replaced was kept"
+                );
+            }
             StartupRestore::NothingStaged { backup } => {
                 tracing::warn!(%backup, "a restore was asked for, but its data was gone; nothing was changed");
             }
@@ -226,6 +230,11 @@ impl Core {
         // by hand, marks its database: from here on the data is marked wherever it goes.
         if fs.data_dir_marked() {
             db.mark_safe_mode().await?;
+        }
+        if restored {
+            // The backup brought the command queue of its own moment with it; none of that
+            // is carried on.
+            CommandQueue::end_unfinished_from_backup(&db).await?;
         }
 
         let events = EventBus::default();

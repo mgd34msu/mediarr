@@ -137,8 +137,11 @@ impl Operation {
 }
 
 /// Methods of the gate that change nothing on the disk.
-const READS: [&str; 17] = [
+const READS: [&str; 20] = [
     "new",
+    "read_only",
+    "data_dir_marked",
+    "disk_space",
     "safe_mode",
     "app_data",
     "refused_count",
@@ -161,6 +164,13 @@ const READS: [&str; 17] = [
 /// program that runs other tests; `tests/process_hold.rs` is the one test of its program and
 /// calls both, and shows the mark that `mark_safe_mode` writes.
 const HOLD_THE_PROCESS: [&str; 2] = ["hold_process_to_safe_mode", "mark_safe_mode"];
+
+/// Methods that change the disk and have tests of their own here, because they do not take
+/// the arguments an `Operation` takes: `lock_exclusive` creates its file as `create` does
+/// (`a_lock_is_taken_only_where_a_file_may_be_created`), and `append_connect_record` writes
+/// only to the file the environment of the process names
+/// (`the_connection_record_is_written_only_to_the_file_the_environment_names`).
+const TESTED_ON_THEIR_OWN: [&str; 2] = ["lock_exclusive", "append_connect_record"];
 
 /// The public methods of the gate, read from its source.
 fn public_methods_of_the_gate() -> BTreeSet<String> {
@@ -185,7 +195,7 @@ fn every_public_method_of_the_gate_is_accounted_for() {
     let operations: BTreeSet<String> = Operation::ALL.iter().map(|op| op.method().to_string()).collect();
     assert_eq!(operations.len(), Operation::ALL.len(), "an operation is listed twice");
     let mut known = operations.clone();
-    for name in READS.iter().chain(&HOLD_THE_PROCESS) {
+    for name in READS.iter().chain(&HOLD_THE_PROCESS).chain(&TESTED_ON_THEIR_OWN) {
         assert!(known.insert(name.to_string()), "{name} is listed twice");
     }
 
@@ -1112,9 +1122,15 @@ fn empty(dir: &Path) {
 /// success the disk is checked for what the operation does, again with the swapper held still.
 /// It goes on until every operation has both gone through and been refused at the link, so
 /// that neither state of the race is one this test merely hoped for.
+/// One race at a time: each needs the machine's attention to reach both outcomes of its race
+/// before its deadline, and races run side by side take it from one another.
+#[cfg(unix)]
+static ONE_RACE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(unix)]
 async fn race_every_operation(fs: &Fs, spot: &Path, leads_to: &Path) -> (BTreeMap<Operation, Tally>, Swaps) {
     const ROUNDS: u32 = 40;
+    let _turn = ONE_RACE_AT_A_TIME.lock().await;
     let swapper = Swapper::start(spot, leads_to);
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     let mut tallies: BTreeMap<Operation, Tally> = BTreeMap::new();
@@ -1329,6 +1345,7 @@ async fn swapping_a_parent_of_the_data_directory_does_not_carry_its_creation_els
     let app_data = parent.join("data");
     let before = snapshot(&elsewhere);
 
+    let _turn = ONE_RACE_AT_A_TIME.lock().await;
     let swapper = Swapper::start(&parent, &elsewhere);
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     // Creations of a data directory that was not there: made, and not made.
@@ -1568,4 +1585,78 @@ async fn a_database_is_only_opened_where_it_cannot_reach_a_file_outside() {
         free.database_file(&w.app_data.join("../library/sonarr.db")).unwrap(),
         w.library.join("sonarr.db")
     );
+}
+
+/// In safe mode a lock file is created inside the data directory and nowhere else; without
+/// safe mode, anywhere. A lock held is refused to a second taker without waiting.
+#[tokio::test]
+async fn a_lock_is_taken_only_where_a_file_may_be_created() {
+    let w = world();
+    let safe = gate(&w, true);
+    let before = snapshot(&w.library);
+    let refused = safe.lock_exclusive(&w.library.join("app.lock")).await.map(drop);
+    assert!(matches!(refused, Err(FsError::SafeMode { .. })), "{refused:?}");
+    assert_eq!(before, snapshot(&w.library));
+    let held = safe.lock_exclusive(&w.app_data.join("app.lock")).await.unwrap();
+    assert!(w.app_data.join("app.lock").is_file());
+    let second = safe.lock_exclusive(&w.app_data.join("app.lock")).await.map(drop);
+    assert_eq!(second.unwrap_err().io_kind(), Some(std::io::ErrorKind::WouldBlock));
+    drop(held);
+    safe.lock_exclusive(&w.app_data.join("app.lock")).await.unwrap();
+
+    let normal = gate(&w, false);
+    normal.lock_exclusive(&w.library.join("app.lock")).await.unwrap();
+    assert!(w.library.join("app.lock").is_file());
+}
+
+/// Not a test of its own: writes records through a gate in safe mode, in a copy of this
+/// program started by the test below with the environment it needs.
+#[tokio::test]
+async fn connection_record_probe() {
+    let Some(library) = std::env::var_os("MEDIARR_TEST_CONNECT_PROBE") else { return };
+    let library = PathBuf::from(library);
+    let fs = Fs::new(FsConfig { safe_mode: true, app_data: library.join("..").join("config") });
+    assert!(fs.append_connect_record("first").await.unwrap());
+    assert!(fs.append_connect_record("second").await.unwrap());
+    assert!(fs.append_connect_record("two\nlines").await.is_err());
+}
+
+/// The connection record is the one write safe mode does not judge, so it can go nowhere but
+/// to the file the environment names: it takes no path, adds whole lines, refuses a line that
+/// is two, and writes nothing through something that is not a regular file. Without the
+/// variable it writes nothing and says so.
+#[tokio::test]
+async fn the_connection_record_is_written_only_to_the_file_the_environment_names() {
+    let w = world();
+    let probe = |record: &Path| {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "connection_record_probe", "--test-threads=1"])
+            .env(mediarr_fs::CONNECT_RECORD, record)
+            .env("MEDIARR_TEST_CONNECT_PROBE", &w.library)
+            .output()
+            .unwrap()
+    };
+    let before = snapshot(&w.library);
+    let record = w.library.join("connections.log");
+    let ran = probe(&record);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+    assert!(String::from_utf8_lossy(&ran.stdout).contains("test connection_record_probe ... ok"));
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "first\nsecond\n");
+    std::fs::remove_file(&record).unwrap();
+    assert_eq!(before, snapshot(&w.library), "something besides the record was written");
+
+    // A link where the record should be is not written through.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(w.library.join("file.mkv"), &record).unwrap();
+        let ran = probe(&record);
+        assert!(!ran.status.success());
+        assert_eq!(std::fs::read(w.library.join("file.mkv")).unwrap(), b"original");
+    }
+
+    // Without the variable, nothing is written and that is what it says.
+    let fs = gate(&w, true);
+    if std::env::var_os(mediarr_fs::CONNECT_RECORD).is_none() {
+        assert!(!fs.append_connect_record("nothing").await.unwrap());
+    }
 }

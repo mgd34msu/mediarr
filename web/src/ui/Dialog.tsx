@@ -102,7 +102,8 @@ export interface ConfirmDialogProps {
   /** Marks an action that cannot be undone. */
   destructive?: boolean;
   busy?: boolean;
-  onConfirm: () => void;
+  /** Left out when the action cannot be taken now: the dialog then only says why, and closes. */
+  onConfirm?: (() => void) | undefined;
   onClose: () => void;
 }
 
@@ -114,12 +115,18 @@ export function ConfirmDialog({ open, title, children, confirmLabel, destructive
       title={title}
       onClose={onClose}
       footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant={destructive ? "danger" : "primary"} busy={busy} onClick={onConfirm}>
-            {confirmLabel}
+        onConfirm ? (
+          <>
+            <Button onClick={onClose}>Cancel</Button>
+            <Button variant={destructive ? "danger" : "primary"} busy={busy} onClick={onConfirm}>
+              {confirmLabel}
+            </Button>
+          </>
+        ) : (
+          <Button variant="primary" onClick={onClose}>
+            Close
           </Button>
-        </>
+        )
       }
     >
       <div className="text-sm text-ink-muted">{children}</div>

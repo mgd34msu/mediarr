@@ -140,9 +140,12 @@ impl SettingsStore {
     }
 
     pub async fn set_raw(&self, key: &str, value: serde_json::Value) -> Result<()> {
+        self.events.allow_change()?;
         if key.is_empty() || key.len() > 190 {
             return Err(Error::invalid("a settings key must be 1 to 190 characters"));
         }
+        crate::text::check("a settings key", key, 190)?;
+        crate::text::check_json("a setting", &value)?;
         crate::text::json("a settings document", &value)?;
         // One save at a time per store, from the write to the database to the copy in
         // memory: whichever save reaches the database last is also the one the memory holds.

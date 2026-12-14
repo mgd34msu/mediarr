@@ -419,6 +419,9 @@ async fn every_operation_answers_as_described() {
         .await;
     let listed = api.call("listRootFolders", get.clone(), "/rootfolder?mediaType=series", None, ok).await;
     assert_eq!(listed.as_array().unwrap().len(), 1);
+    let with_unmapped = api.call("listRootFolders", get.clone(), "/rootfolder?unmapped=true", None, ok).await;
+    let tracked = with_unmapped.as_array().unwrap().iter().find(|r| r["id"] == root["id"]).unwrap();
+    assert_eq!(tracked["unmappedFolders"][0]["name"], "Not Tracked");
     api.call("listRootFolders", get.clone(), "/rootfolder?mediaType=book", None, invalid).await;
     assert_eq!(api.call("getRootFolder", get.clone(), &root_at, None, ok).await["path"], shown(&tv));
     assert!(
@@ -782,15 +785,26 @@ async fn every_operation_answers_as_described() {
     api.answer("uploadBackup", sending("not-one.zip", b"not an archive".to_vec()), invalid).await;
     api.call("getPendingRestore", get.clone(), "/backup/restore", None, ok).await;
     let uploaded_at = format!("/backup/{}", uploaded["id"]);
+    api.call("restoreBackup", post.clone(), "/backup/12345/restore", None, missing).await;
+    // After a restore on PostgreSQL nothing is changed until a restart; what is to be seen of
+    // deleting a backup is seen before.
+    let original_at = format!("/backup/{}", backups[0]["id"]);
+    api.call("deleteBackup", delete.clone(), &original_at, None, gone).await;
+    api.call("deleteBackup", delete.clone(), &original_at, None, missing).await;
+    let nothing = api.call("cancelPendingRestore", delete.clone(), "/backup/restore", None, ok).await;
+    assert_eq!(nothing["cancelled"], false);
     let outcome = api.call("restoreBackup", post.clone(), &format!("{uploaded_at}/restore"), None, ok).await;
     assert_eq!(outcome["restartRequired"], true);
-    api.call("restoreBackup", post.clone(), "/backup/12345/restore", None, missing).await;
     let waiting = api.call("getPendingRestore", get.clone(), "/backup/restore", None, ok).await;
     assert_eq!(waiting.is_object(), outcome["pending"] == true, "{waiting} after {outcome}");
-    let given_up = api.call("cancelPendingRestore", delete.clone(), "/backup/restore", None, ok).await;
-    assert_eq!(given_up["cancelled"], outcome["pending"]);
-    api.call("deleteBackup", delete.clone(), &uploaded_at, None, gone).await;
-    api.call("deleteBackup", delete.clone(), &uploaded_at, None, missing).await;
+    if outcome["pending"] == true {
+        let given_up = api.call("cancelPendingRestore", delete.clone(), "/backup/restore", None, ok).await;
+        assert_eq!(given_up["cancelled"], true);
+    } else {
+        api.call("cancelPendingRestore", delete.clone(), "/backup/restore", None, conflict).await;
+        let status = api.call("getSystemStatus", get.clone(), "/system/status", None, ok).await;
+        assert!(status["restartRequired"].is_object(), "{status}");
+    }
 
     // Nothing was left out: every operation answered with success at least once, every
     // described query parameter was used, and each kind of refusal was seen and described.

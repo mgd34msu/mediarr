@@ -70,6 +70,9 @@ pub struct NewCommand {
 ///
 /// If the same command with the same body is already waiting or running, that one is
 /// returned instead of queueing the work twice.
+///
+/// Answered with `409` while a backup is being restored, and after a restore that requires a
+/// restart, until the restart.
 #[utoipa::path(
     post,
     path = "/command",
@@ -83,6 +86,7 @@ pub struct NewCommand {
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
+        answers::Conflict,
         answers::Internal
     )
 )]
@@ -113,8 +117,17 @@ pub async fn get(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<Com
 
 /// Cancels a command.
 ///
-/// A waiting command is cancelled at once; a running one is asked to stop and reports
-/// `cancelled` when it does.
+/// A waiting command is cancelled at once and is returned as `cancelled`. A running one is
+/// asked to stop and is returned as it is, still `started`: what becomes of it is seen when it
+/// ends. It ends as `cancelled` if it stopped because it was asked to, and as `completed` (or
+/// `failed`) if it finished its work without looking at the request. A command that has
+/// already ended is answered with `409`.
+///
+/// The statuses a command ends with say what happened: `completed`, `failed`, `cancelled`
+/// (stopped because a person asked), `stopped` (stopped because the application was shutting
+/// down; a scheduled task stopped this way runs again after the next start) and `orphaned`
+/// (the application went away while it ran, or it was unfinished in a backup that was
+/// restored).
 #[utoipa::path(
     delete,
     path = "/command/{id}",
@@ -161,8 +174,9 @@ pub async fn task(State(core): State<Core>, Path(name): Path<String>) -> ApiResu
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskChange {
-    /// Seconds between runs, no fewer than the task's `minIntervalSecs`; 0 turns scheduling
-    /// off for the task.
+    /// Seconds between runs, no fewer than the task's `minIntervalSecs` and no more than its
+    /// `maxIntervalSecs`; 0 turns scheduling off for the task. Anything else is answered
+    /// with `400`.
     pub interval_secs: i64,
 }
 
@@ -179,6 +193,7 @@ pub struct TaskChange {
         answers::Invalid,
         answers::OtherSite,
         answers::NotFound,
+        answers::Conflict,
         answers::BodyTooLarge,
         answers::BodyNotJson,
         answers::BodyOfWrongShape,
@@ -205,6 +220,7 @@ pub async fn set_task(
         answers::Invalid,
         answers::OtherSite,
         answers::NotFound,
+        answers::Conflict,
         answers::Internal
     )
 )]

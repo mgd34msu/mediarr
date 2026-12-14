@@ -621,10 +621,9 @@ async fn an_item_is_in_a_title_once() {
 #[tokio::test]
 async fn the_key_migration_keeps_rows_that_were_duplicates_before_it() {
     let db = mediarr_testkit::TestDb::empty().await;
-    let all = migrations::all();
-    let (keys, before) = all.split_last().unwrap();
-    assert_eq!(keys.name(), "core_0008_library_keys");
-    let before: Vec<_> = migrations::all().into_iter().take(before.len()).collect();
+    // Everything before the key migration; it and what follows it are applied below.
+    let at = migrations::all().iter().position(|m| m.name() == "core_0008_library_keys").unwrap();
+    let before: Vec<_> = migrations::all().into_iter().take(at).collect();
     db.migrate(MigrationSet::new().extend(before).unwrap()).await.unwrap();
 
     let conn = db.conn();

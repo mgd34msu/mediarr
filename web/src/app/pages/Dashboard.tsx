@@ -18,6 +18,7 @@ export const commandTone: Record<Command["status"], Tone> = {
   completed: "ok",
   failed: "danger",
   cancelled: "warn",
+  stopped: "warn",
   orphaned: "warn",
 };
 
@@ -27,6 +28,7 @@ export const commandStatusLabel: Record<Command["status"], string> = {
   completed: "Done",
   failed: "Failed",
   cancelled: "Cancelled",
+  stopped: "Stopped",
   orphaned: "Interrupted",
 };
 

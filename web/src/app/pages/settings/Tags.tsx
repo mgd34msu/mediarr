@@ -118,16 +118,20 @@ export function TagsPage() {
         }
       </QueryView>
       {editing ? <TagForm tag={editing === "new" ? undefined : editing} others={tags.data ?? []} onClose={() => setEditing(null)} /> : null}
+      {/* A tag something carries is not deleted: the server refuses it, as the upstream applications do,
+          so the dialog says what carries it instead of offering to delete it. */}
       <ConfirmDialog
         open={removing !== null}
-        title={`Delete ${removing?.label ?? "this tag"}?`}
+        title={removing && removing.usageCount > 0 ? `${removing.label} is in use` : `Delete ${removing?.label ?? "this tag"}?`}
         confirmLabel="Delete tag"
         destructive
         busy={remove.isPending}
-        onConfirm={() => removing && remove.mutate(removing)}
+        onConfirm={removing && removing.usageCount > 0 ? undefined : () => void (removing && remove.mutate(removing))}
         onClose={() => setRemoving(null)}
       >
-        {removing && removing.usageCount > 0 ? `It is taken off everything that carries it (${usedBy(removing)}).` : "Nothing carries it."}
+        {removing && removing.usageCount > 0
+          ? `It cannot be deleted while something carries it (${usedBy(removing)}). Take it off those first.`
+          : "Nothing carries it."}
       </ConfirmDialog>
     </>
   );

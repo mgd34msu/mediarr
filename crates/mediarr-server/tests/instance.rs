@@ -303,15 +303,21 @@ async fn a_second_process_on_the_same_data_stops_before_changing_anything() {
     assert_eq!(first.backups().pending_restore().await.unwrap().is_some(), outcome.pending);
     assert_eq!(first.db().applied_migrations().await.unwrap(), migrations);
     assert_eq!(first.tags().get(tag.id).await.unwrap().label, "before");
-    first.tags().create("still-working").await.unwrap();
+    // On SQLite it goes on working until its next start. On PostgreSQL the restore was applied
+    // at once, and the first takes no change until it is restarted.
+    let still = first.tags().create("still-working").await;
+    if outcome.pending {
+        still.unwrap();
+    } else {
+        let refused = still.unwrap_err().to_string();
+        assert!(refused.contains("until Mediarr is restarted"), "{refused}");
+    }
     first.shutdown(GRACE).await;
 
-    // Once the first has stopped, the next one starts. On SQLite the restore is applied now;
-    // on PostgreSQL it was applied at once, and the first went on writing after it.
+    // Once the first has stopped, the next one starts, with the restored data either way.
     let next = mediarr_server::open(&overrides, media_modules()).await.unwrap();
     let labels: Vec<String> = next.tags().list().await.unwrap().into_iter().map(|t| t.label).collect();
-    let expected: &[&str] = if outcome.pending { &["before"] } else { &["before", "still-working"] };
-    assert_eq!(labels, expected);
+    assert_eq!(labels, ["before"]);
     next.shutdown(GRACE).await;
 }
 

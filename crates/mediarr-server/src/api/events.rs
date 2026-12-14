@@ -2,11 +2,11 @@
 //!
 //! The server only sends. The first message is `hello`; after that each change arrives as an
 //! `event` with the resource as the API returns it. A client that falls too far behind is
-//! told to `resync`: it missed events and should fetch what it shows again.
+//! told to `resync`: it missed events and should fetch what it shows again. A `ping` comes at
+//! least every 25 seconds, so that a page can tell a quiet connection from a dead one: the
+//! protocol's own pings, also sent, are not seen by page scripts.
 //!
 //! Pages of other sites cannot open the channel: see `crate::guard`.
-
-use std::time::Duration;
 
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -15,9 +15,6 @@ use mediarr_core::Core;
 use mediarr_core::events::{Event, Received, Subscription};
 
 use super::{ApiError, answers};
-
-/// How often a ping is sent, so that proxies keep the connection and dead clients are noticed.
-const PING_EVERY: Duration = Duration::from_secs(25);
 
 /// One message on the realtime channel; `type` says which kind.
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
@@ -34,6 +31,9 @@ pub enum EventFrame<'a> {
     Event(&'a Event),
     /// This many events were not delivered; what the client shows may be stale.
     Resync { skipped: u64 },
+    /// The connection is alive. Sent at least every 25 seconds; a client that hears nothing
+    /// for much longer can take the connection as lost and connect again.
+    Ping,
 }
 
 /// Opens the realtime channel: a WebSocket that carries every change to a resource.
@@ -41,7 +41,8 @@ pub enum EventFrame<'a> {
 /// The server only sends. Each message is a JSON text frame of the shape `EventFrame`
 /// (`#/components/schemas/EventFrame`): first `hello`, then an `event` for each change, with
 /// the resource as the API returns it. A client that falls too far behind is told to
-/// `resync`: it missed events and should fetch what it shows again.
+/// `resync`: it missed events and should fetch what it shows again. A `ping` comes at least
+/// every 25 seconds, whatever else is sent.
 ///
 /// A request that is not a WebSocket upgrade is turned away in plain text, not in the usual
 /// error shape.
@@ -63,14 +64,16 @@ pub async fn connect(State(core): State<Core>, upgrade: WebSocketUpgrade) -> Res
     let subscription = core.events().subscribe();
     let hello = EventFrame::Hello { version: env!("CARGO_PKG_VERSION"), safe_mode: core.fs().safe_mode() };
     let hello = serde_json::to_string(&hello).map_err(|e| mediarr_core::Error::Internal(e.to_string()))?;
-    Ok(upgrade.on_upgrade(move |socket| serve(socket, subscription, hello)))
+    let every = core.events().heartbeat();
+    Ok(upgrade.on_upgrade(move |socket| serve(socket, subscription, hello, every)))
 }
 
-async fn serve(mut socket: WebSocket, mut events: Subscription, hello: String) {
+async fn serve(mut socket: WebSocket, mut events: Subscription, hello: String, every: std::time::Duration) {
     if socket.send(Message::Text(hello.into())).await.is_err() {
         return;
     }
-    let mut ping = tokio::time::interval(PING_EVERY);
+    let mut ping = tokio::time::interval(every);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ping.tick().await;
     loop {
         let text = tokio::select! {
@@ -80,10 +83,12 @@ async fn serve(mut socket: WebSocket, mut events: Subscription, hello: String) {
                 Received::Closed => break,
             },
             _ = ping.tick() => {
+                // The protocol's ping keeps proxies from closing the connection and finds dead
+                // clients; the text one is what a page script can see.
                 if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
                     break;
                 }
-                continue;
+                serde_json::to_string(&EventFrame::Ping)
             }
             incoming = socket.recv() => match incoming {
                 // Nothing a client sends means anything; reading is only how a close is noticed.

@@ -93,7 +93,9 @@ pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> 
             StartError::DataDir(e)
         }
     })?;
-    Ok(Core::open(config, fs, http, modules).await?)
+    let core = Core::open(config, fs, http, modules).await?;
+    use_config_file(&core, overrides);
+    Ok(core)
 }
 
 /// What `lift-safe-mode` found and took away.
@@ -190,9 +192,24 @@ pub fn write_openapi(mut out: impl std::io::Write) -> std::io::Result<()> {
 }
 
 /// Builds the complete application router, under the configured URL base.
+/// Tells the backups which configuration file the application was started with: a copy of
+/// that file, with its secrets removed, is what a backup holds. Without a file named on the
+/// command line or in the environment, `config.toml` in the data directory is the one.
+fn use_config_file(core: &Core, overrides: &Overrides) {
+    if let Some(path) = &overrides.config_file {
+        core.backups().use_config_file(Some(path.clone()));
+    }
+}
+
 pub fn router(core: Core) -> Router {
     let base = core.config().url_base.clone();
-    let app = Router::new().nest("/api/v1", api::router()).fallback(assets::serve).with_state(core.clone());
+    // While changes are not accepted (a backup being loaded, and after that until the
+    // restart), every request that would change something is refused, whichever it is.
+    let api = api::router().layer(axum::middleware::from_fn_with_state(
+        core.clone(),
+        api::system::refuse_changes_when_none_are_accepted,
+    ));
+    let app = Router::new().nest("/api/v1", api).fallback(assets::serve).with_state(core.clone());
     let app = if base.is_empty() {
         app
     } else {
@@ -273,6 +290,7 @@ pub async fn serve(
     // Opening takes the data directory and the database for this process alone, and refuses
     // data that carries the safe-mode mark unless safe mode is on.
     let core = Core::open(config, fs, http, modules).await?;
+    use_config_file(&core, &cli.overrides());
     store_log_of(&core);
     let config = core.config().clone();
     core.start(&Background::default()).await?;

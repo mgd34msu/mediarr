@@ -159,12 +159,11 @@ async fn a_waiting_restore_can_be_given_up() {
         assert_eq!(tag_labels(&app).await, ["after", "before"]);
         app.stop().await;
     } else {
-        // With PostgreSQL a restore is complete when it returns: there is never one waiting.
+        // With PostgreSQL a restore is complete when it returns: there is never one waiting,
+        // and until the restart nothing is changed, giving up included.
         app.post(&format!("/api/v1/backup/{}/restore", backup["id"]), json!({})).await.expect(StatusCode::OK);
-        assert_eq!(
-            app.delete("/api/v1/backup/restore").await.expect(StatusCode::OK),
-            json!({ "cancelled": false })
-        );
+        assert_eq!(app.get("/api/v1/backup/restore").await.expect(StatusCode::OK), Value::Null);
+        assert_eq!(app.delete("/api/v1/backup/restore").await.error(StatusCode::CONFLICT), "conflict");
         let app = app.restart(mediarr_server::media_modules()).await;
         assert_eq!(tag_labels(&app).await, ["before"]);
         app.stop().await;

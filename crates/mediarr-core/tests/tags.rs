@@ -96,20 +96,93 @@ async fn tags_attach_to_any_kind_of_resource_and_usage_is_reported() {
 }
 
 #[tokio::test]
-async fn attaching_an_unknown_tag_changes_nothing_and_deleting_a_tag_detaches_it() {
+async fn attaching_an_unknown_tag_changes_nothing_and_a_tag_in_use_is_not_deleted() {
     let (db, events) = setup().await;
-    let tags = Tags::new(db.db().clone(), events);
+    let tags = Tags::new(db.db().clone(), events.clone());
     let a = tags.create("a").await.unwrap();
     let b = tags.create("b").await.unwrap();
     tags.set_for("title", 1, &[a.id, b.id]).await.unwrap();
+    tags.set_for("title", 7, &[a.id]).await.unwrap();
+    tags.set_for("indexer", 3, &[a.id]).await.unwrap();
 
     assert!(
         matches!(tags.set_for("title", 1, &[a.id, 9999]).await, Err(Error::Invalid(m)) if m.contains("9999"))
     );
     assert_eq!(tags.of("title", 1).await.unwrap(), [a.id, b.id]);
 
+    // As in Sonarr and Radarr, a tag that something carries is not deleted, and the refusal
+    // says what carries it.
+    let mut sub = events.subscribe();
+    match tags.delete(a.id).await {
+        Err(Error::Conflict(message)) => assert_eq!(
+            message,
+            "the tag a is still in use and cannot be deleted; it is carried by 1 of kind indexer (ids 3) and 2 of kind title (ids 1, 7)"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(tags.get(a.id).await.unwrap().label, "a");
+    assert_eq!(tags.of("title", 1).await.unwrap(), [a.id, b.id], "nothing was detached");
+    assert_eq!(tags.detail(a.id).await.unwrap().usage_count, 3);
+    assert_eq!(sub.try_recv(), None, "nothing changed, so nothing was announced");
+
+    // Taken off everything that carries it, it is deleted.
+    tags.set_for("title", 1, &[b.id]).await.unwrap();
+    tags.clear_for("title", 7).await.unwrap();
+    tags.clear_for("indexer", 3).await.unwrap();
     tags.delete(a.id).await.unwrap();
+    assert!(matches!(tags.get(a.id).await, Err(Error::NotFound(_))));
     assert_eq!(tags.of("title", 1).await.unwrap(), [b.id]);
+}
+
+/// A label is one text however it was typed: in Unicode's composed form (one character for a
+/// letter with its accent) or decomposed (the letter, then the accent).
+#[tokio::test]
+async fn both_unicode_forms_of_a_label_are_one_tag() {
+    let (db, events) = setup().await;
+    let tags = Tags::new(db.db().clone(), events);
+    let composed = "caf\u{e9}";
+    let decomposed = "cafe\u{301}";
+    let cafe = tags.create(decomposed).await.unwrap();
+    assert_eq!(cafe.label, composed, "decomposed input is accepted and stored composed");
+    assert!(matches!(tags.create(composed).await, Err(Error::Conflict(_))));
+    assert!(matches!(tags.create("CAFE\u{301}").await, Err(Error::Conflict(_))));
+    assert_eq!(tags.find_by_label(composed).await.unwrap(), Some(cafe.clone()));
+    assert_eq!(tags.find_by_label(decomposed).await.unwrap(), Some(cafe.clone()));
+    assert_eq!(tags.ensure("Caf\u{c9}").await.unwrap().id, cafe.id);
+
+    // Letters whose lower case is a letter and a mark, and scripts that write vowels as marks.
+    let mut checked = 0;
+    for (typed, stored) in [
+        ("\u{130}stanbul", "i\u{307}stanbul"),
+        ("\u{939}\u{93f}\u{902}\u{926}\u{940}", "\u{939}\u{93f}\u{902}\u{926}\u{940}"),
+        ("A\u{30a}ngstr\u{f6}m", "\u{e5}ngstr\u{f6}m"),
+    ] {
+        assert_eq!(tags.create(typed).await.unwrap().label, stored, "{typed}");
+        checked += 1;
+    }
+    assert_eq!(checked, 3);
+    // A mark on its own, or after a dash, is no letter.
+    for bad in ["\u{301}", "a-\u{301}b", "a\u{200b}b"] {
+        assert!(matches!(tags.create(bad).await, Err(Error::Invalid(_))), "{bad:?}");
+    }
+    // The length is counted on the composed form.
+    assert!(tags.create(&"e\u{301}".repeat(100)).await.is_ok());
+    assert_eq!(tags.list().await.unwrap().len(), 5);
+}
+
+/// The audit's example: the same labels came back in a different order from each engine.
+#[tokio::test]
+async fn tags_are_listed_in_the_same_order_on_every_engine() {
+    let (db, events) = setup().await;
+    let tags = Tags::new(db.db().clone(), events);
+    for label in ["ab", "a-c", "b", "10", "9", "a-b-c", "abc", "\u{e9}t\u{e9}", "zz", "e"] {
+        tags.create(label).await.unwrap();
+    }
+    let expected = ["10", "9", "a-b-c", "a-c", "ab", "abc", "b", "e", "zz", "\u{e9}t\u{e9}"];
+    let listed: Vec<String> = tags.list().await.unwrap().into_iter().map(|t| t.label).collect();
+    assert_eq!(listed, expected);
+    let detailed: Vec<String> = tags.details().await.unwrap().into_iter().map(|t| t.label).collect();
+    assert_eq!(detailed, expected);
 }
 
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]

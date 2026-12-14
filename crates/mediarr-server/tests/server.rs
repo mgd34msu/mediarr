@@ -228,6 +228,35 @@ async fn a_marked_data_directory_is_always_in_safe_mode() {
     assert!(elsewhere.received_requests().await.unwrap().is_empty());
 }
 
+/// A configuration file named at start is the one a backup holds a copy of, with its secrets
+/// removed: not a `config.toml` that happens to lie in the data directory.
+#[tokio::test]
+async fn a_backup_holds_the_configuration_file_the_application_was_started_with() {
+    let dir = mediarr_testkit::scratch();
+    let (data, file) = (dir.path().join("data"), dir.path().join("elsewhere.toml"));
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(&file, "workers = 2\n").unwrap();
+    std::fs::write(data.join("config.toml"), "workers = 3\n").unwrap();
+    let overrides = Overrides { data_dir: Some(data.clone()), config_file: Some(file), ..Default::default() };
+    let core = mediarr_server::open(&overrides, mediarr_server::media_modules()).await.unwrap();
+    assert_eq!(core.config().workers, 2);
+    let backup = core.backups().create(mediarr_core::backups::BackupKind::Manual).await.unwrap();
+    let manifest = core.backups().manifest(backup.id).await.unwrap();
+    assert_eq!(manifest.config, mediarr_core::backups::ConfigCopy::SecretsRemoved);
+    core.shutdown(std::time::Duration::from_secs(5)).await;
+
+    // Started without one named, the file in the data directory is the one.
+    let overrides = Overrides { data_dir: Some(data), ..Default::default() };
+    let core = mediarr_server::open(&overrides, mediarr_server::media_modules()).await.unwrap();
+    assert_eq!(core.config().workers, 3);
+    let backup = core.backups().create(mediarr_core::backups::BackupKind::Manual).await.unwrap();
+    assert_eq!(
+        core.backups().manifest(backup.id).await.unwrap().config,
+        mediarr_core::backups::ConfigCopy::SecretsRemoved
+    );
+    core.shutdown(std::time::Duration::from_secs(5)).await;
+}
+
 /// In safe mode the data directory may be made, and nothing else outside it: a data directory
 /// whose parent is missing is refused with a message that says so, and nothing is created.
 #[tokio::test]

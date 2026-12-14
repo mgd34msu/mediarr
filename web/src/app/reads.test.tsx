@@ -89,6 +89,7 @@ const STATUS: SystemStatus = {
   dataDir: "/var/lib/mediarr",
   urlBase: "",
   mediaTypes: TYPES,
+  restartRequired: null,
 };
 
 const HEALTH: HealthIssue[] = [{ source: "RootFolderCheck", level: "warning", message: "Root folder /media/gone is missing or cannot be read" }];
@@ -136,7 +137,7 @@ const FOLDER: RootFolder = {
   totalSpace: 20 * 1024 ** 3,
   unmappedFolders: [],
 };
-const TASKS: Task[] = [{ name: "Housekeeping", label: "Housekeeping", intervalSecs: 86_400, minIntervalSecs: 3600, lastExecution: LONG_AGO, lastStart: LONG_AGO, lastDurationMs: 12, nextExecution: LONG_AGO }];
+const TASKS: Task[] = [{ name: "Housekeeping", label: "Housekeeping", intervalSecs: 86_400, minIntervalSecs: 3600, maxIntervalSecs: 604_800, lastExecution: LONG_AGO, lastStart: LONG_AGO, lastDurationMs: 12, nextExecution: LONG_AGO }];
 const BACKUPS: BackupInfo[] = [{ id: 2, name: "mediarr_backup_2020.zip", kind: "manual", size: 4096, time: LONG_AGO }];
 const WAITING: PendingRestore = { backup: "mediarr_backup_2020.zip", requestedAt: LONG_AGO };
 const RECORDS: LogRecord[] = [{ id: 1, time: LONG_AGO, level: "info", logger: "mediarr_server", message: "mediarr listening", fields: { port: 7979 } }];
