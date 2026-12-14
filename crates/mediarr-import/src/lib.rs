@@ -61,6 +61,7 @@ impl Extension for ImportExtension {
         core.health().register(Arc::new(ImportMechanismCheck(core.clone())));
         core.health().register(Arc::new(RecyclingBinCheck(core.clone())));
         core.housekeeping().register(Arc::new(OrphanedSubtitlesJob(core.clone())));
+        core.commands().register(Arc::new(WantedSearch(pipeline.clone())))?;
         core.provide(pipeline);
         Ok(())
     }
@@ -146,5 +147,34 @@ impl HousekeepingJob for OrphanedSubtitlesJob {
             self.0.files().remove_extra(extra.id).await.map_err(|e| e.to_string())?;
         }
         Ok(format!("removed {count} records"))
+    }
+}
+
+/// Searches for everything a media type still wants, missing or below the cutoff, from the
+/// wanted screens of any media type.
+struct WantedSearch(Arc<Pipeline>);
+
+#[async_trait::async_trait]
+impl mediarr_core::commands::CommandHandler for WantedSearch {
+    fn name(&self) -> &'static str {
+        "WantedSearch"
+    }
+
+    fn long_running(&self) -> bool {
+        true
+    }
+
+    fn validate(&self, body: &serde_json::Value) -> std::result::Result<(), String> {
+        match body.get("mediaType").and_then(serde_json::Value::as_str) {
+            Some(media_type) if self.0.media_types().iter().any(|m| m == media_type) => Ok(()),
+            _ => Err(format!("WantedSearch needs a mediaType, one of {}", self.0.media_types().join(", "))),
+        }
+    }
+
+    async fn run(&self, ctx: &mediarr_core::commands::CommandContext, body: serde_json::Value) -> std::result::Result<Option<String>, String> {
+        let media_type = body.get("mediaType").and_then(serde_json::Value::as_str).unwrap_or_default();
+        let cutoff = body.get("cutoff").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let user = ctx.trigger == mediarr_core::commands::Trigger::Manual;
+        self.0.search_wanted(media_type, cutoff, user).await.map(Some).map_err(|e| e.to_string())
     }
 }
