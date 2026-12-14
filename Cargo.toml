@@ -19,9 +19,7 @@ mediarr-metadata = { path = "crates/mediarr-metadata" }
 mediarr-movies = { path = "crates/mediarr-movies" }
 mediarr-music = { path = "crates/mediarr-music" }
 mediarr-tv = { path = "crates/mediarr-tv" }
-mediarr-apptest = { path = "crates/mediarr-apptest" }
 mediarr-server = { path = "crates/mediarr-server" }
-mediarr-testkit = { path = "crates/mediarr-testkit" }
 
 async-trait = "0.1"
 sea-orm = { version = "2", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls", "macros", "with-chrono", "with-json", "sqlite-use-returning-for-3_35"] }

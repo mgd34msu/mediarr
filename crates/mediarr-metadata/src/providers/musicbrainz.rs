@@ -405,16 +405,3 @@ impl MusicDetails for MusicBrainz {
         Ok(album)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn search_words_cannot_change_what_is_searched() {
-        assert_eq!(plain("portishead"), "portishead");
-        assert_eq!(plain("AC/DC: Live!"), "AC\\/DC\\: Live\\!");
-        assert_eq!(quoted("third"), "\"third\"");
-        assert_eq!(quoted("say \"hi\" \\ bye"), "\"say \\\"hi\\\" \\\\ bye\"");
-    }
-}

@@ -124,7 +124,7 @@ export function ConfirmDialog({ open, title, children, confirmLabel, destructive
           </>
         ) : (
           <Button variant="primary" onClick={onClose}>
-            Close
+            Understood
           </Button>
         )
       }

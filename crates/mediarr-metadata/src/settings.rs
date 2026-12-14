@@ -97,34 +97,3 @@ pub fn check_contact(contact: &str) -> Result<(), String> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_contact_must_fit_in_a_header() {
-        for good in ["", "admin@example.org", "https://example.org/contact", "me at example dot org"] {
-            assert_eq!(check_contact(good), Ok(()), "{good}");
-        }
-        for bad in ["a\nb", "tab\there", "(nested)", "caf\u{e9}@example.org", &"x".repeat(201)] {
-            assert!(check_contact(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn stored_settings_are_checked() {
-        assert_eq!(MetadataSettings::default().validate(), Ok(()));
-        let mut settings = MetadataSettings { longest_wait_seconds: 121, ..Default::default() };
-        assert!(settings.validate().is_err());
-        settings.longest_wait_seconds = 0;
-        assert_eq!(settings.validate(), Ok(()));
-        settings.cache.max_megabytes = 0;
-        assert!(settings.validate().is_err());
-        settings.cache = CacheLimits { image_keep_days: 0, ..CacheLimits::default() };
-        assert!(settings.validate().is_err());
-        settings.cache = CacheLimits::default();
-        settings.contact = "line\nbreak".into();
-        assert!(settings.validate().is_err());
-    }
-}

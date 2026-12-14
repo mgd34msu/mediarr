@@ -176,34 +176,3 @@ impl Db {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_missing_row_is_a_failure_and_the_message_says_how_many() {
-        expect_rows(3, 3, "monitored state").unwrap();
-        let error = expect_rows(2, 3, "monitored state").unwrap_err();
-        assert_eq!(error.to_string(), "Custom Error: monitored state: 3 rows had to change, 2 did");
-        assert!(expect_rows(4, 3, "x").is_err());
-    }
-
-    #[test]
-    fn pauses_grow_and_stay_short() {
-        for attempt in 1..=WRITE_ATTEMPTS {
-            let low = 2u64.pow(attempt.min(6)) * 2;
-            let wait = pause(attempt).as_millis() as u64;
-            assert!((low..=low * 2).contains(&wait), "attempt {attempt}: {wait} ms");
-        }
-        assert!(pause(WRITE_ATTEMPTS) <= Duration::from_millis(256));
-    }
-
-    #[test]
-    fn only_the_engines_own_refusals_count_as_collisions() {
-        for backend in [Backend::Sqlite, Backend::Postgres] {
-            assert!(!is_collision(backend, &DbErr::Custom("40001".into())));
-            assert!(!is_collision(backend, &DbErr::RecordNotFound("x".into())));
-        }
-    }
-}

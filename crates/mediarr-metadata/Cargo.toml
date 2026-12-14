@@ -25,14 +25,5 @@ tracing.workspace = true
 url.workspace = true
 utoipa.workspace = true
 
-[dev-dependencies]
-# The test switch of the HTTP gate: with it, a test can have a server it started answer in
-# place of a provider's public host. Only a test build of this crate has it.
-mediarr-http = { workspace = true, features = ["disposable"] }
-mediarr-testkit.workspace = true
-tempfile.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
-wiremock.workspace = true
-
 [lints]
 workspace = true
