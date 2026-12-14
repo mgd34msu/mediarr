@@ -357,6 +357,7 @@ pub enum Body {
 /// One tag of a file that a retag changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = AudioTagChange)]
 pub struct TagChange {
     pub field: String,
     pub old: String,

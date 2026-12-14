@@ -778,13 +778,15 @@ impl ArtistService {
             outcome.added = ids.len();
             for version in &detail.title.versions {
                 let rule = NewItemMonitor::of(&version.data);
-                let (on, off): (Vec<(i64, bool)>, Vec<(i64, bool)>) = ids
-                    .iter()
-                    .zip(&dates)
-                    .map(|(id, date)| (*id, version.monitored && rule.monitors(*date, newest_existing)))
-                    .partition(|(_, m)| *m);
-                let on: Vec<i64> = on.into_iter().map(|(id, _)| id).collect();
-                let off: Vec<i64> = off.into_iter().map(|(id, _)| id).collect();
+                let mut on: Vec<i64> = Vec::new();
+                let mut off: Vec<i64> = Vec::new();
+                for (id, date) in ids.iter().zip(&dates) {
+                    if version.monitored && rule.monitors(*date, newest_existing) {
+                        on.push(*id);
+                    } else {
+                        off.push(*id);
+                    }
+                }
                 if !on.is_empty() {
                     library.set_items_monitored(version.id, &on, true, true).await?;
                 }

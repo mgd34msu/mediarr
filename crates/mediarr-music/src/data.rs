@@ -316,12 +316,12 @@ pub fn albums(detail: &TitleDetail) -> Vec<&Item> {
 }
 
 /// The releases of an album.
-pub fn releases_of<'a>(detail: &'a TitleDetail, album_id: i64) -> Vec<&'a Item> {
+pub fn releases_of(detail: &TitleDetail, album_id: i64) -> Vec<&Item> {
     detail.items.iter().filter(|i| i.kind == "release" && i.parent_id == Some(album_id)).collect()
 }
 
 /// The tracks of a release, in order.
-pub fn tracks_of<'a>(detail: &'a TitleDetail, release_id: i64) -> Vec<&'a Item> {
+pub fn tracks_of(detail: &TitleDetail, release_id: i64) -> Vec<&Item> {
     let mut out: Vec<&Item> =
         detail.items.iter().filter(|i| i.kind == "track" && i.parent_id == Some(release_id)).collect();
     out.sort_by_key(|t| t.number.unwrap_or(0));
@@ -329,7 +329,7 @@ pub fn tracks_of<'a>(detail: &'a TitleDetail, release_id: i64) -> Vec<&'a Item> 
 }
 
 /// The release of an album monitored in a version: the one wanted.
-pub fn monitored_release<'a>(detail: &'a TitleDetail, album_id: i64, version_id: i64) -> Option<&'a Item> {
+pub fn monitored_release(detail: &TitleDetail, album_id: i64, version_id: i64) -> Option<&Item> {
     let releases = releases_of(detail, album_id);
     releases
         .iter()

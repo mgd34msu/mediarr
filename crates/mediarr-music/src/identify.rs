@@ -542,9 +542,9 @@ pub fn munkres(costs: &[Vec<f64>]) -> Vec<(usize, usize)> {
         }
     }
     let mut out = Vec::new();
-    for j in 1..=m {
-        if p[j] != 0 {
-            let (row, col) = (p[j] - 1, j - 1);
+    for (j, assigned) in p.iter().enumerate().skip(1) {
+        if *assigned != 0 {
+            let (row, col) = (assigned - 1, j - 1);
             out.push(if transposed { (col, row) } else { (row, col) });
         }
     }

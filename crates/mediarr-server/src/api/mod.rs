@@ -9,6 +9,7 @@
 //! [`openapi`] returns, what `GET /api/v1/openapi.json` serves and what the web interface's
 //! types are generated from.
 
+pub mod artist;
 pub mod auth;
 pub mod backups;
 pub mod commands;
@@ -95,6 +96,7 @@ application's own pages and from programs; a page of another site gets `403`, co
         (name = "Search", description = "Searches across indexers, and each indexer as a Newznab or Torznab API"),
         (name = "Library files", description = "Media files of titles, renaming, rescans, manual import, what is wanted, the calendar"),
         (name = "Movies", description = "Movies: refreshing from TMDB, the movie editor, importing existing folders, collections"),
+        (name = "Music", description = "Music: refreshing from MusicBrainz, monitoring, the artist and album editors, albums on their own, metadata profiles, the tags inside audio files, importing existing folders"),
         (name = "Series", description = "Series: refreshing from TheTVDB, TMDB and TVmaze, monitoring, scene numbering, the series editor and season pass, importing existing folders"),
         (name = "Metadata files", description = "The writers of the files that media players read beside the media files: Kodi, Emby, Roksbox and WDTV"),
         (name = "History", description = "What happened to the titles of the library: grabs, imports, failures, deletions"),
@@ -187,6 +189,23 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(movies::collections, movies::edit_collections))
         .routes(routes!(movies::collection, movies::update_collection, movies::delete_collection))
         .routes(routes!(movies::refresh_collection))
+        .routes(routes!(artist::refresh))
+        .routes(routes!(artist::delete))
+        .routes(routes!(artist::statistics))
+        .routes(routes!(artist::all_statistics))
+        .routes(routes!(artist::monitor))
+        .routes(routes!(artist::edit, artist::delete_many))
+        .routes(routes!(artist::import_candidates))
+        .routes(routes!(artist::import_existing))
+        .routes(routes!(artist::add_album))
+        .routes(routes!(artist::update_album, artist::delete_album))
+        .routes(routes!(artist::refresh_album))
+        .routes(routes!(artist::monitor_albums))
+        .routes(routes!(artist::list_profiles, artist::create_profile))
+        .routes(routes!(artist::profile_schema))
+        .routes(routes!(artist::get_profile, artist::update_profile, artist::delete_profile))
+        .routes(routes!(artist::retag_preview, artist::retag))
+        .routes(routes!(artist::file_tags))
         .routes(routes!(tv::refresh))
         .routes(routes!(tv::delete))
         .routes(routes!(tv::statistics))

@@ -114,10 +114,8 @@ impl FileTags {
                         self.track_number = track.as_str().parse().unwrap_or(0);
                     }
                 }
-                (_, _, Some(track)) => {
-                    if self.track_number == 0 {
-                        self.track_number = track.as_str().parse().unwrap_or(0);
-                    }
+                (_, _, Some(track)) if self.track_number == 0 => {
+                    self.track_number = track.as_str().parse().unwrap_or(0);
                 }
                 _ => {}
             }
