@@ -261,6 +261,7 @@ impl Core {
         settings.register::<LogSettings>();
         let (log_layer, logs) = Logs::start(db.clone(), fs.clone(), events.clone(), settings.clone());
         settings.register::<BackupSettings>();
+        settings.register::<crate::proxy::ProxySettings>();
         let backups = {
             let (registry, extensions) = (registry.clone(), extensions.clone());
             Backups::new(db.clone(), fs.clone(), settings.clone(), events.clone(), move || {

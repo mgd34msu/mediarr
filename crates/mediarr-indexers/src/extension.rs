@@ -84,11 +84,14 @@ impl Extension for IndexersExtension {
         core.health().register(Arc::new(StatusCheck { indexers: service.clone(), long_term: false }));
         core.health().register(Arc::new(StatusCheck { indexers: service.clone(), long_term: true }));
         core.health().register(Arc::new(NoDefinitionCheck { indexers: service.clone() }));
-        core.health().register(Arc::new(VipCheck { indexers: service.clone() }));
+        core.health().register(Arc::new(VipCheck { indexers: service.clone(), expired: false }));
+        core.health().register(Arc::new(VipCheck { indexers: service.clone(), expired: true }));
+        core.health().register(Arc::new(OutdatedCheck { indexers: service.clone() }));
         core.health().register(Arc::new(EnabledCheck { indexers: service.clone() }));
         core.health().register(Arc::new(ProxyCheck { indexers: service.clone() }));
         core.housekeeping().register(Arc::new(HistoryJob { indexers: service.clone() }));
         core.housekeeping().register(Arc::new(FutureStatusJob { db: core.db().clone() }));
+        core.housekeeping().register(Arc::new(OrphansJob { indexers: service.clone() }));
         core.commands().register(Arc::new(CleanUpHistory { indexers: service.clone() }))?;
         core.commands().register(Arc::new(ClearHistory { indexers: service.clone() }))?;
         core.commands().register(Arc::new(TestIndexers { indexers: service.clone() }))?;
@@ -172,16 +175,17 @@ impl HealthCheck for NoDefinitionCheck {
     }
 }
 
-/// VIP accounts that end within a week, or have ended.
+/// VIP accounts that end within a week, or (with `expired`) have ended.
 #[derive(Debug)]
 struct VipCheck {
     indexers: Arc<Indexers>,
+    expired: bool,
 }
 
 #[async_trait::async_trait]
 impl HealthCheck for VipCheck {
     fn name(&self) -> &'static str {
-        "IndexerVIPCheck"
+        if self.expired { "IndexerVIPExpiredCheck" } else { "IndexerVIPCheck" }
     }
 
     fn triggers(&self) -> Vec<&'static str> {
@@ -210,10 +214,10 @@ impl HealthCheck for VipCheck {
             }
         }
         let mut out = Vec::new();
-        if !ending.is_empty() {
+        if !self.expired && !ending.is_empty() {
             out.push(HealthIssue::new(Level::Warning, format!("The VIP status of these indexers ends within a week: {}", ending.join(", "))));
         }
-        if !ended.is_empty() {
+        if self.expired && !ended.is_empty() {
             out.push(HealthIssue::new(Level::Error, format!("The VIP status of these indexers has ended: {}", ended.join(", "))));
         }
         out
@@ -273,6 +277,52 @@ impl HealthCheck for ProxyCheck {
             return Vec::new();
         }
         vec![HealthIssue::new(Level::Error, format!("Indexer proxies unavailable: {}", failing.join(", ")))]
+    }
+}
+
+/// Indexers upstream retired: obsolete native ones and those on a blocklisted definition.
+#[derive(Debug)]
+struct OutdatedCheck {
+    indexers: Arc<Indexers>,
+}
+
+#[async_trait::async_trait]
+impl HealthCheck for OutdatedCheck {
+    fn name(&self) -> &'static str {
+        "OutdatedDefinitionCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["indexer"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let Ok(names) = self.indexers.outdated().await else { return Vec::new() };
+        if names.is_empty() {
+            return Vec::new();
+        }
+        vec![HealthIssue::new(
+            Level::Warning,
+            format!("These indexers are obsolete and will stop working: {}. Delete them and add the indexer again from the list", names.join(", ")),
+        )]
+    }
+}
+
+/// Removes the status and history of indexers that were deleted.
+#[derive(Debug)]
+struct OrphansJob {
+    indexers: Arc<Indexers>,
+}
+
+#[async_trait::async_trait]
+impl HousekeepingJob for OrphansJob {
+    fn name(&self) -> &'static str {
+        "orphaned indexer status and history"
+    }
+
+    async fn run(&self) -> Result<String, String> {
+        let (statuses, history) = self.indexers.clean_orphans().await.map_err(|e| e.to_string())?;
+        Ok(format!("removed {statuses} statuses and {history} history entries"))
     }
 }
 

@@ -28,6 +28,29 @@ pub const MAX_VERSION: u32 = 12;
 /// The oldest definition format this engine reads.
 pub const MIN_VERSION: u32 = 11;
 
+/// Bundled definitions of trackers upstream now implements in code; they are not offered, and
+/// indexers still using one are named by the outdated-definition health check.
+pub const BLOCKLIST: &[&str] = &[
+    "aither",
+    "animeworld",
+    "audiobookbay",
+    "beyond-hd-oneurl",
+    "beyond-hd",
+    "blutopia",
+    "brsociety",
+    "danishbytes",
+    "datascene",
+    "desitorrents",
+    "hdbits",
+    "lat-team",
+    "mteamtp",
+    "mteamtp2fa",
+    "reelflix",
+    "shareisland",
+    "skipthecommercials",
+    "tellytorrent",
+];
+
 /// One definition as listed: where it came from and whether it could be read.
 #[derive(Debug, Clone)]
 pub struct Entry {

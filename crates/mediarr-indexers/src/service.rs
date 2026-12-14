@@ -815,11 +815,14 @@ impl Indexers {
         }
         out.push(self.newznab_schema(Protocol::Usenet, "Generic Newznab", "", "/api", &preset_caps(&[])));
         out.push(self.newznab_schema(Protocol::Torrent, "Generic Torznab", "", "/api", &preset_caps(&[])));
-        for n in native::all() {
+        for n in native::all().iter().filter(|n| !native::is_obsolete(n.implementation)) {
             out.push(Self::native_schema(n));
         }
         for entry in self.catalog().entries() {
             let Ok(def) = &entry.definition else { continue };
+            if !entry.custom && cardigann::BLOCKLIST.contains(&entry.file.as_str()) {
+                continue;
+            }
             out.push(Self::cardigann_schema(def, if entry.custom { "custom" } else { "bundled" }));
         }
         out
@@ -973,7 +976,10 @@ impl Indexers {
         let http = match self.proxy_for(row.id).await? {
             Some(ProxyChoice::FlareSolverr(proxy)) => self.http.with_flaresolverr(proxy),
             Some(ProxyChoice::Outbound(proxy)) => self.via(&proxy)?,
-            None => self.http.clone(),
+            None => match self.settings.get::<mediarr_core::proxy::ProxySettings>().outbound() {
+                Some(global) => self.via(&global)?,
+                None => self.http.clone(),
+            },
         };
         Ok(Session { http, now, cookies, timeout: Duration::from_secs(u64::from(self.settings().search_timeout_secs)) })
     }
@@ -1829,6 +1835,29 @@ impl Indexers {
         }
         let before = Utc::now() - chrono::Duration::days(i64::from(days));
         Ok(indexer_history::Entity::delete_many().filter(indexer_history::Column::Date.lt(before)).exec(self.db.conn()).await?.rows_affected)
+    }
+
+    /// Removes the status and history of indexers that no longer exist.
+    pub async fn clean_orphans(&self) -> Result<(u64, u64)> {
+        let ids: Vec<i64> = indexer_row::Entity::find().all(self.db.conn()).await?.into_iter().map(|r| r.id).collect();
+        let statuses = indexer_status::Entity::delete_many().filter(indexer_status::Column::IndexerId.is_not_in(ids.clone())).exec(self.db.conn()).await?.rows_affected;
+        let history = indexer_history::Entity::delete_many().filter(indexer_history::Column::IndexerId.is_not_in(ids)).exec(self.db.conn()).await?.rows_affected;
+        Ok((statuses, history))
+    }
+
+    /// Indexers whose implementation upstream retired: obsolete native ones and those on a
+    /// blocklisted definition.
+    pub async fn outdated(&self) -> Result<Vec<String>> {
+        let rows = indexer_row::Entity::find().order_by_asc(indexer_row::Column::Name).all(self.db.conn()).await?;
+        Ok(rows
+            .into_iter()
+            .filter(|r| {
+                native::is_obsolete(&r.implementation)
+                    || (r.implementation == "Cardigann"
+                        && r.definition.as_deref().is_some_and(|d| cardigann::BLOCKLIST.contains(&d) && self.catalog().entries().any(|e| e.file == d && !e.custom)))
+            })
+            .map(|r| r.name)
+            .collect())
     }
 
     pub async fn stats(&self, start: Option<DateTime<Utc>>, end: Option<DateTime<Utc>>, indexer_ids: &[i64]) -> Result<Stats> {

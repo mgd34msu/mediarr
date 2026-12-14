@@ -152,6 +152,15 @@ pub fn no_validation(_: &NativeSettings) -> Vec<(String, String)> {
     Vec::new()
 }
 
+/// Native indexers upstream marks obsolete: they keep working where they were added, are not
+/// offered for adding, and the outdated-definition health check names them.
+pub const OBSOLETE: &[&str] = &["Animedia", "BinSearch", "CGPeers", "FunFile", "HDSpace", "PornoLab", "Rarbg", "SceneTime", "Shizaproject", "Xthor", "ZonaQ"];
+
+/// Whether a native implementation is obsolete.
+pub fn is_obsolete(implementation: &str) -> bool {
+    OBSOLETE.contains(&implementation)
+}
+
 /// Every native indexer.
 pub fn all() -> &'static [NativeDefinition] {
     static ALL: LazyLock<Vec<NativeDefinition>> = LazyLock::new(|| {
