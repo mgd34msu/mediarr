@@ -8,9 +8,33 @@ use mediarr_server::{
     write_openapi,
 };
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let cli = Cli::parse();
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            let _ = writeln!(std::io::stderr(), "mediarr: could not start the async runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if cli.tray && cli.command.is_none() && !cli.openapi {
+        // The icon's event loop takes this thread, the main one, as macOS requires; the
+        // application runs on the runtime's threads.
+        #[cfg(feature = "tray")]
+        return mediarr_server::tray::run(&runtime, cli);
+        #[cfg(not(feature = "tray"))]
+        {
+            let _ = writeln!(
+                std::io::stderr(),
+                "mediarr: this build has no tray icon; it is built with the cargo feature tray (see docs/install.md)"
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+    runtime.block_on(run(cli))
+}
+
+async fn run(cli: Cli) -> ExitCode {
     if cli.openapi {
         // Describing the API needs no configuration, data directory, database or socket, so
         // none of them is touched. If nobody reads the output there is nobody to tell.

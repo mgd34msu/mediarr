@@ -348,6 +348,32 @@ cargo build --release -p mediarr-server --bin mediarr
 The web interface is built into the binary, so `web/dist` must exist before cargo runs; the
 build stops with a message saying so otherwise.
 
+### The tray icon
+
+On a desktop, Mediarr can show an icon in the system tray (the notification area on Windows,
+the menu bar on macOS) with **Open** (the interface in the browser), the status, and **Quit**.
+It is a cargo feature, `tray`, off by default so that server and container builds carry no GUI
+libraries:
+
+```sh
+cargo build --release -p mediarr-server --bin mediarr --features tray
+./target/release/mediarr --tray          # or MEDIARR_TRAY=true
+```
+
+Such a build needs Rust 1.92 or newer. Windows and macOS need nothing more. Linux needs GTK 3
+and an AppIndicator library, to build and to run, and a desktop whose tray shows
+AppIndicator icons (GNOME needs the AppIndicator extension):
+
+| Distribution | Packages |
+|---|---|
+| Debian, Ubuntu | `libgtk-3-dev libayatana-appindicator3-dev` (to run: `libgtk-3-0 libayatana-appindicator3-1`) |
+| Fedora | `gtk3-devel libayatana-appindicator-gtk3-devel` |
+| Arch | `gtk3 libayatana-appindicator` (or `libappindicator-gtk3`) |
+
+While the icon is shown, the status API (`/api/v1/system/status`) reports the runtime mode
+`tray`; otherwise `service`, `docker` or `console`. Quit stops Mediarr as a shutdown from
+System does. `--tray` on a build without the feature stops at once with a message saying so.
+
 Two cargo profiles make optimised builds:
 
 | Profile | Use |

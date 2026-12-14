@@ -40,8 +40,8 @@ pub struct SystemStatus {
     pub instance_name: String,
     /// The address it is reached at, when the host settings give one.
     pub application_url: Option<String>,
-    /// How it is run: `service` under a service manager, `docker` in a container, `console`
-    /// otherwise.
+    /// How it is run: `tray` with an icon in the desktop's system tray, `service` under a
+    /// service manager, `docker` in a container, `console` otherwise.
     pub runtime_mode: &'static str,
     /// The process id.
     pub process_id: u32,
@@ -105,7 +105,7 @@ pub async fn status(State(core): State<Core>) -> ApiResult<SystemStatus> {
         app_name: "Mediarr",
         instance_name: host.instance_name().to_string(),
         application_url: host.application_url().map(str::to_string),
-        runtime_mode: runtime_mode(),
+        runtime_mode: crate::runtime_mode(),
         process_id: std::process::id(),
         version: env!("CARGO_PKG_VERSION"),
         safe_mode: core.fs().safe_mode(),
@@ -156,18 +156,6 @@ pub async fn health(State(core): State<Core>) -> Json<Vec<HealthIssue>> {
 )]
 pub async fn openapi_document() -> Json<&'static utoipa::openapi::OpenApi> {
     Json(super::openapi())
-}
-
-/// How the process is run, from what its environment says.
-fn runtime_mode() -> &'static str {
-    if std::path::Path::new("/.dockerenv").exists() {
-        "docker"
-    } else if std::env::var_os("INVOCATION_ID").is_some() || std::env::var_os("NOTIFY_SOCKET").is_some() {
-        // systemd sets these for the services it starts.
-        "service"
-    } else {
-        "console"
-    }
 }
 
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]

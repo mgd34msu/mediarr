@@ -8,6 +8,8 @@ pub mod cli;
 pub mod guard;
 pub mod tls;
 pub mod tokens;
+#[cfg(feature = "tray")]
+pub mod tray;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -372,6 +374,29 @@ pub enum Exit {
     Restart,
 }
 
+/// Set once the process shows a tray icon.
+static TRAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says that the process shows a tray icon, for its runtime mode.
+pub fn set_tray_mode() {
+    TRAY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How the process is run (upstream's `RuntimeMode`): `tray` with a tray icon, `docker` in a
+/// container, `service` under a service manager, `console` otherwise.
+pub fn runtime_mode() -> &'static str {
+    if TRAY.load(std::sync::atomic::Ordering::Relaxed) {
+        "tray"
+    } else if std::path::Path::new("/.dockerenv").exists() {
+        "docker"
+    } else if std::env::var_os("INVOCATION_ID").is_some() || std::env::var_os("NOTIFY_SOCKET").is_some() {
+        // systemd sets these for the services it starts.
+        "service"
+    } else {
+        "console"
+    }
+}
+
 /// Runs the application with the given media types until it is told to stop.
 ///
 /// `stop` resolves when the process should shut down. Requests in flight are finished,
@@ -380,6 +405,17 @@ pub async fn serve(
     cli: &Cli,
     modules: Vec<Arc<dyn MediaModule>>,
     stop: impl Future<Output = ()> + Send + 'static,
+) -> Result<Exit, StartError> {
+    serve_reporting(cli, modules, stop, |_, _| {}).await
+}
+
+/// [`serve`], calling `listening` once the application is started and listening, with the
+/// core and the address of the interface on this machine.
+pub async fn serve_reporting(
+    cli: &Cli,
+    modules: Vec<Arc<dyn MediaModule>>,
+    stop: impl Future<Output = ()> + Send + 'static,
+    listening: impl FnOnce(&Core, &str),
 ) -> Result<Exit, StartError> {
     let (config, fs, http) = gates(&cli.overrides()).await?;
     // In safe mode, safe mode becomes the rule for the whole process, for as long as it runs:
@@ -431,6 +467,7 @@ pub async fn serve(
         version = env!("CARGO_PKG_VERSION"),
         "mediarr listening"
     );
+    listening(&core, &local_url(&config));
     // Stopping is asked for by the signal the caller waits for, or from inside the
     // application: the Shutdown and Restart commands.
     let (ending, ended) = tokio::sync::watch::channel(false);

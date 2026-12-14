@@ -89,6 +89,11 @@ pub struct Cli {
     #[arg(long, env = "MEDIARR_AUTH_USER_HEADER", value_name = "HEADER")]
     pub auth_user_header: Option<String>,
 
+    /// Show an icon in the system tray of the desktop, with Open (the interface in the
+    /// browser), the status, and Quit. Only in builds made with the cargo feature tray.
+    #[arg(long, env = "MEDIARR_TRAY")]
+    pub tray: bool,
+
     /// Print the description of the HTTP API (OpenAPI 3.1, as JSON) and exit, without starting
     /// anything.
     #[arg(long)]

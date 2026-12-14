@@ -55,6 +55,15 @@ tracing-subscriber.workspace = true
 url.workspace = true
 utoipa.workspace = true
 utoipa-axum.workspace = true
+# The tray icon (feature `tray`): a desktop GUI stack, left out of server and container builds.
+tray-icon = { version = "0.27", optional = true }
+tao = { version = "0.38", optional = true, default-features = false }
+
+[features]
+default = []
+# A system tray icon with Open, the status and Quit (`--tray`). Linux needs GTK 3 and
+# libayatana-appindicator (or libappindicator) to build and run; see docs.
+tray = ["dep:tray-icon", "dep:tao"]
 
 
 [lints]
