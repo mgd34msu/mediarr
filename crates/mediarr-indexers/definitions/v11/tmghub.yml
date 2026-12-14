@@ -1,0 +1,162 @@
+---
+id: tmghub
+name: TmGHuB
+description: "TmGHuB (TH) is an INDIAN Private Torrent Tracker for MOVIES / TV / GENERAL"
+language: en-US
+type: private
+encoding: UTF-8
+links:
+  - https://tmghub.org/
+
+caps:
+  categorymappings:
+    # from https://tmghub.org/tmgu/torznab.php?t=caps&apikey=YOUR-API-KEY
+    - {id: 2000, cat: Movies, desc: "Movies"}
+    - {id: 2050, cat: Movies/BluRay, desc: "Movies/BluRay"}
+    - {id: 2040, cat: Movies/HD, desc: "Movies/HD"}
+    - {id: 2070, cat: Movies/DVD, desc: "Movies/DVD"}
+    - {id: 2080, cat: Movies/WEB-DL, desc: "Movies/WEB-DL"}
+    - {id: 2020, cat: Movies/Other, desc: "Movies/Other"}
+    - {id: 2030, cat: Movies/SD, desc: "Movies/SD"}
+    - {id: 3000, cat: Audio, desc: "Audio"}
+    - {id: 3020, cat: Audio/Video, desc: "Audio/Video"}
+    - {id: 5000, cat: TV, desc: "TV"}
+    - {id: 5060, cat: TV/Sport, desc: "TV/Sport"}
+    - {id: 5080, cat: TV/Documentary, desc: "TV/Documentary"}
+    - {id: 5070, cat: TV/Anime, desc: "TV/Anime"}
+    - {id: 7000, cat: Books, desc: "Books"}
+    - {id: 7020, cat: Books/EBook, desc: "Books/EBook"}
+    - {id: 8000, cat: Other, desc: "Other"}
+    - {id: 100001, cat: Movies, desc: "Movies"}
+    - {id: 100029, cat: Movies, desc: "Movies / Movie Packs"}
+    - {id: 100013, cat: Movies/BluRay, desc: "Movies / BD-25/BD-50"}
+    - {id: 100032, cat: Movies/BluRay, desc: "Movies / 1080p BluRay"}
+    - {id: 100040, cat: TV, desc: "Television / TV Shows"}
+    - {id: 100033, cat: Movies/HD, desc: "Movies / BDRip / 720p"}
+    - {id: 100011, cat: Movies/DVD, desc: "Movies / DVD-R/DVD-DL"}
+    - {id: 100022, cat: Movies/DVD, desc: "Movies / Encoded DVDs"}
+    - {id: 100017, cat: Movies/WEB-DL, desc: "Movies / WEB-DL/DTH"}
+    - {id: 100014, cat: Movies/DVD, desc: "Movies / DVD-Rips"}
+    - {id: 100015, cat: Movies/WEB-DL, desc: "Movies / DTH/WEB-Rip"}
+    - {id: 100045, cat: Movies, desc: "Movies / AI Encodes"}
+    - {id: 100020, cat: Movies/SD, desc: "Movies / VHS/TV-Rip"}
+    - {id: 100021, cat: Movies/SD, desc: "Movies / Video CDs"}
+    - {id: 100019, cat: Movies, desc: "Movies / Pre Releases "}
+    - {id: 100042, cat: Movies, desc: "Movies / Dubbed Movies"}
+    - {id: 100044, cat: Movies, desc: "Movies / TmG Special"}
+    - {id: 100002, cat: Audio, desc: "Music"}
+    - {id: 100027, cat: Audio, desc: "Music / MP3/FLAC/WAV"}
+    - {id: 100023, cat: Audio/Video, desc: "Music / Music Videos"}
+    - {id: 100037, cat: Audio, desc: "Music / Music Packs"}
+    - {id: 100024, cat: TV, desc: "Television"}
+    - {id: 100028, cat: TV/WEB-DL, desc: "Television / TV/WEB Series"}
+    - {id: 100025, cat: TV/Sport, desc: "Television / Sports"}
+    - {id: 100026, cat: TV/Documentary, desc: "Television / Documentary"}
+    - {id: 100006, cat: Books, desc: "Books"}
+    - {id: 100038, cat: Books/EBook, desc: "Books / E-Books"}
+    - {id: 100034, cat: Books/Other, desc: "Books / Guides / Tutorials"}
+    - {id: 100004, cat: Other, desc: "Others"}
+    - {id: 100005, cat: Other, desc: "Others / Anime"}
+    - {id: 100039, cat: Other, desc: "Others / Religious"}
+    - {id: 100043, cat: Other, desc: "Others / Other"}
+
+  modes:
+    search: [q]
+    tv-search: [q, season, ep, imdbid]
+    movie-search: [q, imdbid]
+    music-search: [q]
+    book-search: [q]
+  allowtvsearchimdb: true
+
+settings:
+  - name: apikey
+    type: text
+    label: API Key
+  - name: info_key
+    type: info
+    label: About your API Key
+    default: "You can find/generate your API Key by accessing your <a href=\"https://tmghub.org/index.php?page=feeds\" target=\"_blank\"TmGHuB Prowlarr & RSS</a> page."
+
+login:
+  # can it support headers: X-API-KEY: ? to be tested
+  path: tmgu/torznab.php
+  method: get
+  inputs:
+    apikey: "{{ .Config.apikey }}"
+    t: caps
+  error:
+    - selector: error
+      message:
+        selector: error[description]
+        attribute: description
+
+search:
+  paths:
+    - path: tmgu/torznab.php
+      response:
+        type: xml
+
+  inputs:
+    apikey: "{{ .Config.apikey }}"
+    t: "{{ if .Query.Type }}{{ .Query.Type }}{{ else }}search{{ end }}"
+    q: "{{ .Keywords }}"
+    cat: "{{ join .Categories \",\" }}"
+    season: "{{ .Query.Season }}"
+    ep: "{{ .Query.Ep }}"
+    imdbid: "{{ .Query.IMDBID }}"
+    limit: 100
+
+  rows:
+    selector: rss > channel > item
+
+  fields:
+    _category:
+      selector: "[name=category]"
+      attribute: value
+    _subcategory:
+      # the second category attr, when present, is the more specific one (e.g. 100017 after 2080)
+      selector: "[name=category]:nth-of-type(2)"
+      attribute: value
+      optional: true
+    category:
+      text: "{{ if .Result._subcategory }}{{ .Result._subcategory }}{{ else }}{{ .Result._category }}{{ end }}"
+    title:
+      selector: title
+    details:
+      selector: comments
+    download:
+      selector: enclosure
+      attribute: url
+    date:
+      # Fri, 04 Dec 2026 07:03:46 +0300
+      selector: pubDate
+      filters:
+        - name: dateparse
+          args: "ddd, dd MMM yyyy HH:mm:ss zzz"
+    size:
+      selector: "[name=size]"
+      attribute: value
+    imdbid:
+      selector: "[name=imdb]"
+      attribute: value
+    seeders:
+      selector: "[name=seeders]"
+      attribute: value
+    leechers:
+      selector: "[name=leechers]"
+      attribute: value
+    grabs:
+      selector: "[name=grabs]"
+      attribute: value
+    downloadvolumefactor:
+      selector: "[name=downloadvolumefactor]"
+      attribute: value
+    uploadvolumefactor:
+      selector: "[name=uploadvolumefactor]"
+      attribute: value
+    minimumratio:
+      text: 0.7
+    minimumseedtime:
+      # 2 hours (as seconds = 2 x 60 x 60)
+      text: 7200
+# torznab xml

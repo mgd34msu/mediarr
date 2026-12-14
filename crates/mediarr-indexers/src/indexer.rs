@@ -1,0 +1,397 @@
+//! What every indexer implements, and the search loop they share: pages and tiers of
+//! requests, logging in when the site asks for it, retries, and cleaning up what came back.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use mediarr_http::Url;
+
+use crate::cardigann::template::Variables;
+use crate::categories::CategoryMap;
+use crate::http::{HttpError, HttpRequest, HttpResponse, IndexerHttp};
+use crate::model::{Capabilities, IndexerFlag, Privacy, Protocol, Release};
+use crate::search::SearchQuery;
+
+/// A request for one page of results.
+#[derive(Debug, Clone)]
+pub struct IndexerRequest {
+    pub http: HttpRequest,
+    /// The template variables a Cardigann request was made with; its parser reads them.
+    pub variables: Option<Variables>,
+    /// Which of a Cardigann definition's search paths made the request.
+    pub path_index: Option<usize>,
+}
+
+impl IndexerRequest {
+    pub fn new(http: HttpRequest) -> Self {
+        Self { http, variables: None, path_index: None }
+    }
+}
+
+/// Requests for a search: tiers, each a list of paged requests. A tier is only asked when the
+/// ones before it found nothing.
+pub type RequestTiers = Vec<Vec<Vec<IndexerRequest>>>;
+
+/// Why an indexer could not answer.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum IndexerError {
+    #[error(transparent)]
+    Http(#[from] HttpError),
+    #[error("the indexer answered with status {status}: {message}")]
+    Status { status: u16, message: String },
+    #[error("the indexer limits requests; try again in {} minutes", retry_after.as_secs().div_ceil(60))]
+    TooManyRequests { retry_after: Duration },
+    #[error("the indexer's request limit is reached: {0}")]
+    RequestLimit(String),
+    #[error("the indexer refused the credentials: {0}")]
+    Auth(String),
+    #[error("the site is behind a Cloudflare or DDoS-Guard challenge; an indexer proxy such as FlareSolverr is needed")]
+    Cloudflare,
+    #[error("the indexer's answer could not be read: {0}")]
+    Parse(String),
+    #[error("{0}")]
+    Config(String),
+    #[error("not supported: {0}")]
+    Unsupported(String),
+    #[error("the release no longer exists on the indexer")]
+    ReleaseUnavailable,
+    #[error("download failed: {0}")]
+    Download(String),
+}
+
+impl IndexerError {
+    pub fn parse(e: impl std::fmt::Display) -> Self {
+        IndexerError::Parse(e.to_string())
+    }
+}
+
+/// How an indexer presents itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexerInfo {
+    pub name: String,
+    pub description: String,
+    pub language: String,
+    pub protocol: Protocol,
+    pub privacy: Privacy,
+    pub links: Vec<String>,
+    pub legacy_links: Vec<String>,
+    pub capabilities: Capabilities,
+    pub categories: CategoryMap,
+    pub supports_rss: bool,
+    pub supports_search: bool,
+    pub supports_pagination: bool,
+    pub supports_redirect: bool,
+}
+
+/// What an indexer needs while it works: the HTTP client, the time, and cookies it keeps.
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub http: IndexerHttp,
+    pub now: DateTime<Utc>,
+    /// Cookies stored for the indexer since its last login.
+    pub cookies: Option<String>,
+    /// Requests that are not answered within this time fail.
+    pub timeout: Duration,
+}
+
+/// What a login or a changed session leaves for the indexer's record.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionUpdate {
+    /// New cookies to keep, or `Some(None)` to forget them.
+    pub cookies: Option<Option<String>>,
+}
+
+#[async_trait]
+pub trait Indexer: Send + Sync + 'static {
+    fn info(&self) -> &IndexerInfo;
+
+    /// The indexer as `Any`, to reach what only one implementation has.
+    fn as_any(&self) -> &dyn std::any::Any;
+
+    /// The shortest time between two requests to the site.
+    fn rate_limit(&self) -> Duration {
+        Duration::from_secs(2)
+    }
+
+    /// Results per page; 0 for an indexer that does not page.
+    fn page_size(&self) -> usize {
+        0
+    }
+
+    /// Loads what the indexer needs before it can make requests (its capabilities).
+    async fn prepare(&self, _session: &Session) -> Result<(), IndexerError> {
+        Ok(())
+    }
+
+    fn requests(&self, query: &SearchQuery) -> Result<RequestTiers, IndexerError>;
+
+    fn parse(&self, request: &IndexerRequest, response: &HttpResponse, now: DateTime<Utc>) -> Result<Vec<Release>, IndexerError>;
+
+    /// Cookies the indexer sends of its own accord (from its settings).
+    fn cookies(&self) -> Option<String> {
+        None
+    }
+
+    fn login_needed(&self, response: &HttpResponse) -> bool {
+        response.status == 401
+    }
+
+    async fn login(&self, _session: &Session) -> Result<SessionUpdate, IndexerError> {
+        Ok(SessionUpdate::default())
+    }
+
+    /// The request that fetches a release's file.
+    async fn download_request(&self, session: &Session, link: &Url) -> Result<HttpRequest, IndexerError> {
+        let mut req = HttpRequest::get(link.as_str());
+        req.cookies = self.cookies().or_else(|| session.cookies.clone());
+        Ok(req)
+    }
+
+    /// Checks a downloaded file.
+    fn validate_download(&self, _data: &[u8]) -> Result<(), IndexerError> {
+        Ok(())
+    }
+
+    /// Final touches on the releases of a search.
+    fn cleanup(&self, releases: Vec<Release>, _query: &SearchQuery) -> Vec<Release> {
+        cleanup(self.info().protocol, releases)
+    }
+}
+
+/// Fills in guids and flags and drops duplicates, as every indexer does.
+pub fn cleanup(protocol: Protocol, releases: Vec<Release>) -> Vec<Release> {
+    let mut out: Vec<Release> = Vec::with_capacity(releases.len());
+    let mut seen: Vec<Option<String>> = Vec::new();
+    for mut r in releases {
+        if r.guid.as_deref().is_none_or(|g| g.trim().is_empty()) {
+            r.guid = r
+                .download_url
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| r.magnet_url.clone().filter(|s| !s.trim().is_empty() && protocol == Protocol::Torrent))
+                .or_else(|| r.info_url.clone().filter(|s| !s.trim().is_empty()));
+        }
+        if protocol == Protocol::Torrent {
+            match r.download_volume_factor {
+                Some(f) if f == 0.0 => r.add_flag(IndexerFlag::FreeLeech),
+                Some(f) if f == 0.5 => r.add_flag(IndexerFlag::HalfLeech),
+                _ => {}
+            }
+            match r.upload_volume_factor {
+                Some(f) if f == 0.0 => r.add_flag(IndexerFlag::NeutralLeech),
+                Some(f) if f == 2.0 => r.add_flag(IndexerFlag::DoubleUpload),
+                _ => {}
+            }
+            if r.scene == Some(true) {
+                r.add_flag(IndexerFlag::Scene);
+            }
+        }
+        if seen.contains(&r.guid) {
+            continue;
+        }
+        seen.push(r.guid.clone());
+        out.push(r);
+    }
+    out
+}
+
+/// Keeps releases whose title or description has the words searched for (two of them when
+/// more than one was asked for), for sites that ignore part of a query.
+pub fn filter_by_query(releases: Vec<Release>, query: &SearchQuery) -> Vec<Release> {
+    if query.is_rss() || query.is_id_search() {
+        return releases;
+    }
+    let common = ["and", "the", "an", "of"];
+    let terms: Vec<String> = query
+        .term()
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|t| t.chars().count() > 1 && !common.iter().any(|w| w.eq_ignore_ascii_case(t)))
+        .map(str::to_lowercase)
+        .collect();
+    releases
+        .into_iter()
+        .filter(|r| {
+            let title = r.title.as_deref().unwrap_or("").to_lowercase();
+            let description = r.description.as_deref().unwrap_or("").to_lowercase();
+            let matches =
+                terms.iter().filter(|t| (!title.trim().is_empty() && title.contains(t.as_str())) || (!description.trim().is_empty() && description.contains(t.as_str()))).count();
+            if terms.len() > 1 { matches > 1 } else { matches > 0 }
+        })
+        .collect()
+}
+
+/// Whether a release is complete enough to offer: a title always; size and categories unless a
+/// person searched.
+pub fn is_valid_release(release: &Release, interactive: bool) -> bool {
+    if release.title.as_deref().is_none_or(|t| t.trim().is_empty()) {
+        return false;
+    }
+    interactive || (release.size.is_some() && !release.categories.is_empty())
+}
+
+/// One request of a search and how it went.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryRecord {
+    pub url: String,
+    pub status: Option<u16>,
+    pub elapsed: Duration,
+    pub releases: usize,
+}
+
+/// The outcome of a search on one indexer.
+#[derive(Debug, Clone, Default)]
+pub struct FetchResult {
+    pub releases: Vec<Release>,
+    pub queries: Vec<QueryRecord>,
+    pub error: Option<IndexerError>,
+    pub session: SessionUpdate,
+}
+
+/// Sends a request, retrying twice on server errors and timeouts, as the indexers do.
+pub async fn send_with_retry(indexer: &dyn Indexer, session: &Session, req: &HttpRequest) -> Result<HttpResponse, IndexerError> {
+    let mut delay = indexer.rate_limit().max(Duration::from_millis(500));
+    let mut attempt = 0;
+    loop {
+        let outcome = session.http.send(req).await;
+        let retry = match &outcome {
+            Ok(r) => r.is_server_error() || r.status == 408,
+            Err(HttpError::Timeout(_)) => true,
+            Err(_) => false,
+        };
+        if !retry || attempt >= 2 {
+            return outcome.map_err(IndexerError::from);
+        }
+        attempt += 1;
+        tracing::warn!(url = %req.url, attempt, "indexer request failed; retrying");
+        tokio::time::sleep(delay).await;
+        delay *= 2;
+    }
+}
+
+fn retry_after(response: &HttpResponse) -> Duration {
+    response
+        .header("retry-after")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(Duration::from_secs(3600))
+}
+
+/// Fetches one page: logs in when the site asks for it, and turns error answers into errors.
+pub async fn fetch_response(
+    indexer: &dyn Indexer,
+    session: &mut Session,
+    update: &mut SessionUpdate,
+    request: &IndexerRequest,
+) -> Result<HttpResponse, IndexerError> {
+    let mut http = request.http.clone();
+    http.rate_limit = http.rate_limit.max(indexer.rate_limit());
+    if http.timeout.is_none() {
+        http.timeout = Some(session.timeout);
+    }
+    if http.cookies.is_none() {
+        http.cookies = indexer.cookies().or_else(|| session.cookies.clone());
+    }
+    let mut response = send_with_retry(indexer, session, &http).await?;
+    if indexer.login_needed(&response) {
+        let login = indexer.login(session).await?;
+        if let Some(cookies) = &login.cookies {
+            session.cookies = cookies.clone();
+            update.cookies = Some(cookies.clone());
+        }
+        let mut again = request.http.clone();
+        again.rate_limit = again.rate_limit.max(indexer.rate_limit());
+        again.timeout = again.timeout.or(Some(session.timeout));
+        again.cookies = indexer.cookies().or_else(|| session.cookies.clone());
+        response = session.http.send(&again).await?;
+    }
+    if response.is_cloudflare_challenge() {
+        return Err(IndexerError::Cloudflare);
+    }
+    if response.status == 429 {
+        return Err(IndexerError::TooManyRequests { retry_after: retry_after(&response) });
+    }
+    if response.is_server_error() {
+        return Err(IndexerError::Status { status: response.status, message: "the indexer's server failed".into() });
+    }
+    Ok(response)
+}
+
+/// Runs a search on one indexer, page by page and tier by tier.
+pub async fn fetch(indexer: &dyn Indexer, session: &mut Session, query: &SearchQuery) -> FetchResult {
+    let mut result = FetchResult::default();
+    let info = indexer.info();
+    if !info.supports_search && !info.supports_rss {
+        return result;
+    }
+    if !info.supports_pagination && query.offset.is_some_and(|o| o > 0) {
+        return result;
+    }
+    if !query.supported_by(&info.capabilities) {
+        return result;
+    }
+    if let Err(e) = indexer.prepare(session).await {
+        result.error = Some(e);
+        return result;
+    }
+    let tiers = match indexer.requests(query) {
+        Ok(t) => t,
+        Err(e) => {
+            result.error = Some(e);
+            return result;
+        }
+    };
+    let mut releases: Vec<Release> = Vec::new();
+    let mut update = SessionUpdate::default();
+    'tiers: for tier in &tiers {
+        for pageable in tier {
+            let mut paged: Vec<Release> = Vec::new();
+            let mut page_size = indexer.page_size();
+            for request in pageable {
+                let started = std::time::Instant::now();
+                let response = match fetch_response(indexer, session, &mut update, request).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        result.queries.push(QueryRecord { url: request.http.url.clone(), status: None, elapsed: started.elapsed(), releases: 0 });
+                        result.error = Some(e);
+                        break 'tiers;
+                    }
+                };
+                let page = match indexer.parse(request, &response, session.now) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        result.queries.push(QueryRecord {
+                            url: request.http.url.clone(),
+                            status: Some(response.status),
+                            elapsed: response.elapsed,
+                            releases: 0,
+                        });
+                        result.error = Some(e);
+                        break 'tiers;
+                    }
+                };
+                result.queries.push(QueryRecord {
+                    url: request.http.url.clone(),
+                    status: Some(response.status),
+                    elapsed: response.elapsed,
+                    releases: page.len(),
+                });
+                if page_size == 1 {
+                    page_size = page.len();
+                }
+                let full = page_size != 0 && page.len() >= page_size;
+                paged.extend(page);
+                if !full {
+                    break;
+                }
+            }
+            releases.extend(paged.into_iter().filter(|r| is_valid_release(r, query.interactive)));
+        }
+        if !releases.is_empty() {
+            break;
+        }
+    }
+    result.session = update;
+    result.releases = indexer.cleanup(releases, query);
+    result
+}

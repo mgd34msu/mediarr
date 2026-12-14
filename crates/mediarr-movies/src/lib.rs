@@ -15,6 +15,12 @@ pub const MAX_RUNTIME: i64 = 7 * 24 * 60;
 pub struct Movies;
 
 impl MediaModule for Movies {
+    /// Searches for this media type are made in the indexers' Movies categories (2000 and
+    /// those below it).
+    fn declarations(&self) -> mediarr_core::Declarations {
+        mediarr_core::Declarations::new().with(mediarr_indexers::service::IndexerUse { categories: vec![2000] })
+    }
+
     fn descriptor(&self) -> MediaTypeDescriptor {
         MediaTypeDescriptor {
             id: MEDIA_TYPE.into(),

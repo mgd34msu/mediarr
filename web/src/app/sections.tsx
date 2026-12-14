@@ -12,6 +12,13 @@ const SYSTEM: SectionTab[] = [
   { to: "/system/backups", label: "Backups", icon: "backup" },
 ];
 
+const INDEXERS: SectionTab[] = [
+  { to: "/indexers/list", label: "Indexers", icon: "indexer" },
+  { to: "/indexers/search", label: "Search", icon: "search" },
+  { to: "/indexers/stats", label: "Statistics", icon: "stats" },
+  { to: "/indexers/history", label: "History", icon: "history" },
+];
+
 const SETTINGS: SectionTab[] = [
   { to: "/settings/general", label: "General", icon: "settings" },
   { to: "/settings/root-folders", label: "Root folders", icon: "folder" },
@@ -32,4 +39,5 @@ function Section({ title, tabs }: { title: string; tabs: SectionTab[] }) {
 }
 
 export const SystemSection = () => <Section title="System" tabs={SYSTEM} />;
+export const IndexersSection = () => <Section title="Indexers" tabs={INDEXERS} />;
 export const SettingsSection = () => <Section title="Settings" tabs={SETTINGS} />;

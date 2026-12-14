@@ -14,6 +14,12 @@ pub const MEDIA_TYPE: &str = "series";
 pub struct Tv;
 
 impl MediaModule for Tv {
+    /// Searches for this media type are made in the indexers' TV categories (5000 and
+    /// those below it).
+    fn declarations(&self) -> mediarr_core::Declarations {
+        mediarr_core::Declarations::new().with(mediarr_indexers::service::IndexerUse { categories: vec![5000] })
+    }
+
     fn descriptor(&self) -> MediaTypeDescriptor {
         MediaTypeDescriptor {
             id: MEDIA_TYPE.into(),

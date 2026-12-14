@@ -1,0 +1,166 @@
+---
+id: amigosshare
+name: Amigos Share Club
+description: "Amigos Share Club (ASC) is a BRAZILIAN Private Torrent Tracker for MOVIES / TV / GENERAL"
+language: pt-BR
+type: private
+encoding: UTF-8
+requestDelay: 2
+links:
+  - https://amigos-share.club/
+legacylinks:
+  - http://amigos-share.club/
+  - https://cliente.amigos-share.club/
+
+caps:
+  categorymappings:
+    - {id: 4, cat: Movies, desc: "Filmes e Séries / Filmes"}
+    - {id: 68, cat: Other, desc: "Modelos 3D / Impressão 3D"}
+    - {id: 58, cat: Books/EBook, desc: "Livros e HQs / Livros"}
+    - {id: 34, cat: PC/Games, desc: "Jogos / PC"}
+    - {id: 47, cat: Other, desc: "Cursos / Videoaulas"}
+    - {id: 24, cat: PC, desc: "Aplicativos / Windows"}
+    - {id: 54, cat: Books/Technical, desc: "Cursos / Apostilas"}
+    - {id: 69, cat: Other, desc: "Modelos 3D / CAD e modelagem"}
+    - {id: 20, cat: Books/Comics, desc: "Livros e HQs / HQs"}
+    - {id: 7, cat: PC/Games, desc: "Jogos"}
+    - {id: 36, cat: PC/Mac, desc: "Jogos / Mac"}
+    - {id: 25, cat: PC/Mac, desc: "Aplicativos / macOS"}
+    - {id: 3, cat: TV, desc: "Filmes e Séries / Séries"}
+    - {id: 49, cat: PC/Mobile-Android, desc: "Jogos / Android"}
+    - {id: 6, cat: PC, desc: "Aplicativos"}
+    - {id: 27, cat: PC, desc: "Aplicativos / Linux"}
+    - {id: 62, cat: Books/Mags, desc: "Livros e HQs / Revistas"}
+    - {id: 26, cat: PC/Mobile-Android, desc: "Aplicativos / Android"}
+    - {id: 56, cat: Audio/Audiobook, desc: "Livros e HQs / Audiolivros"}
+    - {id: 5, cat: Books, desc: "Livros e HQs"}
+    - {id: 81, cat: Console/Other, desc: "Jogos / PS1"}
+    - {id: 8, cat: Other, desc: "Cursos"}
+    - {id: 28, cat: PC/Mobile-iOS, desc: "Aplicativos / iOS"}
+    - {id: 57, cat: Books/Comics, desc: "Livros e HQs / Mangás"}
+    - {id: 82, cat: Console/Other, desc: "Jogos / PS2"}
+    - {id: 67, cat: Other, desc: "Modelos 3D"}
+    - {id: 71, cat: PC, desc: "Aplicativos / Plug-ins e extensões"}
+    - {id: 39, cat: Console/PS3, desc: "Jogos / PS3"}
+    - {id: 1, cat: Other, desc: "Diversos"}
+    - {id: 33, cat: Console/PS4, desc: "Jogos / PS4"}
+    - {id: 2, cat: XXX, desc: "Adultos"}
+    - {id: 64, cat: Console, desc: "Jogos / PS5"}
+    - {id: 50, cat: Console/PSP, desc: "Jogos / PSP"}
+    - {id: 83, cat: Console/XBox, desc: "Jogos / Xbox"}
+    - {id: 41, cat: Console/XBox 360, desc: "Jogos / Xbox 360"}
+    - {id: 72, cat: Console/Other, desc: "Jogos / NES"}
+    - {id: 73, cat: Console/Other, desc: "Jogos / SNES"}
+    - {id: 74, cat: Console/Other, desc: "Jogos / N64"}
+    - {id: 75, cat: Console/Other, desc: "Jogos / GameCube"}
+    - {id: 45, cat: Console/Wii, desc: "Jogos / Wii"}
+    - {id: 32, cat: Console, desc: "Jogos / Nintendo Switch"}
+    - {id: 65, cat: Console, desc: "Jogos / Nintendo Switch 2"}
+    - {id: 76, cat: Console/Other, desc: "Jogos / Game Boy/GBC"}
+    - {id: 77, cat: Console/Other, desc: "Jogos / GBA"}
+    - {id: 46, cat: Console/NDS, desc: "Jogos / Nintendo DS"}
+    - {id: 78, cat: Console/Other, desc: "Jogos / Master System"}
+    - {id: 79, cat: Console/Other, desc: "Jogos / Mega Drive"}
+    - {id: 80, cat: Console/Other, desc: "Jogos / Dreamcast"}
+    - {id: 84, cat: Console/Other, desc: "Jogos / Arcade"}
+    - {id: 85, cat: Console/Other, desc: "Jogos / Neo Geo"}
+    - {id: 86, cat: Console/Other, desc: "Jogos / Atari"}
+    - {id: 87, cat: Console/Other, desc: "Jogos / Vários sistemas"}
+    - {id: anime, cat: TV/Anime, desc: "Séries / Anime"}
+    - {id: photos, cat: XXX/ImageSet, desc: "Adultos / Fotos"}
+    - {id: straight, cat: XXX, desc: "Adultos / Hétero"}
+    - {id: gay, cat: XXX, desc: "Adultos / Gay"}
+    - {id: lesbian, cat: XXX, desc: "Adultos / Lésbico"}
+    - {id: trans, cat: XXX, desc: "Adultos / Trans"}
+    - {id: hentai, cat: XXX, desc: "Adultos / Hentai"}
+
+  modes:
+    search: [q]
+    # season/ep are declared so Sonarr sends episode and season searches. They are not sent to the API:
+    # S02E04 goes into .Keywords, so q carries it.
+    tv-search: [q, season, ep, imdbid, tmdbid]
+    movie-search: [q, imdbid, tmdbid]
+
+settings:
+  - name: apikey
+    type: password
+    label: API Key
+  - name: info_apikey
+    type: info
+    label: About the API Key
+    default: "Generate the key at <a href=\"https://amigos-share.club/configuracoes/integracoes\" target=\"_blank\">Configurações → Integrações</a>, card <b>Indexador (Prowlarr ou Jackett)</b>. It is shown only once; if you lose it, generate a new one."
+  - name: freeleech
+    type: checkbox
+    label: Search freeleech only
+    default: false
+  - name: info_activity
+    type: info
+    label: Account Inactivity
+    default: "Inactive accounts, that is, without access for 90 days (3 months), will be automatically deleted by the system; with no possibility of reactivation."
+
+login:
+  # returns "401 Unauthorized, check your credentials" if apikey is invalid
+  path: api/v1/torrents
+  method: get
+  inputs:
+    per_page: 1
+
+search:
+  paths:
+    - path: api/v1/torrents
+      response:
+        type: json
+
+  headers:
+    Authorization: ["Bearer {{ .Config.apikey }}"]
+    Accept: ["application/json"]
+
+  inputs:
+    $raw: "{{ range .Categories }}categories[]={{.}}&{{end}}"
+    q: "{{ .Keywords }}"
+    imdb: "{{ .Query.IMDBID }}"
+    tmdb: "{{ .Query.TMDBID }}"
+    freeleech: "{{ if .Config.freeleech }}1{{ else }}{{ end }}"
+
+  rows:
+    selector: data
+
+  fields:
+    category:
+      selector: indexer_category
+    # the site builds the release title, so the fields are a plain mapping
+    title:
+      selector: title
+    details:
+      selector: details_url
+    download:
+      selector: download_url
+    poster:
+      selector: poster
+    infohash:
+      selector: info_hash
+    imdbid:
+      selector: imdb_id
+    tmdbid:
+      selector: tmdb_id
+    files:
+      selector: num_files
+    date:
+      selector: published_at
+    size:
+      selector: size
+    seeders:
+      selector: seeders
+    leechers:
+      selector: leechers
+    grabs:
+      selector: grabs
+    downloadvolumefactor:
+      selector: download_volume_factor
+    uploadvolumefactor:
+      selector: upload_volume_factor
+    minimumratio:
+      selector: minimum_ratio
+    minimumseedtime:
+      selector: minimum_seed_time
+# json api

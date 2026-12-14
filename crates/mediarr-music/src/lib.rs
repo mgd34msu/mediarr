@@ -20,6 +20,12 @@ pub const MEDIA_TYPE: &str = "artist";
 pub struct Music;
 
 impl MediaModule for Music {
+    /// Searches for this media type are made in the indexers' Audio categories (3000 and
+    /// those below it).
+    fn declarations(&self) -> mediarr_core::Declarations {
+        mediarr_core::Declarations::new().with(mediarr_indexers::service::IndexerUse { categories: vec![3000] })
+    }
+
     fn descriptor(&self) -> MediaTypeDescriptor {
         MediaTypeDescriptor {
             id: MEDIA_TYPE.into(),

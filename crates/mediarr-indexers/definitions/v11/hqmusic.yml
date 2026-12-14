@@ -1,0 +1,117 @@
+---
+id: hqmusic
+name: HQMusic
+description: "HQMusic is a VIETNAMESE Private Torrent Tracker for MUSIC"
+language: vi-VN
+type: private
+encoding: UTF-8
+links:
+  - https://tracker.hqmusic.info/
+
+caps:
+  categorymappings:
+    - {id: 1, cat: Audio, desc: "Music"}
+
+  modes:
+    search: [q]
+    music-search: [q, album, artist]
+
+settings:
+  - name: cookie
+    type: text
+    label: Cookie
+  - name: info_cookie
+    type: info_cookie
+  - name: sort
+    type: select
+    label: Sort requested from site
+    default: added
+    options:
+      added: created
+      seeders: seeders
+      size: size
+      name: title
+  - name: type
+    type: select
+    label: Order requested from site
+    default: desc
+    options:
+      desc: desc
+      asc: asc
+
+login:
+  method: cookie
+  inputs:
+    cookie: "{{ .Config.cookie }}"
+  test:
+    path: api/v1/torrents?page=1&limit=1
+    selector: body:contains("items")
+
+search:
+  paths:
+    - path: api/v1/torrents
+      response:
+        type: json
+
+  inputs:
+    q: "{{ if .Query.Artist }}{{ .Query.Artist }}{{ end }}{{ if and .Query.Artist .Query.Album }} {{ end }}{{ if .Query.Album }}{{ .Query.Album }}{{ end }}{{ if or .Query.Artist .Query.Album }}{{ else }}{{ .Keywords }}{{ end }}"
+    page: 1
+    limit: 50
+    include_pinned: 0
+    mode: keyword
+    sort: "{{ .Config.sort }}"
+    dir: "{{ .Config.type }}"
+
+  rows:
+    selector: items
+
+  fields:
+    category:
+      text: 1
+    _id:
+      selector: id
+    title:
+      selector: name
+    details:
+      text: "{{ .Config.sitelink }}torrents/{{ .Result._id }}"
+    download:
+      text: "{{ .Config.sitelink }}download.php?id={{ .Result._id }}"
+    infohash:
+      selector: info_hash
+    date:
+      selector: added_at
+    size:
+      selector: size_bytes
+    files:
+      selector: num_files
+    seeders:
+      selector: seeders
+    leechers:
+      selector: leechers
+    grabs:
+      selector: times_completed
+    downloadvolumefactor:
+      selector: sp_state
+      case:
+        "2": 0
+        "4": 0
+        "5": 0.5
+        "6": 0.5
+        "7": 0.3
+        "*": 1
+    uploadvolumefactor:
+      selector: sp_state
+      case:
+        "3": 2
+        "4": 2
+        "6": 2
+        "*": 1
+    minimumratio:
+      text: 0.4
+    minimumseedtime:
+      # 60 hours (as seconds = 60 x 60 x 60)
+      text: 216000
+    description:
+      selector: small_descr
+      optional: true
+# json api

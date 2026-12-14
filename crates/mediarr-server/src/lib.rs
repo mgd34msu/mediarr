@@ -93,7 +93,7 @@ pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> 
             StartError::DataDir(e)
         }
     })?;
-    let core = Core::open(config, fs, http, modules).await?;
+    let core = Core::open_with(config, fs, http, modules, extensions()).await?;
     use_config_file(&core, overrides);
     Ok(core)
 }
@@ -179,6 +179,11 @@ pub async fn lift_safe_mode(overrides: &Overrides) -> Result<Lifted, StartError>
     lifted
 }
 
+/// The parts of the application attached to the core besides the media types.
+pub fn extensions() -> Vec<Arc<dyn mediarr_core::extension::Extension>> {
+    vec![Arc::new(mediarr_indexers::extension::IndexersExtension)]
+}
+
 /// The OpenAPI description of the HTTP API: what `GET /api/v1/openapi.json` serves.
 pub fn openapi() -> utoipa::openapi::OpenApi {
     api::openapi().clone()
@@ -209,7 +214,14 @@ pub fn router(core: Core) -> Router {
         core.clone(),
         api::system::refuse_changes_when_none_are_accepted,
     ));
-    let app = Router::new().nest("/api/v1", api).fallback(assets::serve).with_state(core.clone());
+    let app = Router::new()
+        .nest("/api/v1", api)
+        // Where Prowlarr serves each indexer's Newznab or Torznab API and its downloads, so
+        // that programs set up for Prowlarr's addresses find them at the same place.
+        .route("/{id}/api", axum::routing::get(api::indexers::newznab))
+        .route("/{id}/download", axum::routing::get(api::indexers::download))
+        .fallback(assets::serve)
+        .with_state(core.clone());
     let app = if base.is_empty() {
         app
     } else {
@@ -289,7 +301,7 @@ pub async fn serve(
     })?;
     // Opening takes the data directory and the database for this process alone, and refuses
     // data that carries the safe-mode mark unless safe mode is on.
-    let core = Core::open(config, fs, http, modules).await?;
+    let core = Core::open_with(config, fs, http, modules, extensions()).await?;
     use_config_file(&core, &cli.overrides());
     store_log_of(&core);
     let config = core.config().clone();
