@@ -342,3 +342,31 @@ async fn an_archive_far_larger_than_any_json_body_is_uploaded_and_downloaded_who
     assert_eq!(app.get(&format!("/api/v1/backup/{}/download", again["id"])).await.body, archive.body);
     app.stop().await;
 }
+
+/// After a restore, a new row gets the id the next one would have had when the backup was
+/// made, on both engines: an id handed out before, also one whose row was deleted before
+/// the backup, is never handed out a second time.
+#[tokio::test]
+async fn after_a_restore_ids_continue_where_they_stood_when_the_backup_was_made() {
+    let app = App::start().await;
+    let mut ids = Vec::new();
+    for label in ["one", "two", "three"] {
+        ids.push(
+            app.post("/api/v1/tag", json!({ "label": label })).await.expect(StatusCode::CREATED)["id"]
+                .clone(),
+        );
+    }
+    // The highest goes before the backup is made.
+    app.delete(&format!("/api/v1/tag/{}", ids[2])).await.expect(StatusCode::NO_CONTENT);
+    let backup = make_backup(&app).await;
+    let after =
+        app.post("/api/v1/tag", json!({ "label": "after" })).await.expect(StatusCode::CREATED)["id"].clone();
+    app.post(&format!("/api/v1/backup/{}/restore", backup["id"]), json!({})).await.expect(StatusCode::OK);
+    let app = app.restart(mediarr_server::media_modules()).await;
+    assert_eq!(tag_labels(&app).await, ["one", "two"]);
+    let next =
+        app.post("/api/v1/tag", json!({ "label": "next" })).await.expect(StatusCode::CREATED)["id"].clone();
+    assert_eq!(next, after, "the id after the restore is the one that was next when the backup was made");
+    assert_ne!(next, ids[2], "the id of the row deleted before the backup came again");
+    app.stop().await;
+}
