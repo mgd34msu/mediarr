@@ -92,6 +92,9 @@ async fn a_server_in_safe_mode_holds_every_gate_in_its_process() {
     std::fs::create_dir(&other).unwrap();
     let second = serve(&cli(&other, true, database.as_ref()), media_modules(), std::future::pending()).await;
     assert!(matches!(second, Err(StartError::SafeMode(_))), "{second:?}");
+    let problem = second.unwrap_err().to_string();
+    assert!(problem.contains("this process is already held to safe mode on"), "{problem}");
+    assert_eq!(mediarr_fs::process_safe_mode(), Some(data.as_path()));
     assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
 
     stop.send(()).unwrap();

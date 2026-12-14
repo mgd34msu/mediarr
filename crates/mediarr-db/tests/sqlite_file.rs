@@ -89,14 +89,29 @@ async fn in_safe_mode_a_database_outside_the_data_directory_is_neither_opened_no
     assert_eq!(contents(&w.library), before);
     assert!(!w.root.join("created-by-safe-mode.db").exists());
 
-    // Inside, it works, and the files SQLite keeps beside the database are inside too.
+    // Inside, it works, and the files SQLite keeps beside the database are inside too. SQLite
+    // opens all of them itself, by path, after the gate has checked the path: while the
+    // database is open its write-ahead log is there to be seen, in the data directory.
     let db = open(&fs, &w.data.join("mediarr.db")).await.unwrap();
     db.conn()
         .execute_unprepared("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1);")
         .await
         .unwrap();
+    let names = |dir: &Path| {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let while_open = names(&w.data);
+    assert!(while_open.contains(&"mediarr.db-wal".to_string()), "{while_open:?}");
+    assert!(while_open.iter().all(|name| name.starts_with("mediarr.db")), "{while_open:?}");
+    assert_eq!(names(&w.root), ["data", "library"]);
     db.close().await.unwrap();
     assert!(w.data.join("mediarr.db").is_file());
+    assert_eq!(names(&w.root), ["data", "library"]);
     assert_eq!(contents(&w.library), before);
 }
 
@@ -110,8 +125,16 @@ async fn the_database_path_is_taken_as_it_is_written() {
 
     // The directory `%2E%2E` does not exist: nothing is opened, least of all the library's file.
     let tricky = w.data.join("%2E%2E/library/sonarr.db");
-    assert!(open(&fs, &tricky).await.is_err());
-    assert!(open(&fs, &w.data.join("%2E%2E/library/created-by-safe-mode.db")).await.is_err());
+    // The gate has nothing against the path, which lies inside the data directory; it is
+    // SQLite that finds no directory to open the file in.
+    for missing in [tricky.clone(), w.data.join("%2E%2E/library/created-by-safe-mode.db")] {
+        match open(&fs, &missing).await {
+            Err(Error::Db(e)) => assert!(e.to_string().contains("unable to open database file"), "{e}"),
+            Err(other) => panic!("refused for another reason than the missing directory: {other}"),
+            Ok(_) => panic!("a database was opened in a directory that does not exist"),
+        }
+    }
+    assert!(!w.data.join("%2E%2E").exists());
     assert_eq!(contents(&w.library), before);
 
     // Once it exists, the database is made in it, and the library's file of the same name is

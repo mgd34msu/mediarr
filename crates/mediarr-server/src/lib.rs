@@ -32,6 +32,10 @@ pub enum StartError {
     Core(#[from] mediarr_core::Error),
     #[error("the data directory could not be created: {0}")]
     DataDir(#[from] mediarr_fs::FsError),
+    #[error(
+        "the data directory {0} cannot be made: the directory that is to hold it does not exist, and in safe mode nothing outside the data directory is created"
+    )]
+    DataDirParentMissing(std::path::PathBuf),
     #[error("safe mode could not be made the rule for the process: {0}")]
     SafeMode(mediarr_fs::FsError),
     #[error("could not listen on {address}: {source}")]
@@ -82,7 +86,13 @@ pub(crate) async fn gates(overrides: &Overrides) -> Result<(Config, Fs, HttpClie
 pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> Result<Core, StartError> {
     let (config, fs, http) = gates(overrides).await?;
     // The data directory is the application's own, so this is allowed in safe mode too.
-    fs.create_dir_all(fs.app_data()).await?;
+    fs.create_dir_all(fs.app_data()).await.map_err(|e| {
+        if e.is_safe_mode() {
+            StartError::DataDirParentMissing(fs.app_data().to_path_buf())
+        } else {
+            StartError::DataDir(e)
+        }
+    })?;
     Ok(Core::open(config, fs, http, modules).await?)
 }
 
@@ -253,7 +263,13 @@ pub async fn serve(
     let bound = tokio::net::TcpListener::bind(address).await;
     let listener = bound.map_err(|source| StartError::Listen { address, source })?;
     // The data directory is the application's own, so this is allowed in safe mode too.
-    fs.create_dir_all(fs.app_data()).await?;
+    fs.create_dir_all(fs.app_data()).await.map_err(|e| {
+        if e.is_safe_mode() {
+            StartError::DataDirParentMissing(fs.app_data().to_path_buf())
+        } else {
+            StartError::DataDir(e)
+        }
+    })?;
     // Opening takes the data directory and the database for this process alone, and refuses
     // data that carries the safe-mode mark unless safe mode is on.
     let core = Core::open(config, fs, http, modules).await?;

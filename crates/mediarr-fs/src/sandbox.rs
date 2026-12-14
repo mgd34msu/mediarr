@@ -37,9 +37,12 @@ pub(crate) type Outcome<T> = Result<T, Stop>;
 ///
 /// The directory is reached one component at a time, each opened relative to the one before
 /// and never through a link. Whatever is swapped in along the path while this runs, the handle
-/// ends up on a directory that really is at `app_data`, or the open fails. With `create`,
-/// directories that are missing along the way are made, in the same step-by-step manner.
-pub(crate) fn open_root(app_data: &Path, create: bool) -> io::Result<Dir> {
+/// ends up on a directory that really is at `app_data`, or the open fails.
+///
+/// With `create`, the data directory itself is made when it is missing. A directory above it
+/// is never made: it lies outside the data directory, so when one is missing the answer is a
+/// refusal and nothing is created.
+pub(crate) fn open_root(app_data: &Path, create: bool) -> Outcome<Dir> {
     use cap_fs_ext::DirExt as _;
     use std::path::Component;
 
@@ -53,33 +56,44 @@ pub(crate) fn open_root(app_data: &Path, create: bool) -> io::Result<Dir> {
                 return Err(io::Error::other(format!(
                     "the data directory {} is not a plain absolute path",
                     app_data.display()
-                )));
+                ))
+                .into());
             }
         }
     }
     if start.as_os_str().is_empty() {
-        return Err(io::Error::other(format!("the data directory {} is not absolute", app_data.display())));
+        return Err(
+            io::Error::other(format!("the data directory {} is not absolute", app_data.display())).into()
+        );
     }
     let mut dir = Dir::open_ambient_dir(&start, cap_std::ambient_authority())?;
     for (depth, name) in names.iter().enumerate() {
+        let is_data_directory = depth + 1 == names.len();
         dir = match dir.open_dir_nofollow(name) {
             Ok(next) => next,
             Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+                // Only the data directory is the application's to make. Whatever is missing
+                // above it would be made outside the data directory.
+                if !is_data_directory {
+                    return Err(Stop::Refused);
+                }
                 match dir.create_dir(name) {
                     Ok(()) => {}
                     // Someone else made it in the meantime; it is opened like any other.
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(e.into()),
                 }
                 dir.open_dir_nofollow(name)?
             }
-            // A directory that may be passed through but not listed cannot be opened on the
-            // way. What is left is to open the data directory by its path and then make sure
-            // the handle is on the directory that is at that path, and that no link leads there.
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && depth + 1 < names.len() => {
-                return open_root_by_path(app_data);
+            // Where the system has no way to open a directory that may be passed through but
+            // not listed, such a directory cannot be opened on the way. (Linux has one, and it
+            // is used, so this is not reached there by permission bits.) What is left is to
+            // open the data directory by its path and then make sure the handle is on the
+            // directory that is at that path, and that no link leads there.
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && !is_data_directory => {
+                return Ok(open_root_by_path(app_data)?);
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.into()),
         };
     }
     Ok(dir)
@@ -331,5 +345,129 @@ mod tests {
         assert_eq!(relative(Path::new("/a/b"), Path::new("/a/x/y")), PathBuf::from("../x/y"));
         assert_eq!(relative(Path::new("/a/b"), Path::new("/a/b")), PathBuf::from("."));
         assert_eq!(relative(Path::new("/a/b/c"), Path::new("/a")), PathBuf::from("../.."));
+    }
+
+    /// A data directory below a directory that may be passed through but not listed, with a
+    /// second directory beside the first to lead astray to.
+    #[cfg(unix)]
+    struct BehindALockedDoor {
+        _tmp: tempfile::TempDir,
+        root: PathBuf,
+        locked: PathBuf,
+        app_data: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl BehindALockedDoor {
+        fn new() -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let tmp = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(tmp.path()).unwrap();
+            let locked = root.join("locked");
+            let app_data = locked.join("data");
+            std::fs::create_dir_all(&app_data).unwrap();
+            std::fs::write(app_data.join("own.txt"), b"own").unwrap();
+            std::fs::create_dir(root.join("library")).unwrap();
+            std::fs::write(root.join("library/film.mkv"), b"original").unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o111)).unwrap();
+            // The whole test rests on this directory refusing to be opened. It does not refuse
+            // a user whom permission bits do not bind, and then nothing here would be tested.
+            let listing = std::fs::read_dir(&locked).map(|_| ());
+            assert_eq!(
+                listing.map_err(|e| e.kind()),
+                Err(io::ErrorKind::PermissionDenied),
+                "this test must be run by a user who is bound by permission bits, not by the superuser"
+            );
+            Self { _tmp: tmp, root, locked, app_data }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for BehindALockedDoor {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            // So that the temporary directory can be removed again.
+            let _ = std::fs::set_permissions(&self.locked, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[cfg(unix)]
+    fn same_directory(held: &Dir, path: &Path) -> bool {
+        let held = held.dir_metadata().unwrap();
+        let there = Metadata::from_just_metadata(std::fs::metadata(path).unwrap());
+        (held.dev(), held.ino()) == (there.dev(), there.ino())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_data_directory_below_one_that_cannot_be_listed_is_opened_on_that_directory() {
+        let place = BehindALockedDoor::new();
+
+        // Step by step, as every data directory is opened. Whether a directory that may only
+        // be passed through opens on the way depends on the system; where it does not,
+        // `open_root` goes on to `open_root_by_path`. Either way the handle is on the data
+        // directory. The second way is also taken directly, so that it is tested everywhere.
+        for create in [false, true] {
+            let Ok(held) = open_root(&place.app_data, create) else {
+                panic!("the data directory was not opened (create: {create})");
+            };
+            assert!(same_directory(&held, &place.app_data));
+            assert_eq!(held.read("own.txt").unwrap(), b"own");
+            assert!(write(&held, Path::new("new.txt"), b"new", Open::Truncate).is_ok());
+            assert_eq!(std::fs::read(place.app_data.join("new.txt")).unwrap(), b"new");
+        }
+        let by_path = open_root_by_path(&place.app_data).unwrap();
+        assert!(same_directory(&by_path, &place.app_data));
+        assert_eq!(by_path.read("own.txt").unwrap(), b"own");
+
+        // A data directory that is not there cannot be made where nothing may be written,
+        // and neither way opens anything in its place.
+        let missing = place.locked.join("absent");
+        match open_root(&missing, true) {
+            Err(Stop::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::PermissionDenied),
+            Err(Stop::Refused) => panic!("this is a failure to open, not a refusal"),
+            Ok(_) => panic!("a directory that is not there was opened"),
+        }
+        assert_eq!(open_root_by_path(&missing).map(|_| ()).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(!missing.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opening_the_data_directory_by_its_path_does_not_accept_a_link_in_its_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let place = BehindALockedDoor::new();
+        let library = place.root.join("library");
+
+        // The true directory passes.
+        assert!(same_directory(&open_root_by_path(&place.app_data).unwrap(), &place.app_data));
+
+        // A link where the data directory should be leads to the library; the handle would be
+        // on the library, and that is found out.
+        std::fs::set_permissions(&place.locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&place.app_data, place.locked.join("data-aside")).unwrap();
+        std::os::unix::fs::symlink(&library, &place.app_data).unwrap();
+        std::fs::set_permissions(&place.locked, std::fs::Permissions::from_mode(0o111)).unwrap();
+        let by_path = open_root_by_path(&place.app_data).map(|_| ()).unwrap_err();
+        assert!(by_path.to_string().contains("changed while it was opened"), "{by_path}");
+        // Step by step the link is not followed in the first place.
+        match open_root(&place.app_data, false) {
+            Err(Stop::Io(_)) => {}
+            Err(Stop::Refused) => panic!("this is a failure to open, not a refusal"),
+            Ok(_) => panic!("a link to the library was opened as the data directory"),
+        }
+
+        // A link further up, so that the path as a whole leads somewhere else.
+        std::fs::set_permissions(&place.locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_file(&place.app_data).unwrap();
+        std::fs::create_dir(library.join("data")).unwrap();
+        std::fs::rename(&place.locked, place.root.join("locked-aside")).unwrap();
+        std::os::unix::fs::symlink(&library, &place.locked).unwrap();
+        let by_path = open_root_by_path(&place.app_data).map(|_| ()).unwrap_err();
+        assert!(by_path.to_string().contains("changed while it was opened"), "{by_path}");
+        // Put back what `Drop` expects to find.
+        std::fs::remove_file(&place.locked).unwrap();
+        std::fs::rename(place.root.join("locked-aside"), &place.locked).unwrap();
+        assert_eq!(std::fs::read(library.join("film.mkv")).unwrap(), b"original");
     }
 }

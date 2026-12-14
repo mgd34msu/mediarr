@@ -47,8 +47,13 @@ const TYPES: MediaTypeDescriptor[] = [
     titleLabel: "Movie",
     titlePlural: "Movies",
     icon: "film",
+    iconPath: "M0 0h24v24H0z",
     itemKinds: [],
     defaultVersionName: "Standard",
+    titleFields: [],
+    versionFields: [],
+    settings: [],
+    sortKeys: [],
   },
   {
     id: "series",
@@ -58,11 +63,16 @@ const TYPES: MediaTypeDescriptor[] = [
     titleLabel: "Series",
     titlePlural: "Series",
     icon: "tv",
+    iconPath: "M0 0h24v24H0z",
     itemKinds: [
-      { id: "season", label: "Season", plural: "Seasons", numbered: true },
-      { id: "episode", label: "Episode", plural: "Episodes", numbered: true },
+      { id: "season", label: "Season", plural: "Seasons", numbered: true, exclusive: false, fields: [] },
+      { id: "episode", label: "Episode", plural: "Episodes", numbered: true, exclusive: false, fields: [] },
     ],
     defaultVersionName: "Standard",
+    titleFields: [],
+    versionFields: [],
+    settings: [],
+    sortKeys: [],
   },
 ];
 
@@ -111,7 +121,7 @@ const TITLE: Title = {
   addedAt: LONG_AGO,
   updatedAt: LONG_AGO,
   tags: [1],
-  versions: [{ id: 8, titleId: 5, name: "Standard", position: 0, profileId: null, rootFolderId: 1, path: "/media/movies/Heat (1995)", monitored: true, addedAt: LONG_AGO }],
+  versions: [{ id: 8, titleId: 5, name: "Standard", position: 0, profileId: null, rootFolderId: 1, path: "/media/movies/Heat (1995)", monitored: true, data: {}, tags: [], addedAt: LONG_AGO }],
 };
 const DETAIL: TitleDetail = { ...TITLE, items: [] };
 const TAGS: TagDetail[] = [{ id: 1, label: "anime", usage: { title: [5] }, usageCount: 1 }];

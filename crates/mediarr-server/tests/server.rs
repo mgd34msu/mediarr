@@ -114,14 +114,36 @@ async fn the_configuration_file_in_the_data_directory_is_used() {
     assert!(refused.to_string().contains("sfe-mode"), "{refused}");
 }
 
+/// Panics unless `outcome` is a refusal by safe mode of a destination nobody registered.
+#[track_caller]
+fn refused_by_safe_mode(outcome: Result<mediarr_http::Response, mediarr_http::Error>) {
+    match outcome {
+        Err(mediarr_http::Error::Refused { guard, reason, .. }) => {
+            assert_eq!(guard, "safe-mode", "refused by another guard, because: {reason}");
+            assert!(reason.contains("only registered services are contacted on this machine"), "{reason}");
+        }
+        other => panic!("must be refused by safe mode: {other:?}"),
+    }
+}
+
+/// A server on this machine that answers everything and remembers what arrived. It is
+/// declared a disposable test service for as long as the second value is held, so that the
+/// rule protecting the user's real services has nothing to say about it and what the tests
+/// see is safe mode's doing alone.
+async fn witness() -> (wiremock::MockServer, mediarr_http::disposable::Declared) {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let declared = mediarr_http::disposable::declare(*server.address()).unwrap();
+    (server, declared)
+}
+
 /// Safe mode is one switch: the same setting closes the filesystem gate and the outbound client.
 #[tokio::test]
 async fn safe_mode_closes_the_filesystem_and_outbound_writes_together() {
-    let elsewhere = wiremock::MockServer::start().await;
-    wiremock::Mock::given(wiremock::matchers::any())
-        .respond_with(wiremock::ResponseTemplate::new(200))
-        .mount(&elsewhere)
-        .await;
+    let (elsewhere, _declared) = witness().await;
     let outside = mediarr_testkit::scratch();
     let file = outside.path().join("library-file.mkv");
     std::fs::write(&file, b"original").unwrap();
@@ -132,18 +154,19 @@ async fn safe_mode_closes_the_filesystem_and_outbound_writes_together() {
     let (fs, http) = (safe.core.fs(), safe.core.http());
     assert!(fs.write(&file, b"changed").await.unwrap_err().is_safe_mode());
     assert!(fs.remove_file(&file).await.unwrap_err().is_safe_mode());
-    assert!(http.execute(post()).await.unwrap_err().is_refused());
+    refused_by_safe_mode(http.execute(post()).await);
     for method in ["PUT", "PATCH", "DELETE"] {
         let request = mediarr_http::Request::new(method.parse().unwrap(), &elsewhere.uri()).unwrap();
-        assert!(http.execute(request).await.unwrap_err().is_refused(), "{method}");
+        refused_by_safe_mode(http.execute(request).await);
     }
     // A service on this machine that nobody registered is not even read: download clients
     // change state on GET.
-    assert!(http.get(&format!("{}/api?mode=pause", elsewhere.uri())).await.unwrap_err().is_refused());
+    refused_by_safe_mode(http.get(&format!("{}/api?mode=pause", elsewhere.uri())).await);
     assert!(elsewhere.received_requests().await.unwrap().is_empty());
     assert_eq!(std::fs::read(&file).unwrap(), b"original");
     // The application can still write its own data.
     fs.write(&fs.app_data().join("own.txt"), b"ok").await.unwrap();
+    assert_eq!(std::fs::read(fs.app_data().join("own.txt")).unwrap(), b"ok");
 
     // The interface is told, the health page says so, and a library folder can be added
     // without the usual write test touching it.
@@ -161,6 +184,9 @@ async fn safe_mode_closes_the_filesystem_and_outbound_writes_together() {
 
     let normal = App::start().await;
     normal.core.http().execute(post()).await.unwrap();
+    let arrived = elsewhere.received_requests().await.unwrap();
+    assert_eq!(arrived.len(), 1, "without safe mode the same request is sent");
+    assert_eq!((arrived[0].method.as_str(), arrived[0].url.path()), ("POST", "/command"));
     normal.core.fs().write(&file, b"changed").await.unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), b"changed");
     normal.stop().await;
@@ -172,6 +198,7 @@ async fn a_marked_data_directory_is_always_in_safe_mode() {
     let outside = mediarr_testkit::scratch();
     let file = outside.path().join("library-file.mkv");
     std::fs::write(&file, b"original").unwrap();
+    let (elsewhere, _declared) = witness().await;
 
     for asked in [None, Some(false)] {
         let app = App::with(
@@ -186,8 +213,9 @@ async fn a_marked_data_directory_is_always_in_safe_mode() {
         .await;
         assert!(app.core.fs().safe_mode() && app.core.config().safe_mode, "{asked:?}");
         assert!(app.core.fs().write(&file, b"changed").await.unwrap_err().is_safe_mode(), "{asked:?}");
-        let post = mediarr_http::Request::post("http://127.0.0.1:9/command").unwrap();
-        assert!(app.core.http().execute(post).await.unwrap_err().is_refused(), "{asked:?}");
+        let post = mediarr_http::Request::post(&format!("{}/command", elsewhere.uri())).unwrap();
+        refused_by_safe_mode(app.core.http().execute(post).await);
+        refused_by_safe_mode(app.core.http().get(&format!("{}/", elsewhere.uri())).await);
         assert_eq!(
             app.get("/api/v1/system/status").await.expect(StatusCode::OK)["safeMode"],
             true,
@@ -196,6 +224,24 @@ async fn a_marked_data_directory_is_always_in_safe_mode() {
         app.stop().await;
     }
     assert_eq!(std::fs::read(&file).unwrap(), b"original");
+    // The server that would have answered saw none of the four requests.
+    assert!(elsewhere.received_requests().await.unwrap().is_empty());
+}
+
+/// In safe mode the data directory may be made, and nothing else outside it: a data directory
+/// whose parent is missing is refused with a message that says so, and nothing is created.
+#[tokio::test]
+async fn in_safe_mode_a_data_directory_whose_parent_is_missing_is_refused_and_nothing_is_made() {
+    let root = mediarr_testkit::scratch();
+    let data = root.path().join("missing").join("data");
+    let overrides = Overrides { data_dir: Some(data.clone()), safe_mode: Some(true), ..Default::default() };
+    let refused = mediarr_server::open(&overrides, mediarr_server::media_modules()).await.unwrap_err();
+    assert!(
+        matches!(&refused, StartError::DataDirParentMissing(at) if at.ends_with("missing/data")),
+        "{refused:?}"
+    );
+    assert!(refused.to_string().contains("the directory that is to hold it does not exist"), "{refused}");
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
 }
 
 #[tokio::test]

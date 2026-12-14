@@ -106,7 +106,11 @@ async fn once_the_process_is_held_to_safe_mode_every_client_in_it_applies_safe_m
             .unwrap()
             .form(&[("hashes", "all"), ("deleteFiles", "true")])
             .unwrap();
-        assert!(client.execute(delete).await.unwrap_err().is_refused());
+        let outcome = client.execute(delete).await;
+        assert!(
+            matches!(&outcome, Err(Error::Refused { guard, .. }) if guard == "download client"),
+            "{outcome:?}"
+        );
     }
     assert_eq!(registered.received_requests().await.unwrap().len(), 2);
 }
