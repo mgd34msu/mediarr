@@ -16,6 +16,7 @@ mediarr-db = { path = "crates/mediarr-db" }
 mediarr-fs = { path = "crates/mediarr-fs" }
 mediarr-http = { path = "crates/mediarr-http" }
 mediarr-metadata = { path = "crates/mediarr-metadata" }
+mediarr-downloads = { path = "crates/mediarr-downloads" }
 mediarr-movies = { path = "crates/mediarr-movies" }
 mediarr-music = { path = "crates/mediarr-music" }
 mediarr-tv = { path = "crates/mediarr-tv" }
@@ -38,7 +39,13 @@ rust-embed = { version = "8", features = ["interpolate-folder-path"] }
 tower = { version = "0.5", features = ["util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+base64 = "0.22"
 bytes = "1"
+data-encoding = "2"
+hex = "0.4"
+hmac = "0.13"
+sha1 = "0.11"
+sha2 = "0.11"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 http = "1"
 regex = "1"

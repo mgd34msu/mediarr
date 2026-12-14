@@ -98,7 +98,14 @@ pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> 
             StartError::DataDir(e)
         }
     })?;
-    let core = Core::open_with(config, fs, http, modules, vec![mediarr_metadata::extension()]).await?;
+    let core = Core::open_with(
+        config,
+        fs,
+        http,
+        modules,
+        vec![mediarr_metadata::extension(), mediarr_downloads::extension()],
+    )
+    .await?;
     use_config_file(&core, overrides);
     Ok(core)
 }
@@ -294,7 +301,14 @@ pub async fn serve(
     })?;
     // Opening takes the data directory and the database for this process alone, and refuses
     // data that carries the safe-mode mark unless safe mode is on.
-    let core = Core::open_with(config, fs, http, modules, vec![mediarr_metadata::extension()]).await?;
+    let core = Core::open_with(
+        config,
+        fs,
+        http,
+        modules,
+        vec![mediarr_metadata::extension(), mediarr_downloads::extension()],
+    )
+    .await?;
     use_config_file(&core, &cli.overrides());
     store_log_of(&core);
     let config = core.config().clone();
