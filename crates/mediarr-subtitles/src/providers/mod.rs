@@ -9,6 +9,7 @@
 
 pub mod util;
 
+mod addic7ed;
 mod altyazidb;
 mod animekalesi;
 mod animesubinfo;
@@ -19,6 +20,7 @@ mod baltic;
 mod betaseries;
 mod bsplayer;
 mod bulgarian;
+pub mod captcha;
 mod classic;
 mod embedded;
 mod french;
@@ -668,6 +670,7 @@ pub trait Provider: Send + Sync {
 /// Every provider.
 pub fn all() -> Vec<Arc<dyn Provider>> {
     let mut list: Vec<Arc<dyn Provider>> = vec![
+        Arc::new(addic7ed::Addic7ed),
         Arc::new(altyazidb::AltyaziDb),
         Arc::new(animekalesi::AnimeKalesi),
         Arc::new(animesubinfo::AnimeSubInfo),
