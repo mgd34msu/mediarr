@@ -16,6 +16,10 @@ interface FieldSpec {
   options?: [string, string][];
   /** The stored number is this many times the number shown (bytes shown as megabytes). */
   scale?: number;
+  /** The stored number is a whole number: the server takes no fraction for it. */
+  whole?: boolean;
+  /** What the stored number counts, when that is not what is shown: "bytes". */
+  storedIn?: string;
 }
 
 export interface SectionSpec {
@@ -34,28 +38,28 @@ const LOG_LEVELS: [string, string][] = [
 
 // What the sections that ship are called. A section not listed here, such as one a media
 // type brings, is shown all the same: its fields are named after their keys.
-const SECTIONS: Record<string, SectionSpec> = {
+export const SECTIONS: Record<string, SectionSpec> = {
   backup: {
     title: "Backups",
     about: "A backup holds the database and the configuration file.",
     fields: {
       folder: { label: "Folder", help: "Where backups are kept. A plain name is a folder inside the data directory." },
-      intervalDays: { label: "Days between scheduled backups" },
-      retentionDays: { label: "Days scheduled backups are kept", help: "Backups made by hand are kept until you delete them." },
+      intervalDays: { label: "Days between scheduled backups", whole: true },
+      retentionDays: { label: "Days scheduled backups are kept", help: "Backups made by hand are kept until you delete them.", whole: true },
     },
   },
   history: {
     title: "History",
-    fields: { commandHistoryDays: { label: "Days finished commands are kept" } },
+    fields: { commandHistoryDays: { label: "Days finished commands are kept", whole: true } },
   },
   logs: {
     title: "Logging",
     fields: {
       fileLevel: { label: "Least serious level written to the log files", options: LOG_LEVELS },
       databaseLevel: { label: "Least serious level kept in the database", help: "What the Logs page shows.", options: LOG_LEVELS },
-      rotateSizeBytes: { label: "Size at which a new log file is started, in megabytes", scale: 1_048_576 },
-      filesKept: { label: "Log files kept" },
-      databaseRetentionDays: { label: "Days records are kept in the database" },
+      rotateSizeBytes: { label: "Size at which a new log file is started, in megabytes", scale: 1_048_576, whole: true, storedIn: "bytes" },
+      filesKept: { label: "Log files kept", whole: true },
+      databaseRetentionDays: { label: "Days records are kept in the database", whole: true },
     },
   },
 };
@@ -91,7 +95,11 @@ function Field({ value, numeric, spec, error, onChange }: { value: unknown; nume
 
 /**
  * The form holds numbers as the text being typed. `toDraft` turns a stored document into
- * that; `fromDraft` turns it back, or says which fields are not numbers.
+ * that; `fromDraft` turns it back, or says which fields cannot be sent as they are: text that
+ * is not a number, and a fraction where the setting is a whole number. A number is sent as
+ * it was typed and never rounded: what is saved is what the person asked for or nothing.
+ * Where it is not known here whether a setting takes fractions (a section a media type
+ * brings), the number is sent and the server says so if it does not.
  */
 export function toDraft(document: Document, spec: SectionSpec | undefined): Document {
   const draft: Document = {};
@@ -106,10 +114,12 @@ export function fromDraft(draft: Document, stored: Document, spec: SectionSpec |
   const errors: Record<string, string> = {};
   for (const [key, value] of Object.entries(draft)) {
     if (typeof stored[key] === "number") {
+      const field = spec?.fields[key];
       const text = String(value).trim();
-      const number = Number(text) * (spec?.fields[key]?.scale ?? 1);
+      const number = Number(text) * (field?.scale ?? 1);
       if (text === "" || !Number.isFinite(number)) errors[key] = "A number.";
-      else document[key] = Number.isInteger(stored[key]) ? Math.round(number) : number;
+      else if (field?.whole && !Number.isInteger(number)) errors[key] = field.storedIn ? `A number that is a whole number of ${field.storedIn}.` : "A whole number.";
+      else document[key] = number;
     } else {
       document[key] = value;
     }

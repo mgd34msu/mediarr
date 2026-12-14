@@ -1,11 +1,12 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { QueryView } from "@/app/QueryView";
 import { formatBytes, formatRelative } from "@/lib/format";
 import { commandsQuery, diskSpaceQuery, healthQuery, libraryCountsQuery, mediaTypesQuery } from "@/lib/queries";
 import type { Command, DiskSpace } from "@/lib/shapes";
 import { usePageTitle } from "@/lib/usePageTitle";
-import { Badge, Banner, type Tone } from "@/ui/feedback";
+import { Spinner } from "@/ui/Button";
+import { Badge, Banner, ErrorState, type Tone } from "@/ui/feedback";
 import { Icon } from "@/ui/Icon";
 import { PageHeader } from "@/ui/PageHeader";
 
@@ -56,6 +57,45 @@ export function DiskMeter({ disk }: { disk: DiskSpace }) {
   );
 }
 
+/** The disks the server knows of, each with how full it is. */
+export function Disks({ disks }: { disks: UseQueryResult<DiskSpace[]> }) {
+  return (
+    <QueryView query={disks} loading="Measuring disks" failure="Disk space could not be read.">
+      {(list) =>
+        list.length === 0 ? (
+          <p className={`${card} p-4 text-sm text-ink-muted`}>The server reports no disk.</p>
+        ) : (
+          <ul className={`${card} flex flex-col gap-4 p-4`}>
+            {list.map((disk) => (
+              <li key={disk.path}>
+                <DiskMeter disk={disk} />
+              </li>
+            ))}
+          </ul>
+        )
+      }
+    </QueryView>
+  );
+}
+
+/**
+ * How many titles a media type has, where the number goes on its card. A number is shown only
+ * when the server gave one: while it is on its way a mark turns in its place, and when it
+ * could not be had the place stays empty and the page says why above the cards.
+ */
+function Count({ counts, mediaType }: { counts: UseQueryResult<Record<string, number>>; mediaType: string }) {
+  const count = counts.data?.[mediaType];
+  if (count !== undefined) return <span className="block text-2xl font-semibold tabular-nums">{count.toLocaleString()}</span>;
+  if (counts.data === undefined && !counts.isError) {
+    return (
+      <span className="flex h-8 items-center">
+        <Spinner className="text-ink-muted" />
+      </span>
+    );
+  }
+  return null;
+}
+
 export function Dashboard() {
   usePageTitle("Home");
   const health = useQuery(healthQuery());
@@ -100,24 +140,40 @@ export function Dashboard() {
         </h2>
         <QueryView query={types} loading="Loading the library" failure="The library could not be loaded.">
           {(list) => (
-            <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-              {list.map((type) => (
-                <li key={type.id}>
-                  <Link
-                    to="/$area"
-                    params={{ area: type.area }}
-                    className={`${card} flex h-full flex-col gap-3 p-4 hover:border-accent`}
-                    data-testid={`area-card-${type.area}`}
-                  >
-                    <Icon name={type.icon} className="size-6 text-accent" />
-                    <span>
-                      <span className="block text-2xl font-semibold tabular-nums">{(counts.data?.[type.id] ?? 0).toLocaleString()}</span>
-                      <span className="text-sm text-ink-muted">{type.titlePlural}</span>
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
+            <>
+              {counts.isError ? (
+                <div className="mb-3">
+                  <ErrorState
+                    title="How much is in the library could not be loaded."
+                    error={counts.error}
+                    onRetry={() => void counts.refetch()}
+                    stale={counts.data !== undefined}
+                  />
+                </div>
+              ) : counts.data === undefined ? (
+                <p role="status" data-loading="" className="sr-only">
+                  Counting what is in the library
+                </p>
+              ) : null}
+              <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                {list.map((type) => (
+                  <li key={type.id}>
+                    <Link
+                      to="/$area"
+                      params={{ area: type.area }}
+                      className={`${card} flex h-full flex-col gap-3 p-4 hover:border-accent`}
+                      data-testid={`area-card-${type.area}`}
+                    >
+                      <Icon name={type.icon} className="size-6 text-accent" />
+                      <span>
+                        <Count counts={counts} mediaType={type.id} />
+                        <span className="text-sm text-ink-muted">{type.titlePlural}</span>
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
         </QueryView>
       </section>
@@ -127,17 +183,7 @@ export function Dashboard() {
           <h2 id="home-disks" className="mb-3 text-lg font-semibold">
             Disk space
           </h2>
-          <QueryView query={disks} loading="Measuring disks" failure="Disk space could not be read.">
-            {(list) => (
-              <ul className={`${card} flex flex-col gap-4 p-4`}>
-                {list.map((disk) => (
-                  <li key={disk.path}>
-                    <DiskMeter disk={disk} />
-                  </li>
-                ))}
-              </ul>
-            )}
-          </QueryView>
+          <Disks disks={disks} />
         </section>
 
         <section aria-labelledby="home-activity">
@@ -152,7 +198,7 @@ export function Dashboard() {
                 <ul className={`${card} divide-y divide-line`}>
                   {list.slice(0, 6).map((command) => (
                     <li key={command.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
-                      <span className="min-w-0">
+                      <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium">{command.label}</span>
                         <span className="text-ink-muted">{formatRelative(command.endedAt ?? command.startedAt ?? command.queuedAt)}</span>
                       </span>

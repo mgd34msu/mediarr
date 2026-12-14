@@ -7,8 +7,6 @@ import { rootFoldersQuery, tagsQuery, titleQuery } from "@/lib/queries";
 import type {
   Item,
   MediaTypeDescriptor,
-  RootFolder,
-  TagDetail,
   TitleDetail,
   Version,
 } from "@/lib/shapes";
@@ -20,21 +18,46 @@ import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
 import { PageHeader } from "@/ui/PageHeader";
-import { useArea } from "./Library";
+import { AreaUnknown, useArea } from "./Library";
 import { NotFound } from "./NotFound";
 
 const card = "rounded-xl border border-line bg-surface";
 const REFRESH = ["title"];
 
+/** The tags a title carries, by their labels. Asked for only when the title carries any. */
+function TitleTags({ ids }: { ids: number[] }) {
+  const tags = useQuery(tagsQuery());
+  return (
+    <QueryView
+      query={tags}
+      loading="Loading tags"
+      failure="The tags could not be loaded."
+      compact
+    >
+      {(all) => {
+        const labels = new Map(all.map((tag) => [tag.id, tag.label]));
+        return (
+          <span className="flex flex-wrap items-center gap-2">
+            {ids.map((id) => (
+              <Badge key={id}>{labels.get(id) ?? `Tag ${id}`}</Badge>
+            ))}
+          </span>
+        );
+      }}
+    </QueryView>
+  );
+}
+
 function TagsEditor({
   title,
-  tags,
   onClose,
 }: {
   title: TitleDetail;
-  tags: TagDetail[];
   onClose: () => void;
 }) {
+  // The dialog asks for the tags itself: until they are here it says so, and does not claim
+  // that there are none.
+  const tags = useQuery(tagsQuery());
   const [chosen, setChosen] = useState(() => new Set(title.tags));
   const save = useAction(
     (ids: number[]) =>
@@ -56,6 +79,7 @@ function TagsEditor({
           <Button
             variant="primary"
             busy={save.isPending}
+            disabled={tags.data === undefined}
             onClick={() => save.mutate([...chosen])}
           >
             Save
@@ -63,39 +87,48 @@ function TagsEditor({
         </>
       }
     >
-      {tags.length === 0 ? (
-        <p className="text-sm text-ink-muted">
-          There are no tags yet. They are made under{" "}
-          <Link
-            to="/settings/tags"
-            className="text-accent underline-offset-4 hover:underline"
-          >
-            Settings, Tags
-          </Link>
-          .
-        </p>
-      ) : (
-        <ul className="flex flex-col">
-          {tags.map((tag) => (
-            <li key={tag.id}>
-              <label className="flex min-h-11 cursor-pointer items-center gap-3">
-                <input
-                  type="checkbox"
-                  className="size-5 accent-(--color-accent)"
-                  checked={chosen.has(tag.id)}
-                  onChange={(event) => {
-                    const next = new Set(chosen);
-                    if (event.target.checked) next.add(tag.id);
-                    else next.delete(tag.id);
-                    setChosen(next);
-                  }}
-                />
-                {tag.label}
-              </label>
-            </li>
-          ))}
-        </ul>
-      )}
+      <QueryView
+        query={tags}
+        loading="Loading tags"
+        failure="The tags could not be loaded."
+        compact
+      >
+        {(all) =>
+          all.length === 0 ? (
+            <p className="text-sm text-ink-muted">
+              There are no tags yet. They are made under{" "}
+              <Link
+                to="/settings/tags"
+                className="text-accent underline-offset-4 hover:underline"
+              >
+                Settings, Tags
+              </Link>
+              .
+            </p>
+          ) : (
+            <ul className="flex flex-col">
+              {all.map((tag) => (
+                <li key={tag.id}>
+                  <label className="flex min-h-11 cursor-pointer items-center gap-3">
+                    <input
+                      type="checkbox"
+                      className="size-5 shrink-0 accent-(--color-accent)"
+                      checked={chosen.has(tag.id)}
+                      onChange={(event) => {
+                        const next = new Set(chosen);
+                        if (event.target.checked) next.add(tag.id);
+                        else next.delete(tag.id);
+                        setChosen(next);
+                      }}
+                    />
+                    <span className="min-w-0">{tag.label}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          )
+        }
+      </QueryView>
     </Dialog>
   );
 }
@@ -104,17 +137,24 @@ function VersionForm({
   title,
   type,
   version,
-  folders,
   onClose,
 }: {
   title: TitleDetail;
   type: MediaTypeDescriptor;
   /** The version to rename; a new one is made when there is none. */
   version: Version | undefined;
-  folders: RootFolder[];
   onClose: () => void;
 }) {
   const [name, setName] = useState(version?.name ?? "");
+  // A new version needs a root folder of this media type. The form asks for them itself:
+  // until they are here it says so, and does not claim that there is none.
+  const allFolders = useQuery({
+    ...rootFoldersQuery(),
+    enabled: version === undefined,
+  });
+  const folders = (allFolders.data ?? []).filter(
+    (candidate) => candidate.mediaType === type.id,
+  );
   // The first folder until another is chosen; the folders may arrive after the form opened.
   const [picked, setPicked] = useState("");
   const folder = picked || (folders[0] ? String(folders[0].id) : "");
@@ -183,30 +223,41 @@ function VersionForm({
           autoComplete="off"
           required
         />
-        {version ? null : folders.length === 0 ? (
-          <p className="text-sm text-ink-muted">
-            A version needs a root folder to live in, and there is none for{" "}
-            {type.plural.toLowerCase()} yet. Add one under{" "}
-            <Link
-              to="/settings/root-folders"
-              className="text-accent underline-offset-4 hover:underline"
-            >
-              Settings, Root folders
-            </Link>
-            .
-          </p>
-        ) : (
-          <SelectField
-            label="Root folder"
-            value={folder}
-            onChange={(event) => setPicked(event.target.value)}
+        {version ? null : (
+          <QueryView
+            query={allFolders}
+            loading="Loading root folders"
+            failure="The root folders could not be loaded."
+            compact
           >
-            {folders.map((root) => (
-              <option key={root.id} value={root.id}>
-                {root.name} ({root.path})
-              </option>
-            ))}
-          </SelectField>
+            {() =>
+              folders.length === 0 ? (
+                <p className="text-sm text-ink-muted">
+                  A version needs a root folder to live in, and there is none
+                  for {type.plural.toLowerCase()} yet. Add one under{" "}
+                  <Link
+                    to="/settings/root-folders"
+                    className="text-accent underline-offset-4 hover:underline"
+                  >
+                    Settings, Root folders
+                  </Link>
+                  .
+                </p>
+              ) : (
+                <SelectField
+                  label="Root folder"
+                  value={folder}
+                  onChange={(event) => setPicked(event.target.value)}
+                >
+                  {folders.map((root) => (
+                    <option key={root.id} value={root.id}>
+                      {root.name} ({root.path})
+                    </option>
+                  ))}
+                </SelectField>
+              )
+            }
+          </QueryView>
         )}
       </form>
     </Dialog>
@@ -216,11 +267,9 @@ function VersionForm({
 function Versions({
   title,
   type,
-  folders,
 }: {
   title: TitleDetail;
   type: MediaTypeDescriptor;
-  folders: RootFolder[];
 }) {
   const [editing, setEditing] = useState<Version | "new" | null>(null);
   const [removing, setRemoving] = useState<Version | null>(null);
@@ -260,7 +309,7 @@ function Versions({
             data-testid={`version-${version.name}`}
           >
             <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <h3 className="font-medium">{version.name}</h3>
                 <p className="mt-1 text-sm wrap-anywhere text-ink-muted">
                   {version.path}
@@ -285,7 +334,7 @@ function Versions({
                 label="Monitored"
                 help={`New ${type.itemKinds.at(-1)?.plural.toLowerCase() ?? "releases"} are looked for`}
                 checked={version.monitored}
-                disabled={monitor.isPending}
+                busy={monitor.isPending}
                 onChange={(monitored) => monitor.mutate({ version, monitored })}
               />
             </div>
@@ -297,7 +346,6 @@ function Versions({
           title={title}
           type={type}
           version={editing === "new" ? undefined : editing}
-          folders={folders}
           onClose={() => setEditing(null)}
         />
       ) : null}
@@ -360,12 +408,14 @@ function ItemRow({
     <label className="flex min-h-11 shrink-0 cursor-pointer items-center gap-2 text-sm text-ink-muted">
       <input
         type="checkbox"
-        className="size-5 accent-(--color-accent)"
+        className="size-5 shrink-0 accent-(--color-accent) aria-disabled:opacity-50"
         checked={monitored}
-        disabled={busy}
-        onChange={(event) =>
-          onMonitor(item, event.target.checked, below.length > 0)
-        }
+        // Not switched off while a change is made, which would take the keyboard from it:
+        // the change is not taken, and the box shows what it showed before.
+        aria-disabled={busy || undefined}
+        onChange={(event) => {
+          if (!busy) onMonitor(item, event.target.checked, below.length > 0);
+        }}
         aria-label={`Monitor ${label}${name ? `, ${name},` : ""} in ${version.name}`}
       />
       <span aria-hidden="true">Monitor</span>
@@ -520,8 +570,6 @@ function Detail({
   type: MediaTypeDescriptor;
 }) {
   const navigate = useNavigate();
-  const tags = useQuery(tagsQuery());
-  const folders = useQuery(rootFoldersQuery());
   const [editingTags, setEditingTags] = useState(false);
   const [removing, setRemoving] = useState(false);
   const remove = useAction(() => apiDelete(`/title/${title.id}`), {
@@ -535,8 +583,6 @@ function Detail({
         search: { page: 1, q: "" },
       }),
   });
-  const labels = new Map((tags.data ?? []).map((tag) => [tag.id, tag.label]));
-
   return (
     <>
       <p className="mb-2 text-sm">
@@ -572,10 +618,9 @@ function Detail({
         <div className="flex flex-wrap items-center gap-2">
           {title.tags.length === 0 ? (
             <span className="text-sm text-ink-muted">No tags</span>
-          ) : null}
-          {title.tags.map((id) => (
-            <Badge key={id}>{labels.get(id) ?? `Tag ${id}`}</Badge>
-          ))}
+          ) : (
+            <TitleTags ids={title.tags} />
+          )}
           <Button
             variant="quiet"
             icon="tag"
@@ -586,21 +631,11 @@ function Detail({
         </div>
       </section>
 
-      <Versions
-        title={title}
-        type={type}
-        folders={(folders.data ?? []).filter(
-          (folder) => folder.mediaType === type.id,
-        )}
-      />
+      <Versions title={title} type={type} />
       <Items title={title} type={type} />
 
       {editingTags ? (
-        <TagsEditor
-          title={title}
-          tags={tags.data ?? []}
-          onClose={() => setEditingTags(false)}
-        />
+        <TagsEditor title={title} onClose={() => setEditingTags(false)} />
       ) : null}
       <ConfirmDialog
         open={removing}
@@ -621,7 +656,7 @@ function Detail({
 /** One title of any media type. */
 export function TitleDetailPage() {
   const { area, titleId } = useParams({ from: "/$area/$titleId" });
-  const { type, known } = useArea(area);
+  const { type, known, types } = useArea(area);
   const id = Number(titleId);
   const valid = Number.isSafeInteger(id) && id > 0;
   const title = useQuery({
@@ -646,7 +681,7 @@ export function TitleDetailPage() {
   );
 
   if (nowhere) return <NotFound />;
-  if (!type) return null;
+  if (!type) return <AreaUnknown types={types} />;
   if (missing) {
     return (
       <>
@@ -671,12 +706,21 @@ export function TitleDetailPage() {
     );
   }
   return (
-    <QueryView
-      query={title}
-      loading={`Loading the ${type.titleLabel.toLowerCase()}`}
-      failure={`The ${type.titleLabel.toLowerCase()} could not be loaded.`}
-    >
-      {(detail) => <Detail title={detail} type={type} />}
-    </QueryView>
+    <>
+      {title.data === undefined ? (
+        // Until the title is here its name is not known: the heading says what kind of page
+        // this is, for those who find their way by headings.
+        <div data-unknown="">
+          <PageHeader title={type.titleLabel} />
+        </div>
+      ) : null}
+      <QueryView
+        query={title}
+        loading={`Loading the ${type.titleLabel.toLowerCase()}`}
+        failure={`The ${type.titleLabel.toLowerCase()} could not be loaded.`}
+      >
+        {(detail) => <Detail title={detail} type={type} />}
+      </QueryView>
+    </>
   );
 }

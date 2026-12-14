@@ -50,7 +50,8 @@ test("the status page says what the server says about itself", async ({ page, re
   await expect(about.getByTestId("version")).toHaveText(status.version);
   await expect(about.getByTestId("safe-mode")).toHaveText("Off");
   await expect(about.getByTestId("read-only-services")).toHaveCount(status.readOnlyServices.length === 0 ? 0 : 1);
-  const told = (label: string) => about.locator("div").filter({ has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }) }).locator("dd");
+  // The row of the list that carries the label: the box the label is directly in, not one of the boxes around the whole list.
+  const told = (label: string) => about.locator("div:has(> dt)").filter({ has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }) }).locator("dd");
   await expect(told("Database")).toHaveText(`SQLite ${status.databaseVersion}`);
   await expect(told("Data directory")).toHaveText(status.dataDir);
   await expect(told("System")).toHaveText(`${status.os} (${status.arch})`);

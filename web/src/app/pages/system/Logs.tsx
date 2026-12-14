@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, urlBase } from "@/lib/api";
 import { formatBytes, formatDateTime, formatRelative } from "@/lib/format";
@@ -98,11 +98,12 @@ export function LogsPage() {
     onDone: () => setClearing(false),
   });
   const filtered = view.q !== "" || view.level !== "";
+  const searchNote = useId();
 
   return (
     <>
-      <div className="mb-4 grid gap-3 sm:grid-cols-[1fr_14rem_auto] sm:items-end">
-        <SearchBox key={view.q} label="Search the log" value={view.q} onSearch={(q) => void navigate({ search: { page: 1, level: view.level, q } })} />
+      <div className="mb-2 grid gap-3 sm:grid-cols-[1fr_14rem_auto] sm:items-end">
+        <SearchBox key={view.q} label="Search the log" describedBy={searchNote} value={view.q} onSearch={(q) => void navigate({ search: { page: 1, level: view.level, q } })} />
         <SelectField
           label="Least serious level shown"
           value={view.level}
@@ -119,6 +120,9 @@ export function LogsPage() {
           Clear
         </Button>
       </div>
+      <p id={searchNote} className="mb-4 text-sm text-ink-muted" data-testid="log-search-covers">
+        The search looks at the message of a record and at the name of its logger, not at the other things a record carries.
+      </p>
 
       <QueryView query={records} loading="Loading the log" failure="The log could not be loaded.">
         {(page) =>
@@ -127,7 +131,7 @@ export function LogsPage() {
             <Loading label="Loading the log" />
           ) : page.records.length === 0 ? (
             <EmptyState icon="logs" title={filtered ? "Nothing in the log matches" : "The log is empty"}>
-              {filtered ? "Search for less, or show more levels." : "What the server reports is listed here."}
+              {filtered ? "Search for less, or show more levels. The search looks only at messages and at the names of loggers." : "What the server reports is listed here."}
             </EmptyState>
           ) : (
             <>

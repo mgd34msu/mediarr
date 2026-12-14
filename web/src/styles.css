@@ -92,6 +92,23 @@ body {
   /* No grey flash on tap, no accidental double-tap zoom on controls. */
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
+  /*
+   * Names come from files and from other programs and can be one unbroken word of any
+   * length. Wherever text is shown, a word too long for its line is broken rather than
+   * pushing the page wider than the window. What must stay on one line says so itself
+   * and cuts its text short instead.
+   */
+  overflow-wrap: anywhere;
+}
+
+/*
+ * The phone's navigation lies over the bottom of the page. What the keyboard moves to is
+ * scrolled clear of it, not under it.
+ */
+@media (width < 48rem) {
+  html {
+    scroll-padding-bottom: calc(4.5rem + env(safe-area-inset-bottom));
+  }
 }
 
 /* One focus ring everywhere, only for keyboard use. */
@@ -102,6 +119,36 @@ body {
 
 dialog::backdrop {
   background: var(--shade);
+}
+
+/*
+ * For what is shown only while something takes long: an answer that comes at once is not
+ * announced by a flicker.
+ */
+@keyframes arrives-late {
+  from {
+    visibility: hidden;
+  }
+  to {
+    visibility: visible;
+  }
+}
+
+@keyframes dims-late {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.5;
+  }
+}
+
+.arrives-late {
+  animation: arrives-late 0s 300ms both;
+}
+
+.dims-late {
+  animation: dims-late 150ms 300ms both;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -118,7 +118,7 @@ export function TasksPage() {
             actions={(task) => (
               <>
                 <IconButton icon="edit" label={`Change how often ${task.label} runs`} onClick={() => setEditing(task)} />
-                <IconButton icon="play" label={`Run ${task.label} now`} disabled={run.isPending} onClick={() => run.mutate(task)} />
+                <IconButton icon="play" label={`Run ${task.label} now`} busy={run.isPending} onClick={() => run.mutate(task)} />
               </>
             )}
           />

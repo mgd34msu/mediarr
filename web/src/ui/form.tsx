@@ -69,13 +69,22 @@ export interface SwitchProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
+  /**
+   * The last change is still being made: another is not taken until it is, but the switch
+   * keeps the keyboard (a switch that is switched off while it has the keyboard drops it).
+   */
+  busy?: boolean;
 }
 
 /** An on/off setting. The whole row is the target. */
-export function Switch({ label, help, checked, onChange, disabled = false }: SwitchProps) {
+export function Switch({ label, help, checked, onChange, disabled = false, busy = false }: SwitchProps) {
   const id = useId();
+  const waiting = busy && !disabled;
   return (
-    <label htmlFor={id} className={cn("flex min-h-11 cursor-pointer items-center justify-between gap-4", disabled && "cursor-not-allowed opacity-50")}>
+    <label
+      htmlFor={id}
+      className={cn("flex min-h-11 cursor-pointer items-center justify-between gap-4", disabled && "cursor-not-allowed opacity-50", waiting && "cursor-progress opacity-50")}
+    >
       <span className="flex flex-col">
         <span className="text-sm font-medium">{label}</span>
         {help ? (
@@ -90,8 +99,13 @@ export function Switch({ label, help, checked, onChange, disabled = false }: Swi
         role="switch"
         checked={checked}
         disabled={disabled}
+        aria-disabled={waiting || undefined}
+        aria-busy={waiting || undefined}
         aria-describedby={help ? `${id}-help` : undefined}
-        onChange={(event) => onChange(event.target.checked)}
+        // While busy the change is not passed on, and the switch shows what it showed before.
+        onChange={(event) => {
+          if (!waiting) onChange(event.target.checked);
+        }}
         className="peer sr-only"
       />
       <span
