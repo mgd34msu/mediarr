@@ -18,12 +18,12 @@ use crate::fields::{Field, Scope};
 use crate::model::{AddRequest, ClientItem, ClientStatus, Protocol, TestFailure};
 use crate::paths::Remap;
 
+pub mod download_station;
 pub mod folder;
+pub mod freebox;
 pub mod nzbget;
 pub mod nzbvortex;
 pub mod pneumatic;
-pub mod download_station;
-pub mod freebox;
 pub mod qbittorrent;
 pub mod sabnzbd;
 pub mod torrent_blackhole;
