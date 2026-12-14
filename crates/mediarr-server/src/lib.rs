@@ -107,8 +107,8 @@ pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> 
     Ok(core)
 }
 
-/// Runs `mediarr migrate` on a stopped application: takes the data directory and the database
-/// for itself as a starting application does, opens them, and imports the installs given
+/// Runs `mediarr migrate` on a stopped application: opens the data directory and the database
+/// as a starting application does, without serving anything, and imports the installs given
 /// (or, with `--dry-run`, only reports). The report is stored like that of an import started
 /// from the web interface.
 pub async fn migrate(overrides: &Overrides, args: &cli::Migrate) -> Result<mediarr_migrate::model::RunDetail, StartError> {
@@ -117,41 +117,19 @@ pub async fn migrate(overrides: &Overrides, args: &cli::Migrate) -> Result<media
             "give at least one install: --from NAME=URL,KEY, --from ENTRY of .env.live, or --sqlite PATH",
         )));
     }
-    let (config, fs, _http) = gates(overrides).await?;
-    let database = config.database.to_db_config();
-    let lock = fs.app_data().join(mediarr_fs::INSTANCE_LOCK);
-    fs.create_dir_all(fs.app_data()).await.map_err(StartError::DataDir)?;
-    let held = match fs.lock_exclusive(&lock).await {
-        Ok(held) => held,
-        Err(e) if e.io_kind() == Some(std::io::ErrorKind::WouldBlock) => {
-            return Err(StartError::Core(mediarr_core::Error::AlreadyRunning(format!(
-                "the data directory {} is in use by a running Mediarr; stop it first, or import from its web interface (Settings, Migration)",
-                fs.app_data().display()
-            ))));
-        }
-        Err(e) => return Err(e.into()),
-    };
-    let db_lock = match mediarr_db::lock_instance(&database, &fs).await {
-        Ok(held) => held,
-        Err(mediarr_db::Error::InUse(who)) => {
-            return Err(StartError::Core(mediarr_core::Error::AlreadyRunning(format!("{who}; stop it first"))));
-        }
-        Err(e) => return Err(StartError::Core(e.into())),
-    };
+    // Opening the core takes the data directory and the database for this process, so a
+    // running Mediarr makes this stop before anything is read.
+    let core = open(overrides, media_modules()).await?;
     let outcome = async {
-        let core = open(overrides, media_modules()).await?;
         let migrator = core
             .service::<mediarr_migrate::Migrator>()
             .ok_or_else(|| mediarr_core::Error::Internal("the importer is not attached".into()))?;
         let sources = mediarr_migrate::service::cli_sources(&args.from, &args.sqlite).await?;
         let plan = migrator.create_plan(mediarr_migrate::model::PlanInput { sources }).await?;
-        let detail = migrator.execute(&plan.id, args.dry_run, None).await?;
-        core.close().await;
-        Ok::<_, StartError>(detail)
+        Ok::<_, StartError>(migrator.execute(&plan.id, args.dry_run, None).await?)
     }
     .await;
-    db_lock.release().await;
-    drop(held);
+    core.close().await;
     outcome
 }
 
