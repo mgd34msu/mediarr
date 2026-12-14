@@ -57,10 +57,12 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
             "permissions" | "roles" => Rule::SignedIn,
             _ => USERS,
         },
-        "mediaserver" => match (reads, segments.get(2).copied()) {
-            (true, Some("accounts")) => Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_USERS]),
-            _ => SETTINGS,
-        },
+        // Those who manage users import them from the servers: they see the list of servers
+        // (never their tokens) and their accounts.
+        "mediaserver" if reads && (second.is_empty() || segments.get(2) == Some(&"accounts")) => {
+            Rule::Any(&[p::MANAGE_SETTINGS, p::MANAGE_USERS])
+        }
+        "mediaserver" => SETTINGS,
         "system" if second == "status" => Rule::SignedIn,
         "mediatype" => Rule::SignedIn,
         "metadata" => {

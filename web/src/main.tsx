@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -10,7 +10,17 @@ import "./styles.css";
 
 applyStoredTheme();
 
-const queryClient = new QueryClient({
+/**
+ * A session that ended (signed out elsewhere, expired, the user disabled) shows as 401 on
+ * whatever was asked next: then who is signed in is asked again, and the sign-in page follows.
+ */
+function onFailure(error: Error, key?: readonly unknown[]) {
+  if (error instanceof ApiError && error.status === 401 && key?.[0] !== "authMe") void queryClient.invalidateQueries({ queryKey: ["authMe"] });
+}
+
+const queryClient: QueryClient = new QueryClient({
+  queryCache: new QueryCache({ onError: (error, query) => onFailure(error, query.queryKey) }),
+  mutationCache: new MutationCache({ onError: (error) => onFailure(error) }),
   defaultOptions: {
     queries: {
       staleTime: 10_000,

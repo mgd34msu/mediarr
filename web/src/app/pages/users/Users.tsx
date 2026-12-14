@@ -1,0 +1,315 @@
+import { useQuery } from "@tanstack/react-query";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { useState } from "react";
+import { QueryView } from "@/app/QueryView";
+import { apiPost, apiPut } from "@/lib/api";
+import { useMe } from "@/lib/auth";
+import { formatRelative } from "@/lib/format";
+import { importCandidatesQuery, localSrc, mediaServersQuery, PAGE, SERVER_KIND_LABEL, USER_TYPE_LABEL, usersQuery } from "@/lib/requests";
+import type { UserDetail, UserView } from "@/lib/shapes";
+import { useAction } from "@/lib/useAction";
+import { usePageTitle } from "@/lib/usePageTitle";
+import { Button } from "@/ui/Button";
+import { type Column, DataList } from "@/ui/DataList";
+import { Dialog } from "@/ui/Dialog";
+import { Badge, EmptyState, Loading } from "@/ui/feedback";
+import { SelectField, TextField } from "@/ui/form";
+import { Icon } from "@/ui/Icon";
+import { PageHeader } from "@/ui/PageHeader";
+import { Pagination } from "@/ui/Pagination";
+import { SearchBox } from "@/ui/SearchBox";
+import { PermissionEditor } from "./Permissions";
+
+export function Avatar({ src, className = "size-9" }: { src: string | null | undefined; className?: string }) {
+  const address = localSrc(src);
+  return address ? (
+    <img src={address} alt="" className={`${className} shrink-0 rounded-full object-cover`} />
+  ) : (
+    <span className={`${className} flex shrink-0 items-center justify-center rounded-full bg-surface-raised`}>
+      <Icon name="user" className="size-5 text-ink-muted" />
+    </span>
+  );
+}
+
+function CreateDialog({ onClose }: { onClose: () => void }) {
+  const navigate = useNavigate();
+  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const create = useAction(
+    () => apiPost<UserDetail>("/user", { username: username.trim(), email: email.trim() || null, password: password || null }),
+    {
+      refresh: ["user"],
+      done: (user) => `${user.displayName} was added`,
+      failed: "The user was not added.",
+      onDone: (user) => {
+        onClose();
+        void navigate({ to: "/users/$id", params: { id: String(user.id) } });
+      },
+    },
+  );
+  return (
+    <Dialog
+      open
+      title="Add a user"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={create.isPending} disabled={username.trim() === "" || (password !== "" && password.length < 8)} onClick={() => create.mutate(undefined)}>
+            Add
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <TextField label="User name" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" />
+        <TextField label="Email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="off" />
+        <TextField
+          label="Password"
+          type="password"
+          help="At least 8 characters. Left empty, the user cannot sign in with a password until one is set."
+          error={password !== "" && password.length < 8 ? "At least 8 characters." : undefined}
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+          autoComplete="new-password"
+        />
+        <p className="text-sm text-ink-muted">New users get the default permissions of Settings › Users.</p>
+      </div>
+    </Dialog>
+  );
+}
+
+function ImportDialog({ onClose }: { onClose: () => void }) {
+  const servers = useQuery(mediaServersQuery());
+  const [serverId, setServerId] = useState<number | null>(null);
+  const chosen = serverId ?? servers.data?.[0]?.id ?? null;
+  const candidates = useQuery({ ...importCandidatesQuery(chosen ?? 0), enabled: chosen !== null });
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const run = useAction(() => apiPost<number[]>("/user/import", { serverId: chosen, externalIds: [...picked] }), {
+    refresh: ["user"],
+    done: (ids) => (ids.length === 1 ? "1 user was imported" : `${ids.length} users were imported`),
+    failed: "The users were not imported.",
+    onDone: onClose,
+  });
+  const free = (candidates.data ?? []).filter((candidate) => candidate.userId === null);
+  return (
+    <Dialog
+      open
+      title="Import users"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={run.isPending} disabled={picked.size === 0 || chosen === null} onClick={() => run.mutate(undefined)}>
+            Import {picked.size > 0 ? picked.size : ""}
+          </Button>
+        </>
+      }
+    >
+      {servers.data && servers.data.length === 0 ? (
+        <p className="text-sm">Add a media server under Settings › Media servers first: its accounts are what is imported.</p>
+      ) : (
+        <div className="flex flex-col gap-4">
+          <SelectField
+            label="From"
+            value={chosen === null ? "" : String(chosen)}
+            onChange={(event) => {
+              setServerId(Number(event.target.value));
+              setPicked(new Set());
+            }}
+          >
+            {(servers.data ?? []).map((server) => (
+              <option key={server.id} value={server.id}>
+                {server.name} ({SERVER_KIND_LABEL[server.kind]})
+              </option>
+            ))}
+          </SelectField>
+          {candidates.isLoading ? <Loading label="Asking the server for its accounts" compact /> : null}
+          {candidates.error ? <p className="text-sm text-danger">{candidates.error.message}</p> : null}
+          {candidates.data ? (
+            free.length === 0 ? (
+              <p className="text-sm text-ink-muted">Every account of this server is a user already.</p>
+            ) : (
+              <>
+                <Button variant="quiet" onClick={() => setPicked(picked.size === free.length ? new Set() : new Set(free.map((one) => one.externalId)))}>
+                  {picked.size === free.length ? "Choose none" : "Choose all"}
+                </Button>
+                <ul className="max-h-80 divide-y divide-line overflow-y-auto rounded-lg border border-line">
+                  {(candidates.data ?? []).map((candidate) => (
+                    <li key={candidate.externalId}>
+                      <label className="flex min-h-12 items-center gap-3 px-3 text-sm">
+                        <input
+                          type="checkbox"
+                          className="size-5 accent-(--color-accent)"
+                          disabled={candidate.userId !== null}
+                          checked={candidate.userId !== null || picked.has(candidate.externalId)}
+                          onChange={(event) => {
+                            const next = new Set(picked);
+                            if (event.target.checked) next.add(candidate.externalId);
+                            else next.delete(candidate.externalId);
+                            setPicked(next);
+                          }}
+                        />
+                        <Avatar src={candidate.avatar} className="size-8" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate">{candidate.name}</span>
+                          {candidate.email ? <span className="block truncate text-xs text-ink-muted">{candidate.email}</span> : null}
+                        </span>
+                        {candidate.isAdmin ? <Badge>Admin</Badge> : null}
+                        {candidate.userId !== null ? <Badge tone="ok">Imported</Badge> : null}
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )
+          ) : null}
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
+function BulkDialog({ ids, onClose }: { ids: number[]; onClose: () => void }) {
+  const [permissions, setPermissions] = useState(0);
+  const save = useAction(() => apiPut("/user/bulk", { ids, permissions }), {
+    refresh: ["user"],
+    done: () => (ids.length === 1 ? "The permissions of 1 user were set" : `The permissions of ${ids.length} users were set`),
+    failed: "The permissions were not set.",
+    onDone: onClose,
+  });
+  return (
+    <Dialog
+      open
+      title={`Permissions of ${ids.length} ${ids.length === 1 ? "user" : "users"}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(undefined)}>
+            Set
+          </Button>
+        </>
+      }
+    >
+      <p className="mb-3 text-sm text-ink-muted">These replace what each of them may do now.</p>
+      <PermissionEditor value={permissions} onChange={setPermissions} />
+    </Dialog>
+  );
+}
+
+export interface UsersSearch {
+  page: number;
+  q: string;
+  sort: string;
+}
+
+/** Everyone who may sign in. */
+export function UsersPage() {
+  usePageTitle("Users");
+  const me = useMe();
+  const search = useSearch({ from: "/users" });
+  const navigate = useNavigate({ from: "/users" });
+  const users = useQuery(usersQuery({ page: search.page, search: search.q, sort: search.sort }));
+  const [dialog, setDialog] = useState<"create" | "import" | "bulk" | null>(null);
+  const [selected, setSelected] = useState<Set<string | number>>(new Set());
+
+  const columns: Column<UserView>[] = [
+    {
+      id: "name",
+      header: "User",
+      primary: true,
+      cell: (user) => (
+        <Link to="/users/$id" params={{ id: String(user.id) }} className="flex min-w-0 items-center gap-3 hover:underline">
+          <Avatar src={user.avatar} />
+          <span className="min-w-0">
+            <span className="block truncate font-medium">{user.displayName}</span>
+            <span className="block truncate text-xs text-ink-muted">{user.email ?? user.username}</span>
+          </span>
+        </Link>
+      ),
+    },
+    {
+      id: "type",
+      header: "Kind",
+      cell: (user) => (
+        <span className="flex flex-wrap gap-1">
+          <Badge>{USER_TYPE_LABEL[user.userType] ?? user.userType}</Badge>
+          {user.isOwner ? <Badge tone="accent">Owner</Badge> : null}
+          {user.disabled ? <Badge tone="danger">Disabled</Badge> : null}
+        </span>
+      ),
+    },
+    { id: "requests", header: "Requests", align: "end", cell: (user) => user.requestCount },
+    { id: "seen", header: "Last signed in", wideOnly: true, cell: (user) => (user.lastLoginAt ? formatRelative(user.lastLoginAt) : "Never") },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        title="Users"
+        actions={
+          <>
+            {selected.size > 0 ? (
+              <Button icon="shield" onClick={() => setDialog("bulk")}>
+                Permissions of {selected.size}
+              </Button>
+            ) : null}
+            <Button icon="download" onClick={() => setDialog("import")}>
+              Import
+            </Button>
+            <Button variant="primary" icon="plus" onClick={() => setDialog("create")}>
+              Add
+            </Button>
+          </>
+        }
+      />
+      <div className="mb-4 flex flex-wrap items-end gap-3">
+        <SearchBox label="Search users" value={search.q} onSearch={(q) => void navigate({ search: (previous) => ({ ...previous, q, page: 1 }) })} className="min-w-0 flex-1 basis-60" />
+        <div className="w-48">
+          <SelectField label="Order" value={search.sort} onChange={(event) => void navigate({ search: (previous) => ({ ...previous, sort: event.target.value, page: 1 }) })}>
+            <option value="created">First added first</option>
+            <option value="name">By name</option>
+            <option value="requests">Most requests first</option>
+            <option value="lastLogin">Last signed in first</option>
+            <option value="updated">Last changed first</option>
+          </SelectField>
+        </div>
+      </div>
+      <QueryView query={users} loading="Loading users" failure="The users could not be loaded.">
+        {(page) =>
+          page.records.length === 0 ? (
+            <EmptyState icon="users" title="No users found" />
+          ) : (
+            <>
+              <DataList
+                label="Users"
+                columns={columns}
+                rows={page.records}
+                rowKey={(user) => user.id}
+                selection={{
+                  selected,
+                  onChange: (next) => setSelected(new Set([...next].filter((id) => id !== me.user.id))),
+                  label: (user) => `Select ${user.displayName}`,
+                }}
+              />
+              <Pagination page={page.page} pageSize={PAGE} total={page.total} onPage={(next) => void navigate({ search: (previous) => ({ ...previous, page: next }) })} />
+            </>
+          )
+        }
+      </QueryView>
+      {dialog === "create" ? <CreateDialog onClose={() => setDialog(null)} /> : null}
+      {dialog === "import" ? <ImportDialog onClose={() => setDialog(null)} /> : null}
+      {dialog === "bulk" ? (
+        <BulkDialog
+          ids={[...selected].map(Number)}
+          onClose={() => {
+            setDialog(null);
+            setSelected(new Set());
+          }}
+        />
+      ) : null}
+    </>
+  );
+}

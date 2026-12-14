@@ -1,7 +1,19 @@
 import { createRootRoute, createRoute, createRouter, redirect, type SearchSchemaInput, stripSearchParams } from "@tanstack/react-router";
 import { urlBase } from "@/lib/api";
 import type { LogLevel } from "@/lib/shapes";
+import { useCan } from "@/lib/auth";
+import { AuthGate } from "./AuthGate";
 import { Dashboard } from "./pages/Dashboard";
+import { browseSearchFrom, CollectionPage, DiscoverListPage, DiscoverSearchPage, PersonPage } from "./pages/discover/Browse";
+import { DiscoverPage } from "./pages/discover/Discover";
+import { TitleRequestPage } from "./pages/discover/TitleRequest";
+import { IssuePage, IssuesPage } from "./pages/requests/Issues";
+import { RequestsPage } from "./pages/requests/Requests";
+import { MediaServersPage } from "./pages/settings/MediaServers";
+import { UsersSettingsPage } from "./pages/settings/UsersSettings";
+import { ProfilePage } from "./pages/users/Profile";
+import { UserEditPage } from "./pages/users/UserEdit";
+import { UsersPage } from "./pages/users/Users";
 import { AppProfilesPage } from "./pages/indexers/AppProfiles";
 import { HistoryPage as IndexerHistoryPage } from "./pages/indexers/History";
 import { IndexersPage } from "./pages/indexers/Indexers";
@@ -29,7 +41,6 @@ import { StatusPage } from "./pages/system/Status";
 import { TasksPage } from "./pages/system/Tasks";
 import { TitleDetailPage } from "./pages/TitleDetail";
 import { ActivitySection, IndexersSection, SettingsSection, SystemSection } from "./sections";
-import { Shell } from "./Shell";
 
 /** A page number from an address: whole and at least one, whatever was typed there. */
 export function pageFrom(value: unknown): number {
@@ -47,9 +58,77 @@ export function levelFrom(value: unknown): LogLevel | "" {
   return typeof value === "string" && LEVELS.includes(value) ? (value as LogLevel) : "";
 }
 
-const root = createRootRoute({ component: Shell, notFoundComponent: NotFound });
+const root = createRootRoute({ component: AuthGate, notFoundComponent: NotFound });
 
-const home = createRoute({ getParentRoute: () => root, path: "/", component: Dashboard });
+/** Home: the state of the installation for those who run it, Discover for everyone else. */
+function Home() {
+  const can = useCan();
+  return can("MANAGE_SETTINGS") ? <Dashboard /> : <DiscoverPage />;
+}
+
+const home = createRoute({ getParentRoute: () => root, path: "/", component: Home });
+
+const discover = createRoute({ getParentRoute: () => root, path: "discover", component: DiscoverPage });
+const discoverList = createRoute({
+  getParentRoute: () => root,
+  path: "discover/list",
+  component: DiscoverListPage,
+  validateSearch: (search: Record<string, unknown>) => browseSearchFrom(search),
+});
+const discoverSearch = createRoute({
+  getParentRoute: () => root,
+  path: "discover/search",
+  component: DiscoverSearchPage,
+  validateSearch: (search: { q?: string } & SearchSchemaInput) => ({ q: textFrom(search.q) }),
+  search: { middlewares: [stripSearchParams({ q: "" })] },
+});
+const discoverTitle = createRoute({
+  getParentRoute: () => root,
+  path: "discover/title/$mediaType/$id",
+  component: TitleRequestPage,
+  validateSearch: (search: { source?: string } & SearchSchemaInput) => ({ source: textFrom(search.source) }),
+  search: { middlewares: [stripSearchParams({ source: "" })] },
+});
+const discoverPerson = createRoute({ getParentRoute: () => root, path: "discover/person/$id", component: PersonPage });
+const discoverCollection = createRoute({ getParentRoute: () => root, path: "discover/collection/$id", component: CollectionPage });
+
+const requests = createRoute({
+  getParentRoute: () => root,
+  path: "requests",
+  component: RequestsPage,
+  validateSearch: (search: { page?: number; filter?: string; sort?: string; mine?: boolean } & SearchSchemaInput) => ({
+    page: pageFrom(search.page),
+    filter: textFrom(search.filter) || "all",
+    sort: textFrom(search.sort) || "added",
+    mine: search.mine === true || (search.mine as unknown) === "true",
+  }),
+  search: { middlewares: [stripSearchParams({ page: 1, filter: "all", sort: "added", mine: false })] },
+});
+const issues = createRoute({
+  getParentRoute: () => root,
+  path: "issues",
+  component: IssuesPage,
+  validateSearch: (search: { page?: number; filter?: string; sort?: string } & SearchSchemaInput) => ({
+    page: pageFrom(search.page),
+    filter: textFrom(search.filter) || "open",
+    sort: textFrom(search.sort) || "added",
+  }),
+  search: { middlewares: [stripSearchParams({ page: 1, filter: "open", sort: "added" })] },
+});
+const issue = createRoute({ getParentRoute: () => root, path: "issues/$id", component: IssuePage });
+const users = createRoute({
+  getParentRoute: () => root,
+  path: "users",
+  component: UsersPage,
+  validateSearch: (search: { page?: number; q?: string; sort?: string } & SearchSchemaInput) => ({
+    page: pageFrom(search.page),
+    q: textFrom(search.q),
+    sort: textFrom(search.sort) || "created",
+  }),
+  search: { middlewares: [stripSearchParams({ page: 1, q: "", sort: "created" })] },
+});
+const user = createRoute({ getParentRoute: () => root, path: "users/$id", component: UserEditPage });
+const profile = createRoute({ getParentRoute: () => root, path: "profile", component: ProfilePage });
 
 const system = createRoute({ getParentRoute: () => root, path: "system", component: SystemSection });
 const systemIndex = createRoute({
@@ -107,6 +186,8 @@ const tags = createRoute({ getParentRoute: () => settings, path: "tags", compone
 const metadata = createRoute({ getParentRoute: () => settings, path: "metadata", component: MetadataSettingsPage });
 const downloadClients = createRoute({ getParentRoute: () => settings, path: "download-clients", component: DownloadClientsPage });
 const remotePathMappings = createRoute({ getParentRoute: () => settings, path: "remote-path-mappings", component: RemotePathMappingsPage });
+const mediaServers = createRoute({ getParentRoute: () => settings, path: "media-servers", component: MediaServersPage });
+const usersSettings = createRoute({ getParentRoute: () => settings, path: "users", component: UsersSettingsPage });
 
 const activity = createRoute({ getParentRoute: () => root, path: "activity", component: ActivitySection });
 const activityIndex = createRoute({
@@ -157,9 +238,21 @@ const album = createRoute({ getParentRoute: () => root, path: "$area/album/$sour
 
 const routeTree = root.addChildren([
   home,
+  discover,
+  discoverList,
+  discoverSearch,
+  discoverTitle,
+  discoverPerson,
+  discoverCollection,
+  requests,
+  issues,
+  issue,
+  users,
+  user,
+  profile,
   system.addChildren([systemIndex, status, health, tasks, queue, logs, backups]),
   indexers.addChildren([indexersIndex, indexerList, indexerSearch, indexerStats, indexerHistory, indexerProxies, indexerProfiles, indexerSettings]),
-  settings.addChildren([settingsIndex, general, rootFolders, downloadClients, remotePathMappings, tags, metadata]),
+  settings.addChildren([settingsIndex, general, rootFolders, downloadClients, remotePathMappings, tags, metadata, mediaServers, usersSettings]),
   activity.addChildren([activityIndex, activityQueue, activityBlocklist]),
   area,
   title,
