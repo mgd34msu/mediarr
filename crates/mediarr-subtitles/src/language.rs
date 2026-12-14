@@ -1,0 +1,464 @@
+//! Languages as subtitles know them: the ISO 639-1 languages (Bazarr's list, from pycountry)
+//! with their three-letter codes, plus Bazarr's custom languages that the standard has no
+//! code for: Brazilian Portuguese (`pb`), Traditional Chinese (`zt`) and Latin American
+//! Spanish (`ea`). A wanted or found subtitle is a [`SubLang`]: a language, forced or not,
+//! for the hearing impaired or not.
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+/// One language: its two-letter code (the custom ones have made-up codes, as in Bazarr), its
+/// ISO 639-2/T and /B codes, and its English name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Language {
+    pub code2: &'static str,
+    pub code3: &'static str,
+    pub code3b: &'static str,
+    pub name: &'static str,
+    /// The IETF tag files and providers know it by: `pt-BR`, `zh-TW`, `es-MX`; else the code.
+    pub ietf: &'static str,
+}
+
+const ISO: &[(&str, &str, &str, &str)] = &[
+    ("aa", "aar", "aar", "Afar"),
+    ("ab", "abk", "abk", "Abkhazian"),
+    ("af", "afr", "afr", "Afrikaans"),
+    ("ak", "aka", "aka", "Akan"),
+    ("am", "amh", "amh", "Amharic"),
+    ("ar", "ara", "ara", "Arabic"),
+    ("an", "arg", "arg", "Aragonese"),
+    ("as", "asm", "asm", "Assamese"),
+    ("av", "ava", "ava", "Avaric"),
+    ("ae", "ave", "ave", "Avestan"),
+    ("ay", "aym", "aym", "Aymara"),
+    ("az", "aze", "aze", "Azerbaijani"),
+    ("ba", "bak", "bak", "Bashkir"),
+    ("bm", "bam", "bam", "Bambara"),
+    ("be", "bel", "bel", "Belarusian"),
+    ("bn", "ben", "ben", "Bengali"),
+    ("bi", "bis", "bis", "Bislama"),
+    ("bo", "bod", "tib", "Tibetan"),
+    ("bs", "bos", "bos", "Bosnian"),
+    ("br", "bre", "bre", "Breton"),
+    ("bg", "bul", "bul", "Bulgarian"),
+    ("ca", "cat", "cat", "Catalan"),
+    ("cs", "ces", "cze", "Czech"),
+    ("ch", "cha", "cha", "Chamorro"),
+    ("ce", "che", "che", "Chechen"),
+    ("cu", "chu", "chu", "Church Slavic"),
+    ("cv", "chv", "chv", "Chuvash"),
+    ("kw", "cor", "cor", "Cornish"),
+    ("co", "cos", "cos", "Corsican"),
+    ("cr", "cre", "cre", "Cree"),
+    ("cy", "cym", "wel", "Welsh"),
+    ("da", "dan", "dan", "Danish"),
+    ("de", "deu", "ger", "German"),
+    ("dv", "div", "div", "Divehi"),
+    ("dz", "dzo", "dzo", "Dzongkha"),
+    ("el", "ell", "gre", "Greek"),
+    ("en", "eng", "eng", "English"),
+    ("eo", "epo", "epo", "Esperanto"),
+    ("et", "est", "est", "Estonian"),
+    ("eu", "eus", "baq", "Basque"),
+    ("ee", "ewe", "ewe", "Ewe"),
+    ("fo", "fao", "fao", "Faroese"),
+    ("fa", "fas", "per", "Persian"),
+    ("fj", "fij", "fij", "Fijian"),
+    ("fi", "fin", "fin", "Finnish"),
+    ("fr", "fra", "fre", "French"),
+    ("fy", "fry", "fry", "Western Frisian"),
+    ("ff", "ful", "ful", "Fulah"),
+    ("gd", "gla", "gla", "Scottish Gaelic"),
+    ("ga", "gle", "gle", "Irish"),
+    ("gl", "glg", "glg", "Galician"),
+    ("gv", "glv", "glv", "Manx"),
+    ("gn", "grn", "grn", "Guarani"),
+    ("gu", "guj", "guj", "Gujarati"),
+    ("ht", "hat", "hat", "Haitian"),
+    ("ha", "hau", "hau", "Hausa"),
+    ("sh", "hbs", "hbs", "Serbo-Croatian"),
+    ("he", "heb", "heb", "Hebrew"),
+    ("hz", "her", "her", "Herero"),
+    ("hi", "hin", "hin", "Hindi"),
+    ("ho", "hmo", "hmo", "Hiri Motu"),
+    ("hr", "hrv", "hrv", "Croatian"),
+    ("hu", "hun", "hun", "Hungarian"),
+    ("hy", "hye", "arm", "Armenian"),
+    ("ig", "ibo", "ibo", "Igbo"),
+    ("io", "ido", "ido", "Ido"),
+    ("ii", "iii", "iii", "Sichuan Yi"),
+    ("iu", "iku", "iku", "Inuktitut"),
+    ("ie", "ile", "ile", "Interlingue"),
+    ("ia", "ina", "ina", "Interlingua (International Auxiliary Language Association)"),
+    ("id", "ind", "ind", "Indonesian"),
+    ("ik", "ipk", "ipk", "Inupiaq"),
+    ("is", "isl", "ice", "Icelandic"),
+    ("it", "ita", "ita", "Italian"),
+    ("jv", "jav", "jav", "Javanese"),
+    ("ja", "jpn", "jpn", "Japanese"),
+    ("kl", "kal", "kal", "Kalaallisut"),
+    ("kn", "kan", "kan", "Kannada"),
+    ("ks", "kas", "kas", "Kashmiri"),
+    ("ka", "kat", "geo", "Georgian"),
+    ("kr", "kau", "kau", "Kanuri"),
+    ("kk", "kaz", "kaz", "Kazakh"),
+    ("km", "khm", "khm", "Khmer"),
+    ("ki", "kik", "kik", "Kikuyu"),
+    ("rw", "kin", "kin", "Kinyarwanda"),
+    ("ky", "kir", "kir", "Kirghiz"),
+    ("kv", "kom", "kom", "Komi"),
+    ("kg", "kon", "kon", "Kongo"),
+    ("ko", "kor", "kor", "Korean"),
+    ("kj", "kua", "kua", "Kuanyama"),
+    ("ku", "kur", "kur", "Kurdish"),
+    ("lo", "lao", "lao", "Lao"),
+    ("la", "lat", "lat", "Latin"),
+    ("lv", "lav", "lav", "Latvian"),
+    ("li", "lim", "lim", "Limburgan"),
+    ("ln", "lin", "lin", "Lingala"),
+    ("lt", "lit", "lit", "Lithuanian"),
+    ("lb", "ltz", "ltz", "Luxembourgish"),
+    ("lu", "lub", "lub", "Luba-Katanga"),
+    ("lg", "lug", "lug", "Ganda"),
+    ("mh", "mah", "mah", "Marshallese"),
+    ("ml", "mal", "mal", "Malayalam"),
+    ("mr", "mar", "mar", "Marathi"),
+    ("mk", "mkd", "mac", "Macedonian"),
+    ("mg", "mlg", "mlg", "Malagasy"),
+    ("mt", "mlt", "mlt", "Maltese"),
+    ("mn", "mon", "mon", "Mongolian"),
+    ("mi", "mri", "mao", "Maori"),
+    ("ms", "msa", "may", "Malay (macrolanguage)"),
+    ("my", "mya", "bur", "Burmese"),
+    ("na", "nau", "nau", "Nauru"),
+    ("nv", "nav", "nav", "Navajo"),
+    ("nr", "nbl", "nbl", "South Ndebele"),
+    ("nd", "nde", "nde", "North Ndebele"),
+    ("ng", "ndo", "ndo", "Ndonga"),
+    ("ne", "nep", "nep", "Nepali (macrolanguage)"),
+    ("nl", "nld", "dut", "Dutch"),
+    ("nn", "nno", "nno", "Norwegian Nynorsk"),
+    ("nb", "nob", "nob", "Norwegian Bokmål"),
+    ("no", "nor", "nor", "Norwegian"),
+    ("ny", "nya", "nya", "Chichewa"),
+    ("oc", "oci", "oci", "Occitan (post 1500)"),
+    ("oj", "oji", "oji", "Ojibwa"),
+    ("or", "ori", "ori", "Oriya (macrolanguage)"),
+    ("om", "orm", "orm", "Oromo"),
+    ("os", "oss", "oss", "Ossetian"),
+    ("pa", "pan", "pan", "Panjabi"),
+    ("pi", "pli", "pli", "Pali"),
+    ("pl", "pol", "pol", "Polish"),
+    ("pt", "por", "por", "Portuguese"),
+    ("ps", "pus", "pus", "Pushto"),
+    ("qu", "que", "que", "Quechua"),
+    ("rm", "roh", "roh", "Romansh"),
+    ("ro", "ron", "rum", "Romanian"),
+    ("rn", "run", "run", "Rundi"),
+    ("ru", "rus", "rus", "Russian"),
+    ("sg", "sag", "sag", "Sango"),
+    ("sa", "san", "san", "Sanskrit"),
+    ("si", "sin", "sin", "Sinhala"),
+    ("sk", "slk", "slo", "Slovak"),
+    ("sl", "slv", "slv", "Slovenian"),
+    ("se", "sme", "sme", "Northern Sami"),
+    ("sm", "smo", "smo", "Samoan"),
+    ("sn", "sna", "sna", "Shona"),
+    ("sd", "snd", "snd", "Sindhi"),
+    ("so", "som", "som", "Somali"),
+    ("st", "sot", "sot", "Southern Sotho"),
+    ("es", "spa", "spa", "Spanish"),
+    ("sq", "sqi", "alb", "Albanian"),
+    ("sc", "srd", "srd", "Sardinian"),
+    ("sr", "srp", "srp", "Serbian"),
+    ("ss", "ssw", "ssw", "Swati"),
+    ("su", "sun", "sun", "Sundanese"),
+    ("sw", "swa", "swa", "Swahili (macrolanguage)"),
+    ("sv", "swe", "swe", "Swedish"),
+    ("ty", "tah", "tah", "Tahitian"),
+    ("ta", "tam", "tam", "Tamil"),
+    ("tt", "tat", "tat", "Tatar"),
+    ("te", "tel", "tel", "Telugu"),
+    ("tg", "tgk", "tgk", "Tajik"),
+    ("tl", "tgl", "tgl", "Tagalog"),
+    ("th", "tha", "tha", "Thai"),
+    ("ti", "tir", "tir", "Tigrinya"),
+    ("to", "ton", "ton", "Tonga (Tonga Islands)"),
+    ("tn", "tsn", "tsn", "Tswana"),
+    ("ts", "tso", "tso", "Tsonga"),
+    ("tk", "tuk", "tuk", "Turkmen"),
+    ("tr", "tur", "tur", "Turkish"),
+    ("tw", "twi", "twi", "Twi"),
+    ("ug", "uig", "uig", "Uighur"),
+    ("uk", "ukr", "ukr", "Ukrainian"),
+    ("ur", "urd", "urd", "Urdu"),
+    ("uz", "uzb", "uzb", "Uzbek"),
+    ("ve", "ven", "ven", "Venda"),
+    ("vi", "vie", "vie", "Vietnamese"),
+    ("vo", "vol", "vol", "Volapük"),
+    ("wa", "wln", "wln", "Walloon"),
+    ("wo", "wol", "wol", "Wolof"),
+    ("xh", "xho", "xho", "Xhosa"),
+    ("yi", "yid", "yid", "Yiddish"),
+    ("yo", "yor", "yor", "Yoruba"),
+    ("za", "zha", "zha", "Zhuang"),
+    ("zh", "zho", "chi", "Chinese Simplified"),
+    ("zu", "zul", "zul", "Zulu"),
+];
+
+/// Bazarr's custom languages: (code2, code3, name, ietf, official code2).
+const CUSTOM: &[(&str, &str, &str, &str, &str)] = &[
+    ("pb", "pob", "Portuguese (Brazil)", "pt-BR", "pt"),
+    ("zt", "zht", "Chinese Traditional", "zh-TW", "zh"),
+    ("ea", "spl", "Spanish (Latino)", "es-MX", "es"),
+];
+
+fn all_languages() -> &'static [Language] {
+    static ALL: std::sync::OnceLock<Vec<Language>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut list: Vec<Language> = ISO
+            .iter()
+            .map(|&(code2, code3, code3b, name)| Language { code2, code3, code3b, name, ietf: code2 })
+            .collect();
+        list.extend(CUSTOM.iter().map(|&(code2, code3, name, ietf, _)| Language {
+            code2,
+            code3,
+            code3b: code3,
+            name,
+            ietf,
+        }));
+        list.sort_by(|a, b| a.name.cmp(b.name));
+        list
+    })
+}
+
+impl Language {
+    /// Every language, by name.
+    pub fn all() -> &'static [Language] {
+        all_languages()
+    }
+
+    pub fn from_code2(code: &str) -> Option<Language> {
+        let code = code.trim().to_ascii_lowercase();
+        all_languages().iter().copied().find(|l| l.code2 == code)
+    }
+
+    /// By ISO 639-2 code, terminological or bibliographic, or a custom three-letter code.
+    pub fn from_code3(code: &str) -> Option<Language> {
+        let code = code.trim().to_ascii_lowercase();
+        all_languages().iter().copied().find(|l| l.code3 == code || l.code3b == code)
+    }
+
+    pub fn from_name(name: &str) -> Option<Language> {
+        let name = name.trim();
+        all_languages()
+            .iter()
+            .copied()
+            .find(|l| l.name.eq_ignore_ascii_case(name))
+            .or_else(|| match name.to_ascii_lowercase().as_str() {
+                "chinese" | "chinese (simplified)" | "simplified chinese" => Language::from_code2("zh"),
+                "chinese (traditional)" | "traditional chinese" => Language::from_code2("zt"),
+                "brazilian" | "portuguese (brazilian)" | "brazilian portuguese" | "portuguese-br" => {
+                    Language::from_code2("pb")
+                }
+                "spanish (latin america)" | "latin american spanish" | "spanish (latin american)" | "latino" => {
+                    Language::from_code2("ea")
+                }
+                "modern greek" | "greek (modern)" => Language::from_code2("el"),
+                "farsi" | "farsi/persian" => Language::from_code2("fa"),
+                "serbo-croatian" => Language::from_code2("sh"),
+                "norwegian bokmal" | "norwegian bokmål" => Language::from_code2("nb"),
+                "flemish" => Language::from_code2("nl"),
+                _ => None,
+            })
+    }
+
+    /// From an IETF tag (`pt-BR`, `zh-Hant`, `es-419`, `en`), a two- or three-letter code, or a
+    /// name: the forms providers and files use.
+    pub fn parse(text: &str) -> Option<Language> {
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let lower = text.to_ascii_lowercase().replace('_', "-");
+        match lower.as_str() {
+            "pt-br" | "pob" | "pb" | "pt-brazil" | "por-br" => return Language::from_code2("pb"),
+            "pt-pt" | "por-pt" => return Language::from_code2("pt"),
+            "zh-tw" | "zh-hant" | "zh-hk" | "zht" | "zt" | "cht" | "zh-hant-tw" | "chi-tw" => {
+                return Language::from_code2("zt");
+            }
+            "zh-cn" | "zh-hans" | "zh-sg" | "zhs" | "chs" | "zh-hans-cn" | "chi-cn" => {
+                return Language::from_code2("zh");
+            }
+            "es-mx" | "es-419" | "es-la" | "spl" | "ea" | "es-ar" | "es-co" | "es-cl" | "es-us" => {
+                return Language::from_code2("ea");
+            }
+            "es-es" => return Language::from_code2("es"),
+            _ => {}
+        }
+        let base = lower.split('-').next().unwrap_or_default();
+        match base.len() {
+            2 => Language::from_code2(base),
+            3 => Language::from_code3(base),
+            _ => None,
+        }
+        .or_else(|| Language::from_name(text))
+    }
+
+    /// The code subtitle file names carry: the IETF tag, or with `m49` the UN M.49 form for
+    /// regional variants (`es-419`).
+    pub fn file_code(&self, m49: bool) -> &'static str {
+        if m49 && self.code2 == "ea" {
+            return "es-419";
+        }
+        self.ietf
+    }
+
+    /// The standard language behind a custom one: `pt` for `pb`.
+    pub fn official_code2(&self) -> &'static str {
+        CUSTOM.iter().find(|c| c.0 == self.code2).map(|c| c.4).unwrap_or(self.code2)
+    }
+
+    /// The standard ISO 639-2/B code behind it, as most providers want it.
+    pub fn official_code3b(&self) -> &'static str {
+        Language::from_code2(self.official_code2()).map(|l| l.code3b).unwrap_or(self.code3b)
+    }
+
+    pub fn official_code3(&self) -> &'static str {
+        Language::from_code2(self.official_code2()).map(|l| l.code3).unwrap_or(self.code3)
+    }
+
+    pub fn is_custom(&self) -> bool {
+        CUSTOM.iter().any(|c| c.0 == self.code2)
+    }
+}
+
+/// How a language is shown in the API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleLanguage {
+    pub code2: String,
+    pub code3: String,
+    pub code3b: String,
+    pub name: String,
+}
+
+impl From<Language> for SubtitleLanguage {
+    fn from(l: Language) -> Self {
+        Self { code2: l.code2.into(), code3: l.code3.into(), code3b: l.code3b.into(), name: l.name.into() }
+    }
+}
+
+/// A language with the two marks a subtitle carries: forced (foreign parts only) and for the
+/// hearing impaired. Written `en`, `en:forced` or `en:hi`, as Bazarr writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SubLang {
+    pub language: Language,
+    pub forced: bool,
+    pub hi: bool,
+}
+
+impl SubLang {
+    pub fn new(language: Language, forced: bool, hi: bool) -> Self {
+        Self { language, forced, hi }
+    }
+
+    pub fn plain(language: Language) -> Self {
+        Self { language, forced: false, hi: false }
+    }
+
+    pub fn code(&self) -> &'static str {
+        self.language.code2
+    }
+
+    /// `en`, `en:forced` or `en:hi`.
+    pub fn key(&self) -> String {
+        if self.forced {
+            format!("{}:forced", self.language.code2)
+        } else if self.hi {
+            format!("{}:hi", self.language.code2)
+        } else {
+            self.language.code2.to_string()
+        }
+    }
+
+    pub fn parse_key(text: &str) -> Option<SubLang> {
+        let mut parts = text.split(':');
+        let language = Language::from_code2(parts.next()?)?;
+        let mark = parts.next().unwrap_or_default().to_ascii_lowercase();
+        Some(SubLang { language, forced: mark == "forced", hi: mark == "hi" })
+    }
+
+    /// `English`, `English (forced)`, `English (HI)`.
+    pub fn label(&self) -> String {
+        if self.forced {
+            format!("{} (forced)", self.language.name)
+        } else if self.hi {
+            format!("{} (HI)", self.language.name)
+        } else {
+            self.language.name.to_string()
+        }
+    }
+
+    /// The same language and marks as `other`, the language compared as itself.
+    pub fn same_as(&self, other: &SubLang) -> bool {
+        self.language.code2 == other.language.code2 && self.forced == other.forced && self.hi == other.hi
+    }
+}
+
+/// Words that mark a subtitle file as for the hearing impaired.
+pub const HI_MARKS: &[&str] = &["hi", "sdh", "cc"];
+/// Words that mark a subtitle file as forced.
+pub const FORCED_MARKS: &[&str] = &["forced", "foreign"];
+
+/// What the end of a subtitle file name says about it, given the name of the video it belongs
+/// to: `Movie.en.hi.srt` is English for the hearing impaired. Bazarr reads the same tokens.
+pub fn parse_file_name(video_stem: &str, file_name: &str) -> Option<SubLang> {
+    let lower = file_name.to_lowercase();
+    let stem = video_stem.to_lowercase();
+    let without_ext = lower.rsplit_once('.').map(|(head, _)| head).unwrap_or(&lower);
+    let rest = without_ext.strip_prefix(&stem).unwrap_or(without_ext);
+    let tokens: Vec<&str> = rest.split(['.', '_', ' ', '[', ']', '(', ')']).filter(|t| !t.is_empty()).collect();
+    let mut forced = false;
+    let mut hi = false;
+    let mut language = None;
+    for token in tokens.iter().rev() {
+        if FORCED_MARKS.contains(token) {
+            forced = true;
+            continue;
+        }
+        if HI_MARKS.contains(token) {
+            hi = true;
+            continue;
+        }
+        if language.is_none() {
+            if let Some(found) = custom_suffix(token).or_else(|| Language::parse(token)) {
+                language = Some(found);
+            }
+        }
+    }
+    language.map(|language| SubLang { language, forced, hi: hi && !forced })
+}
+
+/// The custom languages' many spellings in file names (Bazarr's `_extensions`).
+fn custom_suffix(token: &str) -> Option<Language> {
+    const TRADITIONAL: &[&str] =
+        &["cht", "tc", "zh-tw", "zht", "zh-hant", "zhhant", "zh_hant", "hant", "big5", "traditional", "繁體中文", "繁", "雙語"];
+    const SIMPLIFIED: &[&str] =
+        &["chs", "sc", "zhs", "zh-hans", "hans", "zh_hans", "zhhans", "gb", "simplified", "简体中文", "简", "双语"];
+    const BRAZIL: &[&str] = &["pt-br", "pob", "pb", "brazilian", "brasil", "brazil"];
+    const LATINO: &[&str] = &["es-mx", "es-419", "spl", "ea", "latino", "latam"];
+    if TRADITIONAL.contains(&token) {
+        return Language::from_code2("zt");
+    }
+    if SIMPLIFIED.contains(&token) {
+        return Language::from_code2("zh");
+    }
+    if BRAZIL.contains(&token) {
+        return Language::from_code2("pb");
+    }
+    if LATINO.contains(&token) {
+        return Language::from_code2("ea");
+    }
+    None
+}

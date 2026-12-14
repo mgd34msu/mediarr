@@ -1,0 +1,227 @@
+//! What many providers share: reading HTML, comparing titles, guessing matches from release
+//! names.
+
+use std::sync::LazyLock;
+
+use mediarr_releases::ReleaseKind;
+use scraper::{ElementRef, Html, Selector};
+
+use crate::score::{Matches, guess_matches};
+use crate::video::{Guess, Video, sanitize, sanitize_release_group};
+
+/// A CSS selector known to be valid.
+pub fn sel(selector: &str) -> Selector {
+    Selector::parse(selector).unwrap_or_else(|e| panic!("invalid selector {selector:?}: {e}"))
+}
+
+pub fn parse_html(text: &str) -> Html {
+    Html::parse_document(text)
+}
+
+/// The text of an element, its whitespace collapsed.
+pub fn text(el: ElementRef<'_>) -> String {
+    collapse(&el.text().collect::<Vec<_>>().join(" "))
+}
+
+pub fn collapse(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn attr(el: ElementRef<'_>, name: &str) -> Option<String> {
+    el.value().attr(name).map(|v| v.trim().to_string())
+}
+
+/// The first element matching the selector under `el`.
+pub fn first<'a>(el: ElementRef<'a>, selector: &str) -> Option<ElementRef<'a>> {
+    el.select(&sel(selector)).next()
+}
+
+pub fn all<'a>(el: ElementRef<'a>, selector: &str) -> Vec<ElementRef<'a>> {
+    el.select(&sel(selector)).collect()
+}
+
+pub fn doc_first<'a>(doc: &'a Html, selector: &str) -> Option<ElementRef<'a>> {
+    doc.select(&sel(selector)).next()
+}
+
+pub fn doc_all<'a>(doc: &'a Html, selector: &str) -> Vec<ElementRef<'a>> {
+    doc.select(&sel(selector)).collect()
+}
+
+/// A link made absolute against the page it was found on.
+pub fn absolute(base: &str, href: &str) -> String {
+    match url::Url::parse(base).and_then(|b| b.join(href)) {
+        Ok(url) => url.to_string(),
+        Err(_) => href.to_string(),
+    }
+}
+
+/// Encodes a value for a URL path or query.
+pub fn encode(text: &str) -> String {
+    url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
+}
+
+/// A title reduced to what tells titles apart: lower case, letters and digits only.
+pub fn simple(text: &str) -> String {
+    sanitize(text).replace(' ', "")
+}
+
+/// Whether a provider's title is one of the video's titles.
+pub fn same_title(video: &Video, title: &str) -> bool {
+    let wanted = simple(title);
+    !wanted.is_empty() && video.titles().iter().any(|t| simple(t) == wanted)
+}
+
+/// The kind of release name a video has.
+pub fn release_kind(video: &Video) -> ReleaseKind {
+    if video.is_movie() { ReleaseKind::Movie } else { ReleaseKind::Episode }
+}
+
+/// The matches all of a subtitle's release names together give (Bazarr's `update_matches`).
+pub fn release_matches(video: &Video, releases: &[String]) -> Matches {
+    let kind = release_kind(video);
+    let mut matches = Matches::new();
+    let group = video.release_group.as_deref().map(sanitize_release_group).filter(|g| !g.is_empty());
+    for release in releases {
+        for part in release.split('\n').map(str::trim).filter(|p| !p.is_empty()) {
+            let sanitized = sanitize_release_group(part);
+            matches.extend(guess_matches(video, &Guess::parse(kind, part), false));
+            if let Some(group) = &group
+                && !matches.contains("release_group")
+                && regex::Regex::new(&format!(r"\b({})\b", regex::escape(group)))
+                    .map(|r| r.is_match(&sanitized))
+                    .unwrap_or(false)
+            {
+                matches.insert("release_group".into());
+            }
+        }
+    }
+    matches
+}
+
+/// Matches a provider gives by the ids it searched with.
+pub fn id_matches(video: &Video, imdb: bool, tvdb: bool) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if imdb {
+        out.push(if video.is_movie() { "imdb_id" } else { "series_imdb_id" });
+    }
+    if tvdb && video.is_episode() {
+        out.push("series_tvdb_id");
+    }
+    out
+}
+
+/// The season and episode numbers in a text like `S01E02`, `1x02`.
+pub fn season_episode(text: &str) -> Option<(i32, i32)> {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)s(\d{1,3})[ ._-]*e(\d{1,4})|\b(\d{1,2})x(\d{1,3})\b").unwrap_or_else(|e| panic!("{e}"))
+    });
+    let caps = RE.captures(text)?;
+    let season = caps.get(1).or(caps.get(3))?.as_str().parse().ok()?;
+    let episode = caps.get(2).or(caps.get(4))?.as_str().parse().ok()?;
+    Some((season, episode))
+}
+
+/// The first four-digit year in a text.
+pub fn year_in(text: &str) -> Option<i32> {
+    static RE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\b(19\d{2}|20\d{2})\b").unwrap_or_else(|e| panic!("{e}")));
+    RE.captures(text).and_then(|c| c.get(1)).and_then(|m| m.as_str().parse().ok())
+}
+
+/// Matches on the series, season and episode, when the provider's ones are the video's.
+pub fn episode_matches(video: &Video, series: Option<&str>, season: Option<i32>, episode: Option<i32>) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if video.is_episode() {
+        if series.is_some_and(|s| same_title(video, s)) {
+            out.push("series");
+        }
+        if season.is_some() && season == video.season {
+            out.push("season");
+        }
+        if episode.is_some() && episode == video.episode {
+            out.push("episode");
+        }
+    }
+    out
+}
+
+/// Matches on the film's title and year.
+pub fn movie_matches(video: &Video, title: Option<&str>, year: Option<i32>) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if title.is_some_and(|t| same_title(video, t)) {
+        out.push(if video.is_movie() { "title" } else { "series" });
+    }
+    if year.is_some() && year == video.year {
+        out.push("year");
+    }
+    out
+}
+
+/// The IMDb id with its `tt`, zero-padded to seven digits.
+pub fn imdb_tt(number: u64) -> String {
+    format!("tt{number:07}")
+}
+
+/// A value from a JSON object as text, whatever its type.
+pub fn jstr(value: &serde_json::Value, key: &str) -> String {
+    match value.get(key) {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    }
+}
+
+pub fn jint(value: &serde_json::Value, key: &str) -> Option<i64> {
+    match value.get(key) {
+        Some(serde_json::Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        Some(serde_json::Value::String(s)) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+pub fn jbool(value: &serde_json::Value, key: &str) -> bool {
+    match value.get(key) {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
+        Some(serde_json::Value::String(s)) => matches!(s.to_lowercase().as_str(), "true" | "1" | "yes"),
+        _ => false,
+    }
+}
+
+/// The items of a JSON array under a key.
+pub fn jarr<'a>(value: &'a serde_json::Value, key: &str) -> &'a [serde_json::Value] {
+    value.get(key).and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or(&[])
+}
+
+/// The number in a text such as `12 downloads`.
+pub fn number_in(text: &str) -> Option<i64> {
+    let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+/// Whether a release name or comment says the subtitle is for the hearing impaired.
+pub fn says_hi(text: &str) -> bool {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(hi|sdh|cc|hearing[ ._-]?impaired|closed[ ._-]?captions?)\b").unwrap_or_else(|e| panic!("{e}"))
+    });
+    RE.is_match(text)
+}
+
+/// Whether a release name or comment says the subtitle is forced.
+pub fn says_forced(text: &str) -> bool {
+    static RE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)\b(forced|foreign)\b").unwrap_or_else(|e| panic!("{e}")));
+    RE.is_match(text)
+}
+
+/// The query a name search uses: title, and the season and episode for an episode.
+pub fn name_query(video: &Video) -> String {
+    match (video.is_episode(), video.season, video.episode) {
+        (true, Some(s), Some(e)) => format!("{} S{s:02}E{e:02}", video.title),
+        _ => match video.year {
+            Some(y) => format!("{} {y}", video.title),
+            None => video.title.clone(),
+        },
+    }
+}
