@@ -1,0 +1,80 @@
+# Mediarr as a systemd service, running as its own user with a read-only view of the system.
+#
+# Install (see docs/install.md):
+#   install -m 0755 mediarr /usr/local/bin/mediarr
+#   install -m 0644 mediarr.sysusers /usr/lib/sysusers.d/mediarr.conf
+#   install -m 0644 mediarr.tmpfiles /usr/lib/tmpfiles.d/mediarr.conf
+#   install -m 0644 mediarr.service  /etc/systemd/system/mediarr.service
+#   install -m 0640 -g mediarr mediarr.env /etc/mediarr/mediarr.env   (after systemd-sysusers)
+#   systemd-sysusers && systemd-tmpfiles --create && systemctl daemon-reload
+#   systemctl enable --now mediarr
+#
+# Mediarr may only write to its data directory and to the folders named in ReadWritePaths.
+# Add every root folder of your library and every download folder it imports from, either
+# here or, better, in a drop-in that survives upgrades (systemctl edit mediarr):
+#
+#   [Service]
+#   ReadWritePaths=/srv/media /srv/downloads
+
+[Unit]
+Description=Mediarr: movies, series, music, indexers, subtitles and requests
+Documentation=man:systemd.exec(5)
+After=network-online.target
+Wants=network-online.target
+# With PostgreSQL on this machine, start after it:
+# After=network-online.target postgresql.service
+
+[Service]
+Type=exec
+User=mediarr
+Group=mediarr
+# Group-writable files, so that a download client in the same group can work with them.
+UMask=0002
+
+Environment=MEDIARR_DATA_DIR=/var/lib/mediarr
+EnvironmentFile=-/etc/mediarr/mediarr.env
+ExecStart=/usr/local/bin/mediarr
+Restart=on-failure
+RestartSec=5
+# Running commands get 20 seconds to end on a stop; the rest is for closing the database.
+TimeoutStopSec=45
+
+# The data directory, made and owned by systemd for the service user.
+StateDirectory=mediarr
+StateDirectoryMode=0750
+
+# The media root folders and download folders Mediarr works in. Lines starting with "-" are
+# skipped when the folder does not exist. Edit these for your library.
+ReadWritePaths=-/srv/media
+ReadWritePaths=-/srv/downloads
+
+# Hardening.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Netlink is how the network addresses of the machine are listed.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

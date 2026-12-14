@@ -1,0 +1,8 @@
+# sysusers.d(5): the system user and group Mediarr runs as.
+# Install as /usr/lib/sysusers.d/mediarr.conf, then run systemd-sysusers.
+#
+# To share files with a download client or media server, put both in one group, for example
+# a group named media (uncomment, and give the same group to the other services):
+#   g media -
+#   m mediarr media
+u mediarr - "Mediarr" /var/lib/mediarr /usr/sbin/nologin

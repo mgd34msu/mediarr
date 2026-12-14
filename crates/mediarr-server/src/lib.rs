@@ -377,6 +377,17 @@ pub async fn serve(
     store_log_of(&core);
     let config = core.config().clone();
     core.start(&Background::default()).await?;
+    if let Some(users) = core.service::<mediarr_users::Users>() {
+        let auth = users.auth_settings();
+        if auth.method == mediarr_users::settings::AuthMethod::External && auth.trusted_proxies.is_empty() {
+            tracing::warn!(
+                "sign-in is external but no trusted proxy is named, so nobody can sign in through a proxy; name it with --trusted-proxy"
+            );
+        }
+        if config.auth.method.is_some() {
+            tracing::info!(method = ?auth.method, "the sign-in method is fixed by the configuration");
+        }
+    }
     tracing::info!(
         %address,
         url_base = %config.url_base,
@@ -420,7 +431,21 @@ pub async fn stop_signal() {
             Err(_) => std::future::pending::<()>().await,
         }
     };
-    #[cfg(not(unix))]
+    // A Windows console being closed, or the machine shutting down; a service wrapper stops
+    // the program with Ctrl-C.
+    #[cfg(windows)]
+    let terminate = async {
+        match (tokio::signal::windows::ctrl_close(), tokio::signal::windows::ctrl_shutdown()) {
+            (Ok(mut close), Ok(mut shutdown)) => {
+                tokio::select! {
+                    _ = close.recv() => {}
+                    _ = shutdown.recv() => {}
+                }
+            }
+            _ => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(any(unix, windows)))]
     let terminate = std::future::pending::<()>();
     tokio::select! {
         () = ctrl_c => {}

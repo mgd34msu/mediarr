@@ -1,0 +1,40 @@
+# Mediarr with Docker Compose, keeping its data in SQLite inside /config.
+#
+#   docker compose up -d --build
+#
+# For PostgreSQL instead of SQLite, add the second file, which starts a PostgreSQL server for
+# Mediarr alone:
+#
+#   docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres.yml up -d --build
+#
+# The host paths on the left of each volume are examples: change them to where your data
+# directory, media and downloads are. See docs/install.md.
+
+services:
+  mediarr:
+    image: mediarr:latest
+    build:
+      context: .
+    container_name: mediarr
+    restart: unless-stopped
+    environment:
+      # Who Mediarr runs as and how it creates files: the owner of your media folders.
+      PUID: "1000"
+      PGID: "1000"
+      UMASK: "002"
+      TZ: "Etc/UTC"
+      # Host names Mediarr is opened under, besides IP addresses and localhost.
+      MEDIARR_ALLOWED_HOSTS: "mediarr.example.com"
+      # Behind a reverse proxy under a path, for example /mediarr:
+      # MEDIARR_URL_BASE: "/mediarr"
+      # The reverse proxy whose X-Forwarded-* headers are believed (an address or a network):
+      # MEDIARR_TRUSTED_PROXIES: "172.16.0.0/12"
+    volumes:
+      # Mediarr's data directory: database, logs, caches, backups, config.toml.
+      - ./config:/config
+      # Media and downloads. Mount them at the same paths your download client sees, so that
+      # finished downloads are found without remote path mappings.
+      - /srv/media:/media
+      - /srv/downloads:/downloads
+    ports:
+      - "7979:7979"

@@ -87,7 +87,29 @@ pub struct Config {
     pub safe_mode: bool,
     /// How many commands may run at once.
     pub workers: usize,
+    /// Sign-in values fixed by the operator, which win over the stored sign-in settings.
+    pub auth: AuthConfig,
 }
+
+/// Sign-in values given on the command line, in the environment or in the configuration file.
+///
+/// The sign-in settings themselves are stored in the database and changed in the interface;
+/// these take precedence over them, so that an installation behind a reverse proxy can be set
+/// up before it is first opened, and so that an operator locked out by a broken proxy can get
+/// back in by restarting with another method.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuthConfig {
+    /// `none`, `basic`, `forms` or `external`; none keeps the stored method.
+    pub method: Option<String>,
+    /// Addresses or networks of reverse proxies whose forwarded headers are believed, added to
+    /// the stored ones.
+    pub trusted_proxies: Vec<String>,
+    /// The header a trusted proxy names the signed-in user in; none keeps the stored one.
+    pub user_header: Option<String>,
+}
+
+/// The sign-in methods [`AuthConfig::method`] can name.
+pub const AUTH_METHODS: &[&str] = &["none", "basic", "forms", "external"];
 
 /// Which database holds the application's data.
 #[derive(Clone, PartialEq, Eq)]
@@ -135,6 +157,9 @@ pub struct Overrides {
     pub log_level: Option<LogLevel>,
     pub safe_mode: Option<bool>,
     pub workers: Option<usize>,
+    pub auth_method: Option<String>,
+    pub trusted_proxies: Option<Vec<String>>,
+    pub auth_user_header: Option<String>,
 }
 
 /// The configuration file. Every key is optional; a key that is not known is an error, so a
@@ -151,6 +176,19 @@ pub struct FileConfig {
     pub database: DatabaseSection,
     #[serde(default)]
     pub log: LogSection,
+    #[serde(default)]
+    pub auth: AuthSection,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct AuthSection {
+    /// `none`, `basic`, `forms` or `external`.
+    pub method: Option<String>,
+    /// Addresses or networks of trusted reverse proxies.
+    pub trusted_proxies: Option<Vec<String>>,
+    /// The header a trusted proxy names the signed-in user in.
+    pub user_header: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
@@ -219,6 +257,66 @@ pub fn normalize_hosts(raw: &[String]) -> Result<Vec<String>> {
     Ok(hosts)
 }
 
+/// Whether `text` is an address, or a network written as an address and a prefix length.
+fn is_network(text: &str) -> bool {
+    let (address, bits) = match text.split_once('/') {
+        Some((address, bits)) => (address, Some(bits)),
+        None => (text, None),
+    };
+    let Ok(address) = address.parse::<IpAddr>() else { return false };
+    let max = if address.is_ipv4() { 32 } else { 128 };
+    bits.is_none_or(|bits| bits.parse::<u8>().is_ok_and(|bits| bits <= max))
+}
+
+/// Checks and tidies the sign-in values given to the process.
+pub fn normalize_auth(
+    method: Option<&str>,
+    trusted_proxies: &[String],
+    user_header: Option<&str>,
+) -> Result<AuthConfig> {
+    let method = match method.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(raw) => {
+            let lower = raw.to_ascii_lowercase();
+            if !AUTH_METHODS.contains(&lower.as_str()) {
+                return Err(Error::invalid(format!(
+                    "auth method {raw:?} is not one of none, basic, forms or external"
+                )));
+            }
+            Some(lower)
+        }
+        None => None,
+    };
+    let mut proxies = Vec::new();
+    for entry in trusted_proxies {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if !is_network(entry) {
+            return Err(Error::invalid(format!(
+                "trusted proxy {entry:?} is not an address or a network like 192.168.1.0/24"
+            )));
+        }
+        if !proxies.iter().any(|p| p == entry) {
+            proxies.push(entry.to_string());
+        }
+    }
+    let user_header = match user_header.map(str::trim).filter(|h| !h.is_empty()) {
+        Some(header) => {
+            if header.len() > 100
+                || !header.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return Err(Error::invalid(format!(
+                    "auth user header {header:?} is not a header name, like Remote-User"
+                )));
+            }
+            Some(header.to_string())
+        }
+        None => None,
+    };
+    Ok(AuthConfig { method, trusted_proxies: proxies, user_header })
+}
+
 pub fn normalize_url_base(raw: &str) -> Result<String> {
     let trimmed = raw.trim().trim_matches('/');
     if trimmed.is_empty() {
@@ -275,6 +373,11 @@ impl Config {
         let url_base = normalize_url_base(
             overrides.url_base.as_deref().or(from_file.server.url_base.as_deref()).unwrap_or(""),
         )?;
+        let auth = normalize_auth(
+            overrides.auth_method.as_deref().or(from_file.auth.method.as_deref()),
+            overrides.trusted_proxies.as_deref().or(from_file.auth.trusted_proxies.as_deref()).unwrap_or(&[]),
+            overrides.auth_user_header.as_deref().or(from_file.auth.user_header.as_deref()),
+        )?;
 
         // The database: the most specific source that names one wins as a whole, so that a
         // PostgreSQL URL in the environment is not combined with a SQLite path from the file.
@@ -329,6 +432,7 @@ impl Config {
             log_level: overrides.log_level.or(from_file.log.level).unwrap_or_default(),
             safe_mode: overrides.safe_mode.or(from_file.safe_mode).unwrap_or(false),
             workers,
+            auth,
         })
     }
 

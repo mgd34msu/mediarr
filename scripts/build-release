@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Builds release archives of Mediarr for Linux: the web interface, then one binary per target
+# with the interface inside it, packed with the licence, the documentation and the service
+# files into target/dist/mediarr-<version>-<target>.tar.gz.
+#
+#   scripts/build-release                          x86_64 and aarch64
+#   scripts/build-release x86_64-unknown-linux-gnu one target
+#
+# Targets:
+#   x86_64-unknown-linux-gnu    aarch64-unknown-linux-gnu    (glibc 2.28 or newer)
+#   x86_64-unknown-linux-musl   aarch64-unknown-linux-musl   (fully static)
+#
+# A target of another architecture than this machine's is cross-compiled with cargo-zigbuild
+# when it is installed (cargo install cargo-zigbuild, plus zig on the PATH), else with cross
+# (cargo install cross, which runs the build in a container). The glibc targets built with
+# cargo-zigbuild link against glibc 2.28, so the binary runs on any distribution from 2018 on.
+#
+# Environment:
+#   PROFILE   cargo profile (default dist; release builds faster)
+#   CROSS     zigbuild, cross or cargo, to choose the builder instead of guessing
+#   SKIP_WEB  set to 1 to use web/dist as it is
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+profile="${PROFILE:-dist}"
+glibc="2.28"
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+out="target/dist"
+
+if [ "$#" -gt 0 ]; then
+    targets=("$@")
+else
+    targets=(x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu)
+fi
+
+say() { echo "build-release: $*"; }
+die() { echo "build-release: $*" >&2; exit 1; }
+
+host_arch="$(uname -m)"
+case "$host_arch" in
+    arm64) host_arch="aarch64" ;;
+esac
+
+builder_for() {
+    local target="$1"
+    if [ -n "${CROSS:-}" ]; then
+        echo "$CROSS"
+        return
+    fi
+    local arch="${target%%-*}"
+    if [ "$arch" = "$host_arch" ] && [[ "$target" == *-linux-gnu ]]; then
+        echo cargo
+    elif command -v cargo-zigbuild > /dev/null 2>&1 && command -v zig > /dev/null 2>&1; then
+        echo zigbuild
+    elif command -v cross > /dev/null 2>&1; then
+        echo cross
+    else
+        die "$target needs cargo-zigbuild (with zig) or cross to be built on this machine; see docs/install.md"
+    fi
+}
+
+if [ "${SKIP_WEB:-0}" != "1" ]; then
+    command -v bun > /dev/null 2>&1 || die "bun is needed to build the web interface (https://bun.sh)"
+    say "building the web interface"
+    (cd web && bun install --frozen-lockfile && bun run build)
+fi
+[ -f web/dist/index.html ] || die "web/dist/index.html is missing: build the web interface first"
+
+mkdir -p "$out"
+
+for target in "${targets[@]}"; do
+    case "$target" in
+        x86_64-unknown-linux-gnu | aarch64-unknown-linux-gnu | x86_64-unknown-linux-musl | aarch64-unknown-linux-musl) ;;
+        *) die "$target is not a Linux target this script builds; see docs/install.md for Windows and macOS" ;;
+    esac
+    builder="$(builder_for "$target")"
+    say "building $target with $builder (profile $profile)"
+    case "$builder" in
+        cargo)
+            if command -v rustup > /dev/null 2>&1; then rustup target add "$target" > /dev/null; fi
+            cargo build --locked --profile "$profile" --target "$target" -p mediarr-server --bin mediarr
+            ;;
+        zigbuild)
+            if command -v rustup > /dev/null 2>&1; then rustup target add "$target" > /dev/null; fi
+            zig_target="$target"
+            if [[ "$target" == *-linux-gnu ]]; then zig_target="$target.$glibc"; fi
+            cargo zigbuild --locked --profile "$profile" --target "$zig_target" -p mediarr-server --bin mediarr
+            ;;
+        cross)
+            cross build --locked --profile "$profile" --target "$target" -p mediarr-server --bin mediarr
+            ;;
+        *) die "CROSS must be zigbuild, cross or cargo, not $builder" ;;
+    esac
+
+    binary="target/$target/$profile/mediarr"
+    [ -x "$binary" ] || die "the build of $target left no binary at $binary"
+
+    name="mediarr-$version-$target"
+    stage="$out/$name"
+    rm -rf "$stage"
+    mkdir -p "$stage/systemd" "$stage/docs"
+    install -m 0755 "$binary" "$stage/mediarr"
+    install -m 0644 LICENSE README.md "$stage/"
+    install -m 0644 docs/*.md "$stage/docs/"
+    install -m 0644 packaging/systemd/mediarr.service packaging/systemd/mediarr.sysusers \
+        packaging/systemd/mediarr.tmpfiles packaging/systemd/mediarr.env "$stage/systemd/"
+    tar -C "$out" -czf "$out/$name.tar.gz" --owner=0 --group=0 "$name"
+    rm -rf "$stage"
+    (cd "$out" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+    say "wrote $out/$name.tar.gz"
+done

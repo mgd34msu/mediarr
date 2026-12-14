@@ -1,0 +1,35 @@
+# Adds a PostgreSQL server for Mediarr's data, used together with the main compose file:
+#
+#   docker compose -f docker-compose.yml -f packaging/docker/docker-compose.postgres.yml up -d --build
+#
+# Put the database password in a file named .env beside docker-compose.yml:
+#
+#   MEDIARR_DB_PASSWORD=a-long-random-password
+#
+# Mediarr creates its tables on first start. Its data directory (/config) still holds logs,
+# caches and backups.
+
+services:
+  mediarr:
+    environment:
+      MEDIARR_POSTGRES_URL: "postgres://mediarr:${MEDIARR_DB_PASSWORD:?set MEDIARR_DB_PASSWORD in .env}@mediarr-db:5432/mediarr"
+    depends_on:
+      mediarr-db:
+        condition: service_healthy
+
+  mediarr-db:
+    image: postgres:17
+    container_name: mediarr-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mediarr
+      POSTGRES_DB: mediarr
+      POSTGRES_PASSWORD: "${MEDIARR_DB_PASSWORD:?set MEDIARR_DB_PASSWORD in .env}"
+      TZ: "Etc/UTC"
+    volumes:
+      - ./postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mediarr -d mediarr"]
+      interval: 10s
+      timeout: 5s
+      retries: 10

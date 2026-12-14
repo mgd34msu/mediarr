@@ -14,7 +14,7 @@ use crate::entity::{request, user};
 use crate::error::{Error, Result};
 use crate::model::{UserBrief, UserPreferences, UserType, UserView};
 use crate::permissions;
-use crate::settings::{AuthSettings, MediaRequestSettings};
+use crate::settings::{AuthMethod, AuthSettings, MediaRequestSettings};
 
 /// Who is asking, as the server found out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,8 +89,29 @@ impl Users {
         self.inner.core.db().conn()
     }
 
+    /// The sign-in settings in force: the stored ones, with what the operator fixed on the
+    /// command line, in the environment or in the configuration file taking precedence. The
+    /// trusted proxies of both places count.
     pub fn auth_settings(&self) -> AuthSettings {
-        self.inner.core.settings().get::<AuthSettings>()
+        let mut settings = self.inner.core.settings().get::<AuthSettings>();
+        let fixed = &self.inner.core.config().auth;
+        if let Some(method) = fixed.method.as_deref() {
+            settings.method = match method {
+                "none" => AuthMethod::None,
+                "basic" => AuthMethod::Basic,
+                "external" => AuthMethod::External,
+                _ => AuthMethod::Forms,
+            };
+        }
+        for proxy in &fixed.trusted_proxies {
+            if !settings.trusted_proxies.contains(proxy) {
+                settings.trusted_proxies.push(proxy.clone());
+            }
+        }
+        if let Some(header) = &fixed.user_header {
+            settings.external_user_header = header.clone();
+        }
+        settings
     }
 
     pub fn request_settings(&self) -> MediaRequestSettings {

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Builds the Mediarr container image for linux/amd64 and linux/arm64 with docker buildx.
+#
+#   scripts/docker-build                  both architectures, written to target/docker/mediarr-oci.tar
+#   scripts/docker-build --load           this machine's architecture only, loaded into docker
+#   scripts/docker-build --push           both architectures, pushed to the registry named by IMAGE
+#
+# Environment:
+#   IMAGE      image name and tag            (default mediarr:<version from Cargo.toml>)
+#   PLATFORMS  platforms to build            (default linux/amd64,linux/arm64)
+#   BUILDER    buildx builder to use         (default: one named mediarr, made if missing)
+#   PROFILE    cargo profile of the binary   (default dist)
+#
+# A multi-platform image cannot be loaded into the classic docker image store, so without
+# --push the result is an OCI archive, which `docker load` (with the containerd image store),
+# skopeo or a registry upload can take.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+image="${IMAGE:-mediarr:${version}}"
+platforms="${PLATFORMS:-linux/amd64,linux/arm64}"
+builder="${BUILDER:-mediarr}"
+profile="${PROFILE:-dist}"
+mode="archive"
+
+for arg in "$@"; do
+    case "$arg" in
+        --load) mode="load" ;;
+        --push) mode="push" ;;
+        -h | --help)
+            sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *)
+            echo "docker-build: unknown option $arg" >&2
+            exit 2
+            ;;
+    esac
+done
+
+if ! docker buildx version > /dev/null 2>&1; then
+    echo "docker-build: docker buildx is needed (Docker 23 or newer, or the buildx plugin)" >&2
+    exit 1
+fi
+
+# The default "docker" driver builds one platform at a time; a docker-container builder builds
+# several.
+if ! docker buildx inspect "$builder" > /dev/null 2>&1; then
+    docker buildx create --name "$builder" --driver docker-container > /dev/null
+fi
+
+args=(buildx build --builder "$builder" --build-arg "CARGO_PROFILE=$profile" --tag "$image" --file Dockerfile)
+case "$mode" in
+    load)
+        args+=(--load)
+        ;;
+    push)
+        args+=(--platform "$platforms" --push)
+        ;;
+    archive)
+        mkdir -p target/docker
+        args+=(--platform "$platforms" --output "type=oci,dest=target/docker/mediarr-oci.tar")
+        ;;
+esac
+
+echo "docker-build: building $image ($([ "$mode" = load ] && echo "this machine's platform" || echo "$platforms"))"
+docker "${args[@]}" .
+
+case "$mode" in
+    load) echo "docker-build: loaded $image" ;;
+    push) echo "docker-build: pushed $image" ;;
+    archive) echo "docker-build: wrote target/docker/mediarr-oci.tar" ;;
+esac

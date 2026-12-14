@@ -9,14 +9,19 @@
 //!   operator configured.
 //! * A request that changes something, or opens the realtime channel, must not come from a
 //!   page of another origin.
+//!
+//! Behind a reverse proxy the browser's host is the one the proxy names in `X-Forwarded-Host`
+//! (and `X-Forwarded-Port`). Those headers are believed only from a trusted proxy; from anyone
+//! else they are ignored and the `Host` header counts.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use mediarr_core::Core;
+use mediarr_users::Users;
 
 use crate::api::ApiError;
 
@@ -88,13 +93,42 @@ fn port_of(request: &Request) -> Option<u16> {
     raw.rsplit_once(':').and_then(|(_, p)| p.parse().ok())
 }
 
+/// The host and port a trusted proxy says the browser asked for, from `X-Forwarded-Host` and
+/// `X-Forwarded-Port`. With a chain of proxies the first entry is the browser's.
+fn forwarded_authority(core: &Core, request: &Request) -> Option<(String, Option<u16>)> {
+    let headers = request.headers();
+    let raw = headers.get("x-forwarded-host")?.to_str().ok()?.split(',').next()?.trim().to_string();
+    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(address)| address.ip());
+    if !core.service::<Users>().is_some_and(|users| users.trusted_proxy(peer)) {
+        return None;
+    }
+    let host = host_name(&raw)?;
+    let port = raw.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).or_else(|| {
+        headers
+            .get("x-forwarded-port")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .and_then(|v| v.trim().parse().ok())
+    });
+    Some((host, port))
+}
+
 fn refuse(status: StatusCode, message: String) -> Response {
     ApiError { status, code: "refused", message }.into_response()
 }
 
 pub async fn check(State(core): State<Core>, request: Request, next: Next) -> Response {
-    let Some(host) = request_host(&request) else {
-        return refuse(StatusCode::BAD_REQUEST, "the request does not say which host it is for".into());
+    let (host, port) = match forwarded_authority(&core, &request) {
+        Some(forwarded) => forwarded,
+        None => match request_host(&request) {
+            Some(host) => (host, port_of(&request)),
+            None => {
+                return refuse(
+                    StatusCode::BAD_REQUEST,
+                    "the request does not say which host it is for".into(),
+                );
+            }
+        },
     };
     if !host_allowed(&host, &core.config().allowed_hosts) {
         tracing::warn!(%host, "refused a request for a host name that is not in allowed-hosts");
@@ -107,7 +141,7 @@ pub async fn check(State(core): State<Core>, request: Request, next: Next) -> Re
     }
     let reads = matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS);
     let upgrades = request.headers().contains_key(header::UPGRADE);
-    if (!reads || upgrades) && !same_origin(request.headers(), &host, port_of(&request)) {
+    if (!reads || upgrades) && !same_origin(request.headers(), &host, port) {
         return refuse(StatusCode::FORBIDDEN, "requests from other sites are not accepted".into());
     }
     let mut response = next.run(request).await;

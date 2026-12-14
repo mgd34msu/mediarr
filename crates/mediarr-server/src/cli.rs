@@ -66,6 +66,29 @@ pub struct Cli {
     #[arg(long, env = "MEDIARR_WORKERS", value_name = "N")]
     pub workers: Option<usize>,
 
+    /// Sign-in method, overriding the one chosen in Settings: none, basic, forms or external.
+    /// Use external behind a proxy that signs people in (Authelia, Authentik), or forms to get
+    /// back in when such a proxy no longer works.
+    #[arg(long, env = "MEDIARR_AUTH_METHOD", value_name = "METHOD")]
+    pub auth_method: Option<String>,
+
+    /// Address or network (10.0.0.0/8) of a reverse proxy whose X-Forwarded-For,
+    /// X-Forwarded-Proto and X-Forwarded-Host headers, and user header with the external
+    /// method, are believed. Repeat the option or separate entries with commas; they are added
+    /// to the proxies named in Settings.
+    #[arg(
+        long = "trusted-proxy",
+        env = "MEDIARR_TRUSTED_PROXIES",
+        value_name = "NETWORK",
+        value_delimiter = ','
+    )]
+    pub trusted_proxies: Option<Vec<String>>,
+
+    /// Header a trusted proxy names the signed-in user in, with the external method, overriding
+    /// the one in Settings [default: Remote-User].
+    #[arg(long, env = "MEDIARR_AUTH_USER_HEADER", value_name = "HEADER")]
+    pub auth_user_header: Option<String>,
+
     /// Print the description of the HTTP API (OpenAPI 3.1, as JSON) and exit, without starting
     /// anything.
     #[arg(long)]
@@ -139,6 +162,9 @@ impl Cli {
             log_level: self.log_level,
             safe_mode: self.safe_mode,
             workers: self.workers,
+            auth_method: self.auth_method.clone(),
+            trusted_proxies: self.trusted_proxies.clone(),
+            auth_user_header: self.auth_user_header.clone(),
         }
     }
 }

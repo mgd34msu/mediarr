@@ -1,0 +1,7 @@
+# tmpfiles.d(5): the directories Mediarr needs.
+# Install as /usr/lib/tmpfiles.d/mediarr.conf, then run systemd-tmpfiles --create.
+#
+# /var/lib/mediarr  the data directory: database, logs, caches, backups, config.toml
+# /etc/mediarr      the environment file read by the service (secrets such as a PostgreSQL URL)
+d /var/lib/mediarr 0750 mediarr mediarr -
+d /etc/mediarr     0750 root    mediarr -

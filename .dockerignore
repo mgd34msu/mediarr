@@ -1,0 +1,23 @@
+# Only what the image build needs goes into the build context: the workspace sources, the web
+# app sources and the packaging files.
+.git
+.gitignore
+.env*
+.goodvibes
+.claude
+target
+scratch
+reference
+evidence
+web/node_modules
+web/dist
+web/test-results
+web/playwright-report
+**/*.tsbuildinfo
+**/node_modules
+docs
+parity
+tools
+scripts
+*.md
+!README.md
