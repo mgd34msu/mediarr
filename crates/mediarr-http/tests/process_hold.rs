@@ -56,7 +56,7 @@ async fn once_the_process_is_held_to_safe_mode_every_client_in_it_applies_safe_m
     assert_eq!(server.received_requests().await.unwrap().len(), 2 * before.len());
 
     // The process is held to safe mode.
-    let data = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir_in(std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap()).unwrap();
     let fs = Fs::new(FsConfig { safe_mode: true, app_data: data.path().to_path_buf() });
     fs.hold_process_to_safe_mode().unwrap();
     assert!(mediarr_fs::process_safe_mode().is_some());

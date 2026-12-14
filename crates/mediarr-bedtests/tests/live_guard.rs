@@ -421,7 +421,7 @@ async fn a_live_env_file_guards_every_service_it_lists() {
     ];
     let text: String =
         names.iter().map(|n| format!("{}_URL={}\n", n.to_uppercase(), service(n).url)).collect();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap()).unwrap();
     let path = dir.path().join(".env.live");
     std::fs::write(&path, text).unwrap();
 

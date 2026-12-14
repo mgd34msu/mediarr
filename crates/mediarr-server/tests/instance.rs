@@ -4,6 +4,8 @@
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // Tests build fixtures with std::fs, start the program and open local sockets.
 
+mod program;
+
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -28,7 +30,7 @@ struct Place {
 
 impl Place {
     async fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = mediarr_testkit::scratch();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let database = match mediarr_testkit::backend_under_test() {
             Backend::Sqlite => None,
@@ -93,7 +95,8 @@ fn refused_as_running(opened: Result<impl std::fmt::Debug, StartError>) -> Strin
 #[tokio::test]
 async fn marked_data_is_not_opened_outside_safe_mode_from_another_data_directory() {
     let place = Place::new().await;
-    let (marked, other, library) = (place.root.join("marked"), place.folder("other"), place.folder("library"));
+    let (marked, other, library) =
+        (place.root.join("marked"), place.folder("other"), place.folder("library"));
     mark(&marked);
     let film = library.join("film.mkv");
     std::fs::write(&film, b"original").unwrap();
@@ -131,7 +134,11 @@ async fn marked_data_is_not_opened_outside_safe_mode_from_another_data_directory
         let third = place.overrides(&place.folder("third"), Some(elsewhere.join("copy.db")));
         let message = refused_for_safe_mode(mediarr_server::open(&third, media_modules()).await);
         assert!(message.contains("carries the safe-mode mark"), "{message}");
-        assert_eq!(std::fs::read(elsewhere.join("copy.db")).unwrap(), before, "the refused database was changed");
+        assert_eq!(
+            std::fs::read(elsewhere.join("copy.db")).unwrap(),
+            before,
+            "the refused database was changed"
+        );
     }
 }
 
@@ -164,8 +171,13 @@ async fn a_backup_of_marked_data_carries_the_mark_into_the_instance_it_is_restor
         let message = refused_for_safe_mode(mediarr_server::open(&overrides, media_modules()).await);
         assert!(message.contains("carries the safe-mode mark"), "attempt {attempt}: {message}");
     }
-    assert!(!data.join(mediarr_server::SAFE_MODE_MARKER).exists(), "the data directory itself was never marked");
-    let core = mediarr_server::open(&Overrides { safe_mode: Some(true), ..overrides }, media_modules()).await.unwrap();
+    assert!(
+        !data.join(mediarr_server::SAFE_MODE_MARKER).exists(),
+        "the data directory itself was never marked"
+    );
+    let core = mediarr_server::open(&Overrides { safe_mode: Some(true), ..overrides }, media_modules())
+        .await
+        .unwrap();
     assert!(core.fs().safe_mode());
     assert_eq!(core.tags().list().await.unwrap()[0].label, "imported");
     core.shutdown(GRACE).await;
@@ -195,11 +207,7 @@ async fn only_the_lift_command_on_a_stopped_application_takes_the_mark_away() {
     mark(&data);
 
     let lifted = lift_safe_mode(&overrides).await.unwrap();
-    assert_eq!(
-        (lifted.data_dir, lifted.database, lifted.beside_database),
-        (true, true, false),
-        "{lifted:?}"
-    );
+    assert_eq!((lifted.data_dir, lifted.database, lifted.beside_database), (true, true, false), "{lifted:?}");
     let core = mediarr_server::open(&overrides, media_modules()).await.unwrap();
     assert!(!core.fs().safe_mode() && !core.config().safe_mode);
     assert!(!core.db().safe_mode_marked().await.unwrap());
@@ -214,8 +222,9 @@ async fn only_the_lift_command_on_a_stopped_application_takes_the_mark_away() {
 #[test]
 fn lifting_safe_mode_needs_its_flag_and_is_reachable_from_main_alone() {
     assert!(Cli::try_parse_from(["mediarr", "lift-safe-mode"]).is_err());
-    let asked = Cli::try_parse_from(["mediarr", "--data-dir", "/srv/m", "lift-safe-mode", "--real-data-may-change"])
-        .unwrap();
+    let asked =
+        Cli::try_parse_from(["mediarr", "--data-dir", "/srv/m", "lift-safe-mode", "--real-data-may-change"])
+            .unwrap();
     assert!(matches!(asked.command, Some(mediarr_server::cli::Command::LiftSafeMode(_))));
 
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -230,14 +239,15 @@ fn lifting_safe_mode_needs_its_flag_and_is_reachable_from_main_alone() {
     for path in &sources {
         let text = std::fs::read_to_string(path).unwrap();
         let shown = path.strip_prefix(crates).unwrap().display().to_string();
-        for (needle, name) in [
-            ("lift_safe_mode_mark(", "lift_safe_mode_mark"),
-            ("lift_safe_mode(", "lift_safe_mode"),
-        ] {
+        for (needle, name) in
+            [("lift_safe_mode_mark(", "lift_safe_mode_mark"), ("lift_safe_mode(", "lift_safe_mode")]
+        {
             for (at, _) in text.match_indices(needle) {
                 // The definitions themselves, and the longer name inside the shorter one.
                 let before = &text[..at];
-                if before.ends_with("fn ") || (name == "lift_safe_mode" && text[at..].starts_with("lift_safe_mode_mark")) {
+                if before.ends_with("fn ")
+                    || (name == "lift_safe_mode" && text[at..].starts_with("lift_safe_mode_mark"))
+                {
                     continue;
                 }
                 calls.push((shown.clone(), name.to_string()));
@@ -325,7 +335,7 @@ async fn answers(port: u16) -> bool {
 /// The program with the options of `overrides` as environment variables, nothing else from
 /// this environment, on `port`.
 fn program(overrides: &Overrides, port: u16) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_mediarr"));
+    let mut command = tokio::process::Command::from(program::program());
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("MEDIARR_") && name != mediarr_db::CONNECT_LOG {
             command.env_remove(name);
@@ -384,4 +394,150 @@ async fn a_second_program_on_the_same_data_or_port_stops_and_the_first_keeps_ans
 
     first.start_kill().unwrap();
     first.wait().await.unwrap();
+}
+
+/// Set in the environment of the copy of this test program that plays a test which starts the
+/// program and is then killed: the file it writes its own process id and the program's to.
+const PLAYS_A_KILLED_TEST: &str = "MEDIARR_HARNESS_PLAYS_A_KILLED_TEST";
+
+/// A program a test started cannot outlive it, and holds nothing the test process was given.
+/// A copy of this test program is started under a lock taken with `flock`, as the builds on
+/// this machine take theirs, and starts the program; it is then killed outright, so that no
+/// code of it runs to clean up. The program has not held the lock at any time, ends with the
+/// test, and the lock is free. And every test that starts the program starts it that way.
+#[test]
+fn a_started_program_ends_with_a_killed_test_and_never_holds_its_lock() {
+    let name = "a_started_program_ends_with_a_killed_test_and_never_holds_its_lock";
+    if let Some(file) = std::env::var_os(PLAYS_A_KILLED_TEST) {
+        // The test that is killed: it starts the program and waits to be killed.
+        let file = PathBuf::from(file);
+        let dir = file.parent().unwrap();
+        let port = std::fs::read_to_string(dir.join("port")).unwrap();
+        let mut command = program::program();
+        for (name, _) in std::env::vars_os() {
+            let kept = [mediarr_db::CONNECT_LOG, "MEDIARR_POSTGRES_URL", "MEDIARR_POSTGRES_SCHEMA"];
+            if name.to_string_lossy().starts_with("MEDIARR_") && !kept.iter().any(|k| name == *k) {
+                command.env_remove(name);
+            }
+        }
+        let mut started = command
+            .args([
+                "--data-dir",
+                dir.join("data").to_str().unwrap(),
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                port.trim(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::fs::write(&file, format!("{} {}", std::process::id(), started.id())).unwrap();
+        std::thread::sleep(Duration::from_secs(120));
+        // Not reached when the test passes: the outer test kills this process long before.
+        let _ = started.kill();
+        panic!("this copy was not killed");
+    }
+
+    let dir = mediarr_testkit::scratch();
+    let lock = dir.path().join("lock");
+    let ids = dir.path().join("ids");
+    let port = free_port();
+    std::fs::write(&lock, "").unwrap();
+    std::fs::write(dir.path().join("port"), port.to_string()).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let mut copy = std::process::Command::new("flock");
+    copy.arg(&lock).arg(std::env::current_exe().unwrap()).args(["--exact", name, "--nocapture"]);
+    copy.env(PLAYS_A_KILLED_TEST, &ids).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // The program runs on the database under test.
+    let _database = match mediarr_testkit::backend_under_test() {
+        Backend::Sqlite => None,
+        Backend::Postgres => {
+            let database = runtime.block_on(TestDb::empty());
+            let DbConfig::Postgres { url, schema } = database.config().clone() else {
+                panic!("the PostgreSQL test database has a PostgreSQL configuration")
+            };
+            let schema = schema.expect("a test database has a schema of its own");
+            copy.env("MEDIARR_POSTGRES_URL", url).env("MEDIARR_POSTGRES_SCHEMA", schema);
+            Some(database)
+        }
+    };
+    let mut copy = copy.spawn().unwrap();
+    let mut held = KillOnDrop(Vec::new());
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let (test, program) = loop {
+        if let Ok(text) = std::fs::read_to_string(&ids)
+            && let Some((test, program)) = text.split_once(' ')
+        {
+            break (test.to_string(), program.to_string());
+        }
+        assert!(std::time::Instant::now() < deadline, "the copy of the test did not start the program");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    held.0.extend([test.clone(), program.clone()]);
+    while !runtime.block_on(answers(port)) {
+        assert!(alive(&program), "the program ended before it answered");
+        assert!(std::time::Instant::now() < deadline, "the program did not answer within a minute");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // The program holds no descriptor of the lock file (nor of anything else in the folder).
+    let lock = lock.canonicalize().unwrap();
+    let open: Vec<PathBuf> = std::fs::read_dir(format!("/proc/{program}/fd"))
+        .unwrap()
+        .filter_map(|fd| std::fs::read_link(fd.unwrap().path()).ok())
+        .collect();
+    assert!(!open.contains(&lock), "the program holds the test's lock: {open:?}");
+
+    let killed = std::process::Command::new("kill").args(["-KILL", &test]).status().unwrap();
+    assert!(killed.success());
+    copy.wait().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while alive(&program) {
+        assert!(std::time::Instant::now() < deadline, "the program outlived the killed test by ten seconds");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let free =
+        std::process::Command::new("flock").args(["--nonblock"]).arg(&lock).arg("true").status().unwrap();
+    assert!(free.success(), "the lock is still held after the test and its program ended");
+
+    // Every test that starts the program goes through the harness above.
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut sources = Vec::new();
+    for entry in std::fs::read_dir(tests).unwrap() {
+        let path = entry.unwrap().path();
+        for part in ["src", "tests", "benches", "examples"] {
+            if path.join(part).is_dir() {
+                rust_sources(&path.join(part), &mut sources);
+            }
+        }
+    }
+    let starting: Vec<String> = sources
+        .iter()
+        .filter(|path| std::fs::read_to_string(path).unwrap().contains(concat!("CARGO_BIN_", "EXE_")))
+        .map(|path| path.strip_prefix(tests).unwrap().display().to_string())
+        .collect();
+    assert_eq!(starting, ["mediarr-server/tests/program/mod.rs"], "where tests name a program of the build");
+}
+
+/// Whether the process `id` is running: not ended, and not ended and waiting to be reaped.
+fn alive(id: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{id}/stat"))
+        .is_ok_and(|stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')))
+}
+
+/// Processes that are killed when the test ends, also when it fails before it killed them.
+struct KillOnDrop(Vec<String>);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        for id in &self.0 {
+            if alive(id) {
+                let _ = std::process::Command::new("kill").args(["-KILL", id]).status();
+            }
+        }
+    }
 }

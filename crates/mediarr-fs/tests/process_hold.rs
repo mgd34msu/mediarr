@@ -7,7 +7,7 @@ use mediarr_fs::{Fs, FsConfig};
 
 #[tokio::test]
 async fn once_the_process_is_held_to_safe_mode_no_gate_in_it_is_freer() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap()).unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let (data, library, other_data) = (root.join("data"), root.join("library"), root.join("other-data"));
     for dir in [&data, &library, &other_data] {

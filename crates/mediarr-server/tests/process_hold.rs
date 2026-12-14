@@ -33,7 +33,7 @@ fn cli(data: &Path, safe_mode: bool, database: Option<&TestDb>) -> Cli {
 
 #[tokio::test]
 async fn a_server_in_safe_mode_holds_every_gate_in_its_process() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = mediarr_testkit::scratch();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let (data, library) = (root.join("data"), root.join("library"));
     std::fs::create_dir(&data).unwrap();

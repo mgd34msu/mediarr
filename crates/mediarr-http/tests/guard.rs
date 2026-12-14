@@ -526,7 +526,7 @@ async fn redirects_are_followed_for_unguarded_hosts() {
 #[tokio::test]
 async fn audit_log_redacts_credentials_and_file_sink_persists() {
     let server = server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap()).unwrap();
     let log = dir.path().join("guard.jsonl");
     let mut policy = Policy::new();
     policy.guard_service("SABNZBD", &server.uri(), services::sabnzbd()).unwrap();
@@ -1881,7 +1881,7 @@ impl tracing::Subscriber for Logged {
 #[tokio::test]
 async fn a_request_that_cannot_be_written_to_the_audit_log_is_reported_loudly_and_counted() {
     let server = server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap()).unwrap();
     // Three places a record cannot go: a directory that is not there, a link to somebody
     // else's file, and a directory.
     let missing = dir.path().join("evidence").join("live-guard.jsonl");
@@ -2022,7 +2022,7 @@ async fn live_environment_probe() {
 
 #[tokio::test]
 async fn a_live_environment_file_that_cannot_be_read_or_understood_stops_every_client_from_being_built() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap()).unwrap();
     let root = dir.path().to_path_buf();
     let mut cases: Vec<(String, std::path::PathBuf, &str)> = Vec::new();
 
@@ -2129,7 +2129,7 @@ async fn disposable_variable_probe() {
 #[tokio::test]
 async fn the_environment_variable_opens_a_port_only_in_a_build_with_the_test_switch() {
     let target = server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap()).unwrap();
     let file = dir.path().join("services.env");
     std::fs::write(&file, "SONARR_URL=http://192.168.0.50:8989\n").unwrap();
     std::fs::create_dir(dir.path().join("evidence")).unwrap();

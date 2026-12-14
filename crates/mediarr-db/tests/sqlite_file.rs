@@ -19,7 +19,7 @@ struct World {
 
 /// A data directory and, beside it, a library holding another application's database.
 async fn world(data_name: &str) -> World {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = mediarr_testkit::scratch();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let (data, library) = (root.join(data_name), root.join("library"));
     std::fs::create_dir(&data).unwrap();

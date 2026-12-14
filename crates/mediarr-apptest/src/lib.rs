@@ -82,7 +82,7 @@ impl App {
     }
 
     pub async fn with(configure: impl FnOnce(&mut Overrides), modules: Vec<Arc<dyn MediaModule>>) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = mediarr_testkit::scratch();
         let mut overrides = Overrides { data_dir: Some(dir.path().join("data")), ..Default::default() };
         let database = match mediarr_testkit::backend_under_test() {
             Backend::Sqlite => None,

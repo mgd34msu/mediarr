@@ -1190,7 +1190,7 @@ async fn a_backup_archive_holds_a_manifest_the_configuration_file_and_all_the_da
         Backend::Sqlite => {
             let database = entry(&mut entries.clone(), "mediarr.db").clone();
             assert!(database.starts_with(b"SQLite format 3\0"));
-            let dir = tempfile::tempdir().unwrap();
+            let dir = mediarr_testkit::scratch();
             let path = dir.path().join("unpacked.db");
             std::fs::write(&path, &database).unwrap();
             let contents = k.bed.db.sqlite_file_contents(&path, true).await.unwrap();
@@ -2206,7 +2206,7 @@ struct Start {
 
 impl Start {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = mediarr_testkit::scratch();
         let base = dir.path().canonicalize().unwrap();
         let (home, restore) = (base.join("database"), base.join("data/restore"));
         std::fs::create_dir_all(&home).unwrap();

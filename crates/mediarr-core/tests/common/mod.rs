@@ -120,7 +120,7 @@ impl Bed {
     }
 
     pub async fn with(safe_mode: bool) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = mediarr_testkit::scratch();
         // The real location: temporary directories are behind a link on some systems.
         let base = dir.path().canonicalize().unwrap();
         std::fs::create_dir_all(base.join("data")).unwrap();
