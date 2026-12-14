@@ -484,6 +484,43 @@ pub async fn delete_proxy(State(core): State<Core>, Path(id): Path<i64>) -> Resu
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Tests every saved proxy.
+#[utoipa::path(post, path = "/indexerproxy/testall", operation_id = "testAllIndexerProxies", tag = "Indexers",
+    responses((status = 200, description = "How each test went", body = [TestOutcome]), answers::OtherSite, answers::Internal))]
+pub async fn test_all_proxies(State(core): State<Core>) -> ApiResult<Vec<TestOutcome>> {
+    let results = service(&core)?.test_all_proxies().await?;
+    Ok(Json(results.into_iter().map(|(id, result)| TestOutcome { id, result }).collect()))
+}
+
+/// Tests one saved proxy with its stored settings.
+#[utoipa::path(post, path = "/indexerproxy/{id}/test", operation_id = "testSavedIndexerProxy", tag = "Indexers",
+    params(("id", description = "Id of the proxy")),
+    responses((status = 200, description = "How the test went", body = TestResult), answers::OtherSite, answers::NotFound, answers::Internal))]
+pub async fn test_saved_proxy(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<TestResult> {
+    Ok(Json(service(&core)?.test_saved_proxy(id).await?))
+}
+
+/// An action of an indexer's settings form: `checkCaptcha` (the captcha of a site's login, as
+/// an image to read) or `getUrls` (the addresses the site can be reached at).
+#[utoipa::path(post, path = "/indexer/action/{name}", operation_id = "indexerAction", tag = "Indexers", request_body = IndexerInput,
+    params(("name", description = "The action")),
+    responses((status = 200, description = "What the action found", body = serde_json::Value), answers::OtherSite, answers::BodyTooLarge,
+        answers::BodyNotJson, answers::BodyOfWrongShape, answers::Invalid, answers::Internal))]
+pub async fn action(State(core): State<Core>, Path(name): Path<String>, Body(input): Body<IndexerInput>) -> ApiResult<serde_json::Value> {
+    Ok(Json(service(&core)?.action(&name, input).await?))
+}
+
+/// An action of a proxy's settings form. No proxy kind has one, so the answer is empty, as
+/// upstream's is.
+#[utoipa::path(post, path = "/indexerproxy/action/{name}", operation_id = "indexerProxyAction", tag = "Indexers", request_body = ProxyInput,
+    params(("name", description = "The action")),
+    responses((status = 200, description = "Nothing", body = serde_json::Value), answers::OtherSite, answers::BodyTooLarge,
+        answers::BodyNotJson, answers::BodyOfWrongShape, answers::Internal))]
+pub async fn proxy_action(State(core): State<Core>, Path(_name): Path<String>, Body(_input): Body<ProxyInput>) -> ApiResult<serde_json::Value> {
+    service(&core)?;
+    Ok(Json(serde_json::Value::Null))
+}
+
 /// Asks the proxy whether it is there.
 #[utoipa::path(post, path = "/indexerproxy/test", operation_id = "testIndexerProxy", tag = "Indexers", request_body = ProxyInput,
     responses((status = 200, description = "How the test went", body = TestResult), answers::OtherSite, answers::BodyTooLarge, answers::BodyNotJson,

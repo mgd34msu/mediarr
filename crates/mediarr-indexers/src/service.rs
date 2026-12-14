@@ -1349,6 +1349,57 @@ impl Indexers {
         Ok(outcome)
     }
 
+    /// An action an indexer's settings form asks for: `checkCaptcha` fetches the captcha of a
+    /// Cardigann login for a person to read; `getUrls` lists the addresses the site can be
+    /// reached at. Other names answer nothing, as upstream does.
+    pub async fn action(&self, name: &str, input: IndexerInput) -> Result<Json> {
+        match name {
+            "getUrls" => {
+                let links: Vec<String> = match input.implementation.as_str() {
+                    "Cardigann" => input.definition.as_deref().and_then(|d| self.catalog().get(d)).map(|d| d.links.clone()).unwrap_or_default(),
+                    other => native::find(other).map(|n| (n.info)().links).unwrap_or_default(),
+                };
+                Ok(json!({ "options": links.iter().map(|l| json!({ "value": l, "name": l })).collect::<Vec<_>>() }))
+            }
+            "checkCaptcha" if input.implementation == "Cardigann" => {
+                let id = input.definition.as_deref().ok_or_else(|| Error::invalid("a Cardigann indexer needs a definition"))?;
+                let def = self.catalog().get(id).ok_or_else(|| Error::invalid(format!("the definition {id:?} is not available")))?;
+                let existing = indexer_row::Entity::find().filter(indexer_row::Column::Name.eq(input.name.trim())).one(self.db.conn()).await?;
+                let mut stored = existing.as_ref().filter(|r| r.implementation == "Cardigann").map(|r| r.settings.clone()).unwrap_or_else(|| json!({}));
+                if let Some(map) = stored.as_object_mut() {
+                    for f in &input.fields {
+                        if f.value.as_str() != Some(SECRET_MASK) {
+                            map.insert(f.name.clone(), f.value.clone());
+                        }
+                    }
+                }
+                let built = Cardigann::new(def, cardigann_settings(&fields_from_json(&stored)));
+                let session = match &existing {
+                    Some(row) => self.session(row).await?,
+                    None => self.blank_session(),
+                };
+                match built.captcha(&session).await {
+                    Ok(Some((content_type, image))) => {
+                        use base64::Engine as _;
+                        Ok(json!({ "captchaRequest": { "type": "image", "contentType": content_type, "imageData": base64::engine::general_purpose::STANDARD.encode(image) } }))
+                    }
+                    Ok(None) => Ok(json!({ "captchaRequest": null })),
+                    Err(e) => Err(Error::invalid(e.to_string())),
+                }
+            }
+            _ => Ok(Json::Null),
+        }
+    }
+
+    /// Tests every saved indexer proxy.
+    pub async fn test_all_proxies(&self) -> Result<Vec<(i64, TestResult)>> {
+        let mut out = Vec::new();
+        for row in indexer_proxy::Entity::find().order_by_asc(indexer_proxy::Column::Id).all(self.db.conn()).await? {
+            out.push((row.id, self.test_saved_proxy(row.id).await?));
+        }
+        Ok(out)
+    }
+
     fn blank_session(&self) -> Session {
         Session { http: self.http.clone(), now: Utc::now(), cookies: None, timeout: Duration::from_secs(u64::from(self.settings().search_timeout_secs)) }
     }

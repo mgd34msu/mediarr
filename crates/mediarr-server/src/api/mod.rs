@@ -150,6 +150,10 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(indexers::list_proxies, indexers::create_proxy))
         .routes(routes!(indexers::proxy_schema))
         .routes(routes!(indexers::test_proxy))
+        .routes(routes!(indexers::test_all_proxies))
+        .routes(routes!(indexers::test_saved_proxy))
+        .routes(routes!(indexers::action))
+        .routes(routes!(indexers::proxy_action))
         .routes(routes!(indexers::get_proxy, indexers::update_proxy, indexers::delete_proxy))
 }
 
