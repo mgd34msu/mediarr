@@ -1,3 +1,4 @@
+import { t } from "@/lib/i18n";
 // Access to the Mediarr HTTP API. Every request the interface makes goes through here.
 
 /** A request the server refused, or that never reached it. */
@@ -53,12 +54,12 @@ async function send(path: string, { method, json, raw, accept, signal }: Send): 
   } catch (cause) {
     // A request given up on purpose is not a failure to report.
     if (cause instanceof DOMException && cause.name === "AbortError") throw cause;
-    throw new ApiError(0, "network", "The server could not be reached.");
+    throw new ApiError(0, "network", t("The server could not be reached."));
   }
   if (response.ok) return response;
 
   let code = "http";
-  let message = response.statusText || `The server answered ${response.status}.`;
+  let message = response.statusText || t("The server answered {status}.", { status: response.status });
   try {
     const answer = (await response.json()) as { code?: unknown; message?: unknown };
     if (typeof answer.code === "string") code = answer.code;
@@ -78,7 +79,7 @@ async function parsed<T>(response: Response): Promise<T> {
     return JSON.parse(text) as T;
   } catch {
     // A page of a proxy or a sign-in wall, answered with 200 in the server's place.
-    throw new ApiError(response.status, "unreadable", "The answer was not one the server gives. Something between this page and the server may have answered in its place.");
+    throw new ApiError(response.status, "unreadable", t("The answer was not one the server gives. Something between this page and the server may have answered in its place."));
   }
 }
 

@@ -22,22 +22,24 @@ import {
 import type { GrabResult } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
-import { type Column, DataList } from "@/ui/DataList";
+import { type Column } from "@/ui/DataList";
 import { Badge, Banner, EmptyState, ErrorState, Loading } from "@/ui/feedback";
 import { SelectField, TextField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
+import { t, tn } from "@/lib/i18n";
+import { VirtualDataList } from "@/ui/VirtualDataList";
 
 const DETAIL_LABEL: Record<keyof SearchDetails, { label: string; placeholder?: string }> = {
-  imdbId: { label: "IMDb id", placeholder: "tt0111161" },
-  tmdbId: { label: "TMDB id" },
-  tvdbId: { label: "TVDB id" },
-  year: { label: "Year" },
-  season: { label: "Season" },
-  episode: { label: "Episode", placeholder: "Number, or a date for daily shows" },
-  artist: { label: "Artist" },
-  album: { label: "Album" },
-  author: { label: "Author" },
-  title: { label: "Book title" },
+  imdbId: { label: t("IMDb id"), placeholder: "tt0111161" },
+  tmdbId: { label: t("TMDB id") },
+  tvdbId: { label: t("TVDB id") },
+  year: { label: t("Year") },
+  season: { label: t("Season") },
+  episode: { label: t("Episode"), placeholder: t("Number, or a date for daily shows") },
+  artist: { label: t("Artist") },
+  album: { label: t("Album") },
+  author: { label: t("Author") },
+  title: { label: t("Book title") },
 };
 
 /** Seeders and leechers of a torrent; leechers worked out from the peers when not given. */
@@ -51,10 +53,10 @@ function peersOf(release: ReleaseResource): string {
 function GrabButton({ release }: { release: ReleaseResource }) {
   const grab = useAction(() => apiPost<GrabResult>("/search/grab", { release }), {
     refresh: ["queue"],
-    done: (result) => `${release.title ?? "The release"} was sent to ${result.downloadClient}`,
-    failed: "The release was not sent to a download client.",
+    done: (result) => t("{value} was sent to {downloadClient}", { value: release.title ?? t("The release"), downloadClient: result.downloadClient }),
+    failed: t("The release was not sent to a download client."),
   });
-  return <IconButton icon="plus" label={`Send ${release.title ?? "the release"} to a download client`} busy={grab.isPending} onClick={() => grab.mutate(undefined)} />;
+  return <IconButton icon="plus" label={t("Send {value} to a download client", { value: release.title ?? t("the release") })} busy={grab.isPending} onClick={() => grab.mutate(undefined)} />;
 }
 
 function Flags({ release }: { release: ReleaseResource }) {
@@ -72,11 +74,11 @@ function Flags({ release }: { release: ReleaseResource }) {
 }
 
 const TYPES: { value: SearchType; label: string }[] = [
-  { value: "search", label: "Anything" },
-  { value: "tvsearch", label: "TV" },
-  { value: "movie", label: "Movies" },
-  { value: "music", label: "Music" },
-  { value: "book", label: "Books" },
+  { value: "search", label: t("Anything") },
+  { value: "tvsearch", label: t("TV") },
+  { value: "movie", label: t("Movies") },
+  { value: "music", label: t("Music") },
+  { value: "book", label: t("Books") },
 ];
 
 type Sort = "seeders" | "age" | "size" | "title";
@@ -98,13 +100,14 @@ function sorted(list: ReleaseResource[], sort: Sort): ReleaseResource[] {
 function Results({ view }: { view: SearchView }) {
   const results = useQuery(searchQuery(view));
   const [sort, setSort] = useState<Sort>("seeders");
-  if (results.isPending) return <Loading label="Searching the indexers" />;
-  if (results.isError) return <ErrorState title="The search could not be made." error={results.error} onRetry={() => void results.refetch()} />;
+  if (results.isPending) return <Loading label={t("Searching the indexers")} />;
+  if (results.isError) return <ErrorState title={t("The search could not be made.")} error={results.error} onRetry={() => void results.refetch()} />;
   const failures = results.data.indexers.filter((outcome) => outcome.error);
+  const rows = sorted(results.data.releases, sort);
   const columns: Column<ReleaseResource>[] = [
     {
       id: "title",
-      header: "Release",
+      header: t("Release"),
       primary: true,
       cell: (release) =>
         release.infoUrl ? (
@@ -115,23 +118,24 @@ function Results({ view }: { view: SearchView }) {
           release.title
         ),
     },
-    { id: "indexer", header: "Indexer", cell: (release) => release.indexer },
-    { id: "age", header: "Age", cell: (release) => releaseAge(release.ageHours) },
-    { id: "size", header: "Size", align: "end", cell: (release) => (release.size ? formatBytes(release.size) : "Unknown") },
+    { id: "indexer", header: t("Indexer"), width: "8rem", cell: (release) => release.indexer },
+    { id: "age", header: t("Age"), width: "6rem", cell: (release) => releaseAge(release.ageHours) },
+    { id: "size", header: t("Size"), width: "6rem", align: "end", cell: (release) => (release.size ? formatBytes(release.size) : t("unknown")) },
     {
       id: "peers",
-      header: "Seeders / leechers",
+      header: t("Seeders / leechers"),
+      width: "8rem",
       align: "end",
       cell: (release) => (release.protocol === "torrent" ? peersOf(release) : PROTOCOL_LABEL.usenet),
     },
-    { id: "grabs", header: "Grabs", align: "end", cell: (release) => release.grabs ?? "", wideOnly: true },
-    { id: "flags", header: "Flags", cell: (release) => <Flags release={release} /> },
-    { id: "categories", header: "Categories", cell: (release) => categoryNames(release), wideOnly: true },
+    { id: "grabs", header: t("Grabs"), width: "5rem", align: "end", cell: (release) => release.grabs ?? "", wideOnly: true },
+    { id: "flags", header: t("Flags"), width: "8rem", cell: (release) => <Flags release={release} /> },
+    { id: "categories", header: t("Categories"), cell: (release) => categoryNames(release), wideOnly: true },
   ];
   return (
     <div className="flex flex-col gap-3">
       {failures.length > 0 ? (
-        <Banner tone="warn" title={`${failures.length} ${failures.length === 1 ? "indexer" : "indexers"} could not be searched`}>
+        <Banner tone="warn" title={failures.length === 1 ? t("One indexer could not be searched") : t("{length} indexers could not be searched", { length: failures.length })}>
           <ul>
             {failures.map((outcome) => (
               <li key={outcome.indexerId}>
@@ -143,27 +147,30 @@ function Results({ view }: { view: SearchView }) {
       ) : null}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <p className="text-sm text-ink-muted" aria-live="polite">
-          {results.data.releases.length.toLocaleString()} {results.data.releases.length === 1 ? "release" : "releases"} from {results.data.indexers.length.toLocaleString()}{" "}
-          {results.data.indexers.length === 1 ? "indexer" : "indexers"}
+          {tn("One release", "{count} releases", results.data.releases.length)}{" "}
+          {tn("from one indexer", "from {count} indexers", results.data.indexers.length)}
         </p>
         <div className="w-48">
-          <SelectField label="Sort by" value={sort} onChange={(event) => setSort(event.target.value as Sort)}>
-            <option value="seeders">Seeders</option>
-            <option value="age">Newest</option>
-            <option value="size">Largest</option>
-            <option value="title">Title</option>
+          <SelectField label={t("Sort by")} value={sort} onChange={(event) => setSort(event.target.value as Sort)}>
+            <option value="seeders">{t("Seeders")}</option>
+            <option value="age">{t("Newest")}</option>
+            <option value="size">{t("Largest")}</option>
+            <option value="title">{t("Title")}</option>
           </SelectField>
         </div>
       </div>
       {results.data.releases.length === 0 ? (
-        <EmptyState icon="search" title="Nothing found">
-          No indexer had a release for this search.
+        <EmptyState icon="search" title={t("Nothing found")}>
+          {t("No indexer had a release for this search.")}
         </EmptyState>
       ) : (
-        <DataList
-          label="Releases"
+        <VirtualDataList
+          label={t("Releases")}
           columns={columns}
-          rows={sorted(results.data.releases, sort)}
+          count={rows.length}
+          rowAt={(index) => rows[index]}
+          resetKey={sort}
+          actionsWidth="7rem"
           rowKey={(release) => `${release.indexerId}:${release.guid ?? release.title ?? ""}`}
           actions={(release) => (
             <span className="inline-flex items-center">
@@ -172,8 +179,8 @@ function Results({ view }: { view: SearchView }) {
               <a
                 href={`${urlBase()}/api/v1/${release.proxiedDownloadUrl.replace(/^\/+/, "")}`}
                 className="inline-flex size-11 items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
-                aria-label={`Download ${release.title ?? "the release"}`}
-                title="Download"
+                aria-label={t("Download {value}", { value: release.title ?? t("the release") })}
+                title={t("Download")}
                 download
               >
                 <Icon name="download" className="size-5" />
@@ -182,13 +189,13 @@ function Results({ view }: { view: SearchView }) {
               <a
                 href={release.magnetUrl}
                 className="inline-flex size-11 items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
-                aria-label={`Open the magnet link of ${release.title ?? "the release"}`}
-                title="Magnet link"
+                aria-label={t("Open the magnet link of {value}", { value: release.title ?? t("the release") })}
+                title={t("Magnet link")}
               >
                 <Icon name="download" className="size-5" />
               </a>
             ) : (
-              <Badge>No link</Badge>
+              <Badge>{t("No link")}</Badge>
             )}
             </span>
           )}
@@ -220,21 +227,21 @@ export function SearchPage() {
   const enabled = (indexers.data ?? []).filter((item) => item.enable);
   return (
     <div className="flex flex-col gap-4">
-      <form role="search" aria-label="Search the indexers" onSubmit={submit} className="flex flex-col gap-3" noValidate>
+      <form role="search" aria-label={t("Search the indexers")} onSubmit={submit} className="flex flex-col gap-3" noValidate>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr_auto] lg:items-end">
-          <TextField label="Search for" type="search" value={text} onChange={(event) => setText(event.target.value)} enterKeyHint="search" autoComplete="off" />
-          <SelectField label="Kind" value={type} onChange={(event) => setType(event.target.value as SearchType)}>
+          <TextField label={t("Search for")} type="search" value={text} onChange={(event) => setText(event.target.value)} enterKeyHint="search" autoComplete="off" />
+          <SelectField label={t("Kind")} value={type} onChange={(event) => setType(event.target.value as SearchType)}>
             {TYPES.map((item) => (
               <option key={item.value} value={item.value}>
                 {item.label}
               </option>
             ))}
           </SelectField>
-          <SelectField label="Category" value={category} onChange={(event) => setCategory(event.target.value)}>
-            <option value="">All</option>
+          <SelectField label={t("Category")} value={category} onChange={(event) => setCategory(event.target.value)}>
+            <option value="">{t("All")}</option>
             {(categories.data ?? []).map((parent) => (
               <optgroup key={parent.id} label={parent.name}>
-                <option value={parent.id}>{parent.name}, all</option>
+                <option value={parent.id}>{t("{name}, all", { name: parent.name })}</option>
                 {(parent.subCategories ?? []).map((child) => (
                   <option key={child.id} value={child.id}>
                     {child.name}
@@ -243,8 +250,8 @@ export function SearchPage() {
               </optgroup>
             ))}
           </SelectField>
-          <SelectField label="Indexer" value={indexer} onChange={(event) => setIndexer(event.target.value)}>
-            <option value="">Every enabled indexer</option>
+          <SelectField label={t("Indexer")} value={indexer} onChange={(event) => setIndexer(event.target.value)}>
+            <option value="">{t("Every enabled indexer")}</option>
             {enabled.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.name}
@@ -252,12 +259,12 @@ export function SearchPage() {
             ))}
           </SelectField>
           <Button variant="primary" icon="search" type="submit" disabled={problems.size > 0}>
-            Search
+            {t("Search")}
           </Button>
         </div>
         {keys.length > 0 ? (
           <fieldset className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            <legend className="mb-2 text-sm text-ink-muted">Narrow the search; indexers that cannot search by a detail given here are asked by the text alone.</legend>
+            <legend className="mb-2 text-sm text-ink-muted">{t("Narrow the search; indexers that cannot search by a detail given here are asked by the text alone.")}</legend>
             {keys.map((key) => (
               <TextField
                 key={key}
@@ -278,12 +285,12 @@ export function SearchPage() {
       {view ? (
         <Results view={view} />
       ) : indexers.data && enabled.length === 0 ? (
-        <EmptyState icon="indexer" title="No indexer to search">
-          Add an indexer, or enable one, on the Indexers page first.
+        <EmptyState icon="indexer" title={t("No indexer to search")}>
+          {t("Add an indexer, or enable one, on the Indexers page first.")}
         </EmptyState>
       ) : (
-        <EmptyState icon="search" title="Search every indexer at once">
-          Leave the search empty to see what the indexers added most recently.
+        <EmptyState icon="search" title={t("Search every indexer at once")}>
+          {t("Leave the search empty to see what the indexers added most recently.")}
         </EmptyState>
       )}
     </div>

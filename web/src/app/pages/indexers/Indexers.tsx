@@ -28,6 +28,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState, Loading } from "@/ui/feedback";
 import { SelectField, TextField } from "@/ui/form";
 import { IndexerForm } from "./IndexerForm";
+import { locale, t, tn } from "@/lib/i18n";
 
 const REFRESH = ["indexer", "indexerStatus"];
 /** The schema list is long; this many are shown before the search has to narrow it. */
@@ -41,41 +42,41 @@ function SchemaPicker({ onPick, onClose }: { onPick: (schema: IndexerSchema) => 
   const needle = useDeferredValue(text);
   const list = filterSchema(schema.data ?? [], needle, protocol, privacy);
   return (
-    <Dialog open title="Add an indexer" onClose={onClose}>
+    <Dialog open title={t("Add an indexer")} onClose={onClose}>
       <div className="flex flex-col gap-3">
-        <TextField label="Search" type="search" value={text} onChange={(event) => setText(event.target.value)} autoComplete="off" autoCapitalize="none" placeholder="Name, description or language" />
+        <TextField label={t("Search")} type="search" value={text} onChange={(event) => setText(event.target.value)} autoComplete="off" autoCapitalize="none" placeholder={t("Name, description or language")} />
         <div className="grid grid-cols-2 gap-3">
-          <SelectField label="Protocol" value={protocol} onChange={(event) => setProtocol(event.target.value as typeof protocol)}>
-            <option value="">Any</option>
-            <option value="torrent">Torrent</option>
-            <option value="usenet">Usenet</option>
+          <SelectField label={t("Protocol")} value={protocol} onChange={(event) => setProtocol(event.target.value as typeof protocol)}>
+            <option value="">{t("Any")}</option>
+            <option value="torrent">{t("Torrent")}</option>
+            <option value="usenet">{t("Usenet")}</option>
           </SelectField>
-          <SelectField label="Privacy" value={privacy} onChange={(event) => setPrivacy(event.target.value as typeof privacy)}>
-            <option value="">Any</option>
-            <option value="public">Public</option>
-            <option value="semiPrivate">Semi-private</option>
-            <option value="private">Private</option>
+          <SelectField label={t("Privacy")} value={privacy} onChange={(event) => setPrivacy(event.target.value as typeof privacy)}>
+            <option value="">{t("Any")}</option>
+            <option value="public">{t("Public")}</option>
+            <option value="semiPrivate">{t("Semi-private")}</option>
+            <option value="private">{t("Private")}</option>
           </SelectField>
         </div>
         {schema.isPending ? (
-          <Loading label="Loading what can be added" compact />
+          <Loading label={t("Loading what can be added")} compact />
         ) : schema.isError ? (
           <p role="alert" className="text-sm text-danger">
-            What can be added could not be loaded: {schema.error.message}
+            {t("What can be added could not be loaded: {message}", { message: schema.error.message })}
           </p>
         ) : (
           <>
             <p className="text-sm text-ink-muted" aria-live="polite">
-              {list.length.toLocaleString()} {list.length === 1 ? "indexer" : "indexers"}
-              {list.length > SHOWN ? `; the first ${SHOWN} are shown` : ""}
+              {tn("One indexer", "{count} indexers", list.length)}
+              {list.length > SHOWN ? t("; the first {shown} are shown", { shown: SHOWN }) : ""}
             </p>
-            <ul className="flex flex-col gap-1" aria-label="Indexers that can be added">
+            <ul className="flex flex-col gap-1" aria-label={t("Indexers that can be added")}>
               {list.slice(0, SHOWN).map((item) => (
                 <li key={`${item.implementation}:${item.definition ?? item.name}`}>
                   <button
                     type="button"
                     onClick={() => onPick(item)}
-                    className="flex min-h-11 w-full flex-col items-start gap-1 rounded-lg px-3 py-2 text-left hover:bg-canvas focus-visible:outline-2 focus-visible:outline-accent"
+                    className="flex min-h-11 w-full flex-col items-start gap-1 rounded-lg px-3 py-2 text-start hover:bg-canvas focus-visible:outline-2 focus-visible:outline-accent"
                   >
                     <span className="flex w-full flex-wrap items-center gap-2">
                       <span className="font-medium">{item.name}</span>
@@ -104,17 +105,17 @@ function StatusCell({ indexer }: { indexer: IndexerResource }) {
   return (
     <div className="flex flex-col items-start gap-1 max-md:items-end">
       <span className="flex flex-wrap gap-1 max-md:justify-end">
-        {indexer.enable ? <Badge tone={backingOff || indexer.definitionMissing ? "warn" : "ok"}>Enabled</Badge> : <Badge>Disabled</Badge>}
-        {indexer.definitionMissing ? <Badge tone="danger">Outdated</Badge> : null}
-        {backingOff ? <Badge tone="warn">Backing off</Badge> : failing ? <Badge tone="warn">Failed recently</Badge> : null}
+        {indexer.enable ? <Badge tone={backingOff || indexer.definitionMissing ? "warn" : "ok"}>{t("Enabled")}</Badge> : <Badge>{t("Disabled")}</Badge>}
+        {indexer.definitionMissing ? <Badge tone="danger">{t("Outdated")}</Badge> : null}
+        {backingOff ? <Badge tone="warn">{t("Backing off")}</Badge> : failing ? <Badge tone="warn">{t("Failed recently")}</Badge> : null}
       </span>
-      {indexer.definitionMissing ? <span className="text-xs text-ink-muted">Its definition is no longer available; it is not used until added again.</span> : null}
+      {indexer.definitionMissing ? <span className="text-xs text-ink-muted">{t("Its definition is no longer available; it is not used until added again.")}</span> : null}
       {backingOff && until ? (
         <span className="text-xs text-ink-muted">
-          Not used until {formatDateTime(until)} ({formatRelative(until)}), after {status?.escalationLevel ?? 0} {status?.escalationLevel === 1 ? "failure" : "failures"} in a row.
+          {tn("Not used until {dateTime} ({relative}), after one failure.", "Not used until {dateTime} ({relative}), after {count} failures in a row.", status?.escalationLevel ?? 0, { dateTime: formatDateTime(until), relative: formatRelative(until) })}
         </span>
       ) : failing && status?.mostRecentFailure ? (
-        <span className="text-xs text-ink-muted">Last failed {formatRelative(status.mostRecentFailure)}.</span>
+        <span className="text-xs text-ink-muted">{t("Last failed {relative}.", { relative: formatRelative(status.mostRecentFailure) })}</span>
       ) : null}
       {status?.message && (backingOff || failing) ? <span className="line-clamp-2 text-xs text-ink-muted wrap-anywhere">{status.message}</span> : null}
     </div>
@@ -131,7 +132,7 @@ function BulkEdit({ ids, profiles, onClose, onDone }: { ids: number[]; profiles:
   const [tags, setTags] = useState<number[]>([]);
   const priorityText = priority.trim();
   const priorityNumber = Number(priorityText);
-  const priorityError = priorityText !== "" && (!Number.isInteger(priorityNumber) || priorityNumber < 1 || priorityNumber > 50) ? "A whole number from 1 to 50." : undefined;
+  const priorityError = priorityText !== "" && (!Number.isInteger(priorityNumber) || priorityNumber < 1 || priorityNumber > 50) ? t("A whole number from 1 to 50.") : undefined;
   const change: BulkChange = { ids };
   if (priorityText !== "" && !priorityError) change.priority = priorityNumber;
   if (profile !== "") change.appProfileId = Number(profile);
@@ -142,8 +143,8 @@ function BulkEdit({ ids, profiles, onClose, onDone }: { ids: number[]; profiles:
   const changes = Object.keys(change).length > 1;
   const save = useAction(() => apiPut<IndexerResource[]>("/indexer/bulk", change), {
     refresh: ["indexer", "tag"],
-    done: (saved) => `${saved.length.toLocaleString()} ${saved.length === 1 ? "indexer was" : "indexers were"} changed`,
-    failed: "The indexers were not changed.",
+    done: (saved) => tn("One indexer was changed", "{count} indexers were changed", saved.length),
+    failed: t("The indexers were not changed."),
     onDone,
   });
   const formId = "indexer-bulk-form";
@@ -154,45 +155,45 @@ function BulkEdit({ ids, profiles, onClose, onDone }: { ids: number[]; profiles:
   return (
     <Dialog
       open
-      title={`Change ${ids.length.toLocaleString()} ${ids.length === 1 ? "indexer" : "indexers"}`}
+      title={tn("Change one indexer", "Change {count} indexers", ids.length)}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending} disabled={!changes || priorityError !== undefined}>
-            Apply
+            {t("Apply")}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit} className="flex flex-col gap-4">
-        <p className="text-sm text-ink-muted">What is left unchanged here stays as each indexer has it.</p>
+        <p className="text-sm text-ink-muted">{t("What is left unchanged here stays as each indexer has it.")}</p>
         <TextField
-          label="Priority"
+          label={t("Priority")}
           type="number"
           inputMode="numeric"
           min={1}
           max={50}
-          placeholder="Unchanged"
+          placeholder={t("Unchanged")}
           error={priorityError}
           value={priority}
           onChange={(event) => setPriority(event.target.value)}
         />
-        <SelectField label="App profile" value={profile} onChange={(event) => setProfile(event.target.value)}>
-          <option value="">Unchanged</option>
+        <SelectField label={t("App profile")} value={profile} onChange={(event) => setProfile(event.target.value)}>
+          <option value="">{t("Unchanged")}</option>
           {profiles.map((item) => (
             <option key={item.id} value={item.id}>
               {item.name}
             </option>
           ))}
         </SelectField>
-        <SelectField label="Tags" value={mode} onChange={(event) => setMode(event.target.value as TagMode)}>
-          <option value="">Unchanged</option>
-          <option value="add">Add these tags</option>
-          <option value="remove">Remove these tags</option>
-          <option value="replace">Replace the tags with these</option>
+        <SelectField label={t("Tags")} value={mode} onChange={(event) => setMode(event.target.value as TagMode)}>
+          <option value="">{t("Unchanged")}</option>
+          <option value="add">{t("Add these tags")}</option>
+          <option value="remove">{t("Remove these tags")}</option>
+          <option value="replace">{t("Replace the tags with these")}</option>
         </SelectField>
-        {mode !== "" ? <TagPicker label={mode === "add" ? "Tags to add" : mode === "remove" ? "Tags to remove" : "The tags the indexers will carry"} value={tags} onChange={setTags} /> : null}
+        {mode !== "" ? <TagPicker label={mode === "add" ? t("Tags to add") : mode === "remove" ? t("Tags to remove") : t("The tags the indexers will carry")} value={tags} onChange={setTags} /> : null}
       </form>
     </Dialog>
   );
@@ -203,18 +204,18 @@ function TestFailures({ outcomes, names, onClose }: { outcomes: TestOutcome[]; n
   return (
     <Dialog
       open
-      title="Indexers that failed the test"
+      title={t("Indexers that failed the test")}
       onClose={onClose}
       footer={
         <Button variant="primary" onClick={onClose}>
-          Close
+          {t("Close")}
         </Button>
       }
     >
       <ul className="flex flex-col gap-3">
         {outcomes.map((outcome) => (
           <li key={outcome.id} className="rounded-lg border border-line p-3">
-            <p className="font-medium">{names.get(outcome.id) ?? `Indexer ${outcome.id}`}</p>
+            <p className="font-medium">{names.get(outcome.id) ?? t("Indexer {id}", { id: outcome.id })}</p>
             <p className="text-sm text-ink-muted wrap-anywhere">{outcome.message}</p>
           </li>
         ))}
@@ -245,8 +246,8 @@ export function IndexersPage() {
 
   const remove = useAction((indexer: IndexerResource) => apiDelete(`/indexer/${indexer.id}`), {
     refresh: REFRESH,
-    done: (_, indexer) => `${indexer.name} was deleted`,
-    failed: "The indexer was not deleted.",
+    done: (_, indexer) => t("{name} was deleted", { name: indexer.name }),
+    failed: t("The indexer was not deleted."),
     onDone: () => setRemoving(null),
   });
   const test = useAction(
@@ -256,7 +257,7 @@ export function IndexersPage() {
     },
     {
       refresh: ["indexerStatus", "indexer"],
-      failed: "The indexer could not be tested.",
+      failed: t("The indexer could not be tested."),
       onDone: (result, indexer) => {
         setTesting(null);
         toast.show(result.ok ? "ok" : "danger", `${indexer.name}: ${result.message}`);
@@ -267,26 +268,26 @@ export function IndexersPage() {
     refresh: ["indexerStatus", "indexer"],
     done: (results) => {
       const failed = results.filter((result) => !result.ok).length;
-      return failed === 0 ? `All ${results.length.toLocaleString()} enabled indexers work` : undefined;
+      return failed === 0 ? t("All {count} enabled indexers work", { count: results.length.toLocaleString(locale()) }) : undefined;
     },
-    failed: "The indexers could not be tested.",
+    failed: t("The indexers could not be tested."),
     onDone: (results) => {
       const failed = results.filter((result) => !result.ok);
       if (failed.length > 0) {
-        toast.show("danger", `${failed.length.toLocaleString()} of ${results.length.toLocaleString()} indexers failed the test`);
+        toast.show("danger", t("{length} of {length2} indexers failed the test", { length: failed.length.toLocaleString(locale()), length2: results.length.toLocaleString(locale()) }));
         setFailures(failed);
       }
     },
   });
   const setEnabled = useAction((enable: boolean) => apiPut<IndexerResource[]>("/indexer/bulk", { ids: chosen, enable } satisfies BulkChange), {
     refresh: REFRESH,
-    done: (saved, enable) => `${saved.length.toLocaleString()} ${saved.length === 1 ? "indexer was" : "indexers were"} ${enable ? "enabled" : "disabled"}`,
-    failed: "The indexers were not changed.",
+    done: (saved, enable) => enable ? tn("One indexer was enabled", "{count} indexers were enabled", saved.length) : tn("One indexer was disabled", "{count} indexers were disabled", saved.length),
+    failed: t("The indexers were not changed."),
   });
   const removeAll = useAction((ids: number[]) => apiDelete("/indexer/bulk", { ids }), {
     refresh: [...REFRESH, "tag"],
-    done: (_, ids) => `${ids.length.toLocaleString()} ${ids.length === 1 ? "indexer was" : "indexers were"} deleted`,
-    failed: "The indexers were not deleted.",
+    done: (_, ids) => tn("One indexer was deleted", "{count} indexers were deleted", ids.length),
+    failed: t("The indexers were not deleted."),
     onDone: () => {
       setBulkRemoving(false);
       setSelected(new Set());
@@ -294,14 +295,14 @@ export function IndexersPage() {
   });
 
   const columns: Column<IndexerResource>[] = [
-    { id: "name", header: "Indexer", primary: true, cell: (indexer) => indexer.name },
-    { id: "status", header: "Status", cell: (indexer) => <StatusCell indexer={indexer} /> },
-    { id: "protocol", header: "Protocol", cell: (indexer) => PROTOCOL_LABEL[indexer.protocol] ?? indexer.protocol },
-    { id: "privacy", header: "Privacy", cell: (indexer) => PRIVACY_LABEL[indexer.privacy] ?? indexer.privacy, wideOnly: true },
-    { id: "priority", header: "Priority", align: "end", cell: (indexer) => indexer.priority },
-    { id: "profile", header: "App profile", cell: (indexer) => profileNames.get(indexer.appProfileId) ?? `Profile ${indexer.appProfileId}`, wideOnly: true },
-    { id: "tags", header: "Tags", cell: (indexer) => <TagLabels ids={indexer.tags} tags={tags.data} />, wideOnly: true },
-    { id: "added", header: "Added", cell: (indexer) => formatDateTime(indexer.added), wideOnly: true },
+    { id: "name", header: t("Indexer"), primary: true, cell: (indexer) => indexer.name },
+    { id: "status", header: t("Status"), cell: (indexer) => <StatusCell indexer={indexer} /> },
+    { id: "protocol", header: t("Protocol"), cell: (indexer) => PROTOCOL_LABEL[indexer.protocol] ?? indexer.protocol },
+    { id: "privacy", header: t("Privacy"), cell: (indexer) => PRIVACY_LABEL[indexer.privacy] ?? indexer.privacy, wideOnly: true },
+    { id: "priority", header: t("Priority"), align: "end", cell: (indexer) => indexer.priority },
+    { id: "profile", header: t("App profile"), cell: (indexer) => profileNames.get(indexer.appProfileId) ?? `Profile ${indexer.appProfileId}`, wideOnly: true },
+    { id: "tags", header: t("Tags"), cell: (indexer) => <TagLabels ids={indexer.tags} tags={tags.data} />, wideOnly: true },
+    { id: "added", header: t("Added"), cell: (indexer) => formatDateTime(indexer.added), wideOnly: true },
   ];
 
   return (
@@ -309,53 +310,53 @@ export function IndexersPage() {
       <div className="mb-4 flex flex-wrap justify-end gap-2">
         {list.length > 0 ? (
           <Button icon="check" busy={testAll.isPending} onClick={() => testAll.mutate(undefined)}>
-            Test all
+            {t("Test all")}
           </Button>
         ) : null}
         <Button variant="primary" icon="plus" onClick={() => setPicking(true)}>
-          Add indexer
+          {t("Add indexer")}
         </Button>
       </div>
       {chosen.length > 0 ? (
-        <div role="toolbar" aria-label="Act on the chosen indexers" className="sticky top-0 z-10 mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface-raised p-3 shadow-lg">
-          <p className="mr-auto text-sm font-medium" aria-live="polite">
-            {chosen.length.toLocaleString()} {chosen.length === 1 ? "indexer" : "indexers"} chosen
+        <div role="toolbar" aria-label={t("Act on the chosen indexers")} className="sticky top-0 z-10 mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface-raised p-3 shadow-lg">
+          <p className="me-auto text-sm font-medium" aria-live="polite">
+            {tn("One indexer chosen", "{count} indexers chosen", chosen.length)}
           </p>
           <Button busy={setEnabled.isPending && setEnabled.variables === true} onClick={() => setEnabled.mutate(true)}>
-            Enable
+            {t("Enable")}
           </Button>
           <Button busy={setEnabled.isPending && setEnabled.variables === false} onClick={() => setEnabled.mutate(false)}>
-            Disable
+            {t("Disable")}
           </Button>
           <Button icon="edit" onClick={() => setBulkEditing(true)}>
-            Change
+            {t("Change")}
           </Button>
           <Button variant="danger" icon="trash" onClick={() => setBulkRemoving(true)}>
-            Delete
+            {t("Delete")}
           </Button>
           <Button variant="quiet" onClick={() => setSelected(new Set())}>
-            Clear
+            {t("Clear")}
           </Button>
         </div>
       ) : null}
-      <QueryView query={indexers} loading="Loading indexers" failure="The indexers could not be loaded.">
+      <QueryView query={indexers} loading={t("Loading indexers")} failure={t("The indexers could not be loaded.")}>
         {(rows) =>
           rows.length === 0 ? (
-            <EmptyState icon="indexer" title="No indexers yet" action={<Button onClick={() => setPicking(true)}>Add indexer</Button>}>
-              Indexers are the sites releases are searched on: torrent trackers, and Usenet indexers through Newznab.
+            <EmptyState icon="indexer" title={t("No indexers yet")} action={<Button onClick={() => setPicking(true)}>{t("Add indexer")}</Button>}>
+              {t("Indexers are the sites releases are searched on: torrent trackers, and Usenet indexers through Newznab.")}
             </EmptyState>
           ) : (
             <DataList
-              label="Indexers"
+              label={t("Indexers")}
               columns={columns}
               rows={rows}
               rowKey={(indexer) => indexer.id}
-              selection={{ selected, onChange: setSelected, label: (indexer) => `Select ${indexer.name}` }}
+              selection={{ selected, onChange: setSelected, label: (indexer) => t("Select {name}", { name: indexer.name }) }}
               actions={(indexer) => (
                 <>
-                  <IconButton icon="check" label={`Test ${indexer.name}`} busy={test.isPending && testing === indexer.id} onClick={() => test.mutate(indexer)} />
-                  <IconButton icon="edit" label={`Edit ${indexer.name}`} onClick={() => setEditing(indexer)} />
-                  <IconButton icon="trash" label={`Delete ${indexer.name}`} onClick={() => setRemoving(indexer)} />
+                  <IconButton icon="check" label={t("Test {name}", { name: indexer.name })} busy={test.isPending && testing === indexer.id} onClick={() => test.mutate(indexer)} />
+                  <IconButton icon="edit" label={t("Edit {name}", { name: indexer.name })} onClick={() => setEditing(indexer)} />
+                  <IconButton icon="trash" label={t("Delete {name}", { name: indexer.name })} onClick={() => setRemoving(indexer)} />
                 </>
               )}
             />
@@ -376,25 +377,25 @@ export function IndexersPage() {
       {failures ? <TestFailures outcomes={failures} names={names} onClose={() => setFailures(null)} /> : null}
       <ConfirmDialog
         open={removing !== null}
-        title={`Delete ${removing?.name ?? "this indexer"}?`}
-        confirmLabel="Delete indexer"
+        title={t("Delete {value}?", { value: removing?.name ?? t("this indexer") })}
+        confirmLabel={t("Delete indexer")}
         destructive
         busy={remove.isPending}
         onConfirm={() => void (removing && remove.mutate(removing))}
         onClose={() => setRemoving(null)}
       >
-        Its history goes with it.
+        {t("Its history goes with it.")}
       </ConfirmDialog>
       <ConfirmDialog
         open={bulkRemoving}
-        title={`Delete ${chosen.length.toLocaleString()} ${chosen.length === 1 ? "indexer" : "indexers"}?`}
-        confirmLabel="Delete indexers"
+        title={tn("Delete one indexer?", "Delete {count} indexers?", chosen.length)}
+        confirmLabel={t("Delete indexers")}
         destructive
         busy={removeAll.isPending}
         onConfirm={() => removeAll.mutate(chosen)}
         onClose={() => setBulkRemoving(false)}
       >
-        {chosen.map((id) => names.get(id) ?? `Indexer ${id}`).join(", ")}. Their history goes with them.
+        {t("{map}. Their history goes with them.", { map: chosen.map((id) => names.get(id) ?? `Indexer ${id}`).join(", ") })}
       </ConfirmDialog>
     </>
   );

@@ -6,6 +6,7 @@ import { settingsQuery, settingsSectionsQuery, tagsQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { SelectField, Switch, TextField } from "@/ui/form";
+import { languageOptions, t } from "@/lib/i18n";
 
 export type Document = Record<string, unknown>;
 
@@ -35,185 +36,189 @@ export interface SectionSpec {
 }
 
 const LOG_LEVELS: [string, string][] = [
-  ["trace", "Trace"],
-  ["debug", "Debug"],
-  ["info", "Info"],
-  ["warn", "Warning"],
-  ["error", "Error"],
+  ["trace", t("Trace")],
+  ["debug", t("Debug")],
+  ["info", t("Info")],
+  ["warn", t("Warning")],
+  ["error", t("Error")],
 ];
 
 // What the sections that ship are called. A section not listed here, such as one a media
 // type brings, is shown all the same: its fields are named after their keys.
 export const SECTIONS: Record<string, SectionSpec> = {
   backup: {
-    title: "Backups",
-    about: "A backup holds the database and the configuration file.",
+    title: t("Backups"),
+    about: t("A backup holds the database and the configuration file."),
     fields: {
-      folder: { label: "Folder", help: "Where backups are kept. A plain name is a folder inside the data directory." },
-      intervalDays: { label: "Days between scheduled backups", whole: true },
-      retentionDays: { label: "Days scheduled backups are kept", help: "Backups made by hand are kept until you delete them.", whole: true },
+      folder: { label: t("Folder"), help: t("Where backups are kept. A plain name is a folder inside the data directory.") },
+      intervalDays: { label: t("Days between scheduled backups"), whole: true },
+      retentionDays: { label: t("Days scheduled backups are kept"), help: t("Backups made by hand are kept until you delete them."), whole: true },
       hour: {
-        label: "Hour of scheduled backups",
-        help: "On the clock of the machine Mediarr runs on.",
+        label: t("Hour of scheduled backups"),
+        help: t("On the clock of the machine Mediarr runs on."),
         options: Array.from({ length: 24 }, (_, hour): [string, string] => [String(hour), `${String(hour).padStart(2, "0")}:00`]),
       },
       weekday: {
-        label: "Day of scheduled backups",
-        help: "Used when the days between backups are whole weeks.",
+        label: t("Day of scheduled backups"),
+        help: t("Used when the days between backups are whole weeks."),
         options: [
-          ["0", "Monday"],
-          ["1", "Tuesday"],
-          ["2", "Wednesday"],
-          ["3", "Thursday"],
-          ["4", "Friday"],
-          ["5", "Saturday"],
-          ["6", "Sunday"],
+          ["0", t("Monday")],
+          ["1", t("Tuesday")],
+          ["2", t("Wednesday")],
+          ["3", t("Thursday")],
+          ["4", t("Friday")],
+          ["5", t("Saturday")],
+          ["6", t("Sunday")],
         ],
       },
     },
   },
   downloadHandling: {
-    title: "Download handling",
-    about: "What happens to downloads once a client has finished or given up on them.",
+    title: t("Download handling"),
+    about: t("What happens to downloads once a client has finished or given up on them."),
     fields: {
-      enableCompletedDownloadHandling: { label: "Import finished downloads", help: "Off, finished downloads wait in the queue until they are imported by hand." },
-      autoRedownloadFailed: { label: "Search again when a download fails", help: "The failed release is blocklisted either way." },
-      autoRedownloadFailedFromInteractiveSearch: { label: "Also for releases picked by hand", help: "When a release chosen from search results fails." },
-      useHardlinks: { label: "Hard link torrents instead of copying", help: "Where the download and the library are on one file system, so that torrents keep seeding without taking space twice." },
-      downloadClientWorkingFolders: { label: "Working folders", help: "Names of folders, separated by |, that clients use while they still unpack or check a download." },
-      downloadClientHistoryLimit: { label: "History entries read from each client", whole: true },
+      enableCompletedDownloadHandling: { label: t("Import finished downloads"), help: t("Off, finished downloads wait in the queue until they are imported by hand.") },
+      autoRedownloadFailed: { label: t("Search again when a download fails"), help: t("The failed release is blocklisted either way.") },
+      autoRedownloadFailedFromInteractiveSearch: { label: t("Also for releases picked by hand"), help: t("When a release chosen from search results fails.") },
+      useHardlinks: { label: t("Hard link torrents instead of copying"), help: t("Where the download and the library are on one file system, so that torrents keep seeding without taking space twice.") },
+      downloadClientWorkingFolders: { label: t("Working folders"), help: t("Names of folders, separated by |, that clients use while they still unpack or check a download.") },
+      downloadClientHistoryLimit: { label: t("History entries read from each client"), whole: true },
     },
   },
   history: {
-    title: "History",
-    fields: { commandHistoryDays: { label: "Days finished commands are kept", whole: true } },
+    title: t("History"),
+    fields: { commandHistoryDays: { label: t("Days finished commands are kept"), whole: true } },
   },
   importLists: {
-    title: "Import list options",
-    about: "What happens to titles that are in the library but on none of the lists. Only done when every list could be read.",
+    title: t("Import list options"),
+    about: t("What happens to titles that are in the library but on none of the lists. Only done when every list could be read."),
     fields: {
       listSyncLevel: {
-        label: "Clean library level",
-        help: "Remove and delete removes the files of the title too: with lists that are empty by mistake that can wipe the library.",
+        label: t("Clean library level"),
+        help: t("Remove and delete removes the files of the title too: with lists that are empty by mistake that can wipe the library."),
         options: [
-          ["disabled", "Disabled"],
-          ["logOnly", "Log only"],
-          ["keepAndUnmonitor", "Keep and unmonitor"],
-          ["keepAndTag", "Keep and tag"],
-          ["removeAndKeep", "Remove and keep files"],
-          ["removeAndDelete", "Remove and delete files"],
+          ["disabled", t("Disabled")],
+          ["logOnly", t("Log only")],
+          ["keepAndUnmonitor", t("Keep and unmonitor")],
+          ["keepAndTag", t("Keep and tag")],
+          ["removeAndKeep", t("Remove and keep files")],
+          ["removeAndDelete", t("Remove and delete files")],
         ],
       },
       listSyncTag: {
-        label: "List sync tag",
-        help: "The tag titles on no list are given when the level is keep and tag.",
+        label: t("List sync tag"),
+        help: t("The tag titles on no list are given when the level is keep and tag."),
         tag: true,
       },
     },
   },
   indexers: {
-    title: "Indexers",
+    title: t("Indexers"),
     fields: {
-      searchTimeoutSecs: { label: "Seconds a search waits for an indexer", help: "An indexer that has not answered by then is left out of that search's results.", whole: true },
-      historyRetentionDays: { label: "Days the history of searches and grabs is kept", help: "0 keeps it for ever.", whole: true },
+      searchTimeoutSecs: { label: t("Seconds a search waits for an indexer"), help: t("An indexer that has not answered by then is left out of that search's results."), whole: true },
+      historyRetentionDays: { label: t("Days the history of searches and grabs is kept"), help: t("0 keeps it for ever."), whole: true },
     },
   },
   proxy: {
-    title: "Proxy",
-    about: "The proxy indexers are reached through. An indexer that shares a tag with one of the proxies under Indexers, Proxies goes through that one instead.",
+    title: t("Proxy"),
+    about: t("The proxy indexers are reached through. An indexer that shares a tag with one of the proxies under Indexers, Proxies goes through that one instead."),
     fields: {
-      enabled: { label: "Use a proxy" },
+      enabled: { label: t("Use a proxy") },
       kind: {
-        label: "Kind",
+        label: t("Kind"),
         options: [
-          ["http", "HTTP(S)"],
-          ["socks4", "SOCKS4"],
-          ["socks5", "SOCKS5"],
+          ["http", t("HTTP(S)")],
+          ["socks4", t("SOCKS4")],
+          ["socks5", t("SOCKS5")],
         ],
       },
-      hostname: { label: "Host name" },
-      port: { label: "Port", whole: true },
-      username: { label: "User name", help: "Left empty when the proxy asks for none." },
-      password: { label: "Password", secret: true },
+      hostname: { label: t("Host name") },
+      port: { label: t("Port"), whole: true },
+      username: { label: t("User name"), help: t("Left empty when the proxy asks for none.") },
+      password: { label: t("Password"), secret: true },
       bypassFilter: {
-        label: "Hosts reached directly",
-        help: "Separated by commas: names (*.example.org for every subdomain), addresses or networks.",
+        label: t("Hosts reached directly"),
+        help: t("Separated by commas: names (*.example.org for every subdomain), addresses or networks."),
       },
-      bypassLocalAddresses: { label: "Reach this machine and private networks directly" },
+      bypassLocalAddresses: { label: t("Reach this machine and private networks directly") },
     },
   },
   ui: {
-    title: "Interface",
-    about: "How dates, times and lists are shown, for everyone who uses this installation.",
+    title: t("Interface"),
+    about: t("How dates, times and lists are shown, for everyone who uses this installation."),
     fields: {
-      theme: { label: "Theme", help: "For browsers where nobody picked one with the theme button.", options: [["auto", "As the device is set"], ["dark", "Dark"], ["light", "Light"]] },
-      uiLanguage: { label: "Language and region of dates and numbers", help: "A language tag such as en-GB or de; empty uses the browser's." },
-      firstDayOfWeek: { label: "First day of the week", options: [["0", "Sunday"], ["1", "Monday"]] },
-      calendarWeekColumnHeader: { label: "Day headings in the calendar's week view", options: [["ddd M/D", "Tue 3/25"], ["ddd MM/DD", "Tue 03/25"], ["ddd D/M", "Tue 25/3"], ["ddd DD/MM", "Tue 25/03"]] },
+      theme: { label: t("Theme"), help: t("For browsers where nobody picked one with the theme button."), options: [["auto", t("As the device is set")], ["dark", t("Dark")], ["light", t("Light")]] },
+      uiLanguage: {
+        label: t("Language"),
+        help: t("Each user can choose their own in their profile."),
+        options: [["", t("The language each browser asks for")], ...languageOptions()],
+      },
+      firstDayOfWeek: { label: t("First day of the week"), options: [["0", t("Sunday")], ["1", t("Monday")]] },
+      calendarWeekColumnHeader: { label: t("Day headings in the calendar's week view"), options: [["ddd M/D", t("Tue 3/25")], ["ddd MM/DD", t("Tue 03/25")], ["ddd D/M", t("Tue 25/3")], ["ddd DD/MM", t("Tue 25/03")]] },
       shortDateFormat: {
-        label: "Short dates",
+        label: t("Short dates"),
         options: [
-          ["MMM D YYYY", "Mar 25 2026"],
-          ["DD MMM YYYY", "25 Mar 2026"],
+          ["MMM D YYYY", t("Mar 25 2026")],
+          ["DD MMM YYYY", t("25 Mar 2026")],
           ["MM/D/YYYY", "03/25/2026"],
-          ["MM/DD/YYYY", "03/25/2026 (padded)"],
+          ["MM/DD/YYYY", t("03/25/2026 (padded)")],
           ["DD/MM/YYYY", "25/03/2026"],
           ["YYYY-MM-DD", "2026-03-25"],
         ],
       },
-      longDateFormat: { label: "Long dates", options: [["dddd, MMMM D YYYY", "Tuesday, March 25 2026"], ["dddd, D MMMM YYYY", "Tuesday, 25 March 2026"]] },
-      timeFormat: { label: "Times", options: [["h(:mm)a", "5pm / 5:30pm"], ["HH:mm", "17:00 / 17:30"]] },
-      showRelativeDates: { label: "Relative dates", help: "Today, yesterday, in 3 days, instead of the date." },
-      enableColorImpairedMode: { label: "Colour-impaired mode", help: "Colours that people with colour vision deficiency tell apart." },
-      movieRuntimeFormat: { label: "Running times", options: [["hoursMinutes", "1h 47m"], ["minutes", "107 mins"]] },
-      pageSize: { label: "Rows on a page of a long table", whole: true },
-      showLiveBadge: { label: "Show a Live badge while changes arrive as they happen" },
-      expandAlbumByDefault: { label: "Open an artist's albums" },
-      expandSingleByDefault: { label: "Open an artist's singles" },
-      expandEPByDefault: { label: "Open an artist's EPs" },
-      expandBroadcastByDefault: { label: "Open an artist's broadcasts" },
-      expandOtherByDefault: { label: "Open an artist's other releases" },
+      longDateFormat: { label: t("Long dates"), options: [["dddd, MMMM D YYYY", t("Tuesday, March 25 2026")], ["dddd, D MMMM YYYY", t("Tuesday, 25 March 2026")]] },
+      timeFormat: { label: t("Times"), options: [["h(:mm)a", t("5pm / 5:30pm")], ["HH:mm", "17:00 / 17:30"]] },
+      showRelativeDates: { label: t("Relative dates"), help: t("Today, yesterday, in 3 days, instead of the date.") },
+      enableColorImpairedMode: { label: t("Colour-impaired mode"), help: t("Colours that people with colour vision deficiency tell apart.") },
+      movieRuntimeFormat: { label: t("Running times"), options: [["hoursMinutes", t("1h 47m")], ["minutes", t("107 mins")]] },
+      pageSize: { label: t("Rows on a page of a long table"), whole: true },
+      showLiveBadge: { label: t("Show a Live badge while changes arrive as they happen") },
+      expandAlbumByDefault: { label: t("Open an artist's albums") },
+      expandSingleByDefault: { label: t("Open an artist's singles") },
+      expandEPByDefault: { label: t("Open an artist's EPs") },
+      expandBroadcastByDefault: { label: t("Open an artist's broadcasts") },
+      expandOtherByDefault: { label: t("Open an artist's other releases") },
     },
   },
   host: {
-    title: "Host",
-    about: "How this installation presents itself and serves. HTTPS changes take effect when Mediarr is restarted (System, Status).",
+    title: t("Host"),
+    about: t("How this installation presents itself and serves. HTTPS changes take effect when Mediarr is restarted (System, Status)."),
     fields: {
-      instanceName: { label: "Instance name", help: "Shown in the browser's tab and in notifications." },
-      applicationUrl: { label: "Application URL", help: "The address this installation is reached at from outside, such as https://media.example.org. Links in notifications and webhook addresses are made from it." },
-      launchBrowser: { label: "Open the browser when Mediarr starts", help: "Only when Mediarr runs in a desktop session." },
+      instanceName: { label: t("Instance name"), help: t("Shown in the browser's tab and in notifications.") },
+      applicationUrl: { label: t("Application URL"), help: t("The address this installation is reached at from outside, such as https://media.example.org. Links in notifications and webhook addresses are made from it.") },
+      launchBrowser: { label: t("Open the browser when Mediarr starts"), help: t("Only when Mediarr runs in a desktop session.") },
       certificateValidation: {
-        label: "Certificate validation",
-        help: "How strictly the HTTPS certificates of download clients, indexers and other services are checked. Do not change this unless you understand the risks.",
+        label: t("Certificate validation"),
+        help: t("How strictly the HTTPS certificates of download clients, indexers and other services are checked. Do not change this unless you understand the risks."),
         options: [
-          ["enabled", "Enabled"],
-          ["disabledForLocalAddresses", "Disabled for local addresses"],
-          ["disabled", "Disabled"],
+          ["enabled", t("Enabled")],
+          ["disabledForLocalAddresses", t("Disabled for local addresses")],
+          ["disabled", t("Disabled")],
         ],
       },
-      enableSsl: { label: "Serve over HTTPS too", help: "On the HTTPS port below, besides the HTTP port. Needs a restart." },
-      sslPort: { label: "HTTPS port", whole: true },
-      sslCertPath: { label: "Certificate file", help: "PEM, with the full chain." },
-      sslKeyPath: { label: "Key file", help: "The certificate's private key, PEM. An encrypted key (ENCRYPTED PRIVATE KEY) is opened with the key password below." },
-      corsEnabled: { label: "Allow other sites to call the API", help: "Pages of other sites may call the API with an API key. The sign-in cookie is never accepted from them." },
-      allowIframeEmbedding: { label: "Allow other sites to show Mediarr in a frame" },
+      enableSsl: { label: t("Serve over HTTPS too"), help: t("On the HTTPS port below, besides the HTTP port. Needs a restart.") },
+      sslPort: { label: t("HTTPS port"), whole: true },
+      sslCertPath: { label: t("Certificate file"), help: t("PEM, with the full chain.") },
+      sslKeyPath: { label: t("Key file"), help: t("The certificate's private key, PEM. An encrypted key (ENCRYPTED PRIVATE KEY) is opened with the key password below.") },
+      corsEnabled: { label: t("Allow other sites to call the API"), help: t("Pages of other sites may call the API with an API key. The sign-in cookie is never accepted from them.") },
+      allowIframeEmbedding: { label: t("Allow other sites to show Mediarr in a frame") },
     },
   },
   logs: {
-    title: "Logging",
+    title: t("Logging"),
     fields: {
-      consoleLevel: { label: "Least serious level shown on the console", help: "Empty keeps the level Mediarr was started with.", options: [["", "As started"], ...LOG_LEVELS], nullable: true },
-      logSql: { label: "Log database statements", help: "At the debug level; for finding problems only." },
-      logIndexerResponse: { label: "Log indexer answers", help: "At the debug level, to find out why a search found nothing." },
-      viewIncludeFilter: { label: "Logs page: only records containing", help: "Empty shows every record." },
-      viewExcludeFilter: { label: "Logs page: leave out records containing" },
-      viewUseRegex: { label: "Logs page filters are regular expressions" },
-      viewIgnoreCase: { label: "Logs page filters ignore case" },
-      fileLevel: { label: "Least serious level written to the log files", options: LOG_LEVELS },
-      databaseLevel: { label: "Least serious level kept in the database", help: "What the Logs page shows.", options: LOG_LEVELS },
-      rotateSizeBytes: { label: "Size at which a new log file is started, in megabytes", scale: 1_048_576, whole: true, storedIn: "bytes" },
-      filesKept: { label: "Log files kept", whole: true },
-      databaseRetentionDays: { label: "Days records are kept in the database", whole: true },
+      consoleLevel: { label: t("Least serious level shown on the console"), help: t("Empty keeps the level Mediarr was started with."), options: [["", t("As started")], ...LOG_LEVELS], nullable: true },
+      logSql: { label: t("Log database statements"), help: t("At the debug level; for finding problems only.") },
+      logIndexerResponse: { label: t("Log indexer answers"), help: t("At the debug level, to find out why a search found nothing.") },
+      viewIncludeFilter: { label: t("Logs page: only records containing"), help: t("Empty shows every record.") },
+      viewExcludeFilter: { label: t("Logs page: leave out records containing") },
+      viewUseRegex: { label: t("Logs page filters are regular expressions") },
+      viewIgnoreCase: { label: t("Logs page filters ignore case") },
+      fileLevel: { label: t("Least serious level written to the log files"), options: LOG_LEVELS },
+      databaseLevel: { label: t("Least serious level kept in the database"), help: t("What the Logs page shows."), options: LOG_LEVELS },
+      rotateSizeBytes: { label: t("Size at which a new log file is started, in megabytes"), scale: 1_048_576, whole: true, storedIn: "bytes" },
+      filesKept: { label: t("Log files kept"), whole: true },
+      databaseRetentionDays: { label: t("Days records are kept in the database"), whole: true },
     },
   },
 };
@@ -233,7 +238,7 @@ function TagField({ value, spec, onChange }: { value: unknown; spec: FieldSpec; 
   const tags = useQuery(tagsQuery());
   return (
     <SelectField label={spec.label} help={spec.help} value={typeof value === "number" ? String(value) : ""} onChange={(event) => onChange(event.target.value === "" ? null : Number(event.target.value))}>
-      <option value="">None</option>
+      <option value="">{t("None")}</option>
       {(tags.data ?? []).map((tag) => (
         <option key={tag.id} value={String(tag.id)}>
           {tag.label}
@@ -302,8 +307,8 @@ export function fromDraft(draft: Document, stored: Document, spec: SectionSpec |
       const field = spec?.fields[key];
       const text = String(value).trim();
       const number = Number(text) * (field?.scale ?? 1);
-      if (text === "" || !Number.isFinite(number)) errors[key] = "A number.";
-      else if (field?.whole && !Number.isInteger(number)) errors[key] = field.storedIn ? `A number that is a whole number of ${field.storedIn}.` : "A whole number.";
+      if (text === "" || !Number.isFinite(number)) errors[key] = t("A number.");
+      else if (field?.whole && !Number.isInteger(number)) errors[key] = field.storedIn ? t("A number that is a whole number of {storedIn}.", { storedIn: field.storedIn }) : t("A whole number.");
       else document[key] = number;
     } else {
       document[key] = value;
@@ -325,8 +330,8 @@ function Section({ name, stored }: { name: string; stored: Document }) {
   const valid = Object.keys(errors).length === 0;
   const save = useAction(() => apiPut<Document>(`/settings/${encodeURIComponent(name)}`, document), {
     refresh: [`settings/${name}`, "task"],
-    done: () => `${title} settings were saved`,
-    failed: `${title} settings were not saved.`,
+    done: () => t("{title} settings were saved", { title }),
+    failed: t("{title} settings were not saved.", { title }),
     onDone: () => setEdited(null),
   });
   const submit = (event: FormEvent) => {
@@ -353,10 +358,10 @@ function Section({ name, stored }: { name: string; stored: Document }) {
         ))}
         <div className="flex justify-end gap-2">
           {touched ? (
-            <Button onClick={() => setEdited(null)}>Discard</Button>
+            <Button onClick={() => setEdited(null)}>{t("Discard")}</Button>
           ) : null}
           <Button variant="primary" type="submit" busy={save.isPending} disabled={!touched || !valid}>
-            Save
+            {t("Save")}
           </Button>
         </div>
       </form>
@@ -377,8 +382,8 @@ function KeyPassword() {
   const [password, setPassword] = useState("");
   const save = useAction((value: string) => apiPut<KeyPasswordState>("/system/tls/password", { password: value }), {
     refresh: ["settings/hostSecrets"],
-    done: (_, value) => (value === "" ? "The key password was removed" : "The key password was saved"),
-    failed: "The key password was not saved.",
+    done: (_, value) => (value === "" ? t("The key password was removed") : t("The key password was saved")),
+    failed: t("The key password was not saved."),
     onDone: () => setPassword(""),
   });
   const submit = (event: FormEvent) => {
@@ -388,8 +393,8 @@ function KeyPassword() {
   return (
     <form onSubmit={submit} className="mt-4 flex max-w-xl flex-col gap-4 rounded-xl border border-line bg-surface p-4" noValidate data-testid="settings-host-key-password">
       <TextField
-        label="Key password"
-        help={state.data?.set ? "A password is kept. Type a new one to replace it. Takes effect when Mediarr is restarted." : "For an encrypted key file only. Takes effect when Mediarr is restarted."}
+        label={t("Key password")}
+        help={state.data?.set ? t("A password is kept. Type a new one to replace it. Takes effect when Mediarr is restarted.") : t("For an encrypted key file only. Takes effect when Mediarr is restarted.")}
         type="password"
         autoComplete="new-password"
         value={password}
@@ -398,11 +403,11 @@ function KeyPassword() {
       <div className="flex justify-end gap-2">
         {state.data?.set ? (
           <Button busy={save.isPending && save.variables === ""} onClick={() => save.mutate("")}>
-            Remove password
+            {t("Remove password")}
           </Button>
         ) : null}
         <Button variant="primary" type="submit" busy={save.isPending && save.variables !== ""} disabled={password === ""}>
-          Save password
+          {t("Save password")}
         </Button>
       </div>
     </form>
@@ -414,7 +419,7 @@ export function LoadedSection({ name }: { name: string }) {
   const settings = useQuery(settingsQuery<Document>(name));
   const title = SECTIONS[name]?.title ?? wordsOf(name);
   return (
-    <QueryView query={settings} loading={`Loading ${title.toLowerCase()} settings`} failure={`${title} settings could not be loaded.`}>
+    <QueryView query={settings} loading={t("Loading {title} settings", { title: title.toLowerCase() })} failure={t("{title} settings could not be loaded.", { title })}>
       {(stored) => (
         <>
           <Section name={name} stored={stored} />
@@ -432,7 +437,7 @@ const ELSEWHERE = new Set(["ui", "downloadHandling", "releases", "auth", "reques
 export function GeneralSettingsPage() {
   const sections = useQuery(settingsSectionsQuery());
   return (
-    <QueryView query={sections} loading="Loading settings" failure="The settings could not be loaded.">
+    <QueryView query={sections} loading={t("Loading settings")} failure={t("The settings could not be loaded.")}>
       {(names) => (
         <div className="flex flex-col gap-10">
           {names

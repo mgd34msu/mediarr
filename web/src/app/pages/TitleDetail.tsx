@@ -27,6 +27,7 @@ import { ReleaseSearch } from "./ReleaseSearch";
 import { TitleSubtitles } from "./subtitles/TitleSubtitles";
 import { hasChosenItems, MusicAlbums } from "./title/Music";
 import { DeleteTitleDialog, RenameDialog, scanText, TitleCast, TitleFacts, TitleFiles, TitleHero, TitleHistory } from "./title/LibraryTitle";
+import { t } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 const REFRESH = ["title"];
@@ -37,8 +38,8 @@ function TitleTags({ ids }: { ids: number[] }) {
   return (
     <QueryView
       query={tags}
-      loading="Loading tags"
-      failure="The tags could not be loaded."
+      loading={t("Loading tags")}
+      failure={t("The tags could not be loaded.")}
       compact
     >
       {(all) => {
@@ -46,7 +47,7 @@ function TitleTags({ ids }: { ids: number[] }) {
         return (
           <span className="flex flex-wrap items-center gap-2">
             {ids.map((id) => (
-              <Badge key={id}>{labels.get(id) ?? `Tag ${id}`}</Badge>
+              <Badge key={id}>{labels.get(id) ?? t("Tag {id}", { id })}</Badge>
             ))}
           </span>
         );
@@ -71,44 +72,44 @@ function TagsEditor({
       apiPut<TitleDetail>(`/title/${title.id}/tags`, { tags: ids }),
     {
       refresh: REFRESH,
-      failed: "The tags were not saved.",
+      failed: t("The tags were not saved."),
       onDone: onClose,
     },
   );
   return (
     <Dialog
       open
-      title={`Tags of ${title.name}`}
+      title={t("Tags of {name}", { name: title.name })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button
             variant="primary"
             busy={save.isPending}
             disabled={tags.data === undefined}
             onClick={() => save.mutate([...chosen])}
           >
-            Save
+            {t("Save")}
           </Button>
         </>
       }
     >
       <QueryView
         query={tags}
-        loading="Loading tags"
-        failure="The tags could not be loaded."
+        loading={t("Loading tags")}
+        failure={t("The tags could not be loaded.")}
         compact
       >
         {(all) =>
           all.length === 0 ? (
             <p className="text-sm text-ink-muted">
-              There are no tags yet. They are made under{" "}
+              {t("There are no tags yet. They are made under")}{" "}
               <Link
                 to="/settings/tags"
                 className="text-accent underline-offset-4 hover:underline"
               >
-                Settings, Tags
+                {t("Settings, Tags")}
               </Link>
               .
             </p>
@@ -182,8 +183,8 @@ function VersionForm({
     {
       refresh: REFRESH,
       failed: version
-        ? "The version was not renamed."
-        : "The version was not added.",
+        ? t("The version was not renamed.")
+        : t("The version was not added."),
       onDone: onClose,
     },
   );
@@ -198,12 +199,12 @@ function VersionForm({
     <Dialog
       open
       title={
-        version ? `Rename ${version.name}` : `Add a version of ${title.name}`
+        version ? t("Rename {name}", { name: version.name }) : t("Add a version of {name}", { name: title.name })
       }
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button
             variant="primary"
             type="submit"
@@ -211,21 +212,21 @@ function VersionForm({
             busy={save.isPending}
             disabled={!ready}
           >
-            {version ? "Rename" : "Add version"}
+            {version ? t("Rename") : t("Add version")}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit} className="flex flex-col gap-4">
         <TextField
-          label="Name"
+          label={t("Name")}
           value={name}
           onChange={(event) => setName(event.target.value)}
-          error={taken ? "Another version of this has that name." : undefined}
+          error={taken ? t("Another version of this has that name.") : undefined}
           help={
             version
               ? undefined
-              : `Each version is kept as its own files, for example “${type.defaultVersionName}” and one more.`
+              : t("Each version is kept as its own files, for example “{defaultVersionName}” and one more.", { defaultVersionName: type.defaultVersionName })
           }
           autoComplete="off"
           required
@@ -233,26 +234,25 @@ function VersionForm({
         {version ? null : (
           <QueryView
             query={allFolders}
-            loading="Loading root folders"
-            failure="The root folders could not be loaded."
+            loading={t("Loading root folders")}
+            failure={t("The root folders could not be loaded.")}
             compact
           >
             {() =>
               folders.length === 0 ? (
                 <p className="text-sm text-ink-muted">
-                  A version needs a root folder to live in, and there is none
-                  for {type.plural.toLowerCase()} yet. Add one under{" "}
+                  {t("A version needs a root folder to live in, and there is none for {plural} yet. Add one under", { plural: type.plural.toLowerCase() })}{" "}
                   <Link
                     to="/settings/root-folders"
                     className="text-accent underline-offset-4 hover:underline"
                   >
-                    Settings, Root folders
+                    {t("Settings, Root folders")}
                   </Link>
                   .
                 </p>
               ) : (
                 <SelectField
-                  label="Root folder"
+                  label={t("Root folder")}
                   value={folder}
                   onChange={(event) => setPicked(event.target.value)}
                 >
@@ -285,15 +285,15 @@ function Versions({
       apiPut<Version>(`/version/${version.id}`, { monitored }),
     {
       refresh: REFRESH,
-      failed: "Monitoring was not changed.",
+      failed: t("Monitoring was not changed."),
     },
   );
   const remove = useAction(
     (version: Version) => apiDelete(`/version/${version.id}`),
     {
       refresh: REFRESH,
-      done: (_, version) => `${version.name} was removed`,
-      failed: "The version was not removed.",
+      done: (_, version) => t("{name} was removed", { name: version.name }),
+      failed: t("The version was not removed."),
       onDone: () => setRemoving(null),
     },
   );
@@ -302,10 +302,10 @@ function Versions({
     <section aria-labelledby="title-versions" className="mb-8">
       <div className="mb-3 flex items-center justify-between gap-3">
         <h2 id="title-versions" className="text-lg font-semibold">
-          Versions
+          {t("Versions")}
         </h2>
         <Button icon="plus" onClick={() => setEditing("new")}>
-          Add version
+          {t("Add version")}
         </Button>
       </div>
       <ul className="grid gap-3 lg:grid-cols-2">
@@ -325,12 +325,12 @@ function Versions({
               <div className="flex shrink-0">
                 <IconButton
                   icon="edit"
-                  label={`Rename ${version.name}`}
+                  label={t("Rename {name}", { name: version.name })}
                   onClick={() => setEditing(version)}
                 />
                 <IconButton
                   icon="trash"
-                  label={`Remove ${version.name}`}
+                  label={t("Remove {name}", { name: version.name })}
                   disabled={title.versions.length === 1}
                   onClick={() => setRemoving(version)}
                 />
@@ -338,8 +338,8 @@ function Versions({
             </div>
             <div className="mt-2 border-t border-line pt-2">
               <Switch
-                label="Monitored"
-                help={`New ${type.itemKinds.at(-1)?.plural.toLowerCase() ?? "releases"} are looked for`}
+                label={t("Monitored")}
+                help={t("New {value} are looked for", { value: type.itemKinds.at(-1)?.plural.toLowerCase() ?? t("releases") })}
                 checked={version.monitored}
                 busy={monitor.isPending}
                 onChange={(monitored) => monitor.mutate({ version, monitored })}
@@ -358,15 +358,14 @@ function Versions({
       ) : null}
       <ConfirmDialog
         open={removing !== null}
-        title={`Remove ${removing?.name ?? "this version"}?`}
-        confirmLabel="Remove version"
+        title={t("Remove {value}?", { value: removing?.name ?? t("this version") })}
+        confirmLabel={t("Remove version")}
         destructive
         busy={remove.isPending}
         onConfirm={() => removing && remove.mutate(removing)}
         onClose={() => setRemoving(null)}
       >
-        Mediarr forgets this version and what it monitors. Files on disk are
-        left as they are.
+        {t("Mediarr forgets this version and what it monitors. Files on disk are left as they are.")}
       </ConfirmDialog>
     </section>
   );
@@ -449,9 +448,9 @@ function ItemRow({
     ) : file ? (
       <Badge tone="ok">{file.qualityName}</Badge>
     ) : monitored && hasCome(item, type) ? (
-      <Badge tone="warn">Missing</Badge>
+      <Badge tone="warn">{t("Missing")}</Badge>
     ) : monitored ? (
-      <Badge tone="neutral">Not yet</Badge>
+      <Badge tone="neutral">{t("Not yet")}</Badge>
     ) : null;
   const what = (
     <span className="min-w-0 flex-1">
@@ -463,8 +462,8 @@ function ItemRow({
   const tools = (
     <span className="flex shrink-0 items-center gap-1">
       {status}
-      {below.length === 0 ? <IconButton icon="info" label={`About ${label}${name ? `, ${name}` : ""}`} onClick={() => onOpen(item)} /> : null}
-      <IconButton icon="search" label={`Search for ${label}${name ? `, ${name}` : ""}`} onClick={() => onSearch(item)} />
+      {below.length === 0 ? <IconButton icon="info" label={t("About {label}{value}", { label, value: name ? `, ${name}` : "" })} onClick={() => onOpen(item)} /> : null}
+      <IconButton icon="search" label={t("Search for {label}{value}", { label, value: name ? `, ${name}` : "" })} onClick={() => onSearch(item)} />
     </span>
   );
   const monitor = (
@@ -479,9 +478,9 @@ function ItemRow({
         onChange={(event) => {
           if (!busy) onMonitor(item, event.target.checked, below.length > 0);
         }}
-        aria-label={`Monitor ${label}${name ? `, ${name},` : ""} in ${version.name}`}
+        aria-label={t("Monitor {label}{value} in {name}", { label, value: name ? `, ${name},` : "", name: version.name })}
       />
-      <span aria-hidden="true">Monitor</span>
+      <span aria-hidden="true">{t("Monitor")}</span>
     </label>
   );
   // A long list starts folded, so that the page is not all of it.
@@ -502,7 +501,7 @@ function ItemRow({
       <div className="flex items-center gap-3 px-4">
         <button
           type="button"
-          className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+          className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 text-start"
           aria-expanded={open}
           aria-controls={belowId}
           onClick={() => setOpen(!open)}
@@ -519,7 +518,7 @@ function ItemRow({
       <ul
         id={belowId}
         hidden={!open}
-        className="ml-6 divide-y divide-line border-l border-line"
+        className="ms-6 divide-y divide-line border-s border-line"
       >
         {below.map((child) => (
           <ItemRow
@@ -553,7 +552,7 @@ function ItemDialog({ item, title, type, file, onClose }: { item: Item; title: T
     return value && field.inDetail ? [[field.label, field.kind === "date" ? value.slice(0, 10) : value] as const] : [];
   });
   return (
-    <Dialog open title={`${parent ? `${itemLabel(parent, type)} · ` : ""}${label}${item.name && item.name !== label ? ` · ${item.name}` : ""}`} onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
+    <Dialog open title={`${parent ? `${itemLabel(parent, type)} · ` : ""}${label}${item.name && item.name !== label ? ` · ${item.name}` : ""}`} onClose={onClose} footer={<Button onClick={onClose}>{t("Close")}</Button>}>
       <div className="flex flex-col gap-4">
         {overview ? <p className="leading-relaxed">{overview}</p> : null}
         {facts.length > 0 ? (
@@ -566,21 +565,21 @@ function ItemDialog({ item, title, type, file, onClose }: { item: Item; title: T
             ))}
           </dl>
         ) : null}
-        <section aria-label="File">
-          <h3 className="mb-1 font-semibold">File</h3>
+        <section aria-label={t("File")}>
+          <h3 className="mb-1 font-semibold">{t("File")}</h3>
           {file ? (
             <p className="text-sm wrap-anywhere">
               {file.relativePath} · <Badge tone="accent">{file.qualityName}</Badge> · {formatBytes(file.size)}
               {file.releaseGroup ? ` · ${file.releaseGroup}` : ""}
             </p>
           ) : (
-            <p className="text-sm text-ink-muted">Nothing is on disk for this yet.</p>
+            <p className="text-sm text-ink-muted">{t("Nothing is on disk for this yet.")}</p>
           )}
         </section>
-        <section aria-label="History">
-          <h3 className="mb-1 font-semibold">History</h3>
+        <section aria-label={t("History")}>
+          <h3 className="mb-1 font-semibold">{t("History")}</h3>
           {mine.length === 0 ? (
-            <p className="text-sm text-ink-muted">Nothing has happened to this yet.</p>
+            <p className="text-sm text-ink-muted">{t("Nothing has happened to this yet.")}</p>
           ) : (
             <ul className="divide-y divide-line text-sm">
               {mine.map((record) => (
@@ -634,7 +633,7 @@ function Items({
         monitored,
         withDescendants,
       }),
-    { refresh: REFRESH, failed: "Monitoring was not changed." },
+    { refresh: REFRESH, failed: t("Monitoring was not changed.") },
   );
 
   const files = useQuery(titleFilesQuery(title.id));
@@ -649,7 +648,7 @@ function Items({
   const [open, setOpen] = useState<Item | null>(null);
   const search = useAction(
     (item: Item) => apiPost("/release/search/automatic", { titleId: title.id, versionId: version?.id ?? null, itemIds: [item.id] }),
-    { refresh: ["queue", "history"], done: (_, item) => `Searched for ${itemLabel(item, type)}`, failed: "The search did not run." },
+    { refresh: ["queue", "history"], done: (_, item) => t("Searched for {itemLabel}", { itemLabel: itemLabel(item, type) }), failed: t("The search did not run.") },
   );
 
   const outermost = type.itemKinds[0];
@@ -665,7 +664,7 @@ function Items({
         {title.versions.length > 1 ? (
           <div className="w-full sm:w-64">
             <SelectField
-              label="Monitoring shown for"
+              label={t("Monitoring shown for")}
               value={String(version.id)}
               onChange={(event) => setVersionId(Number(event.target.value))}
             >
@@ -680,7 +679,7 @@ function Items({
       </div>
       {roots.length === 0 ? (
         <p className={`${card} p-4 text-sm text-ink-muted`}>
-          No {outermost.plural.toLowerCase()} are known for this yet.
+          {t("No {plural} are known for this yet.", { plural: outermost.plural.toLowerCase() })}
         </p>
       ) : (
         <ul className={`${card} divide-y divide-line`}>
@@ -721,18 +720,18 @@ function Detail({
   const refreshable = type.api !== "";
   const refresh = useAction(() => apiPost<Title>(`/${type.api}/${title.id}/refresh`), {
     refresh: REFRESH,
-    done: () => `${title.name} was refreshed`,
-    failed: `${title.name} was not refreshed.`,
+    done: () => t("{name} was refreshed", { name: title.name }),
+    failed: t("{name} was not refreshed.", { name: title.name }),
   });
   const rescan = useAction(() => apiPost<ScanResult[]>(`/title/${title.id}/rescan`), {
     refresh: [...REFRESH, "mediaFile"],
     done: (results) => scanText(results),
-    failed: "The folders were not scanned.",
+    failed: t("The folders were not scanned."),
   });
   const search = useAction(() => apiPost("/release/search/automatic", { titleId: title.id }), {
     refresh: ["queue", "history"],
-    done: () => `Searched for ${title.name}`,
-    failed: "The search did not run.",
+    done: () => t("Searched for {name}", { name: title.name }),
+    failed: t("The search did not run."),
   });
   return (
     <>
@@ -740,7 +739,7 @@ function Detail({
         <Link
           to="/$area"
           params={{ area: type.area }}
-          search={{ page: 1, q: "" }}
+          search={{ q: "" }}
           className="text-accent underline-offset-4 hover:underline"
         >
           {type.plural}
@@ -752,24 +751,24 @@ function Detail({
         actions={
           <>
             <Button variant="primary" icon="search" busy={search.isPending} onClick={() => search.mutate(undefined)}>
-              Search
+              {t("Search")}
             </Button>
             {refreshable ? (
               <Button icon="refresh" busy={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
-                Refresh
+                {t("Refresh")}
               </Button>
             ) : null}
             <Button icon="folder" busy={rescan.isPending} onClick={() => rescan.mutate(undefined)}>
-              Rescan
+              {t("Rescan")}
             </Button>
             <Button icon="edit" onClick={() => setRenaming(true)}>
-              Rename files
+              {t("Rename files")}
             </Button>
             <Button variant="quiet" icon="tag" onClick={() => setEditingTags(true)}>
-              Edit tags
+              {t("Edit tags")}
             </Button>
             <Button variant="danger" icon="trash" onClick={() => setRemoving(true)}>
-              Remove
+              {t("Remove")}
             </Button>
           </>
         }
@@ -806,7 +805,7 @@ function Detail({
             void navigate({
               to: "/$area",
               params: { area: type.area },
-              search: { page: 1, q: "" },
+              search: { q: "" },
             })
           }
         />
@@ -838,7 +837,7 @@ export function TitleDetailPage() {
       type !== undefined &&
       title.data.mediaType !== type.id);
   usePageTitle(
-    nowhere || missing ? "Not found" : title.data?.name,
+    nowhere || missing ? t("Not found") : title.data?.name,
     nowhere ? undefined : type?.plural,
   );
 
@@ -847,22 +846,22 @@ export function TitleDetailPage() {
   if (missing) {
     return (
       <>
-        <PageHeader title="Not found" />
+        <PageHeader title={t("Not found")} />
         <EmptyState
           icon="search"
-          title={`This ${type.titleLabel.toLowerCase()} is not in the library`}
+          title={t("This {titleLabel} is not in the library", { titleLabel: type.titleLabel.toLowerCase() })}
           action={
             <Link
               to="/$area"
               params={{ area: type.area }}
-              search={{ page: 1, q: "" }}
+              search={{ q: "" }}
               className="text-sm font-medium text-accent underline-offset-4 hover:underline"
             >
-              Back to {type.plural.toLowerCase()}
+              {t("Back to {plural}", { plural: type.plural.toLowerCase() })}
             </Link>
           }
         >
-          It may have been removed.
+          {t("It may have been removed.")}
         </EmptyState>
       </>
     );
@@ -878,8 +877,8 @@ export function TitleDetailPage() {
       ) : null}
       <QueryView
         query={title}
-        loading={`Loading the ${type.titleLabel.toLowerCase()}`}
-        failure={`The ${type.titleLabel.toLowerCase()} could not be loaded.`}
+        loading={t("Loading the {titleLabel}", { titleLabel: type.titleLabel.toLowerCase() })}
+        failure={t("The {titleLabel} could not be loaded.", { titleLabel: type.titleLabel.toLowerCase() })}
       >
         {(detail) => <Detail title={detail} type={type} />}
       </QueryView>

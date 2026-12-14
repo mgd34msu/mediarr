@@ -1,3 +1,4 @@
+import { hasPage } from "@/app/media/registry";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useState } from "react";
@@ -18,6 +19,7 @@ import { AreaUnknown, useArea } from "../Library";
 import { Artwork } from "../MetadataSearch";
 import { NotFound } from "../NotFound";
 import { qualityProfilesQuery } from "../settings/profiles/common";
+import { t } from "@/lib/i18n";
 
 const REFRESH = ["collection", "title"];
 
@@ -42,7 +44,7 @@ function CollectionEditor({ collection, type, onClose }: { collection: MovieColl
         searchOnAdd,
         tags,
       }),
-    { refresh: REFRESH, done: () => `${collection.title} was saved`, failed: "The collection was not saved.", onDone: onClose },
+    { refresh: REFRESH, done: () => t("{title} was saved", { title: collection.title }), failed: t("The collection was not saved."), onDone: onClose },
   );
   return (
     <Dialog
@@ -51,23 +53,23 @@ function CollectionEditor({ collection, type, onClose }: { collection: MovieColl
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={save.isPending} disabled={monitored && rootFolderId === null} onClick={() => save.mutate(undefined)}>
-            Save
+            {t("Save")}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-4">
-        <Switch label="Monitored" help="The films of a monitored collection that are not in the library are added by themselves." checked={monitored} onChange={setMonitored} />
-        <SelectField label="Root folder" value={rootFolderId === null ? "" : String(rootFolderId)} onChange={(event) => setRootFolderId(Number(event.target.value))}>
+        <Switch label={t("Monitored")} help={t("The films of a monitored collection that are not in the library are added by themselves.")} checked={monitored} onChange={setMonitored} />
+        <SelectField label={t("Root folder")} value={rootFolderId === null ? "" : String(rootFolderId)} onChange={(event) => setRootFolderId(Number(event.target.value))}>
           {mine.map((folder) => (
             <option key={folder.id} value={folder.id}>
               {folder.path}
             </option>
           ))}
         </SelectField>
-        <SelectField label="Quality profile" value={profileId === null ? "" : String(profileId)} onChange={(event) => setProfileId(Number(event.target.value))}>
+        <SelectField label={t("Quality profile")} value={profileId === null ? "" : String(profileId)} onChange={(event) => setProfileId(Number(event.target.value))}>
           {(profiles.data ?? []).map((profile) => (
             <option key={profile.id} value={profile.id}>
               {profile.name}
@@ -83,7 +85,7 @@ function CollectionEditor({ collection, type, onClose }: { collection: MovieColl
             ))}
           </SelectField>
         ) : null}
-        <Switch label="Search for films when they are added" checked={searchOnAdd} onChange={setSearchOnAdd} />
+        <Switch label={t("Search for films when they are added")} checked={searchOnAdd} onChange={setSearchOnAdd} />
         <TagPicker value={tags} onChange={setTags} />
       </div>
     </Dialog>
@@ -94,12 +96,12 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
   const [editing, setEditing] = useState(false);
   const refresh = useAction(() => apiPost<MovieCollection>(`/collection/${collection.id}/refresh`), {
     refresh: REFRESH,
-    done: () => `${collection.title} was refreshed`,
-    failed: "The collection was not refreshed.",
+    done: () => t("{title} was refreshed", { title: collection.title }),
+    failed: t("The collection was not refreshed."),
   });
   const monitor = useAction((monitored: boolean) => apiPut<MovieCollection>(`/collection/${collection.id}`, { monitored }), {
     refresh: REFRESH,
-    failed: "Monitoring was not changed.",
+    failed: t("Monitoring was not changed."),
   });
   const owned = collection.movies.length - collection.missing;
   return (
@@ -107,7 +109,7 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
       {collection.fanart ? (
         <>
           <img src={pictureSrc(collection.fanart, 360)} alt="" className="absolute inset-0 size-full object-cover opacity-25" />
-          <div className="absolute inset-0 bg-gradient-to-r from-surface via-surface/90 to-surface/60" />
+          <div className="absolute inset-0 bg-linear-to-r from-surface via-surface/90 to-surface/60 rtl:bg-linear-to-l" />
         </>
       ) : null}
       <div className="relative flex flex-col gap-4 p-4">
@@ -116,19 +118,19 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
             <h2 className="text-xl font-semibold">{collection.title}</h2>
             <p className="mt-1 flex flex-wrap items-center gap-1.5 text-sm text-ink-muted">
               <Badge tone={collection.missing === 0 ? "ok" : "warn"}>
-                {owned} of {collection.movies.length}
+                {t("{owned} of {length}", { owned, length: collection.movies.length })}
               </Badge>
-              {collection.monitored ? <Badge tone="accent">Monitored</Badge> : null}
+              {collection.monitored ? <Badge tone="accent">{t("Monitored")}</Badge> : null}
             </p>
             {collection.overview ? <p className="mt-2 line-clamp-2 max-w-3xl text-sm">{collection.overview}</p> : null}
           </div>
           <div className="flex flex-wrap gap-2">
-            <Switch label="Monitored" checked={collection.monitored} busy={monitor.isPending} onChange={(value) => monitor.mutate(value)} />
+            <Switch label={t("Monitored")} checked={collection.monitored} busy={monitor.isPending} onChange={(value) => monitor.mutate(value)} />
             <Button icon="refresh" busy={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
-              Refresh
+              {t("Refresh")}
             </Button>
             <Button icon="edit" onClick={() => setEditing(true)}>
-              Edit
+              {t("Edit")}
             </Button>
           </div>
         </div>
@@ -150,7 +152,7 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
                   {movie.title}
                 </p>
                 <p className="text-xs text-ink-muted">
-                  {movie.year ?? ""} {movie.titleId === null ? "· not in the library" : movie.hasFile ? "· on disk" : "· missing"}
+                  {movie.year ?? ""} {movie.titleId === null ? t("· not in the library") : movie.hasFile ? t("· on disk") : t("· missing")}
                 </p>
               </li>
             );
@@ -166,31 +168,32 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
 export function CollectionsPage() {
   const { area } = useParams({ from: "/$area/collections" });
   const { type, known, types } = useArea(area);
-  const collections = useQuery({ ...collectionsQuery(), enabled: type?.id === "movie" });
+  const collections = useQuery({ ...collectionsQuery(), enabled: type !== undefined && hasPage(type, "/$area/collections") });
   const refreshAll = useAction(() => apiPost("/command", { name: "RefreshCollections" }), {
     refresh: ["command"],
-    done: () => "Refreshing every collection",
-    failed: "The collections were not refreshed.",
+    done: () => t("Refreshing every collection"),
+    failed: t("The collections were not refreshed."),
   });
-  usePageTitle(known && type?.id !== "movie" ? "Not found" : "Collections", type?.plural);
-  if (known && type?.id !== "movie") return <NotFound />;
+  const offered = type !== undefined && hasPage(type, "/$area/collections");
+  usePageTitle(known && !offered ? t("Not found") : t("Collections"), type?.plural);
+  if (known && !offered) return <NotFound />;
   if (!type) return <AreaUnknown types={types} />;
   return (
     <>
       <PageHeader
-        title="Collections"
-        description={collections.data ? `${collections.data.length} collections` : undefined}
+        title={t("Collections")}
+        description={collections.data ? t("{length} collections", { length: collections.data.length }) : undefined}
         actions={
           <Button icon="refresh" busy={refreshAll.isPending} onClick={() => refreshAll.mutate(undefined)}>
-            Refresh all
+            {t("Refresh all")}
           </Button>
         }
       />
-      <QueryView query={collections} loading="Loading collections" failure="The collections could not be loaded.">
+      <QueryView query={collections} loading={t("Loading collections")} failure={t("The collections could not be loaded.")}>
         {(list) =>
           list.length === 0 ? (
-            <EmptyState icon="library" title="No collections yet">
-              A collection appears here when a movie of the library belongs to one.
+            <EmptyState icon="library" title={t("No collections yet")}>
+              {t("A collection appears here when a movie of the library belongs to one.")}
             </EmptyState>
           ) : (
             <div className="flex flex-col gap-6">

@@ -1,5 +1,6 @@
 import { type ReactNode, useId } from "react";
 import { cn } from "./cn";
+import { t } from "@/lib/i18n";
 
 export interface Column<Row> {
   /** Stable name of the column. */
@@ -11,6 +12,8 @@ export interface Column<Row> {
   align?: "start" | "end";
   /** Left out on a phone, where every line counts. */
   wideOnly?: boolean;
+  /** How wide the column is in a long list's table (CSS length); the one that names the row takes the rest. */
+  width?: string;
 }
 
 export interface DataListProps<Row> {
@@ -44,7 +47,7 @@ function SelectAll<Row>({ id, rows, rowKey, selection }: { id?: string; rows: Ro
       id={id}
       type="checkbox"
       className={box}
-      aria-label="Select all"
+      aria-label={t("Select all")}
       checked={keys.length > 0 && chosen === keys.length}
       ref={(element) => {
         if (element) element.indeterminate = chosen > 0 && chosen < keys.length;
@@ -88,22 +91,22 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions, selection
   return (
     <>
       <div className="hidden overflow-x-auto rounded-xl border border-line bg-surface md:block">
-        <table className="w-full text-left text-sm wrap-break-word" aria-label={label}>
+        <table className="w-full text-start text-sm wrap-break-word" aria-label={label}>
           <thead className="border-b border-line text-ink-muted">
             <tr>
               {selection ? (
-                <th scope="col" className="w-11 py-3 pr-0 pl-4">
+                <th scope="col" className="w-11 py-3 pe-0 ps-4">
                   <SelectAll rows={rows} rowKey={rowKey} selection={selection} />
                 </th>
               ) : null}
               {columns.map((column) => (
-                <th key={column.id} scope="col" className={cn("px-4 py-3 font-medium", column.align === "end" && "text-right")}>
+                <th key={column.id} scope="col" className={cn("px-4 py-3 font-medium", column.align === "end" && "text-end")}>
                   {column.header}
                 </th>
               ))}
               {actions ? (
                 <th scope="col" className="px-4 py-3">
-                  <span className="sr-only">Actions</span>
+                  <span className="sr-only">{t("Actions")}</span>
                 </th>
               ) : null}
             </tr>
@@ -112,17 +115,17 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions, selection
             {rows.map((row) => (
               <tr key={rowKey(row)} className="border-b border-line last:border-b-0">
                 {selection ? (
-                  <td className="py-2.5 pr-0 pl-4 align-middle">
+                  <td className="py-2.5 pe-0 ps-4 align-middle">
                     <SelectRow row={row} rowKey={rowKey} selection={selection} />
                   </td>
                 ) : null}
                 {columns.map((column) => (
-                  <td key={column.id} className={cn("px-4 py-2.5 align-middle", column.align === "end" && "text-right", column === primary && "font-medium wrap-anywhere")}>
+                  <td key={column.id} className={cn("px-4 py-2.5 align-middle", column.align === "end" && "text-end", column === primary && "font-medium wrap-anywhere")}>
                     {column.cell(row)}
                   </td>
                 ))}
                 {actions ? (
-                  <td className="py-1 pr-2 pl-4">
+                  <td className="py-1 pe-2 ps-4">
                     <div className="flex justify-end gap-1">{actions(row)}</div>
                   </td>
                 ) : null}
@@ -136,7 +139,7 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions, selection
         <div className="mb-2 flex min-h-11 items-center gap-3 px-4 text-sm md:hidden">
           <SelectAll id={`${allId}-cards`} rows={rows} rowKey={rowKey} selection={selection} />
           <label htmlFor={`${allId}-cards`} aria-hidden="true" className="cursor-pointer">
-            Select all
+            {t("Select all")}
           </label>
         </div>
       ) : null}
@@ -145,19 +148,19 @@ export function DataList<Row>({ label, columns, rows, rowKey, actions, selection
           <li key={rowKey(row)} className="rounded-xl border border-line bg-surface p-4">
             <div className="flex items-start justify-between gap-2">
               {selection ? (
-                <span className="-my-2.5 -ml-1 flex size-11 shrink-0 items-center justify-center">
+                <span className="-my-2.5 -ms-1 flex size-11 shrink-0 items-center justify-center">
                   <SelectRow row={row} rowKey={rowKey} selection={selection} />
                 </span>
               ) : null}
               <div className="min-w-0 flex-1 font-medium">{primary ? primary.cell(row) : null}</div>
-              {actions ? <div className="-my-2 -mr-2 flex shrink-0 gap-1">{actions(row)}</div> : null}
+              {actions ? <div className="-my-2 -me-2 flex shrink-0 gap-1">{actions(row)}</div> : null}
             </div>
             {details.length > 0 ? (
               <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
                 {details.map((column) => (
                   <div key={column.id} className="contents">
                     <dt className="text-ink-muted">{column.header}</dt>
-                    <dd className="min-w-0 text-right">{column.cell(row)}</dd>
+                    <dd className="min-w-0 text-end">{column.cell(row)}</dd>
                   </div>
                 ))}
               </dl>

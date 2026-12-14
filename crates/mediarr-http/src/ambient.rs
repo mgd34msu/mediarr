@@ -145,6 +145,12 @@ fn read(paths: &[PathBuf]) -> Result<Vec<(PathBuf, LiveEnv)>, String> {
         .collect()
 }
 
+/// The live environment files of this process, read.
+pub(crate) fn files() -> Result<Vec<(PathBuf, LiveEnv)>, String> {
+    let explicit = std::env::var_os(VARIABLE).filter(|v| !v.is_empty()).map(PathBuf::from);
+    read(&discover(explicit, &starts())?)
+}
+
 /// Keys that are written in the files and have a value in none of them, in the order they appear.
 fn unfilled(envs: &[(PathBuf, LiveEnv)]) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();

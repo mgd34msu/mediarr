@@ -10,6 +10,7 @@ import { PageHeader } from "@/ui/PageHeader";
 import { Pagination } from "@/ui/Pagination";
 import { cn } from "@/ui/cn";
 import { RequestCard } from "./RequestCard";
+import { t } from "@/lib/i18n";
 
 export interface RequestsSearch {
   page: number;
@@ -20,7 +21,7 @@ export interface RequestsSearch {
 
 /** Requests: one's own, or everyone's for those who may see them, with the counts on top. */
 export function RequestsPage() {
-  usePageTitle("Requests");
+  usePageTitle(t("Requests"));
   const me = useMe();
   const can = useCan();
   const seeAll = can("MANAGE_REQUESTS", "REQUEST_VIEW");
@@ -34,24 +35,24 @@ export function RequestsPage() {
 
   return (
     <>
-      <PageHeader title="Requests" description={seeAll ? undefined : "What you asked for and where it stands."} />
+      <PageHeader title={t("Requests")} icon="inbox" description={seeAll ? undefined : t("What you asked for and where it stands.")} />
       {counts.data ? (
         <dl className="mb-6 grid grid-cols-3 gap-3 sm:grid-cols-6">
           {(
             [
-              ["Pending", counts.data.pending, "pending"],
-              ["Processing", counts.data.processing, "processing"],
-              ["Available", counts.data.available, "available"],
-              ["Declined", counts.data.declined, "declined"],
-              ["Failed", counts.data.failed, "failed"],
-              ["All", counts.data.total, "all"],
+              [t("Pending"), counts.data.pending, "pending"],
+              [t("Processing"), counts.data.processing, "processing"],
+              [t("Available"), counts.data.available, "available"],
+              [t("Declined"), counts.data.declined, "declined"],
+              [t("Failed"), counts.data.failed, "failed"],
+              [t("All"), counts.data.total, "all"],
             ] as const
           ).map(([label, count, filter]) => (
             <button
               key={label}
               type="button"
               onClick={() => go({ filter })}
-              className={cn("rounded-xl border bg-surface p-3 text-left hover:border-accent", search.filter === filter ? "border-accent" : "border-line")}
+              className={cn("rounded-xl border bg-surface p-3 text-start hover:border-accent", search.filter === filter ? "border-accent" : "border-line")}
             >
               <dt className="text-xs text-ink-muted">{label}</dt>
               <dd className="text-2xl font-semibold">{count}</dd>
@@ -61,7 +62,7 @@ export function RequestsPage() {
       ) : null}
       <div className="mb-4 flex flex-wrap items-end gap-3">
         {seeAll ? (
-          <div role="group" aria-label="Whose requests" className="flex rounded-lg border border-line p-0.5">
+          <div role="group" aria-label={t("Whose requests")} className="flex rounded-lg border border-line p-0.5">
             {(
               [
                 [false, "Everyone's"],
@@ -81,7 +82,7 @@ export function RequestsPage() {
           </div>
         ) : null}
         <div className="w-44">
-          <SelectField label="Show" value={search.filter} onChange={(event) => go({ filter: event.target.value })}>
+          <SelectField label={t("Show")} value={search.filter} onChange={(event) => go({ filter: event.target.value })}>
             {REQUEST_FILTERS.map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
@@ -90,17 +91,17 @@ export function RequestsPage() {
           </SelectField>
         </div>
         <div className="w-44">
-          <SelectField label="Order" value={search.sort} onChange={(event) => go({ sort: event.target.value })}>
-            <option value="added">Newest request first</option>
-            <option value="modified">Last changed first</option>
+          <SelectField label={t("Order")} value={search.sort} onChange={(event) => go({ sort: event.target.value })}>
+            <option value="added">{t("Newest request first")}</option>
+            <option value="modified">{t("Last changed first")}</option>
           </SelectField>
         </div>
       </div>
-      <QueryView query={requests} loading="Loading requests" failure="The requests could not be loaded.">
+      <QueryView query={requests} loading={t("Loading requests")} failure={t("The requests could not be loaded.")}>
         {(page) =>
           page.records.length === 0 ? (
-            <EmptyState icon="inbox" title="No requests">
-              {search.filter === "all" ? "What is requested shows here." : "None that match."}
+            <EmptyState icon="inbox" title={t("No requests")}>
+              {search.filter === "all" ? t("What is requested shows here.") : t("None that match.")}
             </EmptyState>
           ) : (
             <div className="flex flex-col gap-3">

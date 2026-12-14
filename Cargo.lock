@@ -2308,6 +2308,7 @@ dependencies = [
  "mediarr-fs",
  "sea-orm",
  "sea-orm-migration",
+ "serde_json",
  "thiserror",
  "tokio",
  "tracing",
@@ -2538,6 +2539,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "mediarr-migrate"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "mediarr-core",
+ "mediarr-db",
+ "mediarr-downloads",
+ "mediarr-fs",
+ "mediarr-http",
+ "mediarr-importlists",
+ "mediarr-indexers",
+ "mediarr-mediaservers",
+ "mediarr-music",
+ "mediarr-notifications",
+ "mediarr-releases",
+ "mediarr-subtitles",
+ "mediarr-users",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+ "utoipa",
+]
+
+[[package]]
 name = "mediarr-movies"
 version = "0.1.0"
 dependencies = [
@@ -2654,6 +2682,7 @@ dependencies = [
  "mediarr-mediaservers",
  "mediarr-metadata",
  "mediarr-metafiles",
+ "mediarr-migrate",
  "mediarr-movies",
  "mediarr-music",
  "mediarr-notifications",

@@ -6,22 +6,17 @@ import { keepPreviousData, queryOptions } from "@tanstack/react-query";
 import { apiGet } from "./api";
 import type {
   BackupInfo,
-  BlocklistItem,
   DownloadClientKind,
   DownloadClientView,
   ImportListExclusionResource,
   ImportListResource,
   ImportListSchema,
-  QueueItem,
   QueueSummary,
   RemotePathMapping,
   Command,
   DiskSpace,
   HealthIssue,
   LogFile,
-  LogLevel,
-  LogRecord,
-  MediaHistoryRecord,
   MediaTypeDescriptor,
   Page,
   PendingRestore,
@@ -83,6 +78,8 @@ export interface LibraryView {
   monitored?: "" | "true" | "false";
   /** `<field>:<value>` of a sortable field of the titles' data. */
   filter?: string;
+  /** Titles on a page; PAGE_SIZE when left out. */
+  pageSize?: number;
 }
 
 export const PAGE_SIZE = 50;
@@ -102,7 +99,7 @@ export const libraryQuery = (mediaType: string, view: LibraryView) =>
     queryFn: ({ signal }) =>
       apiGet<Page<Title>>(withQuery(`/library/${encodeURIComponent(mediaType)}`, {
           page: view.page,
-          pageSize: PAGE_SIZE,
+          pageSize: view.pageSize ?? PAGE_SIZE,
           search: view.search,
           sortBy: view.sortBy,
           descending: view.descending ? "true" : undefined,
@@ -114,19 +111,6 @@ export const libraryQuery = (mediaType: string, view: LibraryView) =>
   });
 
 export const titleQuery = (id: number) => queryOptions({ queryKey: ["title", "one", id], queryFn: ({ signal }) => apiGet<TitleDetail>(`/title/${id}`, signal) });
-
-export interface LogView {
-  page: number;
-  minLevel: LogLevel | "";
-  search: string;
-}
-
-export const logQuery = (view: LogView) =>
-  queryOptions({
-    queryKey: ["log", "records", view],
-    queryFn: ({ signal }) => apiGet<Page<LogRecord>>(withQuery("/log", { page: view.page, pageSize: PAGE_SIZE, minLevel: view.minLevel, search: view.search }), signal),
-    placeholderData: keepPreviousData,
-  });
 
 export const logFilesQuery = () => queryOptions({ queryKey: ["log", "files"], queryFn: ({ signal }) => apiGet<LogFile[]>("/log/file", signal) });
 
@@ -169,38 +153,7 @@ export const importListExclusionsQuery = (view: ExclusionView) =>
 export const remotePathMappingsQuery = () =>
   queryOptions({ queryKey: ["remotePathMapping"], queryFn: ({ signal }) => apiGet<RemotePathMapping[]>("/remotepathmapping", signal) });
 
-export interface QueueView {
-  page: number;
-}
-
-export const queueQuery = (view: QueueView) =>
-  queryOptions({
-    queryKey: ["queue", "list", view],
-    queryFn: ({ signal }) => apiGet<Page<QueueItem>>(withQuery("/queue", { page: view.page, pageSize: PAGE_SIZE }), signal),
-    placeholderData: keepPreviousData,
-  });
-
 export const queueStatusQuery = () => queryOptions({ queryKey: ["queue", "status"], queryFn: ({ signal }) => apiGet<QueueSummary>("/queue/status", signal) });
-
-export const blocklistQuery = (view: QueueView) =>
-  queryOptions({
-    queryKey: ["blocklist", view],
-    queryFn: ({ signal }) => apiGet<Page<BlocklistItem>>(withQuery("/blocklist", { page: view.page, pageSize: PAGE_SIZE }), signal),
-    placeholderData: keepPreviousData,
-  });
-
-export interface HistoryView {
-  page: number;
-  eventType: string;
-}
-
-export const historyQuery = (view: HistoryView) =>
-  queryOptions({
-    queryKey: ["history", "media", view],
-    queryFn: ({ signal }) =>
-      apiGet<Page<MediaHistoryRecord>>(withQuery("/media-history", { page: view.page, pageSize: PAGE_SIZE, eventType: view.eventType }), signal),
-    placeholderData: keepPreviousData,
-  });
 
 // Resources whose change also changes what another resource's reads return.
 const ALSO: Record<string, string[]> = {
@@ -219,10 +172,10 @@ const ALSO: Record<string, string[]> = {
   downloadClient: ["health", "queue"],
   notification: ["health", "tag"],
   remotePathMapping: ["health", "queue"],
-  // A grab adds to the queue; a failed download adds to the blocklist.
-  grab: ["queue"],
-  downloadFailed: ["queue", "blocklist"],
-  downloadImported: ["queue", "title", "mediaRequest", "discover"],
+  // A grab adds to the queue; a failed download adds to the blocklist. Each is in the history.
+  grab: ["queue", "history"],
+  downloadFailed: ["queue", "blocklist", "history"],
+  downloadImported: ["queue", "title", "mediaRequest", "discover", "history"],
   queue: ["blocklist"],
   // Indexers and proxies carry tags; what a tag is used by counts them.
   indexer: ["tag"],
@@ -253,6 +206,8 @@ const ALSO: Record<string, string[]> = {
   // A run changes when its rule last ran and how.
   maintenanceRun: ["maintenanceRule"],
   maintenanceRule: ["maintenanceRun"],
+  // A run that ends changes whether one is going on; an import changes nearly everything.
+  migrationRun: ["migration", "title", "rootFolder", "tag", "health"],
 };
 
 /** The first parts of the keys to refresh when the server announces a change to `resource`. */

@@ -8,6 +8,7 @@ import { Button } from "@/ui/Button";
 import { cn } from "@/ui/cn";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, TextField } from "@/ui/form";
+import { t } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface p-4";
 
@@ -47,7 +48,7 @@ function Facts({ title, rows }: { title: string; rows: [string, ReactNode][] }) 
   );
 }
 
-const none = <span className="text-ink-muted">none</span>;
+const none = <span className="text-ink-muted">{t("none")}</span>;
 const text = (value: string | null | undefined) => (value === null || value === undefined || value === "" ? none : value);
 const num = (value: number | null | undefined) => (value === null || value === undefined ? none : String(value));
 const yes = (value: boolean) => (value ? "Yes" : "No");
@@ -67,15 +68,15 @@ function Pills({ values }: { values: string[] }) {
 function MovieFacts({ movie }: { movie: ParsedMovie }) {
   return (
     <Facts
-      title="Movie"
+      title={t("Movie")}
       rows={[
-        ["Titles", list(movie.titles)],
-        ["Original title", text(movie.originalTitle)],
-        ["Year", num(movie.year)],
-        ["Edition", text(movie.edition)],
-        ["IMDb id", text(movie.imdbId)],
-        ["TMDb id", num(movie.tmdbId)],
-        ["Simple title", movie.simpleReleaseTitle],
+        [t("Titles"), list(movie.titles)],
+        [t("Original title"), text(movie.originalTitle)],
+        [t("Year"), num(movie.year)],
+        [t("Edition"), text(movie.edition)],
+        [t("IMDb id"), text(movie.imdbId)],
+        [t("TMDb id"), num(movie.tmdbId)],
+        [t("Simple title"), movie.simpleReleaseTitle],
       ]}
     />
   );
@@ -83,28 +84,28 @@ function MovieFacts({ movie }: { movie: ParsedMovie }) {
 
 function EpisodeFacts({ episode }: { episode: ParsedEpisode }) {
   const kinds = [
-    episode.fullSeason && "Full season",
-    episode.isPartialSeason && "Partial season",
-    episode.isMultiSeason && "Several seasons",
-    episode.isSeasonExtra && "Season extra",
-    episode.isSplitEpisode && "Split episode",
+    episode.fullSeason && t("Full season"),
+    episode.isPartialSeason && t("Partial season"),
+    episode.isMultiSeason && t("Several seasons"),
+    episode.isSeasonExtra && t("Season extra"),
+    episode.isSplitEpisode && t("Split episode"),
     episode.isMiniSeries && "Mini-series",
     episode.special && "Special",
   ].filter((value): value is string => typeof value === "string");
   return (
     <Facts
-      title="Episodes"
+      title={t("Episodes")}
       rows={[
-        ["Series", episode.seriesTitle],
-        ["Series year", num(episode.seriesTitleInfo.year)],
-        ["Season", String(episode.seasonNumber)],
-        ["Episodes", list(episode.episodeNumbers)],
-        ["Absolute numbers", list(episode.absoluteEpisodeNumbers)],
-        ["Special absolute numbers", list(episode.specialAbsoluteEpisodeNumbers)],
-        ["Air date", text(episode.airDate)],
-        ["Daily part", num(episode.dailyPart)],
-        ["Season part", episode.seasonPart === 0 ? none : String(episode.seasonPart)],
-        ["Release is", <Pills key="kinds" values={kinds} />],
+        [t("Series"), episode.seriesTitle],
+        [t("Series year"), num(episode.seriesTitleInfo.year)],
+        [t("Season"), String(episode.seasonNumber)],
+        [t("Episodes"), list(episode.episodeNumbers)],
+        [t("Absolute numbers"), list(episode.absoluteEpisodeNumbers)],
+        [t("Special absolute numbers"), list(episode.specialAbsoluteEpisodeNumbers)],
+        [t("Air date"), text(episode.airDate)],
+        [t("Daily part"), num(episode.dailyPart)],
+        [t("Season part"), episode.seasonPart === 0 ? none : String(episode.seasonPart)],
+        [t("Release is"), <Pills key="kinds" values={kinds} />],
       ]}
     />
   );
@@ -113,14 +114,14 @@ function EpisodeFacts({ episode }: { episode: ParsedEpisode }) {
 function AlbumFacts({ album }: { album: ParsedAlbum }) {
   return (
     <Facts
-      title="Album"
+      title={t("Album")}
       rows={[
-        ["Artist", album.artistName],
-        ["Album", album.discography ? none : album.albumTitle],
-        ["Discography", album.discography ? `Yes${album.discographyStart || album.discographyEnd ? `, ${album.discographyStart ?? "…"} to ${album.discographyEnd ?? "…"}` : ""}` : "No"],
-        ["Release date", text(album.releaseDate)],
-        ["Release year", num(album.releaseYear)],
-        ["Version", text(album.releaseVersion)],
+        [t("Artist"), album.artistName],
+        [t("Album"), album.discography ? none : album.albumTitle],
+        [t("Discography"), album.discography ? (album.discographyStart || album.discographyEnd ? t("Yes, {start} to {end}", { start: album.discographyStart ?? "…", end: album.discographyEnd ?? "…" }) : t("Yes")) : t("No")],
+        [t("Release date"), text(album.releaseDate)],
+        [t("Release year"), num(album.releaseYear)],
+        [t("Version"), text(album.releaseVersion)],
       ]}
     />
   );
@@ -129,20 +130,20 @@ function AlbumFacts({ album }: { album: ParsedAlbum }) {
 function DetailFacts({ details }: { details: ReleaseDetails }) {
   return (
     <Facts
-      title="Details"
+      title={t("Details")}
       rows={[
-        ["Video codec", text(details.videoCodec)],
-        ["Bit depth", num(details.videoBitDepth)],
-        ["HDR", <Pills key="hdr" values={details.hdr} />],
-        ["Audio codec", text(details.audioCodec)],
-        ["Audio channels", text(details.audioChannels)],
-        ["Audio features", <Pills key="audio" values={details.audioFeatures} />],
-        ["Streaming service", text(details.streamingService)],
-        ["Flags", <Pills key="flags" values={details.flags} />],
-        ["Hardcoded subtitles", text(details.hardcodedSubs)],
-        ["Sample", yes(details.sample)],
-        ["Full disc", yes(details.rawDisk)],
-        ["Scene naming", yes(details.scene)],
+        [t("Video codec"), text(details.videoCodec)],
+        [t("Bit depth"), num(details.videoBitDepth)],
+        [t("HDR"), <Pills key="hdr" values={details.hdr} />],
+        [t("Audio codec"), text(details.audioCodec)],
+        [t("Audio channels"), text(details.audioChannels)],
+        [t("Audio features"), <Pills key="audio" values={details.audioFeatures} />],
+        [t("Streaming service"), text(details.streamingService)],
+        [t("Flags"), <Pills key="flags" values={details.flags} />],
+        [t("Hardcoded subtitles"), text(details.hardcodedSubs)],
+        [t("Sample"), yes(details.sample)],
+        [t("Full disc"), yes(details.rawDisk)],
+        [t("Scene naming"), yes(details.scene)],
       ]}
     />
   );
@@ -157,36 +158,36 @@ function Result({ result }: { result: ParseResult }) {
     <div className="flex flex-col gap-4">
       {understood ? null : (
         <p role="note" className="rounded-xl border border-warn/40 bg-warn/10 p-4 text-sm">
-          The title was not understood as a release of this media type. What could be read from it is below.
+          {t("The title was not understood as a release of this media type. What could be read from it is below.")}
         </p>
       )}
       <div className="grid gap-4 lg:grid-cols-2">
         <Facts
-          title="Quality"
+          title={t("Quality")}
           rows={[
-            ["Quality", <strong key="q">{quality.quality.name}</strong>],
-            ["Source", quality.quality.source],
-            ["Resolution", quality.quality.resolution === 0 ? none : `${quality.quality.resolution}p`],
-            ["Modifier", quality.quality.modifier === "none" ? none : quality.quality.modifier],
-            ["Version", String(revision.version)],
-            ["Real", String(revision.real)],
-            ["Repack", yes(revision.isRepack)],
-            ["Read from", `source ${quality.sourceDetection}, resolution ${quality.resolutionDetection}`],
+            [t("Quality"), <strong key="q">{quality.quality.name}</strong>],
+            [t("Source"), quality.quality.source],
+            [t("Resolution"), quality.quality.resolution === 0 ? none : `${quality.quality.resolution}p`],
+            [t("Modifier"), quality.quality.modifier === "none" ? none : quality.quality.modifier],
+            [t("Version"), String(revision.version)],
+            [t("Real"), String(revision.real)],
+            [t("Repack"), yes(revision.isRepack)],
+            [t("Read from"), `source ${quality.sourceDetection}, resolution ${quality.resolutionDetection}`],
           ]}
         />
         <Facts
-          title="Release"
+          title={t("Release")}
           rows={[
-            ["Languages", <Pills key="languages" values={parsed.languages.map((language) => language.name)} />],
-            ["Release group", text(parsed.releaseGroup)],
-            ["Release hash", text(parsed.releaseHash)],
+            [t("Languages"), <Pills key="languages" values={parsed.languages.map((language) => language.name)} />],
+            [t("Release group"), text(parsed.releaseGroup)],
+            [t("Release hash"), text(parsed.releaseHash)],
             [
-              "Custom formats",
+              t("Custom formats"),
               <span key="formats" className="flex flex-col gap-1">
                 <Pills values={result.customFormats.map((format) => format.name)} />
                 <span className={cn("text-ink-muted", result.customFormatScore > 0 && "text-ok", result.customFormatScore < 0 && "text-danger")}>
-                  Score {result.customFormatScore}
-                  {result.profileId === null ? " (there is no quality profile to score with)" : ""}
+                  {t("Score {customFormatScore}", { customFormatScore: result.customFormatScore })}
+                  {result.profileId === null ? " " + t("(there is no quality profile to score with)") : ""}
                 </span>
               </span>,
             ],
@@ -226,8 +227,8 @@ function ParseForm({ mediaType, onMediaType, types }: { mediaType: string; onMed
               onMediaType(next);
             }}
           />
-          <SelectField label="Score with" value={profileId} onChange={(event) => setProfileId(event.target.value)}>
-            <option value="">The first quality profile</option>
+          <SelectField label={t("Score with")} value={profileId} onChange={(event) => setProfileId(event.target.value)}>
+            <option value="">{t("The first quality profile")}</option>
             {(profiles.data ?? []).map((profile) => (
               <option key={profile.id} value={String(profile.id)}>
                 {profile.name}
@@ -236,8 +237,8 @@ function ParseForm({ mediaType, onMediaType, types }: { mediaType: string; onMed
           </SelectField>
         </div>
         <TextField
-          label="Release title"
-          help="As an indexer or a download client names it."
+          label={t("Release title")}
+          help={t("As an indexer or a download client names it.")}
           value={title}
           onChange={(event) => setTitle(event.target.value)}
           autoComplete="off"
@@ -246,16 +247,16 @@ function ParseForm({ mediaType, onMediaType, types }: { mediaType: string; onMed
         />
         <div className="flex justify-end">
           <Button variant="primary" type="submit" icon="search" busy={result.isFetching} disabled={title.trim() === ""}>
-            Parse
+            {t("Parse")}
           </Button>
         </div>
       </form>
       {asked === null ? (
-        <EmptyState icon="search" title="Nothing parsed yet">
-          Enter a release title to see what Mediarr reads from it: quality, languages, group, what it is of and the custom formats it matches.
+        <EmptyState icon="search" title={t("Nothing parsed yet")}>
+          {t("Enter a release title to see what Mediarr reads from it: quality, languages, group, what it is of and the custom formats it matches.")}
         </EmptyState>
       ) : (
-        <QueryView query={result} loading="Reading the title" failure="The title could not be read.">
+        <QueryView query={result} loading={t("Reading the title")} failure={t("The title could not be read.")}>
           {(data) => <Result result={data} />}
         </QueryView>
       )}
@@ -268,10 +269,10 @@ export function ParsePage() {
   const types = useQuery(releaseMediaTypesQuery());
   const [chosen, setChosen] = useState<string | undefined>(undefined);
   return (
-    <QueryView query={types} loading="Loading the media types" failure="The media types could not be loaded.">
+    <QueryView query={types} loading={t("Loading the media types")} failure={t("The media types could not be loaded.")}>
       {(list) => {
         const type = list.find((candidate) => candidate.mediaType === chosen) ?? list[0];
-        if (!type) return <EmptyState icon="library" title="No media type has releases" />;
+        if (!type) return <EmptyState icon="library" title={t("No media type has releases")} />;
         return <ParseForm mediaType={type.mediaType} onMediaType={setChosen} types={list} />;
       }}
     </QueryView>

@@ -11,6 +11,7 @@ import { Switch, TextField } from "@/ui/form";
 import { useToast } from "@/ui/toast";
 import { ConditionEditor } from "./ConditionEditor";
 import { blankCondition, type ConditionDraft, copyOf, customFormatExportQuery, draftOf, inputOf, specificationsOf } from "./conditions";
+import { t } from "@/lib/i18n";
 
 export const REFRESH = ["customFormat", "qualityProfile"];
 
@@ -19,11 +20,11 @@ const textArea = "min-h-48 w-full rounded-lg border border-line bg-canvas p-3 fo
 /** The implementations a new condition can be of. */
 function ConditionPicker({ schemas, onPick, onClose }: { schemas: CustomFormatConditionSchema[]; onPick: (schema: CustomFormatConditionSchema) => void; onClose: () => void }) {
   return (
-    <Dialog open title="Add a condition" onClose={onClose}>
+    <Dialog open title={t("Add a condition")} onClose={onClose}>
       <ul className="grid gap-2 sm:grid-cols-2">
         {schemas.map((schema) => (
           <li key={schema.implementation}>
-            <button type="button" onClick={() => onPick(schema)} className="flex min-h-11 w-full flex-col items-start rounded-lg border border-line px-3 py-2 text-left hover:border-accent">
+            <button type="button" onClick={() => onPick(schema)} className="flex min-h-11 w-full flex-col items-start rounded-lg border border-line px-3 py-2 text-start hover:border-accent">
               <span className="font-medium">{schema.label}</span>
               <span className="text-xs text-ink-muted">{schema.fields.map((field) => field.label).join(", ")}</span>
             </button>
@@ -65,8 +66,8 @@ export function FormatDialog({
     () => (id !== null ? apiPut<CustomFormat>(`/customformat/${id}`, input) : apiPost<CustomFormat>(`/customformat?mediaType=${encodeURIComponent(mediaType)}`, input)),
     {
       refresh: REFRESH,
-      done: (saved) => `${saved.name} was saved`,
-      failed: "The custom format was not saved.",
+      done: (saved) => t("{name} was saved", { name: saved.name }),
+      failed: t("The custom format was not saved."),
       onDone: onClose,
     },
   );
@@ -82,38 +83,38 @@ export function FormatDialog({
   return (
     <Dialog
       open
-      title={id !== null ? `Edit ${format?.name ?? "custom format"}` : "Add a custom format"}
+      title={id !== null ? t("Edit {value}", { value: format?.name ?? t("custom format") }) : t("Add a custom format")}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending}>
-            Save
+            {t("Save")}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit} className="flex flex-col gap-4" noValidate>
-        <TextField label="Name" value={name} error={tried ? nameError : undefined} onChange={(event) => setName(event.target.value)} autoComplete="off" required />
+        <TextField label={t("Name")} value={name} error={tried ? nameError : undefined} onChange={(event) => setName(event.target.value)} autoComplete="off" required />
         <Switch
-          label="Include in {Custom Formats} renaming format"
-          help="Files named with the {Custom Formats} token list this format when it matches."
+          label={t("Include in {Custom Formats} renaming format")}
+          help={t("Files named with the {Custom Formats} token list this format when it matches.")}
           checked={includeWhenRenaming}
           onChange={setIncludeWhenRenaming}
         />
-        <section aria-label="Conditions" className="flex flex-col gap-3">
+        <section aria-label={t("Conditions")} className="flex flex-col gap-3">
           <div className="flex items-center justify-between gap-3">
-            <h3 className="font-semibold">Conditions</h3>
+            <h3 className="font-semibold">{t("Conditions")}</h3>
             <Button icon="plus" onClick={() => setPicking(true)}>
-              Add condition
+              {t("Add condition")}
             </Button>
           </div>
           <p className="text-sm text-ink-muted">
-            A release matches the format when every required condition holds and, of the other conditions, at least one of each kind holds.
+            {t("A release matches the format when every required condition holds and, of the other conditions, at least one of each kind holds.")}
           </p>
           {noConditions ? (
             <p className={`text-sm ${tried ? "text-danger" : "text-ink-muted"}`} role={tried ? "alert" : undefined}>
-              A custom format needs at least one condition.
+              {t("A custom format needs at least one condition.")}
             </p>
           ) : null}
           {conditions.map((draft, index) => (
@@ -132,7 +133,7 @@ export function FormatDialog({
           ))}
         </section>
         {save.error ? (
-          <Banner tone="danger" title="The server did not take it">
+          <Banner tone="danger" title={t("The server did not take it")}>
             {save.error.message}
           </Banner>
         ) : null}
@@ -160,20 +161,20 @@ export function ImportDialog({ mediaType, label, onClose }: { mediaType: string;
 
   let pasted: unknown = null;
   let parseError: string | undefined;
-  if (text.trim() === "") parseError = "Paste one custom format, or a list of them, as JSON.";
+  if (text.trim() === "") parseError = t("Paste one custom format, or a list of them, as JSON.");
   else {
     try {
       pasted = JSON.parse(text) as unknown;
-      if (pasted === null || typeof pasted !== "object") parseError = "A custom format is a JSON object, and several are a list of them.";
+      if (pasted === null || typeof pasted !== "object") parseError = t("A custom format is a JSON object, and several are a list of them.");
     } catch (error) {
-      parseError = `This is not JSON: ${error instanceof Error ? error.message : String(error)}`;
+      parseError = t("This is not JSON: {value}", { value: error instanceof Error ? error.message : String(error) });
     }
   }
 
   const run = useAction(() => apiPost<CustomFormat[]>(`/customformat/import?mediaType=${encodeURIComponent(mediaType)}`, pasted), {
     refresh: REFRESH,
-    done: (formats) => (formats.length === 1 ? "1 custom format was imported" : `${formats.length} custom formats were imported`),
-    failed: "Nothing was imported.",
+    done: (formats) => (formats.length === 1 ? t("1 custom format was imported") : t("{length} custom formats were imported", { length: formats.length })),
+    failed: t("Nothing was imported."),
     onDone: setImported,
   });
 
@@ -187,8 +188,8 @@ export function ImportDialog({ mediaType, label, onClose }: { mediaType: string;
 
   if (imported) {
     return (
-      <Dialog open title="Imported" onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
-        <p className="mb-3 text-sm text-ink-muted">These custom formats were added to {label}:</p>
+      <Dialog open title={t("Imported")} onClose={onClose} footer={<Button onClick={onClose}>{t("Close")}</Button>}>
+        <p className="mb-3 text-sm text-ink-muted">{t("These custom formats were added to {label}:", { label })}</p>
         <ul className="list-inside list-disc text-sm">
           {imported.map((format) => (
             <li key={format.id}>{format.name}</li>
@@ -201,20 +202,20 @@ export function ImportDialog({ mediaType, label, onClose }: { mediaType: string;
   return (
     <Dialog
       open
-      title={`Import custom formats into ${label}`}
+      title={t("Import custom formats into {label}", { label })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={run.isPending}>
-            Import
+            {t("Import")}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit} className="flex flex-col gap-3" noValidate>
         <label htmlFor={areaId} className="text-sm font-medium">
-          Custom format JSON
+          {t("Custom format JSON")}
         </label>
         <textarea
           id={areaId}
@@ -226,10 +227,10 @@ export function ImportDialog({ mediaType, label, onClose }: { mediaType: string;
           spellCheck={false}
           autoCapitalize="none"
           autoCorrect="off"
-          placeholder={'{ "name": "x265", "specifications": [ … ] }'}
+          placeholder={t("{ \"name\": \"x265\", \"specifications\": [ … ] }")}
         />
         <p id={`${areaId}-help`} className="text-sm text-ink-muted">
-          One format or a list of them, as Radarr, Sonarr, Lidarr or the TRaSH guides export them. Either all of them are added or none is.
+          {t("One format or a list of them, as Radarr, Sonarr, Lidarr or the TRaSH guides export them. Either all of them are added or none is.")}
         </p>
         {shownError ? (
           <p role="alert" className="text-sm text-danger">
@@ -237,7 +238,7 @@ export function ImportDialog({ mediaType, label, onClose }: { mediaType: string;
           </p>
         ) : null}
         {run.error ? (
-          <Banner tone="danger" title="Nothing was imported">
+          <Banner tone="danger" title={t("Nothing was imported")}>
             {run.error.message}
           </Banner>
         ) : null}
@@ -254,29 +255,29 @@ export function ExportDialog({ format, onClose }: { format: CustomFormat; onClos
   const text = exported.data === undefined ? "" : JSON.stringify(exported.data, null, 2);
   const copy = () => {
     navigator.clipboard.writeText(text).then(
-      () => toast.show("ok", `${format.name} was copied`),
-      () => toast.show("danger", "The browser did not allow copying. Select the text and copy it instead."),
+      () => toast.show("ok", t("{name} was copied", { name: format.name })),
+      () => toast.show("danger", t("The browser did not allow copying. Select the text and copy it instead.")),
     );
   };
   return (
     <Dialog
       open
-      title={`Export ${format.name}`}
+      title={t("Export {name}", { name: format.name })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Close</Button>
+          <Button onClick={onClose}>{t("Close")}</Button>
           <Button variant="primary" icon="check" disabled={text === ""} onClick={copy}>
-            Copy
+            {t("Copy")}
           </Button>
         </>
       }
     >
-      <QueryView query={exported} loading="Loading the export" failure="The export could not be made." compact>
+      <QueryView query={exported} loading={t("Loading the export")} failure={t("The export could not be made.")} compact>
         {() => (
           <div className="flex flex-col gap-2">
             <label htmlFor={areaId} className="text-sm font-medium">
-              Custom format JSON
+              {t("Custom format JSON")}
             </label>
             <textarea id={areaId} className={textArea} value={text} readOnly spellCheck={false} onFocus={(event) => event.target.select()} />
           </div>
@@ -291,17 +292,17 @@ export function NoFormats({ onAdd, onImport }: { onAdd: () => void; onImport: ()
   return (
     <EmptyState
       icon="edit"
-      title="No custom format yet"
+      title={t("No custom format yet")}
       action={
         <div className="flex gap-2">
           <Button icon="plus" onClick={onAdd}>
-            Add format
+            {t("Add format")}
           </Button>
-          <Button onClick={onImport}>Import</Button>
+          <Button onClick={onImport}>{t("Import")}</Button>
         </div>
       }
     >
-      Custom formats score releases by what their titles and qualities say. Quality profiles give each a score.
+      {t("Custom formats score releases by what their titles and qualities say. Quality profiles give each a score.")}
     </EmptyState>
   );
 }

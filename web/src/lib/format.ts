@@ -1,12 +1,15 @@
-// How numbers and times are shown. One place, so that every screen agrees.
+// How numbers, sizes and times are shown, in the reader's language. One place, so that every
+// screen agrees.
 
-import { uiLocale, uiSettings } from "./uiSettings";
+import { locale, t } from "@/lib/i18n";
+import { uiSettings } from "./uiSettings";
 
-const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"] as const;
+// The units of sizes, as Intl names them: each reader sees the abbreviations of their language.
+const UNITS = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte", "petabyte"] as const;
 
 /** A size in bytes, in the largest unit that keeps the number readable. */
 export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "unknown";
+  if (!Number.isFinite(bytes) || bytes < 0) return t("unknown");
   let value = bytes;
   let unit = 0;
   while (value >= 1024 && unit < UNITS.length - 1) {
@@ -14,33 +17,42 @@ export function formatBytes(bytes: number): string {
     unit += 1;
   }
   const digits = unit === 0 || value >= 100 ? 0 : 1;
-  return `${value.toLocaleString(undefined, { maximumFractionDigits: digits, minimumFractionDigits: digits })} ${UNITS[unit] ?? "B"}`;
+  return new Intl.NumberFormat(locale(), { style: "unit", unit: UNITS[unit] ?? "byte", unitDisplay: "short", maximumFractionDigits: digits, minimumFractionDigits: digits }).format(value);
+}
+
+function unitText(value: number, unit: "millisecond" | "second" | "minute" | "hour" | "day"): string {
+  return new Intl.NumberFormat(locale(), { style: "unit", unit, unitDisplay: "short" }).format(value);
 }
 
 /** How long something took. */
+/** An amount of time in one unit, written out ("3 days"), for the language of the interface. */
+export function formatAmount(value: number, unit: "minute" | "hour" | "day"): string {
+  return new Intl.NumberFormat(locale(), { style: "unit", unit, unitDisplay: "long" }).format(value);
+}
+
 export function formatDuration(ms: number): string {
-  if (ms < 1000) return `${Math.max(0, Math.round(ms))} ms`;
+  if (ms < 1000) return unitText(Math.max(0, Math.round(ms)), "millisecond");
   const seconds = Math.round(ms / 1000);
-  if (seconds < 60) return `${seconds} s`;
+  if (seconds < 60) return unitText(seconds, "second");
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} min ${seconds % 60} s`;
-  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+  if (minutes < 60) return `${unitText(minutes, "minute")} ${unitText(seconds % 60, "second")}`;
+  return `${unitText(Math.floor(minutes / 60), "hour")} ${unitText(minutes % 60, "minute")}`;
 }
 
 /** How often something happens, from a number of seconds. */
 export function formatInterval(seconds: number): string {
-  const units: [number, string, string][] = [
-    [86_400, "day", "days"],
-    [3600, "hour", "hours"],
-    [60, "minute", "minutes"],
+  const units: [number, "day" | "hour" | "minute"][] = [
+    [86_400, "day"],
+    [3600, "hour"],
+    [60, "minute"],
   ];
-  for (const [size, one, many] of units) {
+  for (const [size, unit] of units) {
     if (seconds >= size && seconds % size === 0) {
-      const count = seconds / size;
-      return count === 1 ? `Every ${one}` : `Every ${count} ${many}`;
+      const every = new Intl.NumberFormat(locale(), { style: "unit", unit, unitDisplay: "long" }).format(seconds / size);
+      return t("Every {interval}", { interval: every });
     }
   }
-  return `Every ${seconds} seconds`;
+  return t("Every {interval}", { interval: new Intl.NumberFormat(locale(), { style: "unit", unit: "second", unitDisplay: "long" }).format(seconds) });
 }
 
 const RELATIVE: [number, Intl.RelativeTimeFormatUnit][] = [
@@ -57,8 +69,7 @@ const RELATIVE: [number, Intl.RelativeTimeFormatUnit][] = [
  * dddd, ddd, HH, H, hh, h, mm, a, and (:mm) for minutes that are only written when not zero.
  */
 export function formatPattern(date: Date, pattern: string): string {
-  const locale = uiLocale();
-  const name = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(locale, options).format(date);
+  const name = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(locale(), options).format(date);
   const two = (value: number) => String(value).padStart(2, "0");
   const hours12 = date.getHours() % 12 === 0 ? 12 : date.getHours() % 12;
   const tokens: [RegExp, () => string][] = [
@@ -99,22 +110,22 @@ export function formatPattern(date: Date, pattern: string): string {
 /** A day, in the short date format of the UI settings. */
 export function formatDate(iso: string): string {
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? "unknown" : formatPattern(date, uiSettings().shortDateFormat);
+  return Number.isNaN(date.getTime()) ? t("unknown") : formatPattern(date, uiSettings().shortDateFormat);
 }
 
 /** A time of day, in the time format of the UI settings. */
 export function formatTime(iso: string): string {
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? "unknown" : formatPattern(date, uiSettings().timeFormat);
+  return Number.isNaN(date.getTime()) ? t("unknown") : formatPattern(date, uiSettings().timeFormat);
 }
 
 /** A running time in minutes, as the UI settings write it: "1h 47m" or "107 mins". */
 export function formatRuntime(minutes: number): string {
   if (!Number.isFinite(minutes) || minutes <= 0) return "";
-  if (uiSettings().movieRuntimeFormat === "minutes") return `${Math.round(minutes)} mins`;
+  if (uiSettings().movieRuntimeFormat === "minutes") return t("{minutes} mins", { minutes: Math.round(minutes) });
   const hours = Math.floor(minutes / 60);
   const rest = Math.round(minutes % 60);
-  return hours > 0 ? `${hours}h ${rest}m` : `${rest}m`;
+  return hours > 0 ? t("{hours}h {minutes}m", { hours, minutes: rest }) : t("{minutes}m", { minutes: rest });
 }
 
 /**
@@ -123,10 +134,10 @@ export function formatRuntime(minutes: number): string {
  */
 export function formatRelative(iso: string, now: Date = new Date()): string {
   const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return "unknown";
+  if (Number.isNaN(then)) return t("unknown");
   if (!uiSettings().showRelativeDates) return `${formatDate(iso)} ${formatTime(iso)}`;
   let amount = (then - now.getTime()) / 1000;
-  const formatter = new Intl.RelativeTimeFormat(uiLocale(), { numeric: "auto" });
+  const formatter = new Intl.RelativeTimeFormat(locale(), { numeric: "auto" });
   for (const [size, unit] of RELATIVE) {
     if (Math.abs(amount) < size) return formatter.format(Math.round(amount), unit);
     amount /= size;
@@ -137,7 +148,7 @@ export function formatRelative(iso: string, now: Date = new Date()): string {
 /** A moment in full, in the reader's own time zone, in the long date and time formats of the UI settings. */
 export function formatDateTime(iso: string): string {
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "unknown";
+  if (Number.isNaN(date.getTime())) return t("unknown");
   const settings = uiSettings();
   return `${formatPattern(date, settings.longDateFormat)} ${formatPattern(date, settings.timeFormat)}`;
 }

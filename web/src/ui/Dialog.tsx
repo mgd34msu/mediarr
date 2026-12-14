@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useId, useRef } from "react";
 import { Button, IconButton } from "./Button";
+import { t } from "@/lib/i18n";
 
 // What the keyboard can reach and use.
 const USABLE = ':is(a[href], button, input, select, textarea, summary, [tabindex]):not([disabled], [tabindex="-1"], [type="hidden"])';
@@ -71,11 +72,11 @@ export function Dialog({ open, title, onClose, children, footer }: DialogProps) 
     >
       {open ? (
         <div className="flex max-h-[85dvh] flex-col">
-          <header className="flex items-center justify-between gap-3 border-b border-line py-2 pr-2 pl-5">
+          <header className="flex items-center justify-between gap-3 border-b border-line py-2 pe-2 ps-5">
             <h2 id={titleId} className="min-w-0 text-lg font-semibold">
               {title}
             </h2>
-            <IconButton icon="close" label="Close" onClick={onClose} />
+            <IconButton icon="close" label={t("Close")} onClick={onClose} />
           </header>
           <div data-dialog-body="" className="overflow-y-auto px-5 py-4">
             {children}
@@ -117,14 +118,14 @@ export function ConfirmDialog({ open, title, children, confirmLabel, destructive
       footer={
         onConfirm ? (
           <>
-            <Button onClick={onClose}>Cancel</Button>
+            <Button onClick={onClose}>{t("Cancel")}</Button>
             <Button variant={destructive ? "danger" : "primary"} busy={busy} onClick={onConfirm}>
               {confirmLabel}
             </Button>
           </>
         ) : (
           <Button variant="primary" onClick={onClose}>
-            Understood
+            {t("Understood")}
           </Button>
         )
       }

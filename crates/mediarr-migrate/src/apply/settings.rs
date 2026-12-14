@@ -1,0 +1,401 @@
+//! Naming and media management, and the download handling and release decision settings the
+//! installs keep among their configuration.
+//!
+//! Mediarr keeps naming per media type and the other settings once for all. The first install
+//! of a media type (the default one first) sets them; a later install whose value differs is
+//! reported, with the value that was kept.
+
+use std::sync::Arc;
+
+use mediarr_core::{Error, Result};
+use mediarr_releases::naming::NamingConfig;
+use mediarr_releases::service::Releases;
+use serde_json::{Map, Value, json};
+
+use crate::ctx::Ctx;
+use crate::model::SourceApp;
+use crate::source::SourceData;
+use crate::value as v;
+
+fn releases(ctx: &Ctx) -> Result<Arc<Releases>> {
+    ctx.core.service::<Releases>().ok_or_else(|| Error::Internal("the release pipeline is not running".into()))
+}
+
+fn colon(value: &Value) -> Option<&'static str> {
+    let text = match value {
+        Value::String(s) => s.to_ascii_lowercase(),
+        other => match v::as_i64(other)? {
+            0 => "delete".into(),
+            1 => "dash".into(),
+            2 => "spacedash".into(),
+            3 => "spacedashspace".into(),
+            4 => "smart".into(),
+            5 => "custom".into(),
+            _ => return None,
+        },
+    };
+    Some(match text.as_str() {
+        "delete" => "delete",
+        "dash" => "dash",
+        "spacedash" => "spaceDash",
+        "spacedashspace" => "spaceDashSpace",
+        "smart" => "smart",
+        "custom" => "custom",
+        _ => return None,
+    })
+}
+
+fn multi_episode(value: &Value) -> Option<&'static str> {
+    let text = match value {
+        Value::String(s) => s.to_ascii_lowercase(),
+        other => match v::as_i64(other)? {
+            0 => "extend".into(),
+            1 => "duplicate".into(),
+            2 => "repeat".into(),
+            3 => "scene".into(),
+            4 => "range".into(),
+            5 => "prefixedrange".into(),
+            _ => return None,
+        },
+    };
+    Some(match text.as_str() {
+        "extend" => "extend",
+        "duplicate" => "duplicate",
+        "repeat" => "repeat",
+        "scene" => "scene",
+        "range" => "range",
+        "prefixedrange" => "prefixedRange",
+        _ => return None,
+    })
+}
+
+pub async fn naming(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let (Some(app), Some(media_type)) = (src.app, src.app.and_then(|a| a.media_type())) else { return Ok(()) };
+    let Some(source) = src.object("naming") else { return Ok(()) };
+    ctx.tally.found(&src.key, "naming", 1);
+    let releases = releases(ctx)?;
+    let current = releases.naming(media_type).await?;
+    let mut doc = serde_json::to_value(&current).map_err(|e| Error::Internal(e.to_string()))?;
+    let Some(obj) = doc.as_object_mut() else { return Ok(()) };
+    let rename_key = match app {
+        SourceApp::Radarr => "renameMovies",
+        SourceApp::Sonarr => "renameEpisodes",
+        _ => "renameTracks",
+    };
+    if let Some(rename) = v::b(source, rename_key) {
+        obj.insert("rename".into(), json!(rename));
+    }
+    if let Some(replace) = v::b(source, "replaceIllegalCharacters") {
+        obj.insert("replaceIllegalCharacters".into(), json!(replace));
+    }
+    if let Some(c) = v::get(source, "colonReplacementFormat").and_then(colon) {
+        obj.insert("colonReplacement".into(), json!(c));
+    }
+    if let Some(custom) = v::s(source, "customColonReplacementFormat") {
+        obj.insert("customColonReplacement".into(), json!(custom));
+    }
+    if let Some(style) = v::get(source, "multiEpisodeStyle").and_then(multi_episode) {
+        obj.insert("multiEpisodeStyle".into(), json!(style));
+    }
+    let formats: &[&str] = match app {
+        SourceApp::Radarr => &["standardMovieFormat", "movieFolderFormat"],
+        SourceApp::Sonarr => &[
+            "standardEpisodeFormat",
+            "dailyEpisodeFormat",
+            "animeEpisodeFormat",
+            "seriesFolderFormat",
+            "seasonFolderFormat",
+            "specialsFolderFormat",
+        ],
+        _ => &["standardTrackFormat", "multiDiscTrackFormat", "artistFolderFormat"],
+    };
+    for key in formats {
+        if let Some(format) = v::s(source, key) {
+            obj.insert((*key).to_string(), json!(format));
+        }
+    }
+    let config: NamingConfig = match serde_json::from_value(doc) {
+        Ok(config) => config,
+        Err(e) => {
+            ctx.tally.failed(&src.key, "naming", "naming", e.to_string());
+            return Ok(());
+        }
+    };
+    let first = ctx.marks.insert(format!("naming:{media_type}"));
+    if !first {
+        if config != current {
+            ctx.tally.skipped(&src.key, "naming", "naming", "another install of the same media type was imported first");
+            ctx.tally.unmapped(
+                &src.key,
+                "naming",
+                "file and folder formats",
+                None,
+                "naming is kept once per media type; that of the install imported first was kept",
+            );
+        } else {
+            ctx.tally.merged(&src.key, "naming");
+        }
+        return Ok(());
+    }
+    if ctx.dry_run {
+        ctx.tally.merged(&src.key, "naming");
+        return Ok(());
+    }
+    match releases.set_naming(media_type, config).await {
+        Ok(_) => ctx.tally.merged(&src.key, "naming"),
+        Err(e) => ctx.tally.failed(&src.key, "naming", "naming", e.to_string()),
+    }
+    Ok(())
+}
+
+/// One setting of a source and where it goes: the section, the key there, and how the
+/// value is turned into Mediarr's.
+struct Rule {
+    from: &'static [&'static str],
+    section: &'static str,
+    to: &'static str,
+    convert: fn(&Value) -> Option<Value>,
+}
+
+fn same(v: &Value) -> Option<Value> {
+    (!v.is_null()).then(|| v.clone())
+}
+
+fn as_bool(value: &Value) -> Option<Value> {
+    match value {
+        Value::Bool(b) => Some(json!(b)),
+        Value::String(s) => match s.to_ascii_lowercase().as_str() {
+            "true" | "1" => Some(json!(true)),
+            "false" | "0" => Some(json!(false)),
+            _ => None,
+        },
+        Value::Number(n) => n.as_i64().map(|n| json!(n != 0)),
+        _ => None,
+    }
+}
+
+fn as_number(value: &Value) -> Option<Value> {
+    v::as_i64(value).map(|n| json!(n.max(0)))
+}
+
+fn as_text(value: &Value) -> Option<Value> {
+    match value {
+        Value::String(s) => Some(json!(s)),
+        Value::Number(n) => Some(json!(n.to_string())),
+        _ => None,
+    }
+}
+
+fn file_date(value: &Value) -> Option<Value> {
+    let text = match value {
+        Value::String(s) => s.to_ascii_lowercase(),
+        other => match v::as_i64(other)? {
+            0 => "none".into(),
+            1 => "localairdate".into(),
+            _ => "release".into(),
+        },
+    };
+    Some(json!(match text.as_str() {
+        "none" => "none",
+        "localairdate" | "cinemas" => "localAirDate",
+        _ => "release",
+    }))
+}
+
+fn rescan(value: &Value) -> Option<Value> {
+    let text = match value {
+        Value::String(s) => s.to_ascii_lowercase(),
+        other => match v::as_i64(other)? {
+            0 => "always".into(),
+            1 => "aftermanual".into(),
+            _ => "never".into(),
+        },
+    };
+    Some(json!(match text.as_str() {
+        "always" => "always",
+        "aftermanual" => "afterManual",
+        _ => "never",
+    }))
+}
+
+fn propers(value: &Value) -> Option<Value> {
+    let text = match value {
+        Value::String(s) => s.to_ascii_lowercase(),
+        other => match v::as_i64(other)? {
+            0 => "preferandupgrade".into(),
+            1 => "donotupgrade".into(),
+            _ => "donotprefer".into(),
+        },
+    };
+    Some(json!(match text.as_str() {
+        "preferandupgrade" => "preferAndUpgrade",
+        "donotupgrade" => "doNotUpgrade",
+        _ => "doNotPrefer",
+    }))
+}
+
+const MEDIA: &str = "mediaManagement";
+const DOWNLOADS: &str = "downloadHandling";
+const DECISIONS: &str = "releases";
+
+const RULES: &[Rule] = &[
+    Rule { from: &["recycleBin"], section: MEDIA, to: "recycleBin", convert: as_text },
+    Rule { from: &["recycleBinCleanupDays"], section: MEDIA, to: "recycleBinCleanupDays", convert: as_number },
+    Rule {
+        from: &["createEmptyMovieFolders", "createEmptySeriesFolders", "createEmptyArtistFolders"],
+        section: MEDIA,
+        to: "createEmptyFolders",
+        convert: as_bool,
+    },
+    Rule { from: &["deleteEmptyFolders"], section: MEDIA, to: "deleteEmptyFolders", convert: as_bool },
+    Rule { from: &["fileDate"], section: MEDIA, to: "fileDate", convert: file_date },
+    Rule { from: &["rescanAfterRefresh"], section: MEDIA, to: "rescanAfterRefresh", convert: rescan },
+    Rule { from: &["autoRenameFolders"], section: MEDIA, to: "autoRenameFolders", convert: as_bool },
+    Rule { from: &["setPermissionsLinux"], section: MEDIA, to: "setPermissionsLinux", convert: as_bool },
+    Rule { from: &["chmodFolder"], section: MEDIA, to: "chmodFolder", convert: as_text },
+    Rule { from: &["chownGroup"], section: MEDIA, to: "chownGroup", convert: as_text },
+    Rule { from: &["importExtraFiles"], section: MEDIA, to: "importExtraFiles", convert: as_bool },
+    Rule { from: &["extraFileExtensions"], section: MEDIA, to: "extraFileExtensions", convert: as_text },
+    Rule { from: &["enableMediaInfo"], section: MEDIA, to: "enableMediaInfo", convert: as_bool },
+    Rule { from: &["useScriptImport"], section: MEDIA, to: "useScriptImport", convert: as_bool },
+    Rule { from: &["scriptImportPath"], section: MEDIA, to: "scriptImportPath", convert: as_text },
+    Rule {
+        from: &[
+            "autoUnmonitorPreviouslyDownloadedMovies",
+            "autoUnmonitorPreviouslyDownloadedEpisodes",
+            "autoUnmonitorPreviouslyDownloadedTracks",
+        ],
+        section: MEDIA,
+        to: "autoUnmonitorPreviouslyDownloaded",
+        convert: as_bool,
+    },
+    Rule {
+        from: &["skipFreeSpaceCheckWhenImporting"],
+        section: MEDIA,
+        to: "skipFreeSpaceCheckWhenImporting",
+        convert: as_bool,
+    },
+    Rule {
+        from: &["minimumFreeSpaceWhenImporting"],
+        section: MEDIA,
+        to: "minimumFreeSpaceWhenImporting",
+        convert: as_number,
+    },
+    Rule { from: &["copyUsingHardlinks"], section: MEDIA, to: "copyUsingHardlinks", convert: as_bool },
+    Rule { from: &["downloadPropersAndRepacks"], section: DECISIONS, to: "downloadPropersAndRepacks", convert: propers },
+    Rule {
+        from: &["enableCompletedDownloadHandling"],
+        section: DOWNLOADS,
+        to: "enableCompletedDownloadHandling",
+        convert: as_bool,
+    },
+    Rule { from: &["autoRedownloadFailed"], section: DOWNLOADS, to: "autoRedownloadFailed", convert: as_bool },
+    Rule {
+        from: &["autoRedownloadFailedFromInteractiveSearch"],
+        section: DOWNLOADS,
+        to: "autoRedownloadFailedFromInteractiveSearch",
+        convert: as_bool,
+    },
+    Rule {
+        from: &["downloadClientWorkingFolders"],
+        section: DOWNLOADS,
+        to: "downloadClientWorkingFolders",
+        convert: as_text,
+    },
+    Rule { from: &["minimumAge"], section: DECISIONS, to: "minimumAge", convert: as_number },
+    Rule { from: &["retention"], section: DECISIONS, to: "retention", convert: as_number },
+    Rule { from: &["maximumSize"], section: DECISIONS, to: "maximumSize", convert: as_number },
+    Rule { from: &["preferIndexerFlags"], section: DECISIONS, to: "preferIndexerFlags", convert: as_bool },
+    Rule { from: &["availabilityDelay"], section: DECISIONS, to: "availabilityDelay", convert: same },
+    Rule { from: &["allowHardcodedSubs"], section: DECISIONS, to: "allowHardcodedSubs", convert: as_bool },
+    Rule { from: &["whitelistedHardcodedSubs"], section: DECISIONS, to: "whitelistedHardcodedSubs", convert: as_text },
+    Rule { from: &["episodeTitleRequired"], section: "series", to: "episodeTitleRequired", convert: as_text },
+    Rule { from: &["allowFingerprinting"], section: "music", to: "allowFingerprinting", convert: as_text },
+    Rule { from: &["writeAudioTags"], section: "music", to: "writeAudioTags", convert: as_text },
+    Rule { from: &["scrubAudioTags"], section: "music", to: "scrubAudioTags", convert: as_bool },
+];
+
+/// Settings the installs have that Mediarr keeps elsewhere or not at all, with why.
+const ELSEWHERE: &[(&str, &str)] = &[
+    ("rssSyncInterval", "the RSS sync interval is a scheduled task in Mediarr; set it under System, Tasks"),
+    ("checkForFinishedDownloadInterval", "Mediarr checks the download queue on its own schedule"),
+    ("watchLibraryForChanges", "Mediarr does not watch library folders; it rescans them on its schedule"),
+    ("skipRedownload", "a removed failed download is searched for again according to the download handling settings"),
+    ("removeCompletedDownloads", "set on each download client in Mediarr"),
+    ("removeFailedDownloads", "set on each download client in Mediarr"),
+    ("pathsDefaultStatic", "Mediarr does not use this setting"),
+    ("userRejectedExtensions", "Mediarr does not use this setting"),
+];
+
+pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    if src.app.and_then(|a| a.media_type()).is_none() {
+        return Ok(());
+    }
+    let mut documents: Vec<&Value> = Vec::new();
+    for kind in ["mediaManagement", "downloadClientConfig", "indexerConfig"] {
+        if let Some(doc) = src.object(kind)
+            && !documents.iter().any(|d| std::ptr::eq(*d, doc) || *d == doc)
+        {
+            documents.push(doc);
+        }
+    }
+    if documents.is_empty() {
+        return Ok(());
+    }
+    ctx.tally.found(&src.key, "mediaManagement", 1);
+    let mut wanted: Vec<(&'static str, &'static str, Value)> = Vec::new();
+    for rule in RULES {
+        let value = documents.iter().find_map(|doc| rule.from.iter().find_map(|k| v::get(doc, k)).cloned());
+        if let Some(value) = value.as_ref().and_then(|v| (rule.convert)(v)) {
+            wanted.push((rule.section, rule.to, value));
+        }
+    }
+    for (key, why) in ELSEWHERE {
+        if let Some(value) = documents.iter().find_map(|doc| v::get(doc, key)).filter(|v| !v.is_null()) {
+            ctx.tally.unmapped(&src.key, "settings", *key, v::shown(key, value), *why);
+        }
+    }
+    let mut sections: Vec<&'static str> = wanted.iter().map(|(s, _, _)| *s).collect();
+    sections.sort_unstable();
+    sections.dedup();
+    let mut failed = false;
+    for section in sections {
+        let Ok(stored) = ctx.core.settings().get_named(section) else {
+            for (_, key, value) in wanted.iter().filter(|(s, _, _)| *s == section) {
+                ctx.tally.unmapped(&src.key, "settings", *key, v::shown(key, value), "this part of Mediarr is not running");
+            }
+            continue;
+        };
+        let mut doc: Map<String, Value> = stored.as_object().cloned().unwrap_or_default();
+        let first = ctx.marks.insert(format!("settings:{section}"));
+        let mut changed = false;
+        for (_, key, value) in wanted.iter().filter(|(s, _, _)| *s == section) {
+            if doc.get(*key) == Some(value) {
+                continue;
+            }
+            if first {
+                doc.insert((*key).to_string(), value.clone());
+                changed = true;
+            } else {
+                ctx.tally.unmapped(
+                    &src.key,
+                    format!("settings: {section}"),
+                    *key,
+                    v::shown(key, value),
+                    "kept once for all media types; the value of the install imported first was kept",
+                );
+            }
+        }
+        if changed
+            && !ctx.dry_run
+            && let Err(e) = ctx.core.settings().set_named(section, Value::Object(doc)).await
+        {
+            failed = true;
+            ctx.tally.failed(&src.key, "mediaManagement", format!("settings: {section}"), e.to_string());
+        }
+    }
+    if !failed {
+        ctx.tally.merged(&src.key, "mediaManagement");
+    }
+    Ok(())
+}

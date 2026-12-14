@@ -3,6 +3,7 @@
 // defaults hold. Everything that formats a date reads them from here, so every screen agrees.
 
 import { useSyncExternalStore } from "react";
+import { locale } from "@/lib/i18n";
 
 export interface UiSettings {
   theme: "auto" | "dark" | "light";
@@ -62,16 +63,15 @@ export function uiSettings(): UiSettings {
   return current;
 }
 
-/** The locale dates and numbers are written in; undefined is the browser's. */
-export function uiLocale(): string | undefined {
-  return current.uiLanguage.trim() || undefined;
+/** The locale dates and numbers are written in: the language of the interface. */
+export function uiLocale(): string {
+  return locale();
 }
 
 /** Puts settings read from the server into effect. */
 export function setUiSettings(settings: Partial<UiSettings>): void {
   current = { ...DEFAULT_UI_SETTINGS, ...settings };
   document.documentElement.dataset.colorImpaired = current.enableColorImpairedMode ? "true" : "false";
-  if (current.uiLanguage.trim()) document.documentElement.lang = current.uiLanguage.trim();
   notify();
 }
 

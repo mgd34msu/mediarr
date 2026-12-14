@@ -6,33 +6,34 @@ import type { Command, HealthLevel } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { Badge, Banner, type Tone } from "@/ui/feedback";
+import { t } from "@/lib/i18n";
 
 const tone: Record<HealthLevel, Tone> = { notice: "neutral", warning: "warn", error: "danger" };
-const word: Record<HealthLevel, string> = { notice: "Notice", warning: "Warning", error: "Error" };
+const word: Record<HealthLevel, string> = { notice: t("Notice"), warning: t("Warning"), error: t("Error") };
 const order: Record<HealthLevel, number> = { error: 0, warning: 1, notice: 2 };
 
 export function HealthPage() {
   const health = useQuery(healthQuery());
   const check = useAction(() => apiPost<Command>("/command", { name: "CheckHealth" }), {
     refresh: ["command", "health"],
-    done: () => "Checking again",
-    failed: "The checks were not started.",
+    done: () => t("Checking again"),
+    failed: t("The checks were not started."),
   });
   return (
     <>
       <div className="mb-4 flex justify-end">
         <Button icon="refresh" busy={check.isPending} onClick={() => check.mutate(undefined)}>
-          Check again
+          {t("Check again")}
         </Button>
       </div>
-      <QueryView query={health} loading="Checking health" failure="The health of the system could not be loaded.">
+      <QueryView query={health} loading={t("Checking health")} failure={t("The health of the system could not be loaded.")}>
         {(issues) =>
           issues.length === 0 ? (
-            <Banner tone="ok" title="Everything is in order" testId="health-ok">
-              No check found anything to report.
+            <Banner tone="ok" title={t("Everything is in order")} testId="health-ok">
+              {t("No check found anything to report.")}
             </Banner>
           ) : (
-            <ul className="divide-y divide-line rounded-xl border border-line bg-surface" aria-label="Health issues">
+            <ul className="divide-y divide-line rounded-xl border border-line bg-surface" aria-label={t("Health issues")}>
               {[...issues]
                 .sort((a, b) => order[a.level] - order[b.level])
                 .map((issue) => (

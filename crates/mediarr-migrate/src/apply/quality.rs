@@ -1,0 +1,563 @@
+//! Quality definitions, custom formats with their scores, quality profiles, delay profiles and
+//! release profiles.
+//!
+//! A profile or format of a source is matched first with what it became in an earlier run,
+//! then by name. A name that Mediarr already has is merged into when Mediarr's record is its
+//! own (one of its defaults) or came from another install with the same content; when it came
+//! from another install with other content, the source's record is imported beside it under
+//! its name with the install's key added, so that each version keeps the profile it had.
+
+use std::sync::Arc;
+
+use mediarr_core::{Error, Result};
+use mediarr_indexers::model::Protocol;
+use mediarr_releases::ReleaseKind;
+use mediarr_releases::custom_formats::import::import_json;
+use mediarr_releases::language::Language;
+use mediarr_releases::profiles::{PreferredTerm, ProfileItem, QualityProfile};
+use mediarr_releases::service::{
+    CustomFormatInput, DelayProfileInput, FormatScoreInput, QualityDefinitionInput, QualityProfileInput,
+    ReleaseProfileInput, Releases,
+};
+use serde_json::Value;
+
+use super::basics::{real, tags_of};
+use crate::ctx::Ctx;
+use crate::source::SourceData;
+use crate::value as v;
+
+fn releases(ctx: &Ctx) -> Result<Arc<Releases>> {
+    ctx.core.service::<Releases>().ok_or_else(|| Error::Internal("the release pipeline is not running".into()))
+}
+
+fn media_type(src: &SourceData) -> Option<&'static str> {
+    src.app.and_then(|a| a.media_type())
+}
+
+/// The id of a quality, from `{ quality: { id } }`, `{ quality: 7 }` or `{ id }`.
+pub fn quality_id(record: &Value) -> Option<i32> {
+    let q = v::get(record, "quality")?;
+    let id = match q {
+        Value::Object(_) => v::i(q, "id").or_else(|| v::at(q, &["quality", "id"]).and_then(v::as_i64)).or_else(|| v::i(q, "quality")),
+        other => v::as_i64(other),
+    }?;
+    i32::try_from(id).ok()
+}
+
+pub async fn definitions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let Some(media_type) = media_type(src) else { return Ok(()) };
+    let records = src.list("qualityDefinition");
+    ctx.tally.found(&src.key, "qualityDefinition", records.len());
+    if records.is_empty() {
+        return Ok(());
+    }
+    let releases = releases(ctx)?;
+    let current = releases.definitions(media_type).await?;
+    let mark = format!("qualityDefinition:{media_type}");
+    let first = ctx.marks.insert(mark);
+    let mut changes = Vec::new();
+    for record in records {
+        let Some(quality) = quality_id(record) else {
+            ctx.tally.skipped(&src.key, "qualityDefinition", v::name_of(record), "it names no quality");
+            continue;
+        };
+        let Some(here) = current.iter().find(|d| d.quality == quality) else {
+            ctx.tally.skipped(
+                &src.key,
+                "qualityDefinition",
+                v::name_of(record),
+                format!("Mediarr has no quality {quality} for this media type"),
+            );
+            continue;
+        };
+        let input = QualityDefinitionInput {
+            quality,
+            title: v::s(record, "title").unwrap_or_else(|| here.title.clone()),
+            min_size: v::f(record, "minSize"),
+            max_size: v::f(record, "maxSize"),
+            preferred_size: v::f(record, "preferredSize"),
+        };
+        let same = here.title == input.title
+            && here.min_size == input.min_size
+            && here.max_size == input.max_size
+            && here.preferred_size == input.preferred_size;
+        if !first && !same {
+            ctx.tally.skipped(
+                &src.key,
+                "qualityDefinition",
+                &input.title,
+                "another install of the same media type was imported first; its sizes were kept",
+            );
+            ctx.tally.unmapped(
+                &src.key,
+                "quality definitions",
+                input.title.clone(),
+                Some(format!("{:?} to {:?}", input.min_size, input.max_size)),
+                "the quality sizes are kept once per media type; those of the install imported first were kept",
+            );
+            continue;
+        }
+        ctx.tally.merged(&src.key, "qualityDefinition");
+        changes.push(input);
+    }
+    if !ctx.dry_run && !changes.is_empty() {
+        let count = changes.len();
+        if let Err(e) = releases.update_definitions(media_type, changes).await {
+            ctx.tally.failed(&src.key, "qualityDefinition", format!("{count} definitions"), e.to_string());
+        }
+    }
+    Ok(())
+}
+
+pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let Some(media_type) = media_type(src) else { return Ok(()) };
+    let records = src.list("customFormat");
+    ctx.tally.found(&src.key, "customFormat", records.len());
+    if records.is_empty() {
+        return Ok(());
+    }
+    let releases = releases(ctx)?;
+    let mut existing = releases.custom_formats(media_type).await?;
+    for record in records {
+        let Some(id) = v::source_id(record) else { continue };
+        let name = v::name_of(record);
+        let draft = match import_json(record) {
+            Ok(mut drafts) if !drafts.is_empty() => drafts.remove(0),
+            Ok(_) => {
+                ctx.tally.skipped(&src.key, "customFormat", &name, "it has no conditions");
+                continue;
+            }
+            Err(e) => {
+                ctx.tally.failed(&src.key, "customFormat", &name, e);
+                continue;
+            }
+        };
+        let mut input = CustomFormatInput {
+            name: draft.name,
+            include_custom_format_when_renaming: draft.include_custom_format_when_renaming,
+            specifications: draft.specifications,
+        };
+        let target = match ctx.mapped(src, "customFormat", &id).filter(|t| existing.iter().any(|f| f.id == *t)) {
+            Some(target) => Some(target),
+            None => match existing.iter().find(|f| f.name.eq_ignore_ascii_case(&input.name)) {
+                Some(found) => {
+                    let same = found.specifications == input.specifications;
+                    if same || ctx.owner_other_than(src, "customFormat", found.id).is_none() {
+                        Some(found.id)
+                    } else {
+                        input.name = format!("{} ({})", input.name, src.key);
+                        existing.iter().find(|f| f.name.eq_ignore_ascii_case(&input.name)).map(|f| f.id)
+                    }
+                }
+                None => None,
+            },
+        };
+        if ctx.dry_run {
+            let stand_in = match target {
+                Some(t) => {
+                    ctx.tally.merged(&src.key, "customFormat");
+                    t
+                }
+                None => {
+                    ctx.tally.imported(&src.key, "customFormat");
+                    ctx.placeholder()
+                }
+            };
+            ctx.remember(src, "customFormat", &id, stand_in).await?;
+            continue;
+        }
+        let outcome = match target {
+            Some(t) => releases.update_custom_format(t, input.clone()).await.map(|f| (f, false)),
+            None => releases.create_custom_format(media_type, input.clone()).await.map(|f| (f, true)),
+        };
+        match outcome {
+            Ok((format, created)) => {
+                if created {
+                    ctx.tally.imported(&src.key, "customFormat");
+                    existing.push(format.clone());
+                } else {
+                    ctx.tally.merged(&src.key, "customFormat");
+                }
+                ctx.remember(src, "customFormat", &id, format.id).await?;
+            }
+            Err(e) => ctx.tally.failed(&src.key, "customFormat", &name, e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+/// A profile item of the source in Mediarr's form.
+fn profile_item(item: &Value) -> Option<ProfileItem> {
+    let allowed = v::flag(item, "allowed");
+    let inner = v::arr(item, "items");
+    let quality = quality_id(item);
+    match quality {
+        Some(id) if inner.is_empty() => Some(ProfileItem::quality(id, allowed)),
+        _ => {
+            let items: Vec<ProfileItem> = inner.iter().filter_map(profile_item).collect();
+            if items.is_empty() {
+                return None;
+            }
+            Some(ProfileItem {
+                id: v::i32_of(item, "id"),
+                name: v::s(item, "name"),
+                quality: None,
+                items,
+                allowed,
+            })
+        }
+    }
+}
+
+fn language_of(record: &Value) -> Option<Language> {
+    let raw = v::get(record, "language")?;
+    let id = match raw {
+        Value::Object(_) => v::i(raw, "id"),
+        other => v::as_i64(other),
+    }?;
+    Language::find(i32::try_from(id).ok()?)
+}
+
+pub async fn quality_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let Some(media_type) = media_type(src) else { return Ok(()) };
+    let records = src.list("qualityProfile");
+    ctx.tally.found(&src.key, "qualityProfile", records.len());
+    if records.is_empty() {
+        return Ok(());
+    }
+    let releases = releases(ctx)?;
+    let kind = releases.kind_of(media_type)?;
+    let mut existing = releases.quality_profiles(media_type).await?;
+    for record in records {
+        let Some(id) = v::source_id(record) else { continue };
+        let name = v::name_of(record);
+        let items: Vec<ProfileItem> = v::arr(record, "items").iter().filter_map(profile_item).collect();
+        let mut dropped_formats = 0;
+        let format_items: Vec<FormatScoreInput> = v::arr(record, "formatItems")
+            .iter()
+            .filter_map(|f| {
+                let score = v::i32_of(f, "score").unwrap_or(0);
+                let format = v::i(f, "format").or_else(|| v::at(f, &["format", "id"]).and_then(v::as_i64))?;
+                match ctx.mapped(src, "customFormat", &format.to_string()) {
+                    Some(target) => Some(FormatScoreInput { format: target, score }),
+                    None => {
+                        if score != 0 {
+                            dropped_formats += 1;
+                        }
+                        None
+                    }
+                }
+            })
+            .collect();
+        let mut input = QualityProfileInput {
+            name: name.clone(),
+            upgrade_allowed: v::b(record, "upgradeAllowed").unwrap_or(true),
+            cutoff: v::i32_of(record, "cutoff").unwrap_or(0),
+            items,
+            min_format_score: v::i32_of(record, "minFormatScore").unwrap_or(0),
+            cutoff_format_score: v::i32_of(record, "cutoffFormatScore").unwrap_or(0),
+            min_upgrade_format_score: v::i32_of(record, "minUpgradeFormatScore").unwrap_or(1),
+            format_items,
+            language: if kind == ReleaseKind::Movie { language_of(record) } else { None },
+        };
+        if dropped_formats > 0 {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("quality profile: {name}"),
+                "formatItems",
+                Some(format!("{dropped_formats} scored formats")),
+                "scores of custom formats that were not imported were left out",
+            );
+        }
+        let candidate = QualityProfile {
+            id: 0,
+            media_type: media_type.to_string(),
+            name: input.name.clone(),
+            upgrade_allowed: input.upgrade_allowed,
+            cutoff: input.cutoff,
+            items: input.items.clone(),
+            min_format_score: input.min_format_score,
+            cutoff_format_score: input.cutoff_format_score,
+            min_upgrade_format_score: input.min_upgrade_format_score,
+            format_items: Vec::new(),
+            language: input.language,
+        };
+        if let Err(e) = candidate.validate(kind) {
+            ctx.tally.failed(&src.key, "qualityProfile", &name, e);
+            continue;
+        }
+        let same_as = |p: &QualityProfile, input: &QualityProfileInput| {
+            p.cutoff == input.cutoff
+                && p.items == input.items
+                && p.upgrade_allowed == input.upgrade_allowed
+                && p.format_items.len() == input.format_items.len()
+                && p.format_items
+                    .iter()
+                    .all(|f| input.format_items.iter().any(|g| g.format == f.format && g.score == f.score))
+        };
+        let target = match ctx.mapped(src, "qualityProfile", &id).filter(|t| existing.iter().any(|p| p.id == *t)) {
+            Some(target) => Some(target),
+            None => match existing.iter().find(|p| p.name.eq_ignore_ascii_case(&input.name)) {
+                Some(found) if same_as(found, &input) || ctx.owner_other_than(src, "qualityProfile", found.id).is_none() => {
+                    Some(found.id)
+                }
+                Some(_) => {
+                    input.name = format!("{} ({})", input.name, src.key);
+                    existing.iter().find(|p| p.name.eq_ignore_ascii_case(&input.name)).map(|p| p.id)
+                }
+                None => None,
+            },
+        };
+        if ctx.dry_run {
+            let stand_in = match target {
+                Some(t) => {
+                    ctx.tally.merged(&src.key, "qualityProfile");
+                    t
+                }
+                None => {
+                    ctx.tally.imported(&src.key, "qualityProfile");
+                    ctx.placeholder()
+                }
+            };
+            ctx.remember(src, "qualityProfile", &id, stand_in).await?;
+            continue;
+        }
+        let outcome = match target {
+            Some(t) => releases.update_quality_profile(t, input.clone()).await.map(|p| (p, false)),
+            None => releases.create_quality_profile(media_type, input.clone()).await.map(|p| (p, true)),
+        };
+        match outcome {
+            Ok((profile, created)) => {
+                if created {
+                    ctx.tally.imported(&src.key, "qualityProfile");
+                    existing.push(profile.clone());
+                } else {
+                    ctx.tally.merged(&src.key, "qualityProfile");
+                }
+                ctx.remember(src, "qualityProfile", &id, profile.id).await?;
+            }
+            Err(e) => ctx.tally.failed(&src.key, "qualityProfile", &name, e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn protocol_of(record: &Value) -> Protocol {
+    match v::get(record, "preferredProtocol") {
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("torrent") => Protocol::Torrent,
+        Some(other) if v::as_i64(other) == Some(2) => Protocol::Torrent,
+        _ => Protocol::Usenet,
+    }
+}
+
+pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let Some(media_type) = media_type(src) else { return Ok(()) };
+    let records = src.list("delayProfile");
+    ctx.tally.found(&src.key, "delayProfile", records.len());
+    if records.is_empty() {
+        return Ok(());
+    }
+    let releases = releases(ctx)?;
+    let existing = releases.delay_profiles(media_type).await?;
+    let mut ordered: Vec<&Value> = records.iter().collect();
+    ordered.sort_by_key(|r| v::i(r, "order").unwrap_or(i64::MAX));
+    for record in ordered {
+        let Some(id) = v::source_id(record) else { continue };
+        let source_tags = v::ids(record, "tags");
+        let tags = tags_of(ctx, src, record);
+        let name = if source_tags.is_empty() { "Default".to_string() } else { format!("Delay profile #{id}") };
+        if !source_tags.is_empty() && tags.is_empty() {
+            ctx.tally.skipped(&src.key, "delayProfile", &name, "none of its tags was imported");
+            continue;
+        }
+        let input = DelayProfileInput {
+            enable_usenet: v::b(record, "enableUsenet").unwrap_or(true),
+            enable_torrent: v::b(record, "enableTorrent").unwrap_or(true),
+            preferred_protocol: protocol_of(record),
+            usenet_delay: v::i32_of(record, "usenetDelay").unwrap_or(0),
+            torrent_delay: v::i32_of(record, "torrentDelay").unwrap_or(0),
+            bypass_if_highest_quality: v::flag(record, "bypassIfHighestQuality"),
+            bypass_if_above_custom_format_score: v::flag(record, "bypassIfAboveCustomFormatScore"),
+            minimum_custom_format_score: v::i32_of(record, "minimumCustomFormatScore").unwrap_or(0),
+            tags: real(tags.clone()),
+        };
+        let target = ctx
+            .mapped(src, "delayProfile", &id)
+            .filter(|t| existing.iter().any(|p| p.id == *t))
+            .or_else(|| {
+                if source_tags.is_empty() {
+                    existing.iter().find(|p| p.is_default()).map(|p| p.id)
+                } else {
+                    let mut wanted = tags.clone();
+                    wanted.sort_unstable();
+                    existing
+                        .iter()
+                        .find(|p| {
+                            let mut have = p.tags.clone();
+                            have.sort_unstable();
+                            !p.is_default() && have == wanted
+                        })
+                        .map(|p| p.id)
+                }
+            });
+        if ctx.dry_run {
+            let stand_in = match target {
+                Some(t) => {
+                    ctx.tally.merged(&src.key, "delayProfile");
+                    t
+                }
+                None => {
+                    ctx.tally.imported(&src.key, "delayProfile");
+                    ctx.placeholder()
+                }
+            };
+            ctx.remember(src, "delayProfile", &id, stand_in).await?;
+            continue;
+        }
+        let outcome = match target {
+            Some(t) => releases.update_delay_profile(t, input).await.map(|p| (p, false)),
+            None => releases.create_delay_profile(media_type, input).await.map(|p| (p, true)),
+        };
+        match outcome {
+            Ok((profile, created)) => {
+                if created {
+                    ctx.tally.imported(&src.key, "delayProfile");
+                } else {
+                    ctx.tally.merged(&src.key, "delayProfile");
+                }
+                ctx.remember(src, "delayProfile", &id, profile.id).await?;
+            }
+            Err(e) => ctx.tally.failed(&src.key, "delayProfile", &name, e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+/// Terms of a release profile: a list, or text separated by commas.
+fn terms(record: &Value, key: &str) -> Vec<String> {
+    match v::get(record, key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|t| t.as_str().map(str::to_string).or_else(|| v::s(t, "term")).or_else(|| v::s(t, "key")))
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect(),
+        _ => v::strings(record, key),
+    }
+}
+
+pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let Some(media_type) = media_type(src) else { return Ok(()) };
+    let records = src.list("releaseProfile");
+    ctx.tally.found(&src.key, "releaseProfile", records.len());
+    if records.is_empty() {
+        return Ok(());
+    }
+    let releases = releases(ctx)?;
+    let existing = releases.release_profiles(media_type).await?;
+    for (n, record) in records.iter().enumerate() {
+        let id = v::source_id(record).unwrap_or_else(|| format!("n{n}"));
+        let name = v::s(record, "name").unwrap_or_else(|| format!("Release profile {}", n + 1));
+        let preferred: Vec<PreferredTerm> = v::arr(record, "preferred")
+            .iter()
+            .filter_map(|p| {
+                let term = v::s(p, "key").or_else(|| v::s(p, "term"))?;
+                Some(PreferredTerm { term, score: v::i32_of(p, "value").or_else(|| v::i32_of(p, "score")).unwrap_or(0) })
+            })
+            .collect();
+        let indexer = match v::i(record, "indexerId").filter(|i| *i > 0) {
+            Some(source_indexer) => match ctx.mapped(src, "indexer", &source_indexer.to_string()) {
+                Some(target) if target > 0 => Some(target),
+                Some(_) => None,
+                None => {
+                    ctx.tally.unmapped(
+                        &src.key,
+                        format!("release profile: {name}"),
+                        "indexerId",
+                        Some(source_indexer.to_string()),
+                        "its indexer was not imported, so it applies to every indexer",
+                    );
+                    None
+                }
+            },
+            None => None,
+        };
+        let input = ReleaseProfileInput {
+            name: name.clone(),
+            enabled: v::b(record, "enabled").unwrap_or(true),
+            required: terms(record, "required"),
+            ignored: terms(record, "ignored"),
+            preferred,
+            include_preferred_when_renaming: v::flag(record, "includePreferredWhenRenaming"),
+            indexer_id: indexer,
+            tags: real(tags_of(ctx, src, record)),
+        };
+        if input.required.is_empty() && input.ignored.is_empty() && input.preferred.is_empty() {
+            ctx.tally.skipped(&src.key, "releaseProfile", &name, "it has no terms");
+            continue;
+        }
+        let target = ctx
+            .mapped(src, "releaseProfile", &id)
+            .filter(|t| existing.iter().any(|p| p.id == *t))
+            .or_else(|| existing.iter().find(|p| !p.name.is_empty() && p.name.eq_ignore_ascii_case(&name)).map(|p| p.id));
+        if ctx.dry_run {
+            let stand_in = match target {
+                Some(t) => {
+                    ctx.tally.merged(&src.key, "releaseProfile");
+                    t
+                }
+                None => {
+                    ctx.tally.imported(&src.key, "releaseProfile");
+                    ctx.placeholder()
+                }
+            };
+            ctx.remember(src, "releaseProfile", &id, stand_in).await?;
+            continue;
+        }
+        let outcome = match target {
+            Some(t) => releases.update_release_profile(t, input).await.map(|p| (p, false)),
+            None => releases.create_release_profile(media_type, input).await.map(|p| (p, true)),
+        };
+        match outcome {
+            Ok((profile, created)) => {
+                if created {
+                    ctx.tally.imported(&src.key, "releaseProfile");
+                } else {
+                    ctx.tally.merged(&src.key, "releaseProfile");
+                }
+                ctx.remember(src, "releaseProfile", &id, profile.id).await?;
+            }
+            Err(e) => ctx.tally.failed(&src.key, "releaseProfile", &name, e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+/// Sonarr 3's language profiles: Mediarr has none; languages are custom formats and the
+/// profile's language here. Each is reported with what it held.
+pub async fn language_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let records = src.list("languageProfile");
+    ctx.tally.found(&src.key, "languageProfile", records.len());
+    for record in records {
+        let name = v::name_of(record);
+        let allowed: Vec<String> = v::arr(record, "languages")
+            .iter()
+            .filter(|l| v::flag(l, "allowed"))
+            .filter_map(|l| v::at(l, &["language", "name"]).and_then(|n| n.as_str().map(str::to_string)))
+            .collect();
+        ctx.tally.skipped(
+            &src.key,
+            "languageProfile",
+            &name,
+            "Mediarr has no language profiles for series; use a custom format with a language condition",
+        );
+        ctx.tally.unmapped(
+            &src.key,
+            format!("language profile: {name}"),
+            "languages",
+            Some(allowed.join(", ")),
+            "language profiles were replaced upstream by custom formats; make a Language custom format and score it in the quality profile",
+        );
+    }
+    Ok(())
+}

@@ -108,6 +108,32 @@ pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> 
     Ok(core)
 }
 
+/// Runs `mediarr migrate` on a stopped application: opens the data directory and the database
+/// as a starting application does, without serving anything, and imports the installs given
+/// (or, with `--dry-run`, only reports). The report is stored like that of an import started
+/// from the web interface.
+pub async fn migrate(overrides: &Overrides, args: &cli::Migrate) -> Result<mediarr_migrate::model::RunDetail, StartError> {
+    if args.from.is_empty() && args.sqlite.is_empty() {
+        return Err(StartError::Core(mediarr_core::Error::invalid(
+            "give at least one install: --from NAME=URL,KEY, --from ENTRY of .env.live, or --sqlite PATH",
+        )));
+    }
+    // Opening the core takes the data directory and the database for this process, so a
+    // running Mediarr makes this stop before anything is read.
+    let core = open(overrides, media_modules()).await?;
+    let outcome = async {
+        let migrator = core
+            .service::<mediarr_migrate::Migrator>()
+            .ok_or_else(|| mediarr_core::Error::Internal("the importer is not attached".into()))?;
+        let sources = mediarr_migrate::service::cli_sources(&args.from, &args.sqlite).await?;
+        let plan = migrator.create_plan(mediarr_migrate::model::PlanInput { sources }).await?;
+        Ok::<_, StartError>(migrator.execute(&plan.id, args.dry_run, None).await?)
+    }
+    .await;
+    core.close().await;
+    outcome
+}
+
 /// What `lift-safe-mode` found and took away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lifted {
@@ -208,6 +234,7 @@ pub fn extensions() -> Vec<Arc<dyn mediarr_core::extension::Extension>> {
         mediarr_music::extension(),
         mediarr_trash::extension(),
         mediarr_maintenance::extension(),
+        mediarr_migrate::extension(),
     ]
 }
 

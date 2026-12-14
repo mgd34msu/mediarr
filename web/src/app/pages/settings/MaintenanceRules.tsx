@@ -38,6 +38,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, Banner, EmptyState, type Tone } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
+import { t } from "@/lib/i18n";
 
 interface Option {
   value: number | string;
@@ -64,7 +65,7 @@ function OptionalNumber({ label, help, value, onChange, min = 0, step = "1" }: {
       min={min}
       step={step}
       value={value ?? ""}
-      placeholder="Off"
+      placeholder={t("Off")}
       onChange={(event) => {
         const text = event.target.value;
         const number = Number(text);
@@ -109,11 +110,11 @@ function strings(list: (number | string)[]): string[] {
 /** A title kept out of the rule, by name. */
 function ExcludedTitle({ id, onRemove }: { id: number; onRemove: () => void }) {
   const title = useQuery(titleQuery(id));
-  const name = title.data ? `${title.data.name}${title.data.year ? ` (${title.data.year})` : ""}` : `Title ${id}`;
+  const name = title.data ? `${title.data.name}${title.data.year ? ` (${title.data.year})` : ""}` : t("Title {id}", { id });
   return (
     <li className="flex items-center justify-between gap-2 text-sm">
       <span className="wrap-anywhere">{name}</span>
-      <IconButton icon="close" label={`No longer exclude ${name}`} onClick={onRemove} />
+      <IconButton icon="close" label={t("No longer exclude {name}", { name })} onClick={onRemove} />
     </li>
   );
 }
@@ -124,7 +125,7 @@ function TitleExclusions({ mediaTypes, ids, onChange }: { mediaTypes: Option[]; 
   const found = useQuery({ ...libraryQuery(mediaType, { page: 1, search }), enabled: mediaType !== "" && search.trim().length >= 2 });
   return (
     <fieldset className="flex flex-col gap-2">
-      <legend className="text-sm font-medium">Titles never touched</legend>
+      <legend className="text-sm font-medium">{t("Titles never touched")}</legend>
       {ids.length > 0 ? (
         <ul className="flex flex-col gap-1">
           {ids.map((id) => (
@@ -133,14 +134,14 @@ function TitleExclusions({ mediaTypes, ids, onChange }: { mediaTypes: Option[]; 
         </ul>
       ) : null}
       <div className="grid gap-2 sm:grid-cols-[auto_1fr]">
-        <SelectField label="Media type" value={mediaType} onChange={(event) => setMediaType(event.target.value)}>
+        <SelectField label={t("Media type")} value={mediaType} onChange={(event) => setMediaType(event.target.value)}>
           {mediaTypes.map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}
             </option>
           ))}
         </SelectField>
-        <TextField label="Find a title to exclude" value={search} onChange={(event) => setSearch(event.target.value)} autoComplete="off" />
+        <TextField label={t("Find a title to exclude")} value={search} onChange={(event) => setSearch(event.target.value)} autoComplete="off" />
       </div>
       {found.data && search.trim().length >= 2 ? (
         <ul className="flex flex-col gap-1">
@@ -185,8 +186,8 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
   });
   const save = useAction(() => (rule ? apiPut<MaintenanceRule>(`/maintenance/rule/${rule.id}`, draft) : apiPost<MaintenanceRule>("/maintenance/rule", draft)), {
     refresh: ["maintenanceRule"],
-    done: (saved) => `${saved.rule.name} was saved${saved.rule.dryRun ? "; it only reports what it would do" : ""}`,
-    failed: "The rule was not saved.",
+    done: (saved) => t("{name} was saved{value}", { name: saved.rule.name, value: saved.rule.dryRun ? "; it only reports what it would do" : "" }),
+    failed: t("The rule was not saved."),
     onDone: onClose,
   });
   const set = <K extends keyof RuleDraft>(key: K, value: RuleDraft[K]) => setDraft((current) => ({ ...current, [key]: value }));
@@ -214,35 +215,35 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
   return (
     <Dialog
       open
-      title={rule ? `Edit ${rule.rule.name}` : `New ${KIND_LABEL[kind].toLowerCase()} rule`}
+      title={rule ? t("Edit {name}", { name: rule.rule.name }) : t("New {kIND_LABEL} rule", { kIND_LABEL: KIND_LABEL[kind].toLowerCase() })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending} disabled={!ready}>
-            Save
+            {t("Save")}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit} className="flex flex-col gap-6">
-        <section className="flex flex-col gap-4" aria-label="Rule">
-          <TextField label="Name" value={draft.name} onChange={(event) => set("name", event.target.value)} required maxLength={200} />
-          <Switch label="Enabled" help="Runs on its schedule." checked={draft.enabled} onChange={(value) => set("enabled", value)} />
+        <section className="flex flex-col gap-4" aria-label={t("Rule")}>
+          <TextField label={t("Name")} value={draft.name} onChange={(event) => set("name", event.target.value)} required maxLength={200} />
+          <Switch label={t("Enabled")} help={t("Runs on its schedule.")} checked={draft.enabled} onChange={(value) => set("enabled", value)} />
           <Switch
-            label="Dry run"
-            help="Only reports what it would do. Turn this off once the reports show what you expect."
+            label={t("Dry run")}
+            help={t("Only reports what it would do. Turn this off once the reports show what you expect.")}
             checked={draft.dryRun}
             onChange={(value) => set("dryRun", value)}
           />
           {!draft.dryRun && deletes && status.safeMode ? (
-            <Banner tone="warn" title="Safe mode is on">
-              This rule deletes, so while safe mode is on its runs are refused and only say what they would have done.
+            <Banner tone="warn" title={t("Safe mode is on")}>
+              {t("This rule deletes, so while safe mode is on its runs are refused and only say what they would have done.")}
             </Banner>
           ) : null}
           <div className="grid gap-4 sm:grid-cols-2">
             <TextField
-              label="Run every (minutes)"
+              label={t("Run every (minutes)")}
               type="number"
               min={5}
               max={43200}
@@ -250,8 +251,8 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
               onChange={(event) => set("intervalMinutes", Number(event.target.value) || 0)}
             />
             <TextField
-              label="Grace period (hours)"
-              help="How long something must keep matching before anything is done to it."
+              label={t("Grace period (hours)")}
+              help={t("How long something must keep matching before anything is done to it.")}
               type="number"
               min={0}
               value={draft.graceHours}
@@ -260,130 +261,130 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
           </div>
         </section>
 
-        <section className="flex flex-col gap-4" aria-label="Conditions">
-          <h3 className="font-semibold">Conditions</h3>
-          <SelectField label="Matches when" value={draft.combine} onChange={(event) => set("combine", event.target.value === "any" ? "any" : "all")}>
-            <option value="all">every condition that is set holds</option>
-            <option value="any">any condition that is set holds</option>
+        <section className="flex flex-col gap-4" aria-label={t("Conditions")}>
+          <h3 className="font-semibold">{t("Conditions")}</h3>
+          <SelectField label={t("Matches when")} value={draft.combine} onChange={(event) => set("combine", event.target.value === "any" ? "any" : "all")}>
+            <option value="all">{t("every condition that is set holds")}</option>
+            <option value="any">{t("any condition that is set holds")}</option>
           </SelectField>
           {draft.kind === "stalled" ? (
             <div className="grid gap-4 sm:grid-cols-2">
-              <OptionalNumber label="No progress for (minutes)" value={stalled.noProgressMinutes} onChange={(value) => setStalled({ noProgressMinutes: value })} min={1} />
-              <OptionalNumber label="No seeds or peers for (minutes)" value={stalled.noPeersMinutes} onChange={(value) => setStalled({ noPeersMinutes: value })} min={1} />
-              <OptionalNumber label="Stuck fetching metadata for (minutes)" value={stalled.metadataMinutes} onChange={(value) => setStalled({ metadataMinutes: value })} min={1} />
-              <OptionalNumber label="Slower than (KiB/s)" value={stalled.slowBelowKib} onChange={(value) => setStalled({ slowBelowKib: value })} min={1} />
+              <OptionalNumber label={t("No progress for (minutes)")} value={stalled.noProgressMinutes} onChange={(value) => setStalled({ noProgressMinutes: value })} min={1} />
+              <OptionalNumber label={t("No seeds or peers for (minutes)")} value={stalled.noPeersMinutes} onChange={(value) => setStalled({ noPeersMinutes: value })} min={1} />
+              <OptionalNumber label={t("Stuck fetching metadata for (minutes)")} value={stalled.metadataMinutes} onChange={(value) => setStalled({ metadataMinutes: value })} min={1} />
+              <OptionalNumber label={t("Slower than (KiB/s)")} value={stalled.slowBelowKib} onChange={(value) => setStalled({ slowBelowKib: value })} min={1} />
               <TextField
-                label="Speed averaged over (minutes)"
+                label={t("Speed averaged over (minutes)")}
                 type="number"
                 min={1}
                 value={stalled.slowMinutes}
                 disabled={stalled.slowBelowKib === null}
                 onChange={(event) => setStalled({ slowMinutes: Number(event.target.value) || 0 })}
               />
-              <Switch label="Import failed" help="Finished, but the import is blocked or failed." checked={stalled.failedImport} onChange={(value) => setStalled({ failedImport: value })} />
+              <Switch label={t("Import failed")} help={t("Finished, but the import is blocked or failed.")} checked={stalled.failedImport} onChange={(value) => setStalled({ failedImport: value })} />
             </div>
           ) : (
             <div className="grid gap-4 sm:grid-cols-2">
-              <OptionalNumber label="Added more than (days) ago" value={cleanup.addedDays} onChange={(value) => setCleanup({ addedDays: value })} />
+              <OptionalNumber label={t("Added more than (days) ago")} value={cleanup.addedDays} onChange={(value) => setCleanup({ addedDays: value })} />
               <SelectField
-                label="Watched"
-                help={status.watchStatus ? "By the users of the media servers that sync watch status." : "No media server syncs watch status, so this never matches."}
+                label={t("Watched")}
+                help={status.watchStatus ? t("By the users of the media servers that sync watch status.") : t("No media server syncs watch status, so this never matches.")}
                 value={cleanup.watchedBy ?? ""}
                 onChange={(event) => setCleanup({ watchedBy: event.target.value === "all" ? "all" : event.target.value === "any" ? "any" : null })}
               >
-                <option value="">Does not matter</option>
-                <option value="all">Watched by every user</option>
-                <option value="any">Watched by any user</option>
+                <option value="">{t("Does not matter")}</option>
+                <option value="all">{t("Watched by every user")}</option>
+                <option value="any">{t("Watched by any user")}</option>
               </SelectField>
-              <OptionalNumber label="Not watched for (days)" value={cleanup.unwatchedDays} onChange={(value) => setCleanup({ unwatchedDays: value })} />
-              <OptionalNumber label="Larger than (GiB)" value={cleanup.sizeAboveGib} onChange={(value) => setCleanup({ sizeAboveGib: value })} step="any" />
-              <OptionalNumber label="Smaller than (GiB)" value={cleanup.sizeBelowGib} onChange={(value) => setCleanup({ sizeBelowGib: value })} step="any" />
+              <OptionalNumber label={t("Not watched for (days)")} value={cleanup.unwatchedDays} onChange={(value) => setCleanup({ unwatchedDays: value })} />
+              <OptionalNumber label={t("Larger than (GiB)")} value={cleanup.sizeAboveGib} onChange={(value) => setCleanup({ sizeAboveGib: value })} step="any" />
+              <OptionalNumber label={t("Smaller than (GiB)")} value={cleanup.sizeBelowGib} onChange={(value) => setCleanup({ sizeBelowGib: value })} step="any" />
               <TextField
-                label="Has a file in one of these qualities"
-                help="Quality names, separated by commas: HDTV-720p, DVD"
+                label={t("Has a file in one of these qualities")}
+                help={t("Quality names, separated by commas: HDTV-720p, DVD")}
                 value={cleanup.qualities.join(", ")}
                 onChange={(event) => setCleanup({ qualities: event.target.value.split(",").map((part) => part.trimStart()) })}
                 onBlur={() => setCleanup({ qualities: cleanup.qualities.map((part) => part.trim()).filter((part) => part !== "") })}
               />
               <SelectField
-                label="Rating source"
+                label={t("Rating source")}
                 value={cleanup.rating?.source ?? ""}
                 onChange={(event) => setCleanup({ rating: event.target.value === "" ? null : { source: event.target.value, below: cleanup.rating?.below ?? null, above: cleanup.rating?.above ?? null } })}
               >
-                <option value="">Rating does not matter</option>
-                <option value="imdb">IMDb</option>
-                <option value="tmdb">TMDb</option>
-                <option value="trakt">Trakt</option>
-                <option value="metacritic">Metacritic</option>
-                <option value="rottenTomatoes">Rotten Tomatoes</option>
+                <option value="">{t("Rating does not matter")}</option>
+                <option value="imdb">{t("IMDb")}</option>
+                <option value="tmdb">{t("TMDb")}</option>
+                <option value="trakt">{t("Trakt")}</option>
+                <option value="metacritic">{t("Metacritic")}</option>
+                <option value="rottenTomatoes">{t("Rotten Tomatoes")}</option>
               </SelectField>
               {cleanup.rating ? (
                 <div className="grid grid-cols-2 gap-2">
-                  <OptionalNumber label="Rated below" value={cleanup.rating.below} step="any" onChange={(value) => cleanup.rating && setCleanup({ rating: { ...cleanup.rating, below: value } })} />
-                  <OptionalNumber label="Rated above" value={cleanup.rating.above} step="any" onChange={(value) => cleanup.rating && setCleanup({ rating: { ...cleanup.rating, above: value } })} />
+                  <OptionalNumber label={t("Rated below")} value={cleanup.rating.below} step="any" onChange={(value) => cleanup.rating && setCleanup({ rating: { ...cleanup.rating, below: value } })} />
+                  <OptionalNumber label={t("Rated above")} value={cleanup.rating.above} step="any" onChange={(value) => cleanup.rating && setCleanup({ rating: { ...cleanup.rating, above: value } })} />
                 </div>
               ) : null}
               <div className="sm:col-span-2">
-                <ChoiceList legend="Requested by" options={userOptions} selected={cleanup.requestedBy} onChange={(selected) => setCleanup({ requestedBy: numbers(selected) })} />
+                <ChoiceList legend={t("Requested by")} options={userOptions} selected={cleanup.requestedBy} onChange={(selected) => setCleanup({ requestedBy: numbers(selected) })} />
               </div>
               <div className="sm:col-span-2">
-                <ChoiceList legend="Carries one of these tags" options={tagOptions} selected={cleanup.tags} onChange={(selected) => setCleanup({ tags: numbers(selected) })} />
+                <ChoiceList legend={t("Carries one of these tags")} options={tagOptions} selected={cleanup.tags} onChange={(selected) => setCleanup({ tags: numbers(selected) })} />
               </div>
             </div>
           )}
         </section>
 
-        <section className="flex flex-col gap-4" aria-label="Filters">
-          <h3 className="font-semibold">Filters</h3>
-          <ChoiceList legend="Media types" help="None picked: every one." options={mediaTypeOptions} selected={draft.filters.mediaTypes} onChange={(selected) => setFilters({ mediaTypes: strings(selected) })} />
-          <ChoiceList legend="Only with one of these tags" help="None picked: any." options={tagOptions} selected={draft.filters.includeTags} onChange={(selected) => setFilters({ includeTags: numbers(selected) })} />
-          <ChoiceList legend="Never with these tags" options={tagOptions} selected={draft.filters.excludeTags} onChange={(selected) => setFilters({ excludeTags: numbers(selected) })} />
-          <ChoiceList legend="Only in these root folders" options={rootOptions} selected={draft.filters.rootFolders} onChange={(selected) => setFilters({ rootFolders: numbers(selected) })} />
-          <ChoiceList legend="Only with these quality profiles" options={profileOptions} selected={draft.filters.profiles} onChange={(selected) => setFilters({ profiles: numbers(selected) })} />
+        <section className="flex flex-col gap-4" aria-label={t("Filters")}>
+          <h3 className="font-semibold">{t("Filters")}</h3>
+          <ChoiceList legend={t("Media types")} help={t("None picked: every one.")} options={mediaTypeOptions} selected={draft.filters.mediaTypes} onChange={(selected) => setFilters({ mediaTypes: strings(selected) })} />
+          <ChoiceList legend={t("Only with one of these tags")} help={t("None picked: any.")} options={tagOptions} selected={draft.filters.includeTags} onChange={(selected) => setFilters({ includeTags: numbers(selected) })} />
+          <ChoiceList legend={t("Never with these tags")} options={tagOptions} selected={draft.filters.excludeTags} onChange={(selected) => setFilters({ excludeTags: numbers(selected) })} />
+          <ChoiceList legend={t("Only in these root folders")} options={rootOptions} selected={draft.filters.rootFolders} onChange={(selected) => setFilters({ rootFolders: numbers(selected) })} />
+          <ChoiceList legend={t("Only with these quality profiles")} options={profileOptions} selected={draft.filters.profiles} onChange={(selected) => setFilters({ profiles: numbers(selected) })} />
           <SelectField
-            label="Monitored"
+            label={t("Monitored")}
             value={draft.filters.monitored === null || draft.filters.monitored === undefined ? "" : String(draft.filters.monitored)}
             onChange={(event) => setFilters({ monitored: event.target.value === "" ? null : event.target.value === "true" })}
           >
-            <option value="">Monitored or not</option>
-            <option value="true">Only monitored titles</option>
-            <option value="false">Only unmonitored titles</option>
+            <option value="">{t("Monitored or not")}</option>
+            <option value="true">{t("Only monitored titles")}</option>
+            <option value="false">{t("Only unmonitored titles")}</option>
           </SelectField>
           {draft.kind === "stalled" ? (
-            <ChoiceList legend="Only these download clients" options={clientOptions} selected={draft.filters.downloadClients} onChange={(selected) => setFilters({ downloadClients: numbers(selected) })} />
+            <ChoiceList legend={t("Only these download clients")} options={clientOptions} selected={draft.filters.downloadClients} onChange={(selected) => setFilters({ downloadClients: numbers(selected) })} />
           ) : null}
         </section>
 
-        <section className="flex flex-col gap-4" aria-label="Exclusions">
-          <h3 className="font-semibold">Exclusions</h3>
+        <section className="flex flex-col gap-4" aria-label={t("Exclusions")}>
+          <h3 className="font-semibold">{t("Exclusions")}</h3>
           <Switch
-            label="Keep titles with an open request"
-            help="Pending, approved or partly available requests."
+            label={t("Keep titles with an open request")}
+            help={t("Pending, approved or partly available requests.")}
             checked={draft.exclusions.activeRequests}
             onChange={(value) => setExclusions({ activeRequests: value })}
           />
-          <OptionalNumber label="Keep titles requested in the last (days)" value={draft.exclusions.requestedWithinDays} onChange={(value) => setExclusions({ requestedWithinDays: value })} />
-          <ChoiceList legend="Keep titles with these tags" options={tagOptions} selected={draft.exclusions.tagIds} onChange={(selected) => setExclusions({ tagIds: numbers(selected) })} />
+          <OptionalNumber label={t("Keep titles requested in the last (days)")} value={draft.exclusions.requestedWithinDays} onChange={(value) => setExclusions({ requestedWithinDays: value })} />
+          <ChoiceList legend={t("Keep titles with these tags")} options={tagOptions} selected={draft.exclusions.tagIds} onChange={(selected) => setExclusions({ tagIds: numbers(selected) })} />
           {mediaTypeOptions.length > 0 ? <TitleExclusions mediaTypes={mediaTypeOptions} ids={draft.exclusions.titleIds} onChange={(ids) => setExclusions({ titleIds: ids })} /> : null}
         </section>
 
-        <section className="flex flex-col gap-4" aria-label="Actions">
-          <h3 className="font-semibold">Actions</h3>
+        <section className="flex flex-col gap-4" aria-label={t("Actions")}>
+          <h3 className="font-semibold">{t("Actions")}</h3>
           <ChoiceList
-            legend="What the rule does"
+            legend={t("What the rule does")}
             options={ACTIONS_OF[draft.kind].map((action) => ({ value: action, label: ACTION_LABEL[action] }))}
             selected={draft.actions}
             onChange={(selected) => set("actions", strings(selected) as MaintenanceAction[])}
           />
           {draft.actions.includes("deleteFiles") && !status.recycleBin ? (
-            <Banner tone="warn" title="No recycle bin is set">
-              Deleting files needs a recycle bin, so that they can be got back. Set one in Media management; until then this action fails.
+            <Banner tone="warn" title={t("No recycle bin is set")}>
+              {t("Deleting files needs a recycle bin, so that they can be got back. Set one in Media management; until then this action fails.")}
             </Banner>
           ) : null}
           {draft.actions.includes("deleteTitle") ? (
             <Switch
-              label="Add an import list exclusion"
-              help="Keeps import lists from adding a deleted title again."
+              label={t("Add an import list exclusion")}
+              help={t("Keeps import lists from adding a deleted title again.")}
               checked={draft.addImportExclusion}
               onChange={(value) => set("addImportExclusion", value)}
             />
@@ -397,10 +398,10 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
 function RunDetail({ id }: { id: number }) {
   const detail = useQuery(maintenanceRunQuery(id));
   return (
-    <QueryView query={detail} loading="Loading the run" failure="The run could not be loaded." compact>
+    <QueryView query={detail} loading={t("Loading the run")} failure={t("The run could not be loaded.")} compact>
       {(data: MaintenanceRunDetail) =>
         data.items.length === 0 ? (
-          <p className="text-sm text-ink-muted">Nothing matched.</p>
+          <p className="text-sm text-ink-muted">{t("Nothing matched.")}</p>
         ) : (
           <ul className="flex flex-col gap-2 text-sm">
             {data.items.map((item) => (
@@ -437,9 +438,9 @@ function RunRow({ run }: { run: MaintenanceRunSummary }) {
   const tone: Tone = run.status === "failed" ? "danger" : run.status === "refused" ? "warn" : run.dryRun ? "accent" : "ok";
   return (
     <li className="flex flex-col gap-2 px-4 py-3">
-      <button type="button" className="flex flex-wrap items-center gap-3 text-left" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button type="button" className="flex flex-wrap items-center gap-3 text-start" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="font-medium">{run.ruleName}</span>
-        <Badge tone={tone}>{run.status === "refused" ? "Refused" : run.status === "failed" ? "Failed" : run.dryRun ? "Dry run" : "Run"}</Badge>
+        <Badge tone={tone}>{run.status === "refused" ? t("Refused") : run.status === "failed" ? t("Failed") : run.dryRun ? t("Dry run") : t("Run")}</Badge>
         <span className="text-sm text-ink-muted">{formatDateTime(run.startedAt)}</span>
         <Badge>{run.trigger}</Badge>
         <span className="min-w-0 flex-1 text-sm text-ink-muted">{run.message}</span>
@@ -456,19 +457,19 @@ function Runs({ rules, ruleId, onRule }: { rules: MaintenanceRule[]; ruleId: num
   const [clearing, setClearing] = useState(false);
   const clear = useAction(() => apiDelete(withQuery("/maintenance/run", { ruleId })), {
     refresh: ["maintenanceRun"],
-    done: () => "The runs were deleted",
-    failed: "The runs were not deleted.",
+    done: () => t("The runs were deleted"),
+    failed: t("The runs were not deleted."),
     onDone: () => setClearing(false),
   });
   return (
     <section aria-labelledby="maintenance-runs-heading" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <h2 id="maintenance-runs-heading" className="text-lg font-semibold">
-          Reports and history
+          {t("Reports and history")}
         </h2>
         <div className="flex flex-wrap items-end gap-2">
-          <SelectField label="Rule" value={ruleId === undefined ? "" : String(ruleId)} onChange={(event) => onRule(event.target.value === "" ? undefined : Number(event.target.value))}>
-            <option value="">Every rule</option>
+          <SelectField label={t("Rule")} value={ruleId === undefined ? "" : String(ruleId)} onChange={(event) => onRule(event.target.value === "" ? undefined : Number(event.target.value))}>
+            <option value="">{t("Every rule")}</option>
             {rules.map((rule) => (
               <option key={rule.id} value={rule.id}>
                 {rule.rule.name}
@@ -476,24 +477,24 @@ function Runs({ rules, ruleId, onRule }: { rules: MaintenanceRule[]; ruleId: num
             ))}
           </SelectField>
           <SelectField
-            label="Runs"
+            label={t("Runs")}
             value={view.dryRun}
             onChange={(event) => setView({ page: 1, dryRun: event.target.value === "true" ? "true" : event.target.value === "false" ? "false" : "" })}
           >
-            <option value="">Dry runs and real runs</option>
-            <option value="true">Dry-run reports</option>
-            <option value="false">Real runs</option>
+            <option value="">{t("Dry runs and real runs")}</option>
+            <option value="true">{t("Dry-run reports")}</option>
+            <option value="false">{t("Real runs")}</option>
           </SelectField>
           <Button icon="trash" onClick={() => setClearing(true)}>
-            Delete these runs
+            {t("Delete these runs")}
           </Button>
         </div>
       </div>
-      <QueryView query={runs} loading="Loading runs" failure="The runs could not be loaded.">
+      <QueryView query={runs} loading={t("Loading runs")} failure={t("The runs could not be loaded.")}>
         {(page) =>
           page.records.length === 0 ? (
-            <EmptyState icon="history" title="No run yet">
-              Each run is kept here: what a dry run would do, and what a real run did.
+            <EmptyState icon="history" title={t("No run yet")}>
+              {t("Each run is kept here: what a dry run would do, and what a real run did.")}
             </EmptyState>
           ) : (
             <>
@@ -509,14 +510,14 @@ function Runs({ rules, ruleId, onRule }: { rules: MaintenanceRule[]; ruleId: num
       </QueryView>
       <ConfirmDialog
         open={clearing}
-        title="Delete these runs?"
-        confirmLabel="Delete runs"
+        title={t("Delete these runs?")}
+        confirmLabel={t("Delete runs")}
         destructive
         busy={clear.isPending}
         onConfirm={() => clear.mutate(undefined)}
         onClose={() => setClearing(false)}
       >
-        {ruleId === undefined ? "Every stored run of every rule is deleted." : "Every stored run of this rule is deleted."} The rules stay.
+        {ruleId === undefined ? t("Every stored run of every rule is deleted.") : t("Every stored run of this rule is deleted.")}{" "}{t("The rules stay.")}
       </ConfirmDialog>
     </section>
   );
@@ -528,7 +529,7 @@ function RuleRow({ view, status, onEdit, onRemove, onReports }: { view: Maintena
   const run = useAction((dryRun: boolean) => apiPost<MaintenanceRunDetail>(`/maintenance/rule/${rule.id}/run`, { dryRun }), {
     refresh: ["maintenanceRule", "maintenanceRun", "queue", "title"],
     done: (detail) => `${rule.rule.name}: ${detail.run.message}`,
-    failed: `${rule.rule.name} did not run.`,
+    failed: t("{name} did not run.", { name: rule.rule.name }),
     onDone: () => {
       setConfirmReal(false);
       onReports();
@@ -541,40 +542,39 @@ function RuleRow({ view, status, onEdit, onRemove, onReports }: { view: Maintena
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{rule.rule.name}</span>
         <Badge>{KIND_LABEL[rule.rule.kind]}</Badge>
-        {rule.rule.enabled ? null : <Badge tone="warn">Disabled</Badge>}
-        {rule.rule.dryRun ? <Badge tone="accent">Dry run</Badge> : <Badge tone={deletes ? "danger" : "ok"}>Acts</Badge>}
+        {rule.rule.enabled ? null : <Badge tone="warn">{t("Disabled")}</Badge>}
+        {rule.rule.dryRun ? <Badge tone="accent">{t("Dry run")}</Badge> : <Badge tone={deletes ? "danger" : "ok"}>{t("Acts")}</Badge>}
         <span className="flex-1" />
         <Button busy={run.isPending} onClick={() => run.mutate(true)}>
-          Dry run now
+          {t("Dry run now")}
         </Button>
-        <Button disabled={refused} busy={run.isPending} onClick={() => setConfirmReal(true)} title={refused ? "Safe mode is on: this rule deletes, so only dry runs are done" : undefined}>
-          Run now
+        <Button disabled={refused} busy={run.isPending} onClick={() => setConfirmReal(true)} title={refused ? t("Safe mode is on: this rule deletes, so only dry runs are done") : undefined}>
+          {t("Run now")}
         </Button>
-        <IconButton icon="edit" label={`Edit ${rule.rule.name}`} onClick={onEdit} />
-        <IconButton icon="trash" label={`Delete ${rule.rule.name}`} onClick={onRemove} />
+        <IconButton icon="edit" label={t("Edit {name}", { name: rule.rule.name })} onClick={onEdit} />
+        <IconButton icon="trash" label={t("Delete {name}", { name: rule.rule.name })} onClick={onRemove} />
       </div>
       <p className="text-sm text-ink-muted">
-        {rule.rule.actions.map((action) => ACTION_LABEL[action]).join(", ")}. Every {rule.rule.intervalMinutes} minutes
-        {rule.rule.graceHours > 0 ? `, after a grace period of ${rule.rule.graceHours} hours` : ""}.
-        {rule.nextRunAt && rule.rule.enabled ? ` Next run ${formatRelative(rule.nextRunAt)}.` : ""}
+        {t("{map}. Every {intervalMinutes} minutes", { map: rule.rule.actions.map((action) => ACTION_LABEL[action]).join(", "), intervalMinutes: rule.rule.intervalMinutes })}
+        {rule.rule.graceHours > 0 ? t(", after a grace period of {graceHours} hours", { graceHours: rule.rule.graceHours }) : ""}.
+        {rule.nextRunAt && rule.rule.enabled ? " " + t("Next run {relative}.", { relative: formatRelative(rule.nextRunAt) }) : ""}
       </p>
       {rule.lastRun ? (
-        <button type="button" className="text-left text-sm" onClick={onReports}>
-          <span className="text-ink-muted">Last run {formatRelative(rule.lastRun.startedAt)}: </span>
+        <button type="button" className="text-start text-sm" onClick={onReports}>
+          <span className="text-ink-muted">{t("Last run {relative}:", { relative: formatRelative(rule.lastRun.startedAt) })}{" "}</span>
           {rule.lastRun.message}
         </button>
       ) : null}
       <ConfirmDialog
         open={confirmReal}
-        title={`Run ${rule.rule.name} for real?`}
-        confirmLabel="Run now"
+        title={t("Run {name} for real?", { name: rule.rule.name })}
+        confirmLabel={t("Run now")}
         destructive={deletes}
         busy={run.isPending}
         onConfirm={() => run.mutate(false)}
         onClose={() => setConfirmReal(false)}
       >
-        The rule acts on everything it matches that is past its grace period and not excluded: {rule.rule.actions.map((action) => ACTION_LABEL[action].toLowerCase()).join(", ")}. A dry run shows
-        what that is first.
+        {t("The rule acts on everything it matches that is past its grace period and not excluded: {map}. A dry run shows what that is first.", { map: rule.rule.actions.map((action) => ACTION_LABEL[action].toLowerCase()).join(", ") })}
       </ConfirmDialog>
     </li>
   );
@@ -588,49 +588,48 @@ export function MaintenanceRulesPage() {
   const [reportsOf, setReportsOf] = useState<number | undefined>(undefined);
   const remove = useAction((rule: MaintenanceRule) => apiDelete(`/maintenance/rule/${rule.id}`), {
     refresh: ["maintenanceRule"],
-    done: (_, rule) => `${rule.rule.name} was deleted`,
-    failed: "The rule was not deleted.",
+    done: (_, rule) => t("{name} was deleted", { name: rule.rule.name }),
+    failed: t("The rule was not deleted."),
     onDone: () => setRemoving(null),
   });
   return (
     <>
       <p className="mb-6 max-w-3xl text-ink-muted">
-        Rules that deal with downloads that do not get anywhere, and clean up the library by age, watching, size, quality, rating, requests and tags. A new rule only reports what it would do
-        until its dry run is turned off. Files go to the recycle bin.
+        {t("Rules that deal with downloads that do not get anywhere, and clean up the library by age, watching, size, quality, rating, requests and tags. A new rule only reports what it would do until its dry run is turned off. Files go to the recycle bin.")}
       </p>
-      <QueryView query={status} loading="Loading maintenance rules" failure="The maintenance rules could not be loaded.">
+      <QueryView query={status} loading={t("Loading maintenance rules")} failure={t("The maintenance rules could not be loaded.")}>
         {(state) => (
           <div className="flex flex-col gap-8">
             {state.safeMode ? (
-              <Banner tone="warn" title="Safe mode is on">
-                Rules that remove downloads, delete files or titles, or change media server collections only do dry runs.
+              <Banner tone="warn" title={t("Safe mode is on")}>
+                {t("Rules that remove downloads, delete files or titles, or change media server collections only do dry runs.")}
               </Banner>
             ) : null}
             {!state.recycleBin ? (
-              <Banner tone="warn" title="No recycle bin is set">
-                Cleanup rules that delete files fail until a recycle bin is set in Media management.
+              <Banner tone="warn" title={t("No recycle bin is set")}>
+                {t("Cleanup rules that delete files fail until a recycle bin is set in Media management.")}
               </Banner>
             ) : null}
-            <QueryView query={rules} loading="Loading rules" failure="The rules could not be loaded.">
+            <QueryView query={rules} loading={t("Loading rules")} failure={t("The rules could not be loaded.")}>
               {(list) => (
                 <>
                   <section aria-labelledby="maintenance-rules-heading" className="flex flex-col gap-3">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <h2 id="maintenance-rules-heading" className="text-lg font-semibold">
-                        Rules
+                        {t("Rules")}
                       </h2>
                       <div className="flex gap-2">
                         <Button icon="plus" onClick={() => setEditing({ rule: null, kind: "stalled" })}>
-                          Stalled-download rule
+                          {t("Stalled-download rule")}
                         </Button>
                         <Button icon="plus" onClick={() => setEditing({ rule: null, kind: "cleanup" })}>
-                          Cleanup rule
+                          {t("Cleanup rule")}
                         </Button>
                       </div>
                     </div>
                     {list.length === 0 ? (
-                      <EmptyState icon="tasks" title="No rule yet">
-                        Add a rule for stalled downloads or for cleaning up the library. It starts as a dry run.
+                      <EmptyState icon="tasks" title={t("No rule yet")}>
+                        {t("Add a rule for stalled downloads or for cleaning up the library. It starts as a dry run.")}
                       </EmptyState>
                     ) : (
                       <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
@@ -657,14 +656,14 @@ export function MaintenanceRulesPage() {
       </QueryView>
       <ConfirmDialog
         open={removing !== null}
-        title="Delete this rule?"
-        confirmLabel="Delete rule"
+        title={t("Delete this rule?")}
+        confirmLabel={t("Delete rule")}
         destructive
         busy={remove.isPending}
         onConfirm={() => removing && remove.mutate(removing)}
         onClose={() => setRemoving(null)}
       >
-        {removing?.rule.name} no longer runs. Its reports and history stay.
+        {t("{name} no longer runs. Its reports and history stay.", { name: removing?.rule.name })}
       </ConfirmDialog>
     </>
   );

@@ -9,6 +9,7 @@ import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
+import { t } from "@/lib/i18n";
 
 const REFRESH = ["notification", "health"];
 const card = "rounded-xl border border-line bg-surface";
@@ -30,26 +31,26 @@ const notificationsQuery = () =>
 
 /** The events a notification can be set to send, with the trigger it is stored under and the kind of announcement that gates it. */
 const TRIGGERS = [
-  { key: "onGrab", announcement: "grab", label: "On Grab", help: "When a release is sent to a download client" },
-  { key: "onDownload", announcement: "download", label: "On Import", help: "When a file is imported" },
-  { key: "onImportComplete", announcement: "importComplete", label: "On Import Complete", help: "When every file of a download has been imported" },
-  { key: "onUpgrade", announcement: "upgrade", label: "On Upgrade", help: "When a file is imported in place of another", needs: "onDownload" },
-  { key: "onRename", announcement: "rename", label: "On Rename", help: "When files are renamed" },
-  { key: "onTitleAdded", announcement: "titleAdded", label: "On Title Added", help: "When a title is added to the library" },
-  { key: "onTitleDelete", announcement: "titleDelete", label: "On Title Delete", help: "When a title is removed from the library" },
-  { key: "onFileDelete", announcement: "fileDelete", label: "On File Delete", help: "When a file is deleted" },
-  { key: "onFileDeleteForUpgrade", announcement: "fileDeleteForUpgrade", label: "On File Delete For Upgrade", help: "When a file is deleted to make way for an upgrade", needs: "onFileDelete" },
-  { key: "onHealthIssue", announcement: "healthIssue", label: "On Health Issue", help: "When a health check fails" },
-  { key: "includeHealthWarnings", announcement: "healthIssue", label: "Include Health Warnings", help: "Also tell about warnings, not only errors", needs: "onHealthIssue" },
-  { key: "onHealthRestored", announcement: "healthRestored", label: "On Health Restored", help: "When a health issue is resolved" },
-  { key: "onApplicationUpdate", announcement: "applicationUpdate", label: "On Application Update", help: "When the application is updated" },
-  { key: "onManualInteractionRequired", announcement: "manualInteractionRequired", label: "On Manual Interaction Required", help: "When a download needs a person to look at it" },
-  { key: "onSubtitleDownload", announcement: "subtitleDownload", label: "On Subtitle Download", help: "When a subtitle is downloaded, upgraded, uploaded or translated" },
-  { key: "onItemDelete", announcement: "itemDelete", label: "On Album Delete", help: "When an album (or another part of a title) is removed from the library" },
-  { key: "onRetag", announcement: "retag", label: "On Track Retag", help: "When the tags of a track file are written" },
-  { key: "onDownloadFailure", announcement: "downloadFailure", label: "On Download Failure", help: "When a download fails" },
-  { key: "onImportFailure", announcement: "importFailure", label: "On Import Failure", help: "When files of a download could not be imported" },
-  { key: "onMaintenance", announcement: "maintenance", label: "On Maintenance", help: "When the TRaSH guide sync or a maintenance rule did something or has something to look at" },
+  { key: "onGrab", announcement: "grab", label: t("On Grab"), help: t("When a release is sent to a download client") },
+  { key: "onDownload", announcement: "download", label: t("On Import"), help: t("When a file is imported") },
+  { key: "onImportComplete", announcement: "importComplete", label: t("On Import Complete"), help: t("When every file of a download has been imported") },
+  { key: "onUpgrade", announcement: "upgrade", label: t("On Upgrade"), help: t("When a file is imported in place of another"), needs: "onDownload" },
+  { key: "onRename", announcement: "rename", label: t("On Rename"), help: t("When files are renamed") },
+  { key: "onTitleAdded", announcement: "titleAdded", label: t("On Title Added"), help: t("When a title is added to the library") },
+  { key: "onTitleDelete", announcement: "titleDelete", label: t("On Title Delete"), help: t("When a title is removed from the library") },
+  { key: "onFileDelete", announcement: "fileDelete", label: t("On File Delete"), help: t("When a file is deleted") },
+  { key: "onFileDeleteForUpgrade", announcement: "fileDeleteForUpgrade", label: t("On File Delete For Upgrade"), help: t("When a file is deleted to make way for an upgrade"), needs: "onFileDelete" },
+  { key: "onHealthIssue", announcement: "healthIssue", label: t("On Health Issue"), help: t("When a health check fails") },
+  { key: "includeHealthWarnings", announcement: "healthIssue", label: t("Include Health Warnings"), help: t("Also tell about warnings, not only errors"), needs: "onHealthIssue" },
+  { key: "onHealthRestored", announcement: "healthRestored", label: t("On Health Restored"), help: t("When a health issue is resolved") },
+  { key: "onApplicationUpdate", announcement: "applicationUpdate", label: t("On Application Update"), help: t("When the application is updated") },
+  { key: "onManualInteractionRequired", announcement: "manualInteractionRequired", label: t("On Manual Interaction Required"), help: t("When a download needs a person to look at it") },
+  { key: "onSubtitleDownload", announcement: "subtitleDownload", label: t("On Subtitle Download"), help: t("When a subtitle is downloaded, upgraded, uploaded or translated") },
+  { key: "onItemDelete", announcement: "itemDelete", label: t("On Album Delete"), help: t("When an album (or another part of a title) is removed from the library") },
+  { key: "onRetag", announcement: "retag", label: t("On Track Retag"), help: t("When the tags of a track file are written") },
+  { key: "onDownloadFailure", announcement: "downloadFailure", label: t("On Download Failure"), help: t("When a download fails") },
+  { key: "onImportFailure", announcement: "importFailure", label: t("On Import Failure"), help: t("When files of a download could not be imported") },
+  { key: "onMaintenance", announcement: "maintenance", label: t("On Maintenance"), help: t("When the TRaSH guide sync or a maintenance rule did something or has something to look at") },
 ] as const;
 
 type TriggerKey = (typeof TRIGGERS)[number]["key"];
@@ -87,8 +88,8 @@ function fromDraft(field: NotificationField, draft: Draft): { value: unknown } |
     case "number": {
       const text = String(draft).trim();
       const number = Number(text);
-      if (text === "" || !Number.isInteger(number)) return { error: "A whole number." };
-      if (number < kind.min || number > kind.max) return { error: `From ${kind.min} to ${kind.max}.` };
+      if (text === "" || !Number.isInteger(number)) return { error: t("A whole number.") };
+      if (number < kind.min || number > kind.max) return { error: t("From {min} to {max}.", { min: kind.min, max: kind.max }) };
       return { value: number };
     }
     case "textList": {
@@ -174,7 +175,7 @@ function SignIn({ field, kind, current, id, apply }: { field: NotificationField;
       apply((answer.fields as Record<string, unknown> | undefined) ?? {});
     } catch (caught) {
       stop();
-      setError(caught instanceof Error ? caught.message : "The sign in failed.");
+      setError(caught instanceof Error ? caught.message : t("The sign in failed."));
     }
   };
 
@@ -188,7 +189,7 @@ function SignIn({ field, kind, current, id, apply }: { field: NotificationField;
       const needsCode = answer.needsCode === true;
       next.current = { action: String(answer.next ?? "getOAuthToken"), params, interval: Number(answer.interval ?? 3) };
       setPending({
-        title: needsCode ? "Sign in at the service, then enter the code it shows." : "Waiting for you to sign in at the service.",
+        title: needsCode ? t("Sign in at the service, then enter the code it shows.") : t("Waiting for you to sign in at the service."),
         url,
         code: typeof answer.userCode === "string" ? answer.userCode : null,
         needsCode,
@@ -196,7 +197,7 @@ function SignIn({ field, kind, current, id, apply }: { field: NotificationField;
       if (url && answer.mode !== "device") window.open(url, "_blank", "noopener,noreferrer");
       if (!needsCode) timer.current = setTimeout(() => void poll(), next.current.interval * 1000);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The sign in could not be started.");
+      setError(caught instanceof Error ? caught.message : t("The sign in could not be started."));
     } finally {
       setBusy(false);
     }
@@ -211,7 +212,7 @@ function SignIn({ field, kind, current, id, apply }: { field: NotificationField;
       stop();
       apply((answer.fields as Record<string, unknown> | undefined) ?? {});
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The sign in failed.");
+      setError(caught instanceof Error ? caught.message : t("The sign in failed."));
     } finally {
       setBusy(false);
     }
@@ -227,21 +228,21 @@ function SignIn({ field, kind, current, id, apply }: { field: NotificationField;
           {pending.code ? <p className="font-mono text-lg tracking-widest">{pending.code}</p> : null}
           {pending.url ? (
             <a href={pending.url} target="_blank" rel="noreferrer noopener" className="text-sm text-accent underline">
-              Open the sign in page
+              {t("Open the sign in page")}
             </a>
           ) : null}
           {pending.needsCode ? (
             <div className="flex items-end gap-2">
               <div className="flex-1">
-                <TextField label="Code" value={pin} onChange={(event) => setPin(event.target.value)} autoComplete="off" />
+                <TextField label={t("Code")} value={pin} onChange={(event) => setPin(event.target.value)} autoComplete="off" />
               </div>
               <Button variant="primary" busy={busy} disabled={pin.trim() === ""} onClick={() => void finish()}>
-                Finish
+                {t("Finish")}
               </Button>
             </div>
           ) : null}
           <div>
-            <Button onClick={stop}>Cancel</Button>
+            <Button onClick={stop}>{t("Cancel")}</Button>
           </div>
         </div>
       ) : (
@@ -274,7 +275,7 @@ function useChoices(field: NotificationField, kind: NotificationKind, current: (
       const answer = await apiPost<{ options?: Choice[] }>(`/notification/action/${encodeURIComponent(field.action)}`, body);
       setChoices(answer.options ?? []);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The choices could not be loaded.");
+      setError(caught instanceof Error ? caught.message : t("The choices could not be loaded."));
     } finally {
       setBusy(false);
     }
@@ -329,7 +330,7 @@ function FieldControl({
         {help ? <p className="text-sm text-ink-muted">{help}</p> : null}
         <div>
           <Button busy={loader.busy} onClick={() => void loader.load()}>
-            Load devices
+            {t("Load devices")}
           </Button>
         </div>
         {loader.error ? (
@@ -351,17 +352,17 @@ function FieldControl({
         {pairs.map((pair, index) => (
           <div key={index} className="flex items-end gap-2">
             <div className="flex-1">
-              <TextField label="Name" value={pair.key} onChange={(event) => onChange(pairs.map((p, i) => (i === index ? { ...p, key: event.target.value } : p)))} autoComplete="off" spellCheck={false} />
+              <TextField label={t("Name")} value={pair.key} onChange={(event) => onChange(pairs.map((p, i) => (i === index ? { ...p, key: event.target.value } : p)))} autoComplete="off" spellCheck={false} />
             </div>
             <div className="flex-1">
-              <TextField label="Value" value={pair.value} onChange={(event) => onChange(pairs.map((p, i) => (i === index ? { ...p, value: event.target.value } : p)))} autoComplete="off" spellCheck={false} />
+              <TextField label={t("Value")} value={pair.value} onChange={(event) => onChange(pairs.map((p, i) => (i === index ? { ...p, value: event.target.value } : p)))} autoComplete="off" spellCheck={false} />
             </div>
-            <IconButton icon="trash" label={`Remove ${pair.key || "pair"}`} onClick={() => onChange(pairs.filter((_, i) => i !== index))} />
+            <IconButton icon="trash" label={t("Remove {value}", { value: pair.key || t("pair") })} onClick={() => onChange(pairs.filter((_, i) => i !== index))} />
           </div>
         ))}
         <div>
           <Button icon="plus" onClick={() => onChange([...pairs, { key: "", value: "" }])}>
-            Add
+            {t("Add")}
           </Button>
         </div>
       </fieldset>
@@ -385,7 +386,7 @@ function FieldControl({
             if (picked?.fields) apply(picked.fields);
           }}
         >
-          {shown.length === 0 || fixed.length === 0 ? <option value="">Choose</option> : null}
+          {shown.length === 0 || fixed.length === 0 ? <option value="">{t("Choose")}</option> : null}
           {shown.map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}
@@ -395,7 +396,7 @@ function FieldControl({
         {field.action ? (
           <div>
             <Button busy={loader.busy} onClick={() => void loader.load()}>
-              Load choices
+              {t("Load choices")}
             </Button>
           </div>
         ) : null}
@@ -406,7 +407,7 @@ function FieldControl({
   return (
     <TextField
       label={field.label}
-      help={[help, type === "textList" ? "Separate with commas." : ""].filter(Boolean).join(" ")}
+      help={[help, type === "textList" ? t("Separate with commas.") : ""].filter(Boolean).join(" ")}
       error={error}
       type={secret ? "password" : "text"}
       inputMode={type === "number" ? "numeric" : undefined}
@@ -427,11 +428,11 @@ function FieldControl({
 function ResultLine({ result }: { result: NotificationTestResult }) {
   return result.isValid ? (
     <p role="status" className="rounded-lg border border-ok/50 p-3 text-sm text-ok">
-      The test message was sent.
+      {t("The test message was sent.")}
     </p>
   ) : (
     <p role="status" className="rounded-lg border border-danger/50 p-3 text-sm wrap-anywhere text-danger">
-      {result.error ?? "The test failed."}
+      {result.error ?? t("The test failed.")}
     </p>
   );
 }
@@ -456,13 +457,13 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
 
   const save = useAction(() => (notification ? apiPut<NotificationView>(`/notification/${notification.id}`, input) : apiPost<NotificationView>("/notification", input)), {
     refresh: REFRESH,
-    done: (saved) => `${saved.name} was saved`,
-    failed: "The notification was not saved.",
+    done: (saved) => t("{name} was saved", { name: saved.name }),
+    failed: t("The notification was not saved."),
     onDone: onClose,
   });
   const testing = useAction(() => apiPost<NotificationTestResult>(notification ? `/notification/${notification.id}/test` : "/notification/test", input), {
     refresh: [],
-    failed: "The test could not be run.",
+    failed: t("The test could not be run."),
     onDone: (result) => setTest(result),
   });
 
@@ -490,11 +491,11 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
   return (
     <Dialog
       open
-      title={notification ? `Edit ${notification.name}` : `Add ${kind.name}`}
+      title={notification ? t("Edit {name}", { name: notification.name }) : t("Add {name}", { name: kind.name })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button
             icon="play"
             busy={testing.isPending}
@@ -505,10 +506,10 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
               if (valid) testing.mutate(undefined);
             }}
           >
-            Test
+            {t("Test")}
           </Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending}>
-            Save
+            {t("Save")}
           </Button>
         </>
       }
@@ -518,13 +519,13 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
         {kind.link ? (
           <p className="text-sm text-ink-muted">
             <a href={kind.link} target="_blank" rel="noreferrer noopener" className="text-accent underline">
-              About {kind.name}
+              {t("About {name}", { name: kind.name })}
             </a>
           </p>
         ) : null}
-        <TextField label="Name" value={name} error={tried ? nameError : undefined} onChange={(event) => setName(event.target.value)} autoComplete="off" required />
+        <TextField label={t("Name")} value={name} error={tried ? nameError : undefined} onChange={(event) => setName(event.target.value)} autoComplete="off" required />
         <fieldset className="flex flex-col gap-2">
-          <legend className="mb-1 text-sm font-medium">Notification triggers</legend>
+          <legend className="mb-1 text-sm font-medium">{t("Notification triggers")}</legend>
           {TRIGGERS.map((trigger) => {
             const allowed = supported.has(trigger.announcement);
             const blocked = "needs" in trigger && !triggers[trigger.needs];
@@ -532,7 +533,7 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
               <Switch
                 key={trigger.key}
                 label={trigger.label}
-                help={allowed ? trigger.help : `${kind.name} does not support this`}
+                help={allowed ? trigger.help : t("{name} does not support this", { name: kind.name })}
                 checked={allowed && triggers[trigger.key]}
                 disabled={!allowed || blocked}
                 onChange={(on) => set(trigger.key, on)}
@@ -553,11 +554,11 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
             apply={apply}
           />
         ))}
-        {hasAdvanced ? <Switch label="Show advanced settings" checked={advanced} onChange={setAdvanced} /> : null}
+        {hasAdvanced ? <Switch label={t("Show advanced settings")} checked={advanced} onChange={setAdvanced} /> : null}
         {tags.length > 0 ? (
           <fieldset className="flex flex-col gap-2">
-            <legend className="mb-1 text-sm font-medium">Tags</legend>
-            <p className="text-sm text-ink-muted">With tags, only titles that have one of them are told about. Health and update messages are always sent.</p>
+            <legend className="mb-1 text-sm font-medium">{t("Tags")}</legend>
+            <p className="text-sm text-ink-muted">{t("With tags, only titles that have one of them are told about. Health and update messages are always sent.")}</p>
             {tags.map((tag) => (
               <Switch key={tag.id} label={tag.label} checked={chosenTags.includes(tag.id)} onChange={(on) => setChosenTags(on ? [...chosenTags, tag.id] : chosenTags.filter((id) => id !== tag.id))} />
             ))}
@@ -571,11 +572,11 @@ function NotificationForm({ kind, notification, tags, onClose }: { kind: Notific
 
 function KindPicker({ kinds, onPick, onClose }: { kinds: NotificationKind[]; onPick: (kind: NotificationKind) => void; onClose: () => void }) {
   return (
-    <Dialog open title="Add a connection" onClose={onClose}>
+    <Dialog open title={t("Add a connection")} onClose={onClose}>
       <ul className="grid gap-2 sm:grid-cols-2 md:grid-cols-3">
         {kinds.map((kind) => (
           <li key={kind.id}>
-            <button type="button" onClick={() => onPick(kind)} className="flex min-h-11 w-full items-center rounded-lg border border-line px-3 py-2 text-left font-medium hover:border-accent">
+            <button type="button" onClick={() => onPick(kind)} className="flex min-h-11 w-full items-center rounded-lg border border-line px-3 py-2 text-start font-medium hover:border-accent">
               {kind.name}
             </button>
           </li>
@@ -591,8 +592,8 @@ function ConnectionCard({ notification, kind, onEdit, onRemove }: { notification
   const failing = notification.status?.disabledTill != null && new Date(notification.status.disabledTill) > new Date();
   const test = useAction(() => apiPost<NotificationTestResult>(`/notification/${notification.id}/testsaved`, {}), {
     refresh: ["notification"],
-    done: (result) => (result.isValid ? `${notification.name}: the test message was sent` : undefined),
-    failed: "The test could not be run.",
+    done: (result) => (result.isValid ? t("{name}: the test message was sent", { name: notification.name }) : undefined),
+    failed: t("The test could not be run."),
     onDone: () => undefined,
   });
   return (
@@ -603,14 +604,14 @@ function ConnectionCard({ notification, kind, onEdit, onRemove }: { notification
           <p className="text-sm text-ink-muted">{notification.implementationName}</p>
         </div>
         <div className="flex shrink-0 gap-1">
-          <IconButton icon="play" label={`Test ${notification.name}`} busy={test.isPending} onClick={() => test.mutate(undefined)} />
-          <IconButton icon="edit" label={`Edit ${notification.name}`} onClick={onEdit} />
-          <IconButton icon="trash" label={`Remove ${notification.name}`} onClick={onRemove} />
+          <IconButton icon="play" label={t("Test {name}", { name: notification.name })} busy={test.isPending} onClick={() => test.mutate(undefined)} />
+          <IconButton icon="edit" label={t("Edit {name}", { name: notification.name })} onClick={onEdit} />
+          <IconButton icon="trash" label={t("Remove {name}", { name: notification.name })} onClick={onRemove} />
         </div>
       </div>
       <div className="flex flex-wrap gap-1">
-        {active.length === 0 ? <Badge>Nothing is sent</Badge> : active.map((t) => <Badge key={t.key}>{t.label.replace(/^On /, "")}</Badge>)}
-        {failing ? <Badge tone="danger">Left alone after failures</Badge> : null}
+        {active.length === 0 ? <Badge>{t("Nothing is sent")}</Badge> : active.map((t) => <Badge key={t.key}>{t.label.replace(/^On /, "")}</Badge>)}
+        {failing ? <Badge tone="danger">{t("Left alone after failures")}</Badge> : null}
       </div>
       {test.data && !test.data.isValid ? <p className="text-sm wrap-anywhere text-danger">{test.data.error}</p> : null}
       {notification.status?.lastError ? <p className="text-sm wrap-anywhere text-danger">{notification.status.lastError}</p> : null}
@@ -627,39 +628,39 @@ export function ConnectPage() {
   const [removing, setRemoving] = useState<NotificationView | null>(null);
   const remove = useAction((notification: NotificationView) => apiDelete(`/notification/${notification.id}`), {
     refresh: REFRESH,
-    done: (_, notification) => `${notification.name} was removed`,
-    failed: "The notification was not removed.",
+    done: (_, notification) => t("{name} was removed", { name: notification.name }),
+    failed: t("The notification was not removed."),
     onDone: () => setRemoving(null),
   });
   const testAll = useAction(() => apiPost<NotificationTestResult[]>("/notification/testall", {}), {
     refresh: ["notification"],
     done: (results) => {
       const failed = results.filter((r) => !r.isValid);
-      return failed.length === 0 ? "Every test message was sent" : undefined;
+      return failed.length === 0 ? t("Every test message was sent") : undefined;
     },
-    failed: "The tests could not be run.",
+    failed: t("The tests could not be run."),
   });
 
   return (
     <>
-      <p className="mb-6 max-w-3xl text-ink-muted">Connections tell other services what Mediarr does: messengers, mail, scripts, webhooks, media servers and Trakt.</p>
-      <QueryView query={kinds} loading="Loading" failure="The kinds of connection could not be loaded.">
+      <p className="mb-6 max-w-3xl text-ink-muted">{t("Connections tell other services what Mediarr does: messengers, mail, scripts, webhooks, media servers and Trakt.")}</p>
+      <QueryView query={kinds} loading={t("Loading")} failure={t("The kinds of connection could not be loaded.")}>
         {(kindList) => (
-          <QueryView query={notifications} loading="Loading connections" failure="The connections could not be loaded.">
+          <QueryView query={notifications} loading={t("Loading connections")} failure={t("The connections could not be loaded.")}>
             {(list) => (
               <section aria-labelledby="connections-heading" className="flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-3">
                   <h2 id="connections-heading" className="text-lg font-semibold">
-                    Connections
+                    {t("Connections")}
                   </h2>
                   <div className="flex gap-2">
                     {list.length > 0 ? (
                       <Button icon="play" busy={testAll.isPending} onClick={() => testAll.mutate(undefined)}>
-                        Test all
+                        {t("Test all")}
                       </Button>
                     ) : null}
                     <Button icon="plus" onClick={() => setPicking(true)}>
-                      Add connection
+                      {t("Add connection")}
                     </Button>
                   </div>
                 </div>
@@ -675,8 +676,8 @@ export function ConnectPage() {
                   </ul>
                 ) : null}
                 {list.length === 0 ? (
-                  <EmptyState icon="settings" title="No connection yet">
-                    Add one to be told about grabs, imports and problems.
+                  <EmptyState icon="settings" title={t("No connection yet")}>
+                    {t("Add one to be told about grabs, imports and problems.")}
                   </EmptyState>
                 ) : (
                   <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -712,14 +713,14 @@ export function ConnectPage() {
       {editing ? <NotificationForm kind={editing.kind} notification={editing.notification} tags={tags.data ?? []} onClose={() => setEditing(null)} /> : null}
       <ConfirmDialog
         open={removing !== null}
-        title="Remove this connection?"
-        confirmLabel="Remove connection"
+        title={t("Remove this connection?")}
+        confirmLabel={t("Remove connection")}
         destructive
         busy={remove.isPending}
         onConfirm={() => removing && remove.mutate(removing)}
         onClose={() => setRemoving(null)}
       >
-        Mediarr stops telling {removing?.name} about what happens. Nothing is changed at the service.
+        {t("Mediarr stops telling {name} about what happens. Nothing is changed at the service.", { name: removing?.name })}
       </ConfirmDialog>
     </>
   );

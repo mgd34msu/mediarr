@@ -11,6 +11,7 @@ import type {
   CustomFormatInput,
   CustomFormatSpecification,
 } from "@/lib/api-types";
+import { t } from "@/lib/i18n";
 
 export const customFormatsQuery = (mediaType: string) =>
   queryOptions({
@@ -94,7 +95,7 @@ function readField(field: CustomFormatConditionField, value: FieldValue | undefi
     case "select": {
       const text = String(value ?? "").trim();
       const number = Number(text);
-      if (text === "" || !Number.isFinite(number)) return { error: field.type === "select" ? "Choose one." : "A number." };
+      if (text === "" || !Number.isFinite(number)) return { error: field.type === "select" ? t("Choose one.") : t("A number.") };
       return { value: number };
     }
     case "regex": {
@@ -121,7 +122,7 @@ export function specificationsOf(drafts: ConditionDraft[], schemas: CustomFormat
       if ("error" in read) own[field.name] = read.error;
       else fields[field.name] = read.value;
     }
-    if (!schema) own[""] = "This media type has no such condition.";
+    if (!schema) own[""] = t("This media type has no such condition.");
     if (Object.keys(own).length > 0) {
       errors[draft.key] = own;
       continue;

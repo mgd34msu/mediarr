@@ -26,6 +26,7 @@ import { Icon } from "@/ui/Icon";
 import { ReportIssueDialog } from "../requests/Issues";
 import { type Placement, PlacementFields, RequestCard } from "../requests/RequestCard";
 import { PosterShelf, Shelf } from "./Cards";
+import { t } from "@/lib/i18n";
 
 interface Shown {
   name: string;
@@ -147,8 +148,8 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
       }),
     {
       refresh: ["mediaRequest", "discover"],
-      done: (request) => (request.status === "pending" ? `${shown.name} was requested` : `${shown.name} was requested and approved`),
-      failed: `${shown.name} was not requested.`,
+      done: (request) => (request.status === "pending" ? t("{name} was requested", { name: shown.name }) : t("{name} was requested and approved", { name: shown.name })),
+      failed: t("{name} was not requested.", { name: shown.name }),
       onDone: onClose,
     },
   );
@@ -163,30 +164,30 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
   return (
     <Dialog
       open
-      title={`Request ${shown.name}${fourK ? " in 4K" : ""}`}
+      title={t("Request {name}{value}", { name: shown.name, value: fourK ? " in 4K" : "" })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" icon="inbox" busy={send.isPending} disabled={nothing} onClick={() => send.mutate(undefined)}>
-            Request
+            {t("Request")}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-5">
-        <p className="text-sm text-ink-muted">Into the version “{fourK ? title.fourKVersionName : title.versionName}”.</p>
+        <p className="text-sm text-ink-muted">{t("Into the version “")}{fourK ? title.fourKVersionName : title.versionName}”.</p>
         {isSeries ? (
           <fieldset>
             <div className="mb-2 flex items-center justify-between gap-2">
-              <legend className="text-sm font-medium">Seasons</legend>
+              <legend className="text-sm font-medium">{t("Seasons")}</legend>
               <Button
                 variant="quiet"
                 onClick={() =>
                   setChosenSeasons(chosenSeasons.size === seasons.length ? new Set() : new Set(seasons.map((season) => season.number)))
                 }
               >
-                {chosenSeasons.size === seasons.length ? "None" : "All"}
+                {chosenSeasons.size === seasons.length ? t("None") : t("All")}
               </Button>
             </div>
             <ul className="divide-y divide-line rounded-lg border border-line">
@@ -205,8 +206,8 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
                         onChange={(event) => setChosenSeasons(toggle(chosenSeasons, season.number, event.target.checked))}
                       />
                       <span className="flex-1">
-                        {season.number === 0 ? "Specials" : (season.title ?? `Season ${season.number}`)}
-                        {season.episodeCount ? <span className="text-ink-muted"> · {season.episodeCount} episodes</span> : null}
+                        {season.number === 0 ? t("Specials") : (season.title ?? t("Season {number}", { number: season.number }))}
+                        {season.episodeCount ? <span className="text-ink-muted">{" "}{t("· {episodeCount} episodes", { episodeCount: season.episodeCount })}</span> : null}
                       </span>
                       <AvailabilityBadge availability={availability} />
                     </label>
@@ -218,7 +219,7 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
         ) : null}
         {isArtist ? (
           <fieldset>
-            <legend className="mb-2 text-sm font-medium">Albums</legend>
+            <legend className="mb-2 text-sm font-medium">{t("Albums")}</legend>
             <ul className="max-h-80 divide-y divide-line overflow-y-auto rounded-lg border border-line">
               {shown.albums.map((album) => {
                 const id = album.ids.musicbrainz ?? "";
@@ -247,8 +248,8 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
           </fieldset>
         ) : null}
         {manage ? (
-          <SelectField label="Request for" value={userId === null ? "" : String(userId)} onChange={(event) => setUserId(event.target.value === "" ? null : Number(event.target.value))}>
-            <option value="">Myself</option>
+          <SelectField label={t("Request for")} value={userId === null ? "" : String(userId)} onChange={(event) => setUserId(event.target.value === "" ? null : Number(event.target.value))}>
+            <option value="">{t("Myself")}</option>
             {(users.data?.records ?? []).map((user) => (
               <option key={user.id} value={user.id}>
                 {user.displayName}
@@ -258,7 +259,7 @@ function RequestDialog({ title, shown, fourK, onClose }: { title: DiscoverTitle;
         ) : null}
         {advanced ? (
           <details className="rounded-lg border border-line p-3">
-            <summary className="min-h-8 cursor-pointer text-sm font-medium">Where it goes</summary>
+            <summary className="min-h-8 cursor-pointer text-sm font-medium">{t("Where it goes")}</summary>
             <div className="mt-3">
               <PlacementFields mediaType={title.mediaType} value={placement} onChange={setPlacement} />
             </div>
@@ -273,7 +274,7 @@ function CastShelf({ credits }: { credits: Credit[] }) {
   const cast = credits.filter((credit) => credit.kind === "cast").slice(0, 24);
   if (cast.length === 0) return null;
   return (
-    <Shelf title="Cast">
+    <Shelf title={t("Cast")}>
       {cast.map((credit) => {
         const id = credit.ids.tmdb ?? Object.values(credit.ids)[0];
         const picture = pictureOf(credit.images, 250, "headshot");
@@ -305,22 +306,22 @@ function Watchlist({ title, name }: { title: DiscoverTitle; name: string }) {
   const entry = watchlist.data?.find((one) => one.mediaType === title.mediaType && one.foreignId === title.foreignId);
   const add = useAction(() => apiPost("/me/watchlist", { mediaType: title.mediaType, source: title.source, foreignId: title.foreignId, title: name }), {
     refresh: ["userWatchlist"],
-    done: () => `${name} is on your watchlist`,
-    failed: `${name} was not put on your watchlist.`,
+    done: () => t("{name} is on your watchlist", { name }),
+    failed: t("{name} was not put on your watchlist.", { name }),
   });
   const remove = useAction((id: number) => apiDelete(`/me/watchlist/${id}`), {
     refresh: ["userWatchlist"],
-    done: () => `${name} is off your watchlist`,
-    failed: `${name} was not taken off your watchlist.`,
+    done: () => t("{name} is off your watchlist", { name }),
+    failed: t("{name} was not taken off your watchlist.", { name }),
   });
   if (!watchlist.data) return null;
   return entry ? (
     <Button icon="star" busy={remove.isPending} onClick={() => remove.mutate(entry.id)}>
-      On your watchlist
+      {t("On your watchlist")}
     </Button>
   ) : (
     <Button icon="star" busy={add.isPending} onClick={() => add.mutate(undefined)}>
-      Watchlist
+      {t("Watchlist")}
     </Button>
   );
 }
@@ -329,7 +330,7 @@ function TitleView({ title }: { title: DiscoverTitle }) {
   const me = useMe();
   const can = useCan();
   const shown = shownOf(title);
-  usePageTitle(shown.name, "Discover");
+  usePageTitle(shown.name, t("Discover"));
   const [dialog, setDialog] = useState<"request" | "request4k" | "issue" | null>(null);
   const mediaTypes = useQuery(mediaTypesQuery());
   const area = mediaTypes.data?.find((type) => type.id === title.mediaType)?.area;
@@ -343,8 +344,8 @@ function TitleView({ title }: { title: DiscoverTitle }) {
   const available = title.status.availability === "available" || title.status.availability === "partiallyAvailable";
   const block = useAction(() => apiPost("/request/blocklist", { mediaType: title.mediaType, source: title.source, foreignId: title.foreignId, title: shown.name }), {
     refresh: ["mediaRequestBlock", "discover"],
-    done: () => `${shown.name} is on the request blocklist`,
-    failed: `${shown.name} was not put on the request blocklist.`,
+    done: () => t("{name} is on the request blocklist", { name: shown.name }),
+    failed: t("{name} was not put on the request blocklist.", { name: shown.name }),
   });
   const playable = title.presence.filter((presence) => presence.link);
   const isMovieOrSeries = title.movie !== null || title.series !== null;
@@ -355,7 +356,7 @@ function TitleView({ title }: { title: DiscoverTitle }) {
     <article>
       <header className="relative -mx-4 -mt-6 mb-8 overflow-hidden sm:-mx-6">
         {backdrop ? <img src={backdrop} alt="" className="absolute inset-0 size-full object-cover" /> : <div className="absolute inset-0 bg-surface" />}
-        <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/80 to-canvas/20" />
+        <div className="absolute inset-0 bg-linear-to-t from-canvas via-canvas/80 to-canvas/20" />
         <div className="relative flex flex-col gap-6 px-4 pt-28 pb-6 sm:flex-row sm:items-end sm:px-6 sm:pt-56">
           {poster ? (
             <img src={poster} alt="" className={`w-36 shrink-0 rounded-xl object-cover shadow-2xl ring-1 ring-line sm:w-52 ${title.artist ? "aspect-square" : "aspect-[2/3]"}`} />
@@ -363,9 +364,9 @@ function TitleView({ title }: { title: DiscoverTitle }) {
           <div className="min-w-0 flex-1">
             <div className="mb-2 flex flex-wrap gap-2">
               <AvailabilityBadge availability={title.status.availability} />
-              {title.fourKVersionName ? <AvailabilityBadge availability={title.status.availability4k} label="4K" /> : null}
-              {title.blocklisted ? <Badge tone="danger">On the request blocklist</Badge> : null}
-              {title.openIssues > 0 ? <Badge tone="warn">{title.openIssues === 1 ? "1 open issue" : `${title.openIssues} open issues`}</Badge> : null}
+              {title.fourKVersionName ? <AvailabilityBadge availability={title.status.availability4k} label={t("4K")} /> : null}
+              {title.blocklisted ? <Badge tone="danger">{t("On the request blocklist")}</Badge> : null}
+              {title.openIssues > 0 ? <Badge tone="warn">{title.openIssues === 1 ? t("1 open issue") : t("{openIssues} open issues", { openIssues: title.openIssues })}</Badge> : null}
             </div>
             {logo ? <img src={logo} alt="" className="mb-2 h-14 w-auto max-w-full object-contain object-left sm:h-20" /> : null}
             <h1 className={logo ? "sr-only" : "text-3xl font-bold tracking-tight sm:text-5xl"}>{shown.name}</h1>
@@ -381,23 +382,23 @@ function TitleView({ title }: { title: DiscoverTitle }) {
                   className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-ok px-4 text-sm font-semibold text-canvas hover:opacity-90"
                 >
                   <Icon name="play" className="size-5" />
-                  Play on {presence.serverName}
-                  {presence.is4k ? " (4K)" : ""}
+                  {t("Play on {serverName}", { serverName: presence.serverName })}
+                  {presence.is4k ? " " + t("(4K)") : ""}
                 </a>
               ))}
               {mayRequest && !title.blocklisted && requestable(title.status) ? (
                 <Button variant="primary" icon="inbox" onClick={() => setDialog("request")}>
-                  {title.status.availability === "partiallyAvailable" ? "Request more" : "Request"}
+                  {title.status.availability === "partiallyAvailable" ? t("Request more") : t("Request")}
                 </Button>
               ) : null}
               {mayRequest4k && !title.blocklisted && requestable(title.status, true) ? (
                 <Button icon="inbox" onClick={() => setDialog("request4k")}>
-                  Request in 4K
+                  {t("Request in 4K")}
                 </Button>
               ) : null}
               {can("CREATE_ISSUES") && (available || title.presence.length > 0 || title.status.titleId !== null) ? (
                 <Button icon="flag" onClick={() => setDialog("issue")}>
-                  Report an issue
+                  {t("Report an issue")}
                 </Button>
               ) : null}
               <Watchlist title={title} name={shown.name} />
@@ -408,12 +409,12 @@ function TitleView({ title }: { title: DiscoverTitle }) {
                   className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-line bg-surface-raised px-4 text-sm hover:bg-line"
                 >
                   <Icon name="library" className="size-5" />
-                  In the library
+                  {t("In the library")}
                 </Link>
               ) : null}
               {can("MANAGE_BLOCKLIST") && !title.blocklisted ? (
                 <Button variant="quiet" icon="shield" busy={block.isPending} onClick={() => block.mutate(undefined)}>
-                  Blocklist
+                  {t("Blocklist")}
                 </Button>
               ) : null}
             </div>
@@ -421,15 +422,15 @@ function TitleView({ title }: { title: DiscoverTitle }) {
         </div>
       </header>
 
-      {title.stale ? <Banner tone="warn" title="Some of this is from the cache: the provider could not be reached." /> : null}
+      {title.stale ? <Banner tone="warn" title={t("Some of this is from the cache: the provider could not be reached.")} /> : null}
 
       <div className="grid gap-8 lg:grid-cols-[1fr_18rem]">
         <div className="min-w-0">
           {shown.tagline ? <p className="mb-2 text-lg text-ink-muted italic">{shown.tagline}</p> : null}
-          {shown.overview ? <p className="max-w-3xl whitespace-pre-line">{shown.overview}</p> : <p className="text-ink-muted">There is no overview.</p>}
+          {shown.overview ? <p className="max-w-3xl whitespace-pre-line">{shown.overview}</p> : <p className="text-ink-muted">{t("There is no overview.")}</p>}
           {title.requests.length > 0 ? (
             <section className="mt-8">
-              <h2 className="mb-3 text-lg font-semibold">Requests</h2>
+              <h2 className="mb-3 text-lg font-semibold">{t("Requests")}</h2>
               <div className="flex flex-col gap-3">
                 {title.requests.map((request) => (
                   <RequestCard key={request.id} request={request} showTitle={false} />
@@ -441,48 +442,48 @@ function TitleView({ title }: { title: DiscoverTitle }) {
         <aside className="flex flex-col gap-4 text-sm">
           {shown.collection ? (
             <Link to="/discover/collection/$id" params={{ id: shown.collection.id }} className="rounded-xl border border-line bg-surface p-4 hover:border-accent">
-              <span className="text-xs text-ink-muted uppercase">Part of</span>
+              <span className="text-xs text-ink-muted uppercase">{t("Part of")}</span>
               <span className="block font-medium">{shown.collection.name}</span>
             </Link>
           ) : null}
           {shown.trailer ? (
             <a href={shown.trailer} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-2 text-accent hover:underline">
               <Icon name="play" className="size-4" />
-              Trailer
+              {t("Trailer")}
             </a>
           ) : null}
           {title.presence.length > 0 ? (
             <div className="rounded-xl border border-line bg-surface p-4">
-              <h2 className="mb-2 font-medium">On the media servers</h2>
+              <h2 className="mb-2 font-medium">{t("On the media servers")}</h2>
               <ul className="flex flex-col gap-2">
                 {title.presence.map((presence) => (
                   <li key={`${presence.serverId}:${presence.externalId}`}>
                     {presence.serverName}
-                    {presence.is4k ? " (4K)" : ""}
-                    <span className="text-ink-muted">{presence.playCount > 0 ? ` · played ${presence.playCount}×` : ""}</span>
+                    {presence.is4k ? " " + t("(4K)") : ""}
+                    <span className="text-ink-muted">{presence.playCount > 0 ? " " + t("· played {playCount}×", { playCount: presence.playCount }) : ""}</span>
                   </li>
                 ))}
               </ul>
             </div>
           ) : null}
-          {me.user.permissions === 0 ? <p className="text-ink-muted">Your account may not request anything yet.</p> : null}
+          {me.user.permissions === 0 ? <p className="text-ink-muted">{t("Your account may not request anything yet.")}</p> : null}
         </aside>
       </div>
 
       {shown.seasons.length > 0 ? (
         <section className="mt-10">
-          <h2 className="mb-3 text-lg font-semibold">Seasons</h2>
+          <h2 className="mb-3 text-lg font-semibold">{t("Seasons")}</h2>
           <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
             {shown.seasons.map((season) => {
               const part = partOf(title.parts, season.number);
               return (
                 <li key={season.number} className="flex min-h-12 flex-wrap items-center gap-3 px-4 py-2">
-                  <span className="flex-1 font-medium">{season.number === 0 ? "Specials" : (season.title ?? `Season ${season.number}`)}</span>
+                  <span className="flex-1 font-medium">{season.number === 0 ? t("Specials") : (season.title ?? t("Season {number}", { number: season.number }))}</span>
                   <span className="text-sm text-ink-muted">
                     {[season.airDate?.slice(0, 4), season.episodeCount ? `${season.episodeCount} episodes` : null].filter(Boolean).join(" · ")}
                   </span>
                   {part ? <AvailabilityBadge availability={part.availability} /> : null}
-                  {part && title.fourKVersionName ? <AvailabilityBadge availability={part.availability4k} label="4K" /> : null}
+                  {part && title.fourKVersionName ? <AvailabilityBadge availability={part.availability4k} label={t("4K")} /> : null}
                 </li>
               );
             })}
@@ -492,7 +493,7 @@ function TitleView({ title }: { title: DiscoverTitle }) {
 
       {shown.albums.length > 0 ? (
         <section className="mt-10">
-          <h2 className="mb-3 text-lg font-semibold">Albums</h2>
+          <h2 className="mb-3 text-lg font-semibold">{t("Albums")}</h2>
           <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
             {shown.albums.map((album) => {
               const part = partOf(title.parts, undefined, album.ids.musicbrainz);
@@ -512,8 +513,8 @@ function TitleView({ title }: { title: DiscoverTitle }) {
         <CastShelf credits={shown.credits} />
         {isMovieOrSeries && tmdb ? (
           <>
-            <PosterShelf title="Recommended" query={discoverListQuery({ media, list: "recommendations", id: tmdb })} />
-            <PosterShelf title="Similar" query={discoverListQuery({ media, list: "similar", id: tmdb })} />
+            <PosterShelf title={t("Recommended")} query={discoverListQuery({ media, list: "recommendations", id: tmdb })} />
+            <PosterShelf title={t("Similar")} query={discoverListQuery({ media, list: "similar", id: tmdb })} />
           </>
         ) : null}
       </div>
@@ -540,7 +541,7 @@ export function TitleRequestPage() {
   const { source } = useSearch({ from: "/discover/title/$mediaType/$id" });
   const title = useQuery(discoverTitleQuery(mediaType, id, source || undefined));
   return (
-    <QueryView query={title} loading="Loading the title" failure="The title could not be loaded.">
+    <QueryView query={title} loading={t("Loading the title")} failure={t("The title could not be loaded.")}>
       {(data) => <TitleView title={data} />}
     </QueryView>
   );

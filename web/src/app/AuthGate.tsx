@@ -1,9 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { ApiError } from "@/lib/api";
 import { authMeQuery, authStatusQuery, MeContext } from "@/lib/auth";
+import { resolveLocale, switchLocale } from "@/lib/i18n";
 import { ErrorState, Loading } from "@/ui/feedback";
 import { LoginPage } from "./pages/auth/Login";
 import { Shell } from "./Shell";
+import { t } from "@/lib/i18n";
 
 /**
  * Everything is behind signing in. Until the server knows who this is, the sign-in page (or,
@@ -12,6 +15,13 @@ import { Shell } from "./Shell";
 export function AuthGate() {
   const me = useQuery(authMeQuery());
   const status = useQuery(authStatusQuery());
+  const signedOut = me.error instanceof ApiError && me.error.status === 401;
+  // The language is the person's when they are known, the installation's for the sign-in.
+  const wanted = me.data ? resolveLocale(me.data.preferences.locale, status.data?.uiLanguage) : signedOut && status.data ? resolveLocale("", status.data.uiLanguage) : undefined;
+  const settled = me.data ? me.data.preferences.locale !== "" || status.data !== undefined : wanted !== undefined;
+  useEffect(() => {
+    if (wanted !== undefined && settled) switchLocale(wanted);
+  }, [wanted, settled]);
   if (me.data) {
     return (
       <MeContext.Provider value={me.data}>
@@ -19,24 +29,23 @@ export function AuthGate() {
       </MeContext.Provider>
     );
   }
-  const signedOut = me.error instanceof ApiError && me.error.status === 401;
   if (signedOut || (me.isError && status.data && !status.data.signedIn)) {
     if (status.data) return <LoginPage status={status.data} />;
     if (status.error) {
       return (
         <div className="mx-auto max-w-lg p-6">
-          <ErrorState title="Mediarr could not be reached." error={status.error} onRetry={() => void status.refetch()} />
+          <ErrorState title={t("Mediarr could not be reached.")} error={status.error} onRetry={() => void status.refetch()} />
         </div>
       );
     }
-    return <Loading label="Loading the sign-in" />;
+    return <Loading label={t("Loading the sign-in")} />;
   }
   if (me.error) {
     return (
       <div className="mx-auto max-w-lg p-6">
-        <ErrorState title="Who you are could not be read." error={me.error} onRetry={() => void me.refetch()} />
+        <ErrorState title={t("Who you are could not be read.")} error={me.error} onRetry={() => void me.refetch()} />
       </div>
     );
   }
-  return <Loading label="Loading" />;
+  return <Loading label={t("Loading")} />;
 }

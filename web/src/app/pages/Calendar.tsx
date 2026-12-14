@@ -6,7 +6,7 @@ import type { CalendarEntry, MediaTypeDescriptor } from "@/lib/api-types";
 import { calendarFeedUrl, calendarQuery, pictureSrc } from "@/lib/library";
 import { mediaTypesQuery } from "@/lib/queries";
 import { formatPattern } from "@/lib/format";
-import { uiLocale, useUiSettings } from "@/lib/uiSettings";
+import { useUiSettings } from "@/lib/uiSettings";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button, IconButton } from "@/ui/Button";
 import { Badge } from "@/ui/feedback";
@@ -14,6 +14,7 @@ import { Switch } from "@/ui/form";
 import { PageHeader } from "@/ui/PageHeader";
 import { useToast } from "@/ui/toast";
 import { Artwork } from "./MetadataSearch";
+import { locale, t } from "@/lib/i18n";
 
 function iso(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -80,48 +81,49 @@ export function CalendarPage() {
   const todayKey = iso(new Date());
   const weekIndex = Math.max(0, Math.floor(days.findIndex((day) => iso(day) === todayKey) / 7));
   const shown = weekOnly ? days.slice(weekIndex * 7, weekIndex * 7 + 7) : days;
-  const weekdays = days.slice(0, 7).map((day) => new Intl.DateTimeFormat(uiLocale(), { weekday: "short" }).format(day));
+  const weekdays = days.slice(0, 7).map((day) => new Intl.DateTimeFormat(locale(), { weekday: "short" }).format(day));
   const types = useQuery(mediaTypesQuery());
   const entries = useQuery(calendarQuery({ start: iso(days[0] ?? first), end: iso(days[41] ?? first), unmonitored }));
-  const heading = new Intl.DateTimeFormat(uiLocale(), { month: "long", year: "numeric" }).format(first);
-  usePageTitle(heading, "Calendar");
+  const heading = new Intl.DateTimeFormat(locale(), { month: "long", year: "numeric" }).format(first);
+  usePageTitle(heading, t("Calendar"));
   const today = todayKey;
 
   return (
     <>
       <PageHeader
-        title="Calendar"
+        title={t("Calendar")}
+        icon="history"
         description={heading}
         actions={
           <Button
             icon="restore"
             onClick={() => {
               void navigator.clipboard.writeText(calendarFeedUrl(unmonitored)).then(
-                () => toast.show("ok", "The address of the iCal feed was copied"),
-                () => toast.show("danger", `The feed is at ${calendarFeedUrl(unmonitored)}`),
+                () => toast.show("ok", t("The address of the iCal feed was copied")),
+                () => toast.show("danger", t("The feed is at {calendarFeedUrl}", { calendarFeedUrl: calendarFeedUrl(unmonitored) })),
               );
             }}
           >
-            Copy iCal feed
+            {t("Copy iCal feed")}
           </Button>
         }
       />
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <IconButton icon="chevronLeft" label="Month before" onClick={() => void navigate({ search: { month: shiftMonth(month, -1) } })} />
+        <IconButton icon="chevronLeft" label={t("Month before")} onClick={() => void navigate({ search: { month: shiftMonth(month, -1) } })} />
         <Button variant="quiet" onClick={() => void navigate({ search: { month: "" } })}>
-          Today
+          {t("Today")}
         </Button>
-        <IconButton icon="chevronRight" label="Month after" onClick={() => void navigate({ search: { month: shiftMonth(month, 1) } })} />
-        <div className="ml-auto flex flex-wrap gap-4">
+        <IconButton icon="chevronRight" label={t("Month after")} onClick={() => void navigate({ search: { month: shiftMonth(month, 1) } })} />
+        <div className="ms-auto flex flex-wrap gap-4">
           <div className="hidden sm:w-40 md:block">
-            <Switch label="Week view" checked={weekOnly} onChange={setWeekOnly} />
+            <Switch label={t("Week view")} checked={weekOnly} onChange={setWeekOnly} />
           </div>
           <div className="sm:w-64">
-            <Switch label="Show unmonitored" checked={unmonitored} onChange={setUnmonitored} />
+            <Switch label={t("Show unmonitored")} checked={unmonitored} onChange={setUnmonitored} />
           </div>
         </div>
       </div>
-      <QueryView query={entries} loading="Loading the calendar" failure="The calendar could not be loaded.">
+      <QueryView query={entries} loading={t("Loading the calendar")} failure={t("The calendar could not be loaded.")}>
         {(list) => {
           const byDay = new Map<string, CalendarEntry[]>();
           for (const entry of list) {
@@ -145,7 +147,7 @@ export function CalendarPage() {
                     const key = iso(day);
                     const outside = day.getMonth() !== first.getMonth();
                     return (
-                      <div key={key} className={`min-h-28 border-r border-b border-line p-1 ${outside ? "bg-canvas text-ink-muted" : "bg-surface"}`}>
+                      <div key={key} className={`min-h-28 border-e border-b border-line p-1 ${outside ? "bg-canvas text-ink-muted" : "bg-surface"}`}>
                         <div className={`mb-1 px-1 text-xs ${key === today ? "font-semibold text-accent" : ""}`}>{day.getDate()}</div>
                         <div className="flex flex-col gap-0.5">
                           {(byDay.get(key) ?? []).map((entry) => (
@@ -179,7 +181,7 @@ export function CalendarPage() {
                       </ul>
                     </li>
                   ))}
-                {byDay.size === 0 ? <li className="text-sm text-ink-muted">Nothing comes out this month.</li> : null}
+                {byDay.size === 0 ? <li className="text-sm text-ink-muted">{t("Nothing comes out this month.")}</li> : null}
               </ol>
             </>
           );

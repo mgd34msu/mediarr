@@ -1,0 +1,88 @@
+// Reads for the importer of existing installs, and the words for what they hold. As in
+// queries.ts, the first part of each key is the realtime resource name: `migration` is what a
+// running import announces as it goes, `migrationRun` a run that ended.
+
+import { queryOptions } from "@tanstack/react-query";
+import { apiGet } from "./api";
+import { withQuery } from "./queries";
+import type { MigrationAccess, MigrationLiveSource, MigrationRunDetail, MigrationRunSummary, MigrationSourceApp, MigrationStatus } from "./shapes";
+import { t } from "@/lib/i18n";
+
+export const migrationStatusQuery = () =>
+  queryOptions({ queryKey: ["migration", "status"], queryFn: ({ signal }) => apiGet<MigrationStatus>("/migration/status", signal) });
+
+export const migrationLiveSourcesQuery = () =>
+  queryOptions({ queryKey: ["migration", "live"], queryFn: ({ signal }) => apiGet<MigrationLiveSource[]>("/migration/live-source", signal), staleTime: Infinity });
+
+export const migrationRunsQuery = (limit = 50) =>
+  queryOptions({ queryKey: ["migrationRun", "list", limit], queryFn: ({ signal }) => apiGet<MigrationRunSummary[]>(withQuery("/migration/run", { limit }), signal) });
+
+export const migrationRunQuery = (id: number) =>
+  queryOptions({ queryKey: ["migrationRun", "one", id], queryFn: ({ signal }) => apiGet<MigrationRunDetail>(`/migration/run/${id}`, signal) });
+
+export const APP_LABEL: Record<MigrationSourceApp, string> = {
+  radarr: t("Radarr"),
+  sonarr: t("Sonarr"),
+  lidarr: t("Lidarr"),
+  prowlarr: t("Prowlarr"),
+  bazarr: t("Bazarr"),
+  jellyseerr: t("Jellyseerr"),
+  overseerr: t("Overseerr"),
+};
+
+export const APP_HELP: Record<MigrationSourceApp, string> = {
+  radarr: t("Movies, their files, profiles, custom formats, indexers, download clients, lists, history and blocklist"),
+  sonarr: t("Series, episodes, their files, profiles, release profiles, indexers, download clients, lists, history and blocklist"),
+  lidarr: t("Artists, albums, tracks, their files, metadata profiles, indexers, download clients, lists, history and blocklist"),
+  prowlarr: t("Indexers, proxies and app profiles; these take the place of the indexers the other installs have"),
+  bazarr: t("Subtitle settings, language profiles, providers and the subtitle history of each file"),
+  jellyseerr: t("Users and their permissions, requests, issues, request settings and media server connections"),
+  overseerr: t("Users and their permissions, requests, issues, request settings and media server connections"),
+};
+
+export const ACCESS_LABEL: Record<MigrationAccess, string> = {
+  api: t("API"),
+  sqlite: t("Database copy"),
+};
+
+export const RUN_STATUS_LABEL: Record<string, string> = {
+  running: t("Running"),
+  completed: t("Completed"),
+  failed: t("Failed"),
+  refused: t("Refused"),
+};
+
+/** An install as the form holds it before it becomes part of a plan. */
+export interface SourceDraft {
+  key: number;
+  app: MigrationSourceApp;
+  instance: string;
+  /** How it is reached: its API by address and key, an entry of .env.live, or a database copy. */
+  mode: "api" | "live" | "sqlite";
+  url: string;
+  apiKey: string;
+  liveEnv: string;
+  sqlitePath: string;
+}
+
+/** What is missing from a draft before it can be part of a plan; empty when nothing. */
+export function draftProblem(draft: SourceDraft): string {
+  if (draft.instance.length > 60 || !/^[A-Za-z0-9_-]*$/.test(draft.instance)) return t("The instance name is at most 60 letters, digits, dashes and underscores, such as 4k or anime.");
+  switch (draft.mode) {
+    case "api":
+      if (!/^https?:\/\/\S+$/i.test(draft.url.trim())) return t("The address starts with http:// or https://.");
+      if (draft.apiKey.trim() === "") return t("The API key is needed.");
+      return "";
+    case "live":
+      return draft.liveEnv === "" ? t("Choose an entry of .env.live.") : "";
+    case "sqlite":
+      return draft.sqlitePath.trim() === "" ? t("Give the path of the database copy.") : "";
+  }
+}
+
+/** How a run's counts read in one line. */
+export function runLine(run: MigrationRunSummary): string {
+  const parts = [`${run.imported} imported`, `${run.merged} merged`, `${run.skipped} skipped`];
+  if (run.failed > 0) parts.push(`${run.failed} failed`);
+  return parts.join(", ");
+}

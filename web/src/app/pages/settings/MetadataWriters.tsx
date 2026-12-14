@@ -9,6 +9,7 @@ import { Button, IconButton } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { Badge, Banner, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
+import { t } from "@/lib/i18n";
 
 const REFRESH = ["metadataConsumer"];
 
@@ -16,7 +17,7 @@ const REFRESH = ["metadataConsumer"];
 function summary(consumer: MetadataConsumer): string {
   const settings = consumer.settings as Record<string, unknown>;
   const on = consumer.fields.filter((field) => field.kind.type === "checkbox" && settings[field.key] === true).map((field) => field.label.toLowerCase());
-  return on.length > 0 ? `Writes: ${on.join(", ")}` : "Nothing is set to be written";
+  return on.length > 0 ? `Writes: ${on.join(", ")}` : t("Nothing is set to be written");
 }
 
 function Control({ field, value, onChange }: { field: MetadataConsumerField; value: unknown; onChange: (value: boolean | string) => void }) {
@@ -46,8 +47,8 @@ function WriterForm({ consumer, onClose }: { consumer: MetadataConsumer; onClose
     },
     {
       refresh: REFRESH,
-      done: (saved) => `${saved.name} was saved`,
-      failed: `${consumer.name} was not saved.`,
+      done: (saved) => t("{name} was saved", { name: saved.name }),
+      failed: t("{name} was not saved.", { name: consumer.name }),
       onDone: onClose,
     },
   );
@@ -55,8 +56,8 @@ function WriterForm({ consumer, onClose }: { consumer: MetadataConsumer; onClose
   const hasAdvanced = consumer.fields.some((field) => field.advanced);
   const shown = consumer.fields.filter((field) => advanced || !field.advanced);
   const sections: [string, MetadataConsumerField[]][] = [
-    ["Metadata", shown.filter((field) => field.section === "metadata")],
-    ["Images", shown.filter((field) => field.section === "image")],
+    [t("Metadata"), shown.filter((field) => field.section === "metadata")],
+    [t("Images"), shown.filter((field) => field.section === "image")],
   ];
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -66,13 +67,13 @@ function WriterForm({ consumer, onClose }: { consumer: MetadataConsumer; onClose
   return (
     <Dialog
       open
-      title={`Edit ${consumer.name}`}
+      title={t("Edit {name}", { name: consumer.name })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending}>
-            Save
+            {t("Save")}
           </Button>
         </>
       }
@@ -83,7 +84,7 @@ function WriterForm({ consumer, onClose }: { consumer: MetadataConsumer; onClose
             {consumer.message}
           </Banner>
         ) : null}
-        <Switch label="Enabled" help="Files are written when movies are imported or refreshed, and kept in step with the media files." checked={enabled} onChange={setEnabled} />
+        <Switch label={t("Enabled")} help={t("Files are written when movies are imported or refreshed, and kept in step with the media files.")} checked={enabled} onChange={setEnabled} />
         {sections.map(([label, fields]) =>
           fields.length > 0 ? (
             <fieldset key={label} className="flex flex-col gap-3 rounded-lg border border-line p-3">
@@ -94,7 +95,7 @@ function WriterForm({ consumer, onClose }: { consumer: MetadataConsumer; onClose
             </fieldset>
           ) : null,
         )}
-        {hasAdvanced ? <Switch label="Show advanced settings" checked={advanced} onChange={setAdvanced} /> : null}
+        {hasAdvanced ? <Switch label={t("Show advanced settings")} checked={advanced} onChange={setAdvanced} /> : null}
       </form>
     </Dialog>
   );
@@ -106,12 +107,12 @@ function WriterCard({ consumer, onEdit }: { consumer: MetadataConsumer; onEdit: 
       <div className="min-w-0 flex-1">
         <h3 className="font-semibold">{consumer.name}</h3>
         <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ink-muted">
-          {consumer.enabled ? <Badge tone="ok">Enabled</Badge> : <Badge>Disabled</Badge>}
+          {consumer.enabled ? <Badge tone="ok">{t("Enabled")}</Badge> : <Badge>{t("Disabled")}</Badge>}
           <span>{summary(consumer)}</span>
         </p>
         {consumer.message ? <p className="mt-1 text-sm text-warn">{consumer.message}</p> : null}
       </div>
-      <IconButton icon="edit" label={`Edit ${consumer.name}`} onClick={onEdit} />
+      <IconButton icon="edit" label={t("Edit {name}", { name: consumer.name })} onClick={onEdit} />
     </li>
   );
 }
@@ -124,17 +125,17 @@ export function MetadataWriters() {
     <section aria-labelledby="metadata-writers" className="flex flex-col gap-3">
       <div>
         <h2 id="metadata-writers" className="text-lg font-semibold">
-          Metadata files
+          {t("Metadata files")}
         </h2>
         <p className="mt-1 max-w-3xl text-sm text-ink-muted">
-          Create the files media players read beside your media files, when movies are imported or refreshed. Files are renamed with the media files and removed with them.
+          {t("Create the files media players read beside your media files, when movies are imported or refreshed. Files are renamed with the media files and removed with them.")}
         </p>
       </div>
-      <QueryView query={writers} loading="Loading the metadata file writers" failure="The metadata file writers could not be loaded.">
+      <QueryView query={writers} loading={t("Loading the metadata file writers")} failure={t("The metadata file writers could not be loaded.")}>
         {(list) =>
           list.length === 0 ? (
-            <EmptyState icon="library" title="No writers">
-              None of the media types in use has metadata files.
+            <EmptyState icon="library" title={t("No writers")}>
+              {t("None of the media types in use has metadata files.")}
             </EmptyState>
           ) : (
             <>

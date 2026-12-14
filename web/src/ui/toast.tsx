@@ -2,6 +2,7 @@ import { createContext, type ReactNode, useCallback, useContext, useMemo, useRef
 import { IconButton } from "./Button";
 import { cn } from "./cn";
 import { Icon } from "./Icon";
+import { t } from "@/lib/i18n";
 
 export type ToastTone = "ok" | "danger" | "info";
 
@@ -60,11 +61,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <div
               key={toast.id}
               role={toast.tone === "danger" ? "alert" : "status"}
-              className={cn("pointer-events-auto flex max-h-[40dvh] w-full max-w-sm items-center gap-3 overflow-y-auto rounded-xl border bg-surface-raised py-1 pr-1 pl-4 shadow-lg", look.box)}
+              className={cn("pointer-events-auto flex max-h-[40dvh] w-full max-w-sm items-center gap-3 overflow-y-auto rounded-xl border bg-surface-raised py-1 pe-1 ps-4 shadow-lg", look.box)}
             >
               <Icon name={look.icon} className={cn("size-5 shrink-0", look.iconColor)} />
               <p className="min-w-0 flex-1 py-2 text-sm">{toast.message}</p>
-              <IconButton icon="close" label="Dismiss" onClick={() => dismiss(toast.id)} />
+              <IconButton icon="close" label={t("Dismiss")} onClick={() => dismiss(toast.id)} />
             </div>
           );
         })}

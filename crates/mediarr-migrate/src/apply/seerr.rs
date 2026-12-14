@@ -1,0 +1,766 @@
+//! Jellyseerr and Overseerr: request settings, users with their permissions, requests,
+//! issues with their comments; and the media servers they and the other installs know.
+
+use std::collections::HashMap;
+
+use mediarr_core::{Error, Result};
+use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
+use mediarr_mediaservers::entity::server as server_row;
+use mediarr_users::entity::{comment, issue, request, request_item, user};
+use mediarr_users::permissions;
+use serde_json::{Map, Value, json};
+
+use crate::ctx::{Ctx, upsert};
+use crate::model::SourceApp;
+use crate::source::SourceData;
+use crate::value as v;
+
+fn media_type_of(raw: &str) -> Option<&'static str> {
+    match raw {
+        "movie" => Some("movie"),
+        "tv" => Some("series"),
+        _ => None,
+    }
+}
+
+/// Titles of the library by their TMDB and TVDB ids, for naming requests and issues.
+struct Known {
+    by_tmdb: HashMap<(String, String), (i64, String, Option<i32>)>,
+    by_tvdb: HashMap<String, (i64, String, Option<i32>)>,
+}
+
+async fn known(ctx: &Ctx) -> Result<Known> {
+    let mut out = Known { by_tmdb: HashMap::new(), by_tvdb: HashMap::new() };
+    for media_type in ["movie", "series"] {
+        if ctx.core.library().registry().get(media_type).is_none() {
+            continue;
+        }
+        for title in ctx.core.library().all_titles(media_type).await? {
+            let named = (title.id, title.name.clone(), title.year);
+            if let Some(tmdb) = title.links.get("tmdb") {
+                out.by_tmdb.insert((media_type.to_string(), tmdb.clone()), named.clone());
+            }
+            if let Some(tvdb) = title.links.get("tvdb") {
+                out.by_tvdb.insert(tvdb.clone(), named);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn find<'a>(known: &'a Known, media_type: &str, media: &Value) -> Option<&'a (i64, String, Option<i32>)> {
+    let tmdb = v::i(media, "tmdbId").filter(|i| *i > 0).map(|i| i.to_string());
+    let tvdb = v::i(media, "tvdbId").filter(|i| *i > 0).map(|i| i.to_string());
+    tmdb.and_then(|t| known.by_tmdb.get(&(media_type.to_string(), t)))
+        .or_else(|| if media_type == "series" { tvdb.and_then(|t| known.by_tvdb.get(&t)) } else { None })
+}
+
+fn ids_of(media: &Value) -> Map<String, Value> {
+    let mut ids = Map::new();
+    for (key, name) in [("tmdbId", "tmdb"), ("tvdbId", "tvdb")] {
+        if let Some(id) = v::i(media, key).filter(|i| *i > 0) {
+            ids.insert(name.into(), json!(id.to_string()));
+        }
+    }
+    if let Some(imdb) = v::s(media, "imdbId").filter(|s| s.starts_with("tt")) {
+        ids.insert("imdb".into(), json!(imdb));
+    }
+    ids
+}
+
+// ----- request settings ------------------------------------------------------------------------
+
+pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let Some(main) = src.object("settingsMain") else { return Ok(()) };
+    ctx.tally.found(&src.key, "requestSettings", 1);
+    let Ok(mut requests) = ctx.core.settings().get_named("requests") else {
+        ctx.tally.skipped(&src.key, "requestSettings", "settings", "requests are not enabled in Mediarr");
+        return Ok(());
+    };
+    let Ok(mut auth) = ctx.core.settings().get_named("auth") else { return Ok(()) };
+    if let Some(obj) = requests.as_object_mut() {
+        for (from, to) in [
+            ("partialRequestsEnabled", "partialRequests"),
+            ("enableSpecialEpisodes", "allowSpecials"),
+            ("hideAvailable", "hideAvailable"),
+            ("hideBlacklisted", "hideBlocklisted"),
+            ("hideBlocklisted", "hideBlocklisted"),
+        ] {
+            if let Some(b) = v::b(main, from) {
+                obj.insert(to.into(), json!(b));
+            }
+        }
+        for (from, to) in [("region", "discoverRegion"), ("originalLanguage", "originalLanguage"), ("locale", "discoverLanguage")] {
+            if let Some(s) = v::s(main, from) {
+                obj.insert(to.into(), json!(s));
+            }
+        }
+        // The Radarr and Sonarr servers Seerr sends requests to: their folders and profiles
+        // become the request defaults of each media type, a 4K server the 4K defaults.
+        let roots = ctx.core.root_folders().list(None).await?;
+        let releases = ctx.core.service::<mediarr_releases::service::Releases>();
+        for (kind, media_type) in [("seerrRadarr", "movie"), ("seerrSonarr", "series")] {
+            let Some(media) = obj.get_mut("media").and_then(Value::as_object_mut) else { break };
+            let Some(defaults) = media.get_mut(media_type).and_then(Value::as_object_mut) else { continue };
+            let profiles = match &releases {
+                Some(r) => r.quality_profiles(media_type).await.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            for server in src.list(kind) {
+                let four_k = v::flag(server, "is4k");
+                if !four_k && !v::flag(server, "isDefault") {
+                    continue;
+                }
+                let prefix = if four_k { "fourK" } else { "" };
+                let key = |k: &str| if prefix.is_empty() { k.to_string() } else { format!("{prefix}{}{}", k[..1].to_uppercase(), &k[1..]) };
+                if let Some(dir) = v::s(server, "activeDirectory") {
+                    match roots.iter().find(|r| r.media_type == media_type && r.path.trim_end_matches('/') == dir.trim_end_matches('/')) {
+                        Some(root) => {
+                            defaults.insert(key("rootFolderId"), json!(root.id));
+                        }
+                        None => ctx.tally.unmapped(
+                            &src.key,
+                            format!("request server: {}", v::name_of(server)),
+                            "activeDirectory",
+                            Some(dir),
+                            "no root folder of Mediarr has this path",
+                        ),
+                    }
+                }
+                if let Some(name) = v::s(server, "activeProfileName") {
+                    match profiles.iter().find(|p| p.name.eq_ignore_ascii_case(&name)) {
+                        Some(p) => {
+                            defaults.insert(key("profileId"), json!(p.id));
+                        }
+                        None => ctx.tally.unmapped(
+                            &src.key,
+                            format!("request server: {}", v::name_of(server)),
+                            "activeProfileName",
+                            Some(name),
+                            "no quality profile of Mediarr has this name",
+                        ),
+                    }
+                }
+                if four_k {
+                    defaults.insert("fourKEnabled".into(), json!(true));
+                }
+                for secret in ["apiKey"] {
+                    if v::get(server, secret).is_some() {
+                        ctx.tally.unmapped(
+                            &src.key,
+                            format!("request server: {}", v::name_of(server)),
+                            secret,
+                            None,
+                            "Mediarr sends requests to its own library; no connection to Radarr or Sonarr is needed",
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if let (Some(obj), Some(permissions)) = (auth.as_object_mut(), v::i(main, "defaultPermissions")) {
+        obj.insert("defaultPermissions".into(), json!(permissions & !permissions::ADMIN));
+    }
+    if let Some(obj) = auth.as_object_mut() {
+        for (from, to) in [("localLogin", "localLogin"), ("newPlexLogin", "newMediaServerUsers"), ("mediaServerLogin", "jellyfinLogin")] {
+            if let Some(b) = v::b(main, from) {
+                obj.insert(to.into(), json!(b));
+            }
+        }
+    }
+    for key in ["applicationTitle", "applicationUrl", "csrfProtection", "trustProxy", "defaultQuotas", "cacheImages"] {
+        if let Some(value) = v::get(main, key).filter(|v| !v.is_null()) {
+            ctx.tally.unmapped(&src.key, "request settings", key, v::shown(key, value), "Mediarr has this elsewhere or not at all");
+        }
+    }
+    if ctx.dry_run {
+        ctx.tally.merged(&src.key, "requestSettings");
+        return Ok(());
+    }
+    let saved = ctx.core.settings().set_named("requests", requests).await;
+    let saved_auth = ctx.core.settings().set_named("auth", auth).await;
+    match (saved, saved_auth) {
+        (Ok(_), Ok(_)) => ctx.tally.merged(&src.key, "requestSettings"),
+        (Err(e), _) | (_, Err(e)) => ctx.tally.failed(&src.key, "requestSettings", "settings", e.to_string()),
+    }
+    Ok(())
+}
+
+// ----- users ------------------------------------------------------------------------------------
+
+fn user_type_of(record: &Value) -> (&'static str, Option<&'static str>) {
+    match v::i(record, "userType") {
+        Some(1) => ("plex", Some("plex")),
+        Some(3) => ("jellyfin", Some("jellyfin")),
+        Some(4) => ("emby", Some("emby")),
+        _ => ("local", None),
+    }
+}
+
+pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let records = src.list("user");
+    ctx.tally.found(&src.key, "user", records.len());
+    if records.is_empty() {
+        return Ok(());
+    }
+    let conn = ctx.core.db().conn().clone();
+    let all = user::Entity::find().all(&conn).await?;
+    let mut warned_passwords = false;
+    for record in records {
+        let Some(id) = v::source_id(record) else { continue };
+        let username = v::s(record, "username")
+            .or_else(|| v::s(record, "plexUsername"))
+            .or_else(|| v::s(record, "jellyfinUsername"))
+            .or_else(|| v::s(record, "email").map(|e| e.split('@').next().unwrap_or("user").to_string()))
+            .unwrap_or_else(|| format!("user{id}"));
+        let email = v::s(record, "email").filter(|e| e.contains('@'));
+        let email_key = email.as_deref().map(mediarr_core::text::id_key);
+        let username_key = mediarr_core::text::id_key(&username);
+        let plex_id = v::get(record, "plexId").filter(|p| !p.is_null()).map(|p| p.as_str().map(str::to_string).unwrap_or_else(|| p.to_string()));
+        let server_user = v::s(record, "jellyfinUserId").filter(|s| !s.is_empty());
+        let owner = v::i(record, "id") == Some(1);
+        let found = ctx
+            .mapped(src, "user", &id)
+            .and_then(|t| all.iter().find(|u| u.id == t))
+            .or_else(|| if owner { all.iter().find(|u| u.is_owner) } else { None })
+            .or_else(|| email_key.as_ref().and_then(|k| all.iter().find(|u| u.email_key.as_ref() == Some(k))))
+            .or_else(|| plex_id.as_ref().and_then(|p| all.iter().find(|u| u.plex_id.as_ref() == Some(p))))
+            .or_else(|| server_user.as_ref().and_then(|s| all.iter().find(|u| u.media_server_user_id.as_ref() == Some(s))))
+            .or_else(|| all.iter().find(|u| u.username_key == username_key));
+        if let Some(existing) = found {
+            ctx.tally.merged(&src.key, "user");
+            ctx.remember(src, "user", &id, existing.id).await?;
+            continue;
+        }
+        let raw_permissions = v::i(record, "permissions").unwrap_or(0);
+        let make_owner = owner && !all.iter().any(|u| u.is_owner);
+        if raw_permissions & permissions::ADMIN != 0 && !make_owner {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("user: {username}"),
+                "permissions",
+                Some("Admin".into()),
+                "only the owner is an administrator in Mediarr; the user's other permissions were kept",
+            );
+        }
+        let (user_type, server_kind) = user_type_of(record);
+        if user_type == "local" && !warned_passwords {
+            warned_passwords = true;
+            ctx.tally.unmapped(
+                &src.key,
+                "users",
+                "passwords",
+                None,
+                "passwords are not imported (they are stored in a form Mediarr does not use); local users set a new password",
+            );
+        }
+        if ctx.dry_run {
+            ctx.tally.imported(&src.key, "user");
+            let stand_in = ctx.placeholder();
+            ctx.remember(src, "user", &id, stand_in).await?;
+            continue;
+        }
+        // A user name another user of Mediarr has gets the install's key added.
+        let taken = all.iter().any(|u| u.username_key == username_key);
+        let username = if taken { format!("{username}-{}", src.key) } else { username };
+        let now = mediarr_db::now();
+        let row = user::ActiveModel {
+            username_key: Set(mediarr_core::text::id_key(&username)),
+            username: Set(username.chars().take(200).collect()),
+            email_key: Set(email_key.clone()),
+            email: Set(email.clone()),
+            display_name: Set(v::s(record, "displayName").filter(|d| !d.is_empty())),
+            avatar: Set(v::s(record, "avatar").map(|a| a.chars().take(1000).collect())),
+            user_type: Set(user_type.into()),
+            password_hash: Set(None),
+            plex_id: Set(plex_id.clone()),
+            plex_username: Set(v::s(record, "plexUsername")),
+            plex_token: Set(None),
+            media_server_kind: Set(server_kind.filter(|k| *k != "plex").map(str::to_string)),
+            media_server_user_id: Set(server_user.clone()),
+            media_server_username: Set(v::s(record, "jellyfinUsername")),
+            permissions: Set(if make_owner { permissions::ADMIN } else { raw_permissions & !permissions::ADMIN }),
+            is_owner: Set(make_owner),
+            disabled: Set(false),
+            settings: Set(json!({})),
+            created_at: Set(v::date(record, "createdAt").unwrap_or(now)),
+            updated_at: Set(now),
+            last_login_at: Set(None),
+            ..Default::default()
+        };
+        let key = Ctx::key(src, "user", &id);
+        let saved = ctx
+            .core
+            .db()
+            .write(|txn| {
+                let (row, key) = (row.clone(), key.clone());
+                async move {
+                    let saved = row.insert(&*txn).await?;
+                    upsert(&txn, &key, saved.id).await?;
+                    Ok::<_, Error>(saved)
+                }
+            })
+            .await;
+        match saved {
+            Ok(saved) => {
+                ctx.tally.imported(&src.key, "user");
+                ctx.note_key(key, saved.id);
+            }
+            Err(e) => ctx.tally.failed(&src.key, "user", &username, e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+// ----- requests ---------------------------------------------------------------------------------
+
+fn request_status(record: &Value) -> &'static str {
+    let media_status = v::at(record, &["media", if v::flag(record, "is4k") { "status4k" } else { "status" }]).and_then(v::as_i64);
+    match v::i(record, "status") {
+        Some(1) => "pending",
+        Some(3) => "declined",
+        Some(4) => "failed",
+        _ => match media_status {
+            Some(5) => "available",
+            Some(4) => "partiallyAvailable",
+            _ => "approved",
+        },
+    }
+}
+
+fn user_of(ctx: &Ctx, src: &SourceData, record: &Value, key: &str) -> Option<i64> {
+    let id = v::at(record, &[key, "id"]).and_then(v::as_i64).or_else(|| v::i(record, &format!("{key}Id")))?;
+    ctx.mapped(src, "user", &id.to_string())
+}
+
+async fn version_names(ctx: &Ctx) -> HashMap<(String, bool), String> {
+    let mut out = HashMap::new();
+    if let Ok(settings) = ctx.core.settings().get_named("requests")
+        && let Some(media) = v::get(&settings, "media").and_then(Value::as_object)
+    {
+        for (media_type, defaults) in media {
+            out.insert((media_type.clone(), false), v::s(defaults, "versionName").unwrap_or_else(|| "Standard".into()));
+            out.insert((media_type.clone(), true), v::s(defaults, "fourKVersionName").unwrap_or_else(|| "4K".into()));
+        }
+    }
+    out
+}
+
+pub async fn requests(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let records = src.list("request");
+    ctx.tally.found(&src.key, "request", records.len());
+    if records.is_empty() {
+        return Ok(());
+    }
+    let titles = known(ctx).await?;
+    let versions = version_names(ctx).await;
+    for record in records {
+        let Some(id) = v::source_id(record) else { continue };
+        let media = v::get(record, "media").cloned().unwrap_or(Value::Null);
+        let kind = v::s(record, "type").or_else(|| v::s(&media, "mediaType")).unwrap_or_default();
+        let Some(media_type) = media_type_of(&kind) else {
+            ctx.tally.skipped(&src.key, "request", format!("#{id}"), format!("Mediarr takes no requests of {kind}"));
+            continue;
+        };
+        let Some(tmdb) = v::i(&media, "tmdbId").filter(|i| *i > 0) else {
+            ctx.tally.skipped(&src.key, "request", format!("#{id}"), "it has no TMDB id");
+            continue;
+        };
+        let library = find(&titles, media_type, &media);
+        let label = library.map(|t| t.1.clone()).unwrap_or_else(|| format!("TMDB {tmdb}"));
+        if ctx.mapped(src, "request", &id).is_some() {
+            ctx.tally.merged(&src.key, "request");
+            continue;
+        }
+        let Some(requested_by) = user_of(ctx, src, record, "requestedBy") else {
+            ctx.tally.skipped(&src.key, "request", &label, "the user who asked for it was not imported");
+            continue;
+        };
+        ctx.tally.imported(&src.key, "request");
+        if ctx.dry_run {
+            continue;
+        }
+        let four_k = v::flag(record, "is4k");
+        let status = request_status(record);
+        let seasons: Vec<(i32, &'static str)> = v::arr(record, "seasons")
+            .iter()
+            .filter_map(|s| {
+                let number = v::i32_of(s, "seasonNumber")?;
+                let status = match v::i(s, "status") {
+                    Some(1) => "pending",
+                    Some(3) => "declined",
+                    Some(4) => "failed",
+                    Some(5) => "available",
+                    Some(_) => "approved",
+                    None => status,
+                };
+                Some((number, status))
+            })
+            .collect();
+        let now = mediarr_db::now();
+        let row = request::ActiveModel {
+            media_type: Set(media_type.into()),
+            source: Set("tmdb".into()),
+            foreign_id: Set(tmdb.to_string()),
+            ids: Set(Value::Object(ids_of(&media))),
+            title: Set(label.chars().take(500).collect()),
+            year: Set(library.and_then(|t| t.2)),
+            poster: Set(None),
+            backdrop: Set(None),
+            status: Set(status.into()),
+            version_name: Set(versions.get(&(media_type.to_string(), four_k)).cloned().unwrap_or_else(|| if four_k { "4K".into() } else { "Standard".into() })),
+            is_4k: Set(four_k),
+            whole: Set(media_type == "movie" || seasons.is_empty()),
+            requested_by: Set(requested_by),
+            modified_by: Set(user_of(ctx, src, record, "modifiedBy").filter(|u| *u > 0)),
+            decline_reason: Set(None),
+            profile_id: Set(None),
+            root_folder_id: Set(None),
+            tags: Set(json!([])),
+            title_id: Set(library.map(|t| t.0)),
+            version_id: Set(None),
+            auto_requested: Set(v::flag(record, "isAutoRequest")),
+            note: Set(None),
+            created_at: Set(v::date(record, "createdAt").unwrap_or(now)),
+            updated_at: Set(v::date(record, "updatedAt").unwrap_or(now)),
+            ..Default::default()
+        };
+        let key = Ctx::key(src, "request", &id);
+        let seasons = &seasons;
+        let saved = ctx
+            .core
+            .db()
+            .write(|txn| {
+                let (row, key) = (row.clone(), key.clone());
+                async move {
+                    let saved = row.insert(&*txn).await?;
+                    for (number, status) in seasons {
+                        request_item::ActiveModel {
+                            request_id: Set(saved.id),
+                            kind: Set("season".into()),
+                            number: Set(Some(*number)),
+                            foreign_id: Set(None),
+                            name: Set(if *number == 0 { "Specials".into() } else { format!("Season {number}") }),
+                            expected: Set(0),
+                            status: Set((*status).into()),
+                            ..Default::default()
+                        }
+                        .insert(&*txn)
+                        .await?;
+                    }
+                    upsert(&txn, &key, saved.id).await?;
+                    Ok::<_, Error>(saved.id)
+                }
+            })
+            .await;
+        match saved {
+            Ok(saved) => ctx.note_key(key, saved),
+            Err(e) => ctx.tally.failed(&src.key, "request", &label, e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+// ----- issues -----------------------------------------------------------------------------------
+
+pub async fn issues(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let records = src.list("issue");
+    ctx.tally.found(&src.key, "issue", records.len());
+    if records.is_empty() {
+        return Ok(());
+    }
+    let titles = known(ctx).await?;
+    for record in records {
+        let Some(id) = v::source_id(record) else { continue };
+        let comments = v::arr(record, "comments");
+        ctx.tally.found(&src.key, "issueComment", comments.len());
+        let media = v::get(record, "media").cloned().unwrap_or(Value::Null);
+        let Some(media_type) = v::s(&media, "mediaType").as_deref().and_then(media_type_of) else {
+            ctx.tally.skipped(&src.key, "issue", format!("#{id}"), "its title is not a movie or a series");
+            continue;
+        };
+        let Some(tmdb) = v::i(&media, "tmdbId").filter(|i| *i > 0) else {
+            ctx.tally.skipped(&src.key, "issue", format!("#{id}"), "it has no TMDB id");
+            continue;
+        };
+        let library = find(&titles, media_type, &media);
+        let label = library.map(|t| t.1.clone()).unwrap_or_else(|| format!("TMDB {tmdb}"));
+        if ctx.mapped(src, "issue", &id).is_some() {
+            ctx.tally.merged(&src.key, "issue");
+            for _ in comments {
+                ctx.tally.merged(&src.key, "issueComment");
+            }
+            continue;
+        }
+        let Some(created_by) = user_of(ctx, src, record, "createdBy") else {
+            ctx.tally.skipped(&src.key, "issue", &label, "the user who opened it was not imported");
+            continue;
+        };
+        let mut kept = Vec::new();
+        for c in comments {
+            match user_of(ctx, src, c, "user") {
+                Some(user) => kept.push((user, c)),
+                None => ctx.tally.skipped(&src.key, "issueComment", &label, "its writer was not imported"),
+            }
+        }
+        ctx.tally.imported(&src.key, "issue");
+        for _ in &kept {
+            ctx.tally.imported(&src.key, "issueComment");
+        }
+        if ctx.dry_run {
+            continue;
+        }
+        let now = mediarr_db::now();
+        let issue_type = match v::i(record, "issueType") {
+            Some(1) => "video",
+            Some(2) => "audio",
+            Some(3) => "subtitles",
+            _ => "other",
+        };
+        let row = issue::ActiveModel {
+            media_type: Set(media_type.into()),
+            source: Set("tmdb".into()),
+            foreign_id: Set(tmdb.to_string()),
+            title: Set(label.chars().take(500).collect()),
+            poster: Set(None),
+            issue_type: Set(issue_type.into()),
+            status: Set(if v::i(record, "status") == Some(2) { "resolved".into() } else { "open".into() }),
+            season: Set(v::i32_of(record, "problemSeason").filter(|s| *s > 0)),
+            episode: Set(v::i32_of(record, "problemEpisode").filter(|e| *e > 0)),
+            created_by: Set(created_by),
+            modified_by: Set(user_of(ctx, src, record, "modifiedBy").filter(|u| *u > 0)),
+            created_at: Set(v::date(record, "createdAt").unwrap_or(now)),
+            updated_at: Set(v::date(record, "updatedAt").unwrap_or(now)),
+            ..Default::default()
+        };
+        let comment_rows: Vec<(i64, String, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> = kept
+            .iter()
+            .map(|(user, c)| {
+                (
+                    *user,
+                    v::text(c, "message"),
+                    v::date(c, "createdAt").unwrap_or(now),
+                    v::date(c, "updatedAt").unwrap_or(now),
+                )
+            })
+            .collect();
+        let key = Ctx::key(src, "issue", &id);
+        let comment_rows = &comment_rows;
+        let saved = ctx
+            .core
+            .db()
+            .write(|txn| {
+                let (row, key) = (row.clone(), key.clone());
+                async move {
+                    let saved = row.insert(&*txn).await?;
+                    for (user, message, created, updated) in comment_rows {
+                        comment::ActiveModel {
+                            issue_id: Set(saved.id),
+                            user_id: Set(*user),
+                            message: Set(message.clone()),
+                            created_at: Set(*created),
+                            updated_at: Set(*updated),
+                            ..Default::default()
+                        }
+                        .insert(&*txn)
+                        .await?;
+                    }
+                    upsert(&txn, &key, saved.id).await?;
+                    Ok::<_, Error>(saved.id)
+                }
+            })
+            .await;
+        match saved {
+            Ok(saved) => ctx.note_key(key, saved),
+            Err(e) => ctx.tally.failed(&src.key, "issue", &label, e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+// ----- media servers ----------------------------------------------------------------------------
+
+/// A media server an install knows: Seerr's Plex and Jellyfin settings, or the Plex, Emby and
+/// Jellyfin notifications of Radarr, Sonarr and Lidarr.
+struct Found {
+    source_id: String,
+    name: String,
+    kind: &'static str,
+    host: String,
+    port: i32,
+    use_ssl: bool,
+    url_base: String,
+    token: Option<String>,
+    external_url: Option<String>,
+    scan_on_import: bool,
+}
+
+fn found_servers(ctx: &mut Ctx, src: &SourceData) -> Vec<Found> {
+    let mut out = Vec::new();
+    let token_of = |ctx: &mut Ctx, area: &str, value: Option<&Value>, field: &str| -> Option<String> {
+        match value {
+            Some(v) if v::is_masked(v) => {
+                ctx.tally.masked(&src.key, area.to_string(), field.to_string());
+                None
+            }
+            Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+            _ => None,
+        }
+    };
+    if let Some(plex) = src.object("settingsPlex")
+        && let Some(host) = v::s(plex, "ip").filter(|h| !h.is_empty())
+    {
+        let token = token_of(ctx, "Plex", v::get(plex, "token"), "token");
+        if token.is_none() {
+            ctx.tally.unmapped(
+                &src.key,
+                "media server: Plex",
+                "token",
+                None,
+                "Seerr signs in to Plex with its owner's account; sign in to Plex again in Mediarr's media server settings",
+            );
+        }
+        out.push(Found {
+            source_id: "plex".into(),
+            name: v::s(plex, "name").filter(|n| !n.is_empty()).unwrap_or_else(|| "Plex".into()),
+            kind: "plex",
+            host,
+            port: v::i32_of(plex, "port").unwrap_or(32400),
+            use_ssl: v::flag(plex, "useSsl"),
+            url_base: String::new(),
+            token,
+            external_url: v::s(plex, "webAppUrl").filter(|u| !u.is_empty()),
+            scan_on_import: false,
+        });
+    }
+    if let Some(jf) = src.object("settingsJellyfin")
+        && let Some(host) = v::s(jf, "ip").or_else(|| v::s(jf, "hostname")).filter(|h| !h.is_empty())
+    {
+        let kind = if src.app == Some(SourceApp::Jellyseerr) && v::s(jf, "name").is_some_and(|n| n.to_lowercase().contains("emby")) { "emby" } else { "jellyfin" };
+        out.push(Found {
+            source_id: "jellyfin".into(),
+            name: v::s(jf, "name").filter(|n| !n.is_empty()).unwrap_or_else(|| "Jellyfin".into()),
+            kind,
+            host,
+            port: v::i32_of(jf, "port").unwrap_or(8096),
+            use_ssl: v::flag(jf, "useSsl"),
+            url_base: v::text(jf, "urlBase"),
+            token: token_of(ctx, "Jellyfin", v::get(jf, "apiKey"), "apiKey"),
+            external_url: v::s(jf, "externalHostname").filter(|u| !u.is_empty()),
+            scan_on_import: false,
+        });
+    }
+    for n in src.list("notification") {
+        let implementation = v::text(n, "implementation");
+        let kind = match implementation.as_str() {
+            "PlexServer" => "plex",
+            "MediaBrowser" | "Emby" | "Jellyfin" => "jellyfin",
+            _ => continue,
+        };
+        let Some(id) = v::source_id(n) else { continue };
+        let settings = v::settings_of(n);
+        let field = |k: &str| settings.get(k).cloned();
+        let Some(host) = field("host").and_then(|h| h.as_str().map(str::to_string)).filter(|h| !h.is_empty()) else { continue };
+        let area = format!("media server: {}", v::name_of(n));
+        let token = if kind == "plex" {
+            token_of(ctx, &area, settings.get("authToken"), "authToken")
+        } else {
+            token_of(ctx, &area, settings.get("apiKey"), "apiKey")
+        };
+        out.push(Found {
+            source_id: format!("notification:{id}"),
+            name: v::name_of(n),
+            kind,
+            host,
+            port: field("port").and_then(|p| v::as_i64(&p)).and_then(|p| i32::try_from(p).ok()).unwrap_or(if kind == "plex" { 32400 } else { 8096 }),
+            use_ssl: field("useSsl").and_then(|b| b.as_bool()).unwrap_or(false),
+            url_base: field("urlBase").and_then(|u| u.as_str().map(str::to_string)).unwrap_or_default(),
+            token,
+            external_url: None,
+            scan_on_import: field("updateLibrary").and_then(|b| b.as_bool()).unwrap_or(true),
+        });
+    }
+    out
+}
+
+pub async fn media_servers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+    let found = found_servers(ctx, src);
+    ctx.tally.found(&src.key, "mediaServer", found.len());
+    if found.is_empty() {
+        return Ok(());
+    }
+    let conn = ctx.core.db().conn().clone();
+    let mut existing = server_row::Entity::find().all(&conn).await?;
+    for server in found {
+        let same = existing.iter().find(|s| {
+            s.kind == server.kind && s.host.eq_ignore_ascii_case(&server.host) && s.port == server.port
+        });
+        if let Some(same) = same {
+            ctx.tally.merged(&src.key, "mediaServer");
+            // A token the server lacked is filled in.
+            if !ctx.dry_run
+                && same.token.is_empty()
+                && let Some(token) = &server.token
+            {
+                let mut active: server_row::ActiveModel = same.clone().into();
+                active.token = Set(token.clone());
+                active.updated_at = Set(mediarr_db::now());
+                active.update(&conn).await?;
+            }
+            ctx.remember(src, "mediaServer", &server.source_id, same.id).await?;
+            continue;
+        }
+        let Some(token) = server.token.clone() else {
+            ctx.tally.skipped(
+                &src.key,
+                "mediaServer",
+                &server.name,
+                "its token or API key could not be read; add it in Mediarr's media server settings",
+            );
+            continue;
+        };
+        if ctx.dry_run {
+            ctx.tally.imported(&src.key, "mediaServer");
+            continue;
+        }
+        let taken = server_row::Entity::find()
+            .filter(server_row::Column::Name.eq(server.name.clone()))
+            .one(&conn)
+            .await?
+            .is_some();
+        let name = if taken { format!("{} ({})", server.name, src.key) } else { server.name.clone() };
+        let now = mediarr_db::now();
+        let row = server_row::ActiveModel {
+            name: Set(name),
+            kind: Set(server.kind.into()),
+            host: Set(server.host.clone()),
+            port: Set(server.port),
+            use_ssl: Set(server.use_ssl),
+            url_base: Set(server.url_base.clone()),
+            token: Set(token),
+            external_url: Set(server.external_url.clone()),
+            enabled: Set(true),
+            sync_watch_status: Set(false),
+            scan_on_import: Set(server.scan_on_import),
+            server_id: Set(None),
+            server_name: Set(None),
+            version: Set(None),
+            admin_user_id: Set(None),
+            last_sync_at: Set(None),
+            last_error: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        };
+        match row.insert(&conn).await {
+            Ok(saved) => {
+                ctx.tally.imported(&src.key, "mediaServer");
+                ctx.remember(src, "mediaServer", &server.source_id, saved.id).await?;
+                existing.push(saved);
+            }
+            Err(e) => ctx.tally.failed(&src.key, "mediaServer", &server.name, e.to_string()),
+        }
+    }
+    Ok(())
+}

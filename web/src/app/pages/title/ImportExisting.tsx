@@ -17,6 +17,7 @@ import { defaultsOf, VersionFieldInput } from "../AddToLibrary";
 import { AreaUnknown, useArea } from "../Library";
 import { NotFound } from "../NotFound";
 import { qualityProfilesQuery } from "../settings/profiles/common";
+import { t, tn } from "@/lib/i18n";
 
 /** The provider and id a match is added by: the first of the media type's providers it has. */
 function idOf(type: MediaTypeDescriptor, ids: Record<string, string>): [string, string] | undefined {
@@ -67,26 +68,26 @@ function Candidates({ type, rootFolderId }: { type: MediaTypeDescriptor; rootFol
       ),
     {
       refresh: ["title", "rootFolder", "collection"],
-      done: (added) => `${added.length} ${added.length === 1 ? type.titleLabel.toLowerCase() + " was" : type.titlePlural.toLowerCase() + " were"} added`,
-      failed: "The folders were not imported.",
+      done: (added) => tn("One {kind} was added", "{count} {kinds} were added", added.length, { kind: type.titleLabel.toLowerCase(), kinds: type.titlePlural.toLowerCase() }),
+      failed: t("The folders were not imported."),
       onDone: () => setSelected(new Set()),
     },
   );
   const columns: Column<ImportCandidate>[] = [
-    { id: "folder", header: "Folder", primary: true, cell: (candidate) => <span className="wrap-anywhere">{candidate.name}</span> },
+    { id: "folder", header: t("Folder"), primary: true, cell: (candidate) => <span className="wrap-anywhere">{candidate.name}</span> },
     {
       id: "match",
       header: type.titleLabel,
       cell: (candidate) =>
         candidate.existingTitleId !== null ? (
           <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(candidate.existingTitleId) }} className="text-accent underline-offset-4 hover:underline">
-            Already in the library
+            {t("Already in the library")}
           </Link>
         ) : candidate.matches.length === 0 ? (
-          <Badge tone="warn">No match found</Badge>
+          <Badge tone="warn">{t("No match found")}</Badge>
         ) : (
           <select
-            aria-label={`${type.titleLabel} for ${candidate.name}`}
+            aria-label={t("{titleLabel} for {name}", { titleLabel: type.titleLabel, name: candidate.name })}
             className="min-h-11 w-full rounded-lg border border-line bg-surface px-2"
             value={keyOf(candidate) ?? ""}
             onChange={(event) => setPicked({ ...picked, [candidate.name]: event.target.value })}
@@ -107,7 +108,7 @@ function Candidates({ type, rootFolderId }: { type: MediaTypeDescriptor; rootFol
   return (
     <>
       <div className="mb-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <SelectField label="Quality profile" value={String(profileId)} onChange={(event) => setProfile(event.target.value)}>
+        <SelectField label={t("Quality profile")} value={String(profileId)} onChange={(event) => setProfile(event.target.value)}>
           {(profiles.data ?? []).map((candidate) => (
             <option key={candidate.id} value={candidate.id}>
               {candidate.name}
@@ -120,27 +121,27 @@ function Candidates({ type, rootFolderId }: { type: MediaTypeDescriptor; rootFol
         {type.versionFields.map((field) => (
           <VersionFieldInput key={field.key} field={field} value={data[field.key]} onChange={(value) => setData({ ...data, [field.key]: value })} />
         ))}
-        <Switch label="Search for missing files" checked={search} onChange={setSearch} />
+        <Switch label={t("Search for missing files")} checked={search} onChange={setSearch} />
       </div>
-      <QueryView query={candidates} loading={`Reading the folder and looking up its ${type.titlePlural.toLowerCase()}`} failure="The folder could not be read.">
+      <QueryView query={candidates} loading={t("Reading the folder and looking up its {titlePlural}", { titlePlural: type.titlePlural.toLowerCase() })} failure={t("The folder could not be read.")}>
         {(list) =>
           list.length === 0 ? (
-            <EmptyState icon="folder" title="Every folder is in the library">
-              No folder of this root folder is without a {type.titleLabel.toLowerCase()}.
+            <EmptyState icon="folder" title={t("Every folder is in the library")}>
+              {t("No folder of this root folder is without a {titleLabel}.", { titleLabel: type.titleLabel.toLowerCase() })}
             </EmptyState>
           ) : (
             <>
               <div className="mb-3 flex justify-end">
                 <Button variant="primary" icon="plus" busy={run.isPending} disabled={chosen.length === 0} onClick={() => run.mutate(undefined)}>
-                  Import {chosen.length > 0 ? chosen.length : ""}
+                  {chosen.length > 0 ? t("Import {count}", { count: chosen.length }) : t("Import")}
                 </Button>
               </div>
               <DataList
-                label="Folders"
+                label={t("Folders")}
                 columns={columns}
                 rows={list}
                 rowKey={(candidate) => candidate.name}
-                selection={{ selected, onChange: setSelected, label: (candidate) => `Import ${candidate.name}` }}
+                selection={{ selected, onChange: setSelected, label: (candidate) => t("Import {name}", { name: candidate.name }) }}
               />
             </>
           )
@@ -157,28 +158,28 @@ export function ImportExistingPage() {
   const folders = useQuery(rootFoldersQuery());
   const [root, setRoot] = useState("");
   const unable = known && (!type || type.api === "");
-  usePageTitle(unable ? "Not found" : "Import existing", type?.plural);
+  usePageTitle(unable ? t("Not found") : t("Import existing"), type?.plural);
   if (unable) return <NotFound />;
   if (!type) return <AreaUnknown types={types} />;
   const mine = (folders.data ?? []).filter((folder) => folder.mediaType === type.id);
   const rootFolderId = Number(root || mine[0]?.id || 0);
   return (
     <>
-      <PageHeader title={`Import existing ${type.titlePlural.toLowerCase()}`} />
-      <QueryView query={folders} loading="Loading root folders" failure="The root folders could not be loaded.">
+      <PageHeader title={t("Import existing {titlePlural}", { titlePlural: type.titlePlural.toLowerCase() })} />
+      <QueryView query={folders} loading={t("Loading root folders")} failure={t("The root folders could not be loaded.")}>
         {() =>
           mine.length === 0 ? (
-            <EmptyState icon="folder" title="No root folder yet">
-              Add one under{" "}
+            <EmptyState icon="folder" title={t("No root folder yet")}>
+              {t("Add one under")}{" "}
               <Link to="/settings/root-folders" className="text-accent underline-offset-4 hover:underline">
-                Settings, Root folders
+                {t("Settings, Root folders")}
               </Link>
               .
             </EmptyState>
           ) : (
             <>
               <div className="mb-4 sm:max-w-md">
-                <SelectField label="Root folder" value={String(rootFolderId)} onChange={(event) => setRoot(event.target.value)}>
+                <SelectField label={t("Root folder")} value={String(rootFolderId)} onChange={(event) => setRoot(event.target.value)}>
                   {mine.map((folder) => (
                     <option key={folder.id} value={folder.id}>
                       {folder.path}

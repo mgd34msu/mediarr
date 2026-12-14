@@ -4,6 +4,7 @@ import { permissionsQuery, rolesQuery } from "@/lib/requests";
 import type { PermissionInfo } from "@/lib/shapes";
 import { Button } from "@/ui/Button";
 import { Loading } from "@/ui/feedback";
+import { t } from "@/lib/i18n";
 
 function Entry({
   info,
@@ -65,14 +66,14 @@ function Entry({
 export function PermissionEditor({ value, onChange, grantable = null }: { value: number; onChange: (value: number) => void; grantable?: number | null }) {
   const permissions = useQuery(permissionsQuery());
   const roles = useQuery(rolesQuery());
-  if (!permissions.data) return <Loading label="Loading the permissions" compact />;
+  if (!permissions.data) return <Loading label={t("Loading the permissions")} compact />;
   const all = permissions.data;
   const top = all.filter((info) => info.parent === null);
   return (
     <div className="flex flex-col gap-3">
       {roles.data && roles.data.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm text-ink-muted">Start from a role:</span>
+          <span className="text-sm text-ink-muted">{t("Start from a role:")}</span>
           {roles.data.map((role) => (
             <Button key={role.id} variant="quiet" title={role.description} onClick={() => onChange(role.permissions)}>
               {role.name}

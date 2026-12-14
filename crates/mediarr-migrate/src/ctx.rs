@@ -1,0 +1,213 @@
+//! What one run carries from step to step: the core, whether it is a dry run, the report as
+//! it grows, and the importer's memory of what each source record became.
+//!
+//! The memory is the `migration_map` table: one row per source record, keyed by application,
+//! instance, kind and the record's id at the source. A record found there is updated in place
+//! and counted as merged; nothing is made twice. In a dry run nothing is written, and a record
+//! that would be made gets a stand-in id below zero, so that what refers to it (a version to
+//! its profile, a title to its tags) is judged as it would be in a real run.
+
+use std::collections::HashMap;
+
+use mediarr_core::events::Action;
+use mediarr_core::{Core, Error, Result};
+use mediarr_db::sea_orm::ActiveValue::Set;
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter};
+
+use crate::entity::map;
+use crate::model::Progress;
+use crate::report::Tally;
+use crate::source::SourceData;
+
+/// The event resource progress is published under.
+pub const PROGRESS_RESOURCE: &str = "migration";
+
+/// The key of one source record.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MapKey {
+    pub app: String,
+    pub instance: String,
+    pub kind: String,
+    pub source_id: String,
+}
+
+/// How many remembered records are written together.
+const FLUSH_AT: usize = 500;
+
+#[derive(Debug)]
+pub struct Ctx {
+    pub core: Core,
+    pub dry_run: bool,
+    pub run_id: i64,
+    pub tally: Tally,
+    maps: HashMap<MapKey, i64>,
+    pending: Vec<(MapKey, i64)>,
+    next_placeholder: i64,
+    /// Things this run has done once already, such as setting a media type's naming.
+    pub marks: std::collections::HashSet<String>,
+}
+
+impl Ctx {
+    pub async fn load(core: Core, dry_run: bool, run_id: i64) -> Result<Self> {
+        let rows = map::Entity::find().all(core.db().conn()).await?;
+        let maps = rows
+            .into_iter()
+            .map(|r| (MapKey { app: r.app, instance: r.instance, kind: r.kind, source_id: r.source_id }, r.target_id))
+            .collect();
+        Ok(Self { core, dry_run, run_id, tally: Tally::default(), maps, pending: Vec::new(), next_placeholder: -1, marks: Default::default() })
+    }
+
+    pub fn key(src: &SourceData, kind: &str, source_id: &str) -> MapKey {
+        MapKey {
+            app: src.app.map(|a| a.as_str().to_string()).unwrap_or_default(),
+            instance: src.instance.clone(),
+            kind: kind.to_string(),
+            source_id: source_id.to_string(),
+        }
+    }
+
+    /// What a source record became, when it was imported before (or earlier in this run).
+    pub fn mapped(&self, src: &SourceData, kind: &str, source_id: &str) -> Option<i64> {
+        self.maps.get(&Self::key(src, kind, source_id)).copied()
+    }
+
+    /// The ids every record of one kind of one source became, by source id.
+    pub fn mapped_all(&self, src: &SourceData, kind: &str) -> HashMap<String, i64> {
+        let app = src.app.map(|a| a.as_str()).unwrap_or_default();
+        self.maps
+            .iter()
+            .filter(|(k, _)| k.app == app && k.instance == src.instance && k.kind == kind)
+            .map(|(k, id)| (k.source_id.clone(), *id))
+            .collect()
+    }
+
+    /// The source record another install's record of a kind became the target of, if any
+    /// other than `src` did.
+    pub fn owner_other_than(&self, src: &SourceData, kind: &str, target: i64) -> Option<String> {
+        let app = src.app.map(|a| a.as_str()).unwrap_or_default();
+        self.maps
+            .iter()
+            .find(|(k, id)| **id == target && k.kind == kind && !(k.app == app && k.instance == src.instance))
+            .map(|(k, _)| crate::source::key_of_raw(&k.app, &k.instance))
+    }
+
+    /// Remembers what a source record became. Written with the next batch.
+    pub async fn remember(&mut self, src: &SourceData, kind: &str, source_id: &str, target: i64) -> Result<()> {
+        let key = Self::key(src, kind, source_id);
+        if self.maps.get(&key) == Some(&target) {
+            return Ok(());
+        }
+        self.maps.insert(key.clone(), target);
+        if !self.dry_run && target > 0 {
+            self.pending.push((key, target));
+            if self.pending.len() >= FLUSH_AT {
+                self.flush().await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Notes in memory only what a record became: for records whose row and memory are
+    /// written together by the caller.
+    pub fn note(&mut self, src: &SourceData, kind: &str, source_id: &str, target: i64) {
+        self.maps.insert(Self::key(src, kind, source_id), target);
+    }
+
+    /// Notes in memory what a record became, by its key.
+    pub fn note_key(&mut self, key: MapKey, target: i64) {
+        self.maps.insert(key, target);
+    }
+
+    /// Writes what was remembered and not written yet.
+    pub async fn flush(&mut self) -> Result<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let batch = std::mem::take(&mut self.pending);
+        let batch = &batch;
+        self.core
+            .db()
+            .write(|txn| async move {
+                for (key, target) in batch {
+                    upsert(&txn, key, *target).await?;
+                }
+                Ok::<_, Error>(())
+            })
+            .await
+    }
+
+    /// A stand-in id for a record a dry run would make.
+    pub fn placeholder(&mut self) -> i64 {
+        let id = self.next_placeholder;
+        self.next_placeholder -= 1;
+        id
+    }
+
+    /// Says how far the run has come.
+    pub fn progress(&self, stage: &str, source: &str, kind: &str, done: u64, total: u64) {
+        let message = match total {
+            0 => format!("{} {}: {}", stage_label(stage), source, crate::report::label_of(kind)),
+            _ => format!("{} {}: {} {done} of {total}", stage_label(stage), source, crate::report::label_of(kind)),
+        };
+        let progress = Progress {
+            run_id: self.run_id,
+            dry_run: self.dry_run,
+            stage: stage.to_string(),
+            source: source.to_string(),
+            kind: kind.to_string(),
+            done,
+            total,
+            message,
+        };
+        match self.core.service::<crate::Migrator>() {
+            Some(migrator) => migrator.tell(progress),
+            None => {
+                self.core.events().publish(PROGRESS_RESOURCE, Action::Updated, Some(self.run_id), &progress);
+            }
+        }
+    }
+}
+
+fn stage_label(stage: &str) -> &'static str {
+    match stage {
+        "reading" => "Reading",
+        "importing" => "Importing",
+        _ => "Done",
+    }
+}
+
+/// Writes one remembered record inside a transaction.
+pub async fn upsert(txn: &DatabaseTransaction, key: &MapKey, target: i64) -> Result<()> {
+    let now = mediarr_db::now();
+    let existing = map::Entity::find()
+        .filter(map::Column::App.eq(key.app.clone()))
+        .filter(map::Column::Instance.eq(key.instance.clone()))
+        .filter(map::Column::Kind.eq(key.kind.clone()))
+        .filter(map::Column::SourceId.eq(key.source_id.clone()))
+        .one(txn)
+        .await?;
+    match existing {
+        Some(row) if row.target_id == target => {}
+        Some(row) => {
+            let mut active: map::ActiveModel = row.into();
+            active.target_id = Set(target);
+            active.updated_at = Set(now);
+            active.update(txn).await?;
+        }
+        None => {
+            map::ActiveModel {
+                app: Set(key.app.clone()),
+                instance: Set(key.instance.clone()),
+                kind: Set(key.kind.clone()),
+                source_id: Set(key.source_id.clone()),
+                target_id: Set(target),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            }
+            .insert(txn)
+            .await?;
+        }
+    }
+    Ok(())
+}

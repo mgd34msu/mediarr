@@ -16,6 +16,7 @@ import { TextField } from "@/ui/form";
 import { PageHeader } from "@/ui/PageHeader";
 import { DisplayPreferences, NotificationPreferences, QuotaSummary } from "./Preferences";
 import { Avatar } from "./Users";
+import { t } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface p-4";
 
@@ -25,8 +26,8 @@ function ProfileForm({ profile }: { profile: UserDetail }) {
   const [preferences, setPreferences] = useState<UserPreferences>(profile.preferences);
   const save = useAction(() => apiPut<UserDetail>("/me/profile", { displayName: displayName.trim(), email: email.trim(), preferences }), {
     refresh: ["authMe", "myProfile", "user", "discover"],
-    done: () => "Your profile was saved",
-    failed: "Your profile was not saved.",
+    done: () => t("Your profile was saved"),
+    failed: t("Your profile was not saved."),
   });
   return (
     <form
@@ -43,13 +44,13 @@ function ProfileForm({ profile }: { profile: UserDetail }) {
           <div>
             <h2 className="text-lg font-semibold">{profile.username}</h2>
             <p className="text-sm text-ink-muted">
-              {USER_TYPE_LABEL[profile.userType] ?? profile.userType} account{profile.isOwner ? " · owner" : ""}
+              {profile.isOwner ? t("{kind} account · owner", { kind: USER_TYPE_LABEL[profile.userType] ?? profile.userType }) : t("{kind} account", { kind: USER_TYPE_LABEL[profile.userType] ?? profile.userType })}
             </p>
           </div>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
-          <TextField label="Display name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
-          <TextField label="Email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
+          <TextField label={t("Display name")} value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
+          <TextField label={t("Email")} type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
         </div>
       </section>
       <QuotaSummary quotas={profile.quotas} />
@@ -57,7 +58,7 @@ function ProfileForm({ profile }: { profile: UserDetail }) {
       <NotificationPreferences value={preferences} onChange={setPreferences} />
       <div className="flex justify-end">
         <Button variant="primary" type="submit" busy={save.isPending}>
-          Save
+          {t("Save")}
         </Button>
       </div>
     </form>
@@ -70,8 +71,8 @@ function PasswordCard({ hasPassword }: { hasPassword: boolean }) {
   const [again, setAgain] = useState("");
   const change = useAction(() => apiPut("/me/password", { current: hasPassword ? current : null, password }), {
     refresh: ["authSession", "myProfile"],
-    done: () => "Your password was changed. Your other sessions were ended.",
-    failed: "Your password was not changed.",
+    done: () => t("Your password was changed. Your other sessions were ended."),
+    failed: t("Your password was not changed."),
     onDone: () => {
       setCurrent("");
       setPassword("");
@@ -82,7 +83,7 @@ function PasswordCard({ hasPassword }: { hasPassword: boolean }) {
   const mismatch = again !== "" && again !== password;
   return (
     <section className={card}>
-      <h2 className="text-lg font-semibold">{hasPassword ? "Change the password" : "Set a password"}</h2>
+      <h2 className="text-lg font-semibold">{hasPassword ? t("Change the password") : t("Set a password")}</h2>
       <form
         className="mt-4 grid gap-4 sm:grid-cols-3"
         onSubmit={(event) => {
@@ -92,27 +93,27 @@ function PasswordCard({ hasPassword }: { hasPassword: boolean }) {
         noValidate
       >
         {hasPassword ? (
-          <TextField label="Current password" type="password" autoComplete="current-password" value={current} onChange={(event) => setCurrent(event.target.value)} />
+          <TextField label={t("Current password")} type="password" autoComplete="current-password" value={current} onChange={(event) => setCurrent(event.target.value)} />
         ) : null}
         <TextField
-          label="New password"
+          label={t("New password")}
           type="password"
           autoComplete="new-password"
-          error={short ? "At least 8 characters." : undefined}
+          error={short ? t("At least 8 characters.") : undefined}
           value={password}
           onChange={(event) => setPassword(event.target.value)}
         />
         <TextField
-          label="New password again"
+          label={t("New password again")}
           type="password"
           autoComplete="new-password"
-          error={mismatch ? "Not the same." : undefined}
+          error={mismatch ? t("Not the same.") : undefined}
           value={again}
           onChange={(event) => setAgain(event.target.value)}
         />
         <div className="sm:col-span-3 flex justify-end">
           <Button type="submit" busy={change.isPending} disabled={password === "" || short || mismatch || (hasPassword && current === "")}>
-            {hasPassword ? "Change" : "Set"}
+            {hasPassword ? t("Change") : t("Set")}
           </Button>
         </div>
       </form>
@@ -122,26 +123,26 @@ function PasswordCard({ hasPassword }: { hasPassword: boolean }) {
 
 function SessionsCard() {
   const sessions = useQuery(sessionsQuery());
-  const revoke = useAction((id: string) => apiDelete(`/me/session/${encodeURIComponent(id)}`), { refresh: ["authSession"], done: () => "The session was ended", failed: "The session was not ended." });
+  const revoke = useAction((id: string) => apiDelete(`/me/session/${encodeURIComponent(id)}`), { refresh: ["authSession"], done: () => t("The session was ended"), failed: t("The session was not ended.") });
   return (
     <section className={card}>
-      <h2 className="text-lg font-semibold">Where you are signed in</h2>
-      <QueryView query={sessions} loading="Loading sessions" failure="The sessions could not be loaded." compact>
+      <h2 className="text-lg font-semibold">{t("Where you are signed in")}</h2>
+      <QueryView query={sessions} loading={t("Loading sessions")} failure={t("The sessions could not be loaded.")} compact>
         {(list) => (
           <ul className="mt-3 divide-y divide-line">
             {list.map((session) => (
               <li key={session.id} className="flex flex-wrap items-center gap-3 py-3">
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{session.userAgent ?? "Unknown browser"}</p>
+                  <p className="truncate text-sm font-medium">{session.userAgent ?? t("Unknown browser")}</p>
                   <p className="text-xs text-ink-muted">
                     {[session.method, session.address, `last seen ${formatRelative(session.lastSeenAt)}`, `until ${formatDateTime(session.expiresAt)}`].filter(Boolean).join(" · ")}
                   </p>
                 </div>
                 {session.current ? (
-                  <Badge tone="ok">This one</Badge>
+                  <Badge tone="ok">{t("This one")}</Badge>
                 ) : (
                   <Button variant="quiet" icon="logout" onClick={() => revoke.mutate(session.id)}>
-                    End
+                    {t("End")}
                   </Button>
                 )}
               </li>
@@ -160,20 +161,20 @@ function ApiKeysCard() {
   const [deleting, setDeleting] = useState<number | null>(null);
   const create = useAction(() => apiPost<UserApiKeyCreated>("/me/apikey", { name: name.trim() }), {
     refresh: ["userApiKey"],
-    failed: "The key was not made.",
+    failed: t("The key was not made."),
     onDone: (key) => {
       setCreated(key);
       setName("");
     },
   });
-  const remove = useAction((id: number) => apiDelete(`/me/apikey/${id}`), { refresh: ["userApiKey"], done: () => "The key was removed", failed: "The key was not removed.", onDone: () => setDeleting(null) });
+  const remove = useAction((id: number) => apiDelete(`/me/apikey/${id}`), { refresh: ["userApiKey"], done: () => t("The key was removed"), failed: t("The key was not removed."), onDone: () => setDeleting(null) });
   return (
     <section className={card}>
-      <h2 className="text-lg font-semibold">API keys</h2>
-      <p className="mt-1 text-sm text-ink-muted">For programs that act as you: sent as the X-Api-Key header. A key may do what you may.</p>
+      <h2 className="text-lg font-semibold">{t("API keys")}</h2>
+      <p className="mt-1 text-sm text-ink-muted">{t("For programs that act as you: sent as the X-Api-Key header. A key may do what you may.")}</p>
       {created ? (
         <div className="mt-3">
-          <Banner tone="ok" title={`The key “${created.name}” was made. Copy it now: it is not shown again.`}>
+          <Banner tone="ok" title={t("The key “{name}” was made. Copy it now: it is not shown again.", { name: created.name })}>
             <code className="block rounded bg-canvas p-2 font-mono text-sm break-all text-ink select-all">{created.secret}</code>
           </Banner>
         </div>
@@ -186,13 +187,13 @@ function ApiKeysCard() {
         }}
       >
         <div className="min-w-0 flex-1 basis-60">
-          <TextField label="Name of a new key" value={name} onChange={(event) => setName(event.target.value)} />
+          <TextField label={t("Name of a new key")} value={name} onChange={(event) => setName(event.target.value)} />
         </div>
         <Button type="submit" icon="key" busy={create.isPending} disabled={name.trim() === ""}>
-          Make a key
+          {t("Make a key")}
         </Button>
       </form>
-      <QueryView query={keys} loading="Loading keys" failure="The keys could not be loaded." compact>
+      <QueryView query={keys} loading={t("Loading keys")} failure={t("The keys could not be loaded.")} compact>
         {(list) =>
           list.length === 0 ? null : (
             <ul className="mt-3 divide-y divide-line">
@@ -201,11 +202,11 @@ function ApiKeysCard() {
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium">{key.name}</p>
                     <p className="text-xs text-ink-muted">
-                      <code>{key.prefix}…</code> · made {formatRelative(key.createdAt)} · {key.lastUsedAt ? `last used ${formatRelative(key.lastUsedAt)}` : "never used"}
+                      <code>{key.prefix}…</code>{" "}{key.lastUsedAt ? t("· made {made} · last used {used}", { made: formatRelative(key.createdAt), used: formatRelative(key.lastUsedAt) }) : t("· made {made} · never used", { made: formatRelative(key.createdAt) })}
                     </p>
                   </div>
                   <Button variant="quiet" icon="trash" onClick={() => setDeleting(key.id)}>
-                    Remove
+                    {t("Remove")}
                   </Button>
                 </li>
               ))}
@@ -215,14 +216,14 @@ function ApiKeysCard() {
       </QueryView>
       <ConfirmDialog
         open={deleting !== null}
-        title="Remove this key?"
-        confirmLabel="Remove"
+        title={t("Remove this key?")}
+        confirmLabel={t("Remove")}
         destructive
         busy={remove.isPending}
         onConfirm={() => deleting !== null && remove.mutate(deleting)}
         onClose={() => setDeleting(null)}
       >
-        Programs that use it stop working.
+        {t("Programs that use it stop working.")}
       </ConfirmDialog>
     </section>
   );
@@ -230,15 +231,15 @@ function ApiKeysCard() {
 
 function WatchlistCard() {
   const watchlist = useQuery(myWatchlistQuery());
-  const remove = useAction((id: number) => apiDelete(`/me/watchlist/${id}`), { refresh: ["userWatchlist"], failed: "It was not taken off your watchlist." });
+  const remove = useAction((id: number) => apiDelete(`/me/watchlist/${id}`), { refresh: ["userWatchlist"], failed: t("It was not taken off your watchlist.") });
   return (
     <section className={card}>
-      <h2 className="text-lg font-semibold">Watchlist</h2>
-      <QueryView query={watchlist} loading="Loading the watchlist" failure="The watchlist could not be loaded." compact>
+      <h2 className="text-lg font-semibold">{t("Watchlist")}</h2>
+      <QueryView query={watchlist} loading={t("Loading the watchlist")} failure={t("The watchlist could not be loaded.")} compact>
         {(list) =>
           list.length === 0 ? (
-            <EmptyState icon="star" title="Nothing on your watchlist">
-              Add titles from their pages, or from your Plex watchlist.
+            <EmptyState icon="star" title={t("Nothing on your watchlist")}>
+              {t("Add titles from their pages, or from your Plex watchlist.")}
             </EmptyState>
           ) : (
             <ul className="mt-3 divide-y divide-line">
@@ -253,7 +254,7 @@ function WatchlistCard() {
                     {entry.title}
                   </Link>
                   <Button variant="quiet" icon="close" onClick={() => remove.mutate(entry.id)}>
-                    Take off
+                    {t("Take off")}
                   </Button>
                 </li>
               ))}
@@ -267,13 +268,13 @@ function WatchlistCard() {
 
 /** One's own account: profile, password, sessions, keys and watchlist. */
 export function ProfilePage() {
-  usePageTitle("Your account");
+  usePageTitle(t("Your account"));
   const me = useMe();
   const queryClient = useQueryClient();
   const profile = useQuery({ queryKey: ["myProfile"], queryFn: ({ signal }) => apiGet<UserDetail>("/me/profile", signal) });
   const signOut = useAction(() => apiPost("/auth/logout"), {
     refresh: [],
-    failed: "You were not signed out.",
+    failed: t("You were not signed out."),
     onDone: () => {
       queryClient.clear();
       window.location.reload();
@@ -282,16 +283,16 @@ export function ProfilePage() {
   return (
     <>
       <PageHeader
-        title="Your account"
-        description={`Signed in as ${me.user.displayName}.`}
+        title={t("Your account")}
+        description={t("Signed in as {displayName}.", { displayName: me.user.displayName })}
         actions={
           <Button icon="logout" busy={signOut.isPending} onClick={() => signOut.mutate(undefined)}>
-            Sign out
+            {t("Sign out")}
           </Button>
         }
       />
       <div className="flex flex-col gap-6">
-        <QueryView query={profile} loading="Loading your profile" failure="Your profile could not be loaded.">
+        <QueryView query={profile} loading={t("Loading your profile")} failure={t("Your profile could not be loaded.")}>
           {(data) => <ProfileForm key={data.id} profile={data} />}
         </QueryView>
         {me.user.userType === "local" || me.user.hasPassword ? <PasswordCard hasPassword={me.user.hasPassword} /> : null}

@@ -3,23 +3,24 @@ import { QueryView } from "@/app/QueryView";
 import { apiGet } from "@/lib/api";
 import type { VersionInfo } from "@/lib/api-types";
 import { Badge } from "@/ui/feedback";
+import { t } from "@/lib/i18n";
 
 const MECHANISMS: Record<string, string> = {
-  docker: "Mediarr runs in a container: update it by pulling the new image and recreating the container.",
-  apt: "Mediarr was installed with apt: update it with your package manager.",
-  external: "Mediarr is updated by installing a new release in place of this one, or with the package manager it came from.",
+  docker: t("Mediarr runs in a container: update it by pulling the new image and recreating the container."),
+  apt: t("Mediarr was installed with apt: update it with your package manager."),
+  external: t("Mediarr is updated by installing a new release in place of this one, or with the package manager it came from."),
 };
 
 /** The version that runs and what changed in each version. Mediarr does not update itself. */
 export function UpdatesPage() {
   const info = useQuery({ queryKey: ["system", "updates"], queryFn: ({ signal }) => apiGet<VersionInfo>("/system/updates", signal), staleTime: Number.POSITIVE_INFINITY });
   return (
-    <QueryView query={info} loading="Loading the changelog" failure="The changelog could not be loaded.">
+    <QueryView query={info} loading={t("Loading the changelog")} failure={t("The changelog could not be loaded.")}>
       {(data) => (
         <div className="flex flex-col gap-6">
           <section aria-labelledby="updates-installed" className="rounded-xl border border-line bg-surface p-4">
             <h2 id="updates-installed" className="text-lg font-semibold">
-              Version {data.version}
+              {t("Version {version}", { version: data.version })}
             </h2>
             <p className="mt-1 text-sm text-ink-muted">{MECHANISMS[data.updateMechanism] ?? MECHANISMS.external}</p>
           </section>
@@ -28,9 +29,9 @@ export function UpdatesPage() {
               <h3 id={`version-${entry.version}`} className="flex items-center gap-2 text-base font-semibold">
                 {entry.version}
                 {entry.date ? <span className="text-sm font-normal text-ink-muted">{entry.date}</span> : null}
-                {entry.installed ? <Badge tone="ok">Installed</Badge> : null}
+                {entry.installed ? <Badge tone="ok">{t("Installed")}</Badge> : null}
               </h3>
-              <ul className="mt-2 list-disc pl-6 text-sm">
+              <ul className="mt-2 list-disc ps-6 text-sm">
                 {entry.changes.map((change) => (
                   <li key={change}>{change}</li>
                 ))}

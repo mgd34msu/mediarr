@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Button, Spinner } from "./Button";
 import { cn } from "./cn";
 import { Icon } from "./Icon";
+import { t } from "@/lib/i18n";
 
 export type Tone = "neutral" | "ok" | "warn" | "danger" | "accent";
 
@@ -99,13 +100,13 @@ export function ErrorState({ title, error, onRetry, stale = false }: { title: st
       action={
         onRetry ? (
           <Button onClick={onRetry} icon="refresh" className="self-center">
-            Try again
+            {t("Try again")}
           </Button>
         ) : undefined
       }
     >
       {error.message}
-      {stale ? " What is shown is what was loaded before, and may have changed since." : null}
+      {stale ? " " + t("What is shown is what was loaded before, and may have changed since.") : null}
     </Banner>
   );
 }

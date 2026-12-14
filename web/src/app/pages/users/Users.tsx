@@ -19,6 +19,7 @@ import { PageHeader } from "@/ui/PageHeader";
 import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
 import { PermissionEditor } from "./Permissions";
+import { t, tn } from "@/lib/i18n";
 
 export function Avatar({ src, className = "size-9" }: { src: string | null | undefined; className?: string }) {
   const address = localSrc(src);
@@ -40,8 +41,8 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
     () => apiPost<UserDetail>("/user", { username: username.trim(), email: email.trim() || null, password: password || null }),
     {
       refresh: ["user"],
-      done: (user) => `${user.displayName} was added`,
-      failed: "The user was not added.",
+      done: (user) => t("{displayName} was added", { displayName: user.displayName }),
+      failed: t("The user was not added."),
       onDone: (user) => {
         onClose();
         void navigate({ to: "/users/$id", params: { id: String(user.id) } });
@@ -51,30 +52,30 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog
       open
-      title="Add a user"
+      title={t("Add a user")}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={create.isPending} disabled={username.trim() === "" || (password !== "" && password.length < 8)} onClick={() => create.mutate(undefined)}>
-            Add
+            {t("Add")}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-4">
-        <TextField label="User name" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" />
-        <TextField label="Email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="off" />
+        <TextField label={t("User name")} value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" />
+        <TextField label={t("Email")} type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="off" />
         <TextField
-          label="Password"
+          label={t("Password")}
           type="password"
-          help="At least 8 characters. Left empty, the user cannot sign in with a password until one is set."
-          error={password !== "" && password.length < 8 ? "At least 8 characters." : undefined}
+          help={t("At least 8 characters. Left empty, the user cannot sign in with a password until one is set.")}
+          error={password !== "" && password.length < 8 ? t("At least 8 characters.") : undefined}
           value={password}
           onChange={(event) => setPassword(event.target.value)}
           autoComplete="new-password"
         />
-        <p className="text-sm text-ink-muted">New users get the default permissions of Settings › Users.</p>
+        <p className="text-sm text-ink-muted">{t("New users get the default permissions of Settings › Users.")}</p>
       </div>
     </Dialog>
   );
@@ -88,31 +89,31 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const run = useAction(() => apiPost<number[]>("/user/import", { serverId: chosen, externalIds: [...picked] }), {
     refresh: ["user"],
-    done: (ids) => (ids.length === 1 ? "1 user was imported" : `${ids.length} users were imported`),
-    failed: "The users were not imported.",
+    done: (ids) => (ids.length === 1 ? t("1 user was imported") : t("{length} users were imported", { length: ids.length })),
+    failed: t("The users were not imported."),
     onDone: onClose,
   });
   const free = (candidates.data ?? []).filter((candidate) => candidate.userId === null);
   return (
     <Dialog
       open
-      title="Import users"
+      title={t("Import users")}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={run.isPending} disabled={picked.size === 0 || chosen === null} onClick={() => run.mutate(undefined)}>
-            Import {picked.size > 0 ? picked.size : ""}
+            {picked.size > 0 ? t("Import {count}", { count: picked.size }) : t("Import")}
           </Button>
         </>
       }
     >
       {servers.data && servers.data.length === 0 ? (
-        <p className="text-sm">Add a media server under Settings › Media servers first: its accounts are what is imported.</p>
+        <p className="text-sm">{t("Add a media server under Settings › Media servers first: its accounts are what is imported.")}</p>
       ) : (
         <div className="flex flex-col gap-4">
           <SelectField
-            label="From"
+            label={t("From")}
             value={chosen === null ? "" : String(chosen)}
             onChange={(event) => {
               setServerId(Number(event.target.value));
@@ -125,15 +126,15 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
               </option>
             ))}
           </SelectField>
-          {candidates.isLoading ? <Loading label="Asking the server for its accounts" compact /> : null}
+          {candidates.isLoading ? <Loading label={t("Asking the server for its accounts")} compact /> : null}
           {candidates.error ? <p className="text-sm text-danger">{candidates.error.message}</p> : null}
           {candidates.data ? (
             free.length === 0 ? (
-              <p className="text-sm text-ink-muted">Every account of this server is a user already.</p>
+              <p className="text-sm text-ink-muted">{t("Every account of this server is a user already.")}</p>
             ) : (
               <>
                 <Button variant="quiet" onClick={() => setPicked(picked.size === free.length ? new Set() : new Set(free.map((one) => one.externalId)))}>
-                  {picked.size === free.length ? "Choose none" : "Choose all"}
+                  {picked.size === free.length ? t("Choose none") : t("Choose all")}
                 </Button>
                 <ul className="max-h-80 divide-y divide-line overflow-y-auto rounded-lg border border-line">
                   {(candidates.data ?? []).map((candidate) => (
@@ -156,8 +157,8 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
                           <span className="block truncate">{candidate.name}</span>
                           {candidate.email ? <span className="block truncate text-xs text-ink-muted">{candidate.email}</span> : null}
                         </span>
-                        {candidate.isAdmin ? <Badge>Admin</Badge> : null}
-                        {candidate.userId !== null ? <Badge tone="ok">Imported</Badge> : null}
+                        {candidate.isAdmin ? <Badge>{t("Admin")}</Badge> : null}
+                        {candidate.userId !== null ? <Badge tone="ok">{t("Imported")}</Badge> : null}
                       </label>
                     </li>
                   ))}
@@ -175,25 +176,25 @@ function BulkDialog({ ids, onClose }: { ids: number[]; onClose: () => void }) {
   const [permissions, setPermissions] = useState(0);
   const save = useAction(() => apiPut("/user/bulk", { ids, permissions }), {
     refresh: ["user"],
-    done: () => (ids.length === 1 ? "The permissions of 1 user were set" : `The permissions of ${ids.length} users were set`),
-    failed: "The permissions were not set.",
+    done: () => (ids.length === 1 ? t("The permissions of 1 user were set") : t("The permissions of {length} users were set", { length: ids.length })),
+    failed: t("The permissions were not set."),
     onDone: onClose,
   });
   return (
     <Dialog
       open
-      title={`Permissions of ${ids.length} ${ids.length === 1 ? "user" : "users"}`}
+      title={tn("Permissions of one user", "Permissions of {count} users", ids.length)}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(undefined)}>
-            Set
+            {t("Set")}
           </Button>
         </>
       }
     >
-      <p className="mb-3 text-sm text-ink-muted">These replace what each of them may do now.</p>
+      <p className="mb-3 text-sm text-ink-muted">{t("These replace what each of them may do now.")}</p>
       <PermissionEditor value={permissions} onChange={setPermissions} />
     </Dialog>
   );
@@ -207,7 +208,7 @@ export interface UsersSearch {
 
 /** Everyone who may sign in. */
 export function UsersPage() {
-  usePageTitle("Users");
+  usePageTitle(t("Users"));
   const me = useMe();
   const search = useSearch({ from: "/users" });
   const navigate = useNavigate({ from: "/users" });
@@ -218,7 +219,7 @@ export function UsersPage() {
   const columns: Column<UserView>[] = [
     {
       id: "name",
-      header: "User",
+      header: t("User"),
       primary: true,
       cell: (user) => (
         <Link to="/users/$id" params={{ id: String(user.id) }} className="flex min-w-0 items-center gap-3 hover:underline">
@@ -232,66 +233,67 @@ export function UsersPage() {
     },
     {
       id: "type",
-      header: "Kind",
+      header: t("Kind"),
       cell: (user) => (
         <span className="flex flex-wrap gap-1">
           <Badge>{USER_TYPE_LABEL[user.userType] ?? user.userType}</Badge>
-          {user.isOwner ? <Badge tone="accent">Owner</Badge> : null}
-          {user.disabled ? <Badge tone="danger">Disabled</Badge> : null}
+          {user.isOwner ? <Badge tone="accent">{t("Owner")}</Badge> : null}
+          {user.disabled ? <Badge tone="danger">{t("Disabled")}</Badge> : null}
         </span>
       ),
     },
-    { id: "requests", header: "Requests", align: "end", cell: (user) => user.requestCount },
-    { id: "seen", header: "Last signed in", wideOnly: true, cell: (user) => (user.lastLoginAt ? formatRelative(user.lastLoginAt) : "Never") },
+    { id: "requests", header: t("Requests"), align: "end", cell: (user) => user.requestCount },
+    { id: "seen", header: t("Last signed in"), wideOnly: true, cell: (user) => (user.lastLoginAt ? formatRelative(user.lastLoginAt) : "Never") },
   ];
 
   return (
     <>
       <PageHeader
-        title="Users"
+        title={t("Users")}
+        icon="users"
         actions={
           <>
             {selected.size > 0 ? (
               <Button icon="shield" onClick={() => setDialog("bulk")}>
-                Permissions of {selected.size}
+                {t("Permissions of {size}", { size: selected.size })}
               </Button>
             ) : null}
             <Button icon="download" onClick={() => setDialog("import")}>
-              Import
+              {t("Import")}
             </Button>
             <Button variant="primary" icon="plus" onClick={() => setDialog("create")}>
-              Add
+              {t("Add")}
             </Button>
           </>
         }
       />
       <div className="mb-4 flex flex-wrap items-end gap-3">
-        <SearchBox label="Search users" value={search.q} onSearch={(q) => void navigate({ search: (previous) => ({ ...previous, q, page: 1 }) })} className="min-w-0 flex-1 basis-60" />
+        <SearchBox label={t("Search users")} value={search.q} onSearch={(q) => void navigate({ search: (previous) => ({ ...previous, q, page: 1 }) })} className="min-w-0 flex-1 basis-60" />
         <div className="w-48">
-          <SelectField label="Order" value={search.sort} onChange={(event) => void navigate({ search: (previous) => ({ ...previous, sort: event.target.value, page: 1 }) })}>
-            <option value="created">First added first</option>
-            <option value="name">By name</option>
-            <option value="requests">Most requests first</option>
-            <option value="lastLogin">Last signed in first</option>
-            <option value="updated">Last changed first</option>
+          <SelectField label={t("Order")} value={search.sort} onChange={(event) => void navigate({ search: (previous) => ({ ...previous, sort: event.target.value, page: 1 }) })}>
+            <option value="created">{t("First added first")}</option>
+            <option value="name">{t("By name")}</option>
+            <option value="requests">{t("Most requests first")}</option>
+            <option value="lastLogin">{t("Last signed in first")}</option>
+            <option value="updated">{t("Last changed first")}</option>
           </SelectField>
         </div>
       </div>
-      <QueryView query={users} loading="Loading users" failure="The users could not be loaded.">
+      <QueryView query={users} loading={t("Loading users")} failure={t("The users could not be loaded.")}>
         {(page) =>
           page.records.length === 0 ? (
-            <EmptyState icon="users" title="No users found" />
+            <EmptyState icon="users" title={t("No users found")} />
           ) : (
             <>
               <DataList
-                label="Users"
+                label={t("Users")}
                 columns={columns}
                 rows={page.records}
                 rowKey={(user) => user.id}
                 selection={{
                   selected,
                   onChange: (next) => setSelected(new Set([...next].filter((id) => id !== me.user.id))),
-                  label: (user) => `Select ${user.displayName}`,
+                  label: (user) => t("Select {displayName}", { displayName: user.displayName }),
                 }}
               />
               <Pagination page={page.page} pageSize={PAGE} total={page.total} onPage={(next) => void navigate({ search: (previous) => ({ ...previous, page: next }) })} />

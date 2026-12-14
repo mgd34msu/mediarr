@@ -6,6 +6,7 @@ import type { DiscoverEntry, DiscoverHit, DiscoverMediaStatus } from "@/lib/shap
 import { IconButton, Spinner } from "@/ui/Button";
 import { cn } from "@/ui/cn";
 import { Icon } from "@/ui/Icon";
+import { t } from "@/lib/i18n";
 
 const AVAILABILITY_DOT: Record<string, string> = {
   pending: "bg-warn",
@@ -21,7 +22,7 @@ export function StatusMark({ status }: { status: DiscoverMediaStatus }) {
   if (availability === "unknown") return null;
   const label = AVAILABILITY_LABEL[availability];
   return (
-    <span className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-xs font-medium text-white backdrop-blur" title={label}>
+    <span className="absolute top-2 end-2 inline-flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-xs font-medium text-white backdrop-blur" title={label}>
       <span className={cn("size-2 rounded-full", AVAILABILITY_DOT[availability])} />
       {availability === "available" ? <Icon name="check" className="size-3" /> : null}
       <span className={availability === "available" ? "sr-only" : undefined}>{label}</span>
@@ -54,7 +55,7 @@ export function EntryLink({ hit, status, className, children }: { hit: DiscoverH
   );
 }
 
-const MEDIA_LABEL: Record<string, string> = { movie: "Film", series: "Series", person: "Person", collection: "Collection", artist: "Artist" };
+const MEDIA_LABEL: Record<string, string> = { movie: t("Film"), series: t("Series"), person: t("Person"), collection: t("Collection"), artist: t("Artist") };
 
 /** One title as a poster, with its year, kind and marks. */
 export function PosterCard({ entry, className }: { entry: DiscoverEntry; className?: string }) {
@@ -67,9 +68,9 @@ export function PosterCard({ entry, className }: { entry: DiscoverEntry; classNa
         ) : (
           <div className="flex size-full items-center justify-center p-3 text-center text-sm text-ink-muted">{entry.title}</div>
         )}
-        <span className="absolute top-2 left-2 rounded-full bg-black/75 px-2 py-0.5 text-[0.7rem] font-medium tracking-wide text-white uppercase">{MEDIA_LABEL[entry.media] ?? entry.media}</span>
+        <span className="absolute top-2 start-2 rounded-full bg-black/75 px-2 py-0.5 text-[0.7rem] font-medium tracking-wide text-white uppercase">{MEDIA_LABEL[entry.media] ?? entry.media}</span>
         <StatusMark status={entry.status} />
-        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent p-2 pt-8 opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">
+        <div className="absolute inset-x-0 bottom-0 bg-linear-to-t from-black/90 via-black/60 to-transparent p-2 pt-8 opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">
           {entry.overview ? <p className="line-clamp-4 text-xs text-white/90">{entry.overview}</p> : null}
         </div>
       </div>
@@ -96,8 +97,8 @@ export function Shelf({ title, link, children, busy = false }: { title: string; 
         <div className="flex items-center gap-1">
           {link}
           <span className="hidden sm:inline-flex">
-            <IconButton icon="back" label={`Back in ${title}`} onClick={() => page(-1)} />
-            <IconButton icon="forward" label={`On in ${title}`} onClick={() => page(1)} />
+            <IconButton icon="back" label={t("Back in {title}", { title })} onClick={() => page(-1)} />
+            <IconButton icon="forward" label={t("On in {title}", { title })} onClick={() => page(1)} />
           </span>
         </div>
       </div>
@@ -125,7 +126,7 @@ export function PosterShelf({
   if (read.isError && !read.data) {
     return (
       <Shelf title={title}>
-        <p className="py-6 text-sm text-ink-muted">This row could not be loaded: {read.error.message}</p>
+        <p className="py-6 text-sm text-ink-muted">{t("This row could not be loaded: {message}", { message: read.error.message })}</p>
       </Shelf>
     );
   }
@@ -160,7 +161,7 @@ export function PosterGrid({ entries }: { entries: DiscoverEntry[] }) {
 /** A tile with a name on it, for genres, studios and networks. */
 export function NameTile({ name, picture, to }: { name: string; picture?: string | undefined; to: ReactNode }) {
   return (
-    <div className="relative flex h-24 w-44 shrink-0 snap-start items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-accent/40 to-surface-raised ring-1 ring-line sm:h-28 sm:w-52">
+    <div className="relative flex h-24 w-44 shrink-0 snap-start items-center justify-center overflow-hidden rounded-xl bg-linear-to-br from-accent/40 to-surface-raised ring-1 ring-line sm:h-28 sm:w-52">
       {picture ? <img src={picture} alt="" loading="lazy" className="absolute inset-0 size-full object-cover opacity-40" /> : null}
       <span className="relative px-3 text-center text-base font-semibold drop-shadow">{name}</span>
       {to}

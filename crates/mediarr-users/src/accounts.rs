@@ -23,7 +23,7 @@ use crate::permissions;
 use crate::service::{Identity, Users};
 
 fn check_preferences(preferences: &UserPreferences) -> Result<()> {
-    if preferences.locale.len() > 20
+    if !mediarr_core::ui::is_language_tag(&preferences.locale)
         || preferences.discover_region.len() > 2
         || preferences.original_language.len() > 100
     {

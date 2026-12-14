@@ -6,7 +6,6 @@ import { uiSettings } from "./uiSettings";
 import type {
   Page,
   SubtitleBlacklistItem,
-  SubtitleHistoryItem,
   SubtitleHistoryStats,
   SubtitleLanguageOption,
   SubtitleModInfo,
@@ -17,8 +16,8 @@ import type {
   SubtitleSettings,
   SubtitleTitleOverview,
   SubtitleWantedCounts,
-  SubtitleWantedItem,
 } from "./api-types";
+import { t } from "@/lib/i18n";
 
 /** Rows on a page of the subtitle tables: the page size of the UI settings. */
 export function subtitlePageSize(): number {
@@ -68,47 +67,8 @@ export const subtitleProviderStatusQuery = () =>
 export const titleSubtitlesQuery = (titleId: number) =>
   queryOptions({ queryKey: ["subtitle", "title", titleId], queryFn: ({ signal }) => apiGet<SubtitleTitleOverview>(`/subtitle/title/${titleId}`, signal) });
 
-export interface SubtitleWantedView {
-  page: number;
-  kind: string;
-}
-
-export const subtitleWantedQuery = (view: SubtitleWantedView) =>
-  queryOptions({
-    queryKey: ["subtitleWanted", view, subtitlePageSize()],
-    queryFn: ({ signal }) =>
-      apiGet<Page<SubtitleWantedItem>>(withQuery("/subtitle/wanted", { page: view.page, pageSize: subtitlePageSize(), kind: view.kind }), signal),
-    placeholderData: keepPreviousData,
-  });
-
 export const subtitleWantedCountQuery = () =>
   queryOptions({ queryKey: ["subtitleWanted", "count"], queryFn: ({ signal }) => apiGet<SubtitleWantedCounts>("/subtitle/wanted/count", signal) });
-
-export interface SubtitleHistoryView {
-  page: number;
-  kind: string;
-  action: string;
-  provider: string;
-  titleId?: number;
-}
-
-export const subtitleHistoryQuery = (view: SubtitleHistoryView) =>
-  queryOptions({
-    queryKey: ["subtitleHistory", view, subtitlePageSize()],
-    queryFn: ({ signal }) =>
-      apiGet<Page<SubtitleHistoryItem>>(
-        withQuery("/subtitle/history", {
-          page: view.page,
-          pageSize: subtitlePageSize(),
-          kind: view.kind,
-          action: view.action,
-          provider: view.provider,
-          titleId: view.titleId,
-        }),
-        signal,
-      ),
-    placeholderData: keepPreviousData,
-  });
 
 export const subtitleStatsQuery = (days: number) =>
   queryOptions({
@@ -125,16 +85,16 @@ export const subtitleBlacklistQuery = (page: number) =>
 
 /** What each action of the history is called. */
 export const SUBTITLE_ACTIONS: Record<string, string> = {
-  downloaded: "Downloaded",
-  manual: "Manually downloaded",
-  upgraded: "Upgraded",
-  uploaded: "Uploaded",
-  deleted: "Deleted",
-  synced: "Synced",
-  translated: "Translated",
-  extracted: "Extracted",
-  modified: "Modified",
-  blacklisted: "Blacklisted",
+  downloaded: t("Downloaded"),
+  manual: t("Manually downloaded"),
+  upgraded: t("Upgraded"),
+  uploaded: t("Uploaded"),
+  deleted: t("Deleted"),
+  synced: t("Synced"),
+  translated: t("Translated"),
+  extracted: t("Extracted"),
+  modified: t("Modified"),
+  blacklisted: t("Blacklisted"),
 };
 
 /** `en:forced` as people read it, using the names the server gave. */

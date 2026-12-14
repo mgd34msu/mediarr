@@ -9,6 +9,7 @@ import { type Column, DataList } from "@/ui/DataList";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { Switch, TextField } from "@/ui/form";
+import { locale, t } from "@/lib/i18n";
 
 const REFRESH = ["appProfile", "indexer"];
 
@@ -37,7 +38,7 @@ function ProfileForm({ profile, start, others, onClose }: { profile: AppProfile 
   const taken = others.some((other) => other.id !== profile?.id && other.name.toLowerCase() === name.toLowerCase());
   const seedersText = draft.minimumSeeders.trim();
   const seeders = Number(seedersText);
-  const seedersError = seedersText === "" || !Number.isInteger(seeders) || seeders < 0 || seeders > 10_000 ? "A whole number from 0 to 10000." : undefined;
+  const seedersError = seedersText === "" || !Number.isInteger(seeders) || seeders < 0 || seeders > 10_000 ? t("A whole number from 0 to 10000.") : undefined;
   const input: AppProfileInput = {
     name,
     enableRss: draft.enableRss,
@@ -47,8 +48,8 @@ function ProfileForm({ profile, start, others, onClose }: { profile: AppProfile 
   };
   const save = useAction(() => (profile ? apiPut<AppProfile>(`/appprofile/${profile.id}`, input) : apiPost<AppProfile>("/appprofile", input)), {
     refresh: REFRESH,
-    done: (saved) => (profile ? `${saved.name} was saved` : `${saved.name} was added`),
-    failed: profile ? "The app profile was not saved." : "The app profile was not added.",
+    done: (saved) => (profile ? t("{name} was saved", { name: saved.name }) : t("{name} was added", { name: saved.name })),
+    failed: profile ? t("The app profile was not saved.") : t("The app profile was not added."),
     onDone: onClose,
   });
   const formId = "app-profile-form";
@@ -60,46 +61,46 @@ function ProfileForm({ profile, start, others, onClose }: { profile: AppProfile 
   return (
     <Dialog
       open
-      title={profile ? `Edit ${profile.name}` : "Add an app profile"}
+      title={profile ? t("Edit {name}", { name: profile.name }) : t("Add an app profile")}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending} disabled={!ready}>
-            {profile ? "Save" : "Add profile"}
+            {profile ? t("Save") : t("Add profile")}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit} className="flex flex-col gap-4" noValidate>
         <TextField
-          label="Name"
+          label={t("Name")}
           value={draft.name}
           required
-          error={taken ? "There is already an app profile with this name." : undefined}
+          error={taken ? t("There is already an app profile with this name.") : undefined}
           onChange={(event) => setDraft({ ...draft, name: event.target.value })}
           autoComplete="off"
         />
-        <Switch label="RSS" help="Indexers with this profile are checked for new releases regularly." checked={draft.enableRss} onChange={(enableRss) => setDraft({ ...draft, enableRss })} />
+        <Switch label={t("RSS")} help={t("Indexers with this profile are checked for new releases regularly.")} checked={draft.enableRss} onChange={(enableRss) => setDraft({ ...draft, enableRss })} />
         <Switch
-          label="Automatic search"
-          help="Indexers with this profile take part in searches Mediarr makes by itself."
+          label={t("Automatic search")}
+          help={t("Indexers with this profile take part in searches Mediarr makes by itself.")}
           checked={draft.enableAutomaticSearch}
           onChange={(enableAutomaticSearch) => setDraft({ ...draft, enableAutomaticSearch })}
         />
         <Switch
-          label="Interactive search"
-          help="Indexers with this profile take part in searches a person makes."
+          label={t("Interactive search")}
+          help={t("Indexers with this profile take part in searches a person makes.")}
           checked={draft.enableInteractiveSearch}
           onChange={(enableInteractiveSearch) => setDraft({ ...draft, enableInteractiveSearch })}
         />
         <TextField
-          label="Minimum seeders"
+          label={t("Minimum seeders")}
           type="number"
           inputMode="numeric"
           min={0}
           max={10_000}
-          help="The fewest seeders a torrent found through these indexers should have."
+          help={t("The fewest seeders a torrent found through these indexers should have.")}
           error={seedersError}
           value={draft.minimumSeeders}
           onChange={(event) => setDraft({ ...draft, minimumSeeders: event.target.value })}
@@ -112,11 +113,11 @@ function ProfileForm({ profile, start, others, onClose }: { profile: AppProfile 
 function Uses({ profile }: { profile: AppProfile }) {
   const uses: [boolean, string][] = [
     [profile.enableRss, "RSS"],
-    [profile.enableAutomaticSearch, "Automatic search"],
-    [profile.enableInteractiveSearch, "Interactive search"],
+    [profile.enableAutomaticSearch, t("Automatic search")],
+    [profile.enableInteractiveSearch, t("Interactive search")],
   ];
   const on = uses.filter(([enabled]) => enabled);
-  if (on.length === 0) return <Badge tone="warn">Not used for anything</Badge>;
+  if (on.length === 0) return <Badge tone="warn">{t("Not used for anything")}</Badge>;
   return (
     <span className="inline-flex flex-wrap gap-1 max-md:justify-end">
       {on.map(([, label]) => (
@@ -135,46 +136,46 @@ export function AppProfilesPage() {
   const [removing, setRemoving] = useState<AppProfile | null>(null);
   const remove = useAction((profile: AppProfile) => apiDelete(`/appprofile/${profile.id}`), {
     refresh: REFRESH,
-    done: (_, profile) => `${profile.name} was deleted`,
-    failed: "The app profile was not deleted.",
+    done: (_, profile) => t("{name} was deleted", { name: profile.name }),
+    failed: t("The app profile was not deleted."),
     onDone: () => setRemoving(null),
   });
 
   const columns: Column<AppProfile>[] = [
-    { id: "name", header: "App profile", primary: true, cell: (profile) => profile.name },
-    { id: "uses", header: "Used for", cell: (profile) => <Uses profile={profile} /> },
-    { id: "seeders", header: "Minimum seeders", align: "end", cell: (profile) => profile.minimumSeeders.toLocaleString() },
+    { id: "name", header: t("App profile"), primary: true, cell: (profile) => profile.name },
+    { id: "uses", header: t("Used for"), cell: (profile) => <Uses profile={profile} /> },
+    { id: "seeders", header: t("Minimum seeders"), align: "end", cell: (profile) => profile.minimumSeeders.toLocaleString(locale()) },
   ];
 
   return (
     <>
-      <p className="mb-4 max-w-2xl text-sm text-ink-muted">An app profile says which kinds of search the indexers that carry it take part in.</p>
+      <p className="mb-4 max-w-2xl text-sm text-ink-muted">{t("An app profile says which kinds of search the indexers that carry it take part in.")}</p>
       <div className="mb-4 flex justify-end">
         <Button variant="primary" icon="plus" busy={schema.isPending} disabled={schema.isError} onClick={() => setEditing("new")}>
-          Add app profile
+          {t("Add app profile")}
         </Button>
       </div>
       {schema.isError ? (
         <p role="alert" className="mb-4 text-sm text-danger">
-          What a new app profile starts as could not be loaded: {schema.error.message}
+          {t("What a new app profile starts as could not be loaded: {message}", { message: schema.error.message })}
         </p>
       ) : null}
-      <QueryView query={profiles} loading="Loading app profiles" failure="The app profiles could not be loaded.">
+      <QueryView query={profiles} loading={t("Loading app profiles")} failure={t("The app profiles could not be loaded.")}>
         {(list) =>
           list.length === 0 ? (
-            <EmptyState icon="settings" title="No app profiles yet">
-              Indexers use the default profile until one is added.
+            <EmptyState icon="settings" title={t("No app profiles yet")}>
+              {t("Indexers use the default profile until one is added.")}
             </EmptyState>
           ) : (
             <DataList
-              label="App profiles"
+              label={t("App profiles")}
               columns={columns}
               rows={list}
               rowKey={(profile) => profile.id}
               actions={(profile) => (
                 <>
-                  <IconButton icon="edit" label={`Edit ${profile.name}`} onClick={() => setEditing(profile)} />
-                  <IconButton icon="trash" label={`Delete ${profile.name}`} onClick={() => setRemoving(profile)} />
+                  <IconButton icon="edit" label={t("Edit {name}", { name: profile.name })} onClick={() => setEditing(profile)} />
+                  <IconButton icon="trash" label={t("Delete {name}", { name: profile.name })} onClick={() => setRemoving(profile)} />
                 </>
               )}
             />
@@ -191,14 +192,14 @@ export function AppProfilesPage() {
       ) : null}
       <ConfirmDialog
         open={removing !== null}
-        title={`Delete ${removing?.name ?? "this app profile"}?`}
-        confirmLabel="Delete app profile"
+        title={t("Delete {value}?", { value: removing?.name ?? t("this app profile") })}
+        confirmLabel={t("Delete app profile")}
         destructive
         busy={remove.isPending}
         onConfirm={() => void (removing && remove.mutate(removing))}
         onClose={() => setRemoving(null)}
       >
-        A profile indexers still use cannot be deleted, nor the last one there is; move the indexers to another profile first.
+        {t("A profile indexers still use cannot be deleted, nor the last one there is; move the indexers to another profile first.")}
       </ConfirmDialog>
     </>
   );

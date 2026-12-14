@@ -8,9 +8,10 @@ import type { GrabResult, Item, TitleDetail } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { cn } from "@/ui/cn";
-import { DataList } from "@/ui/DataList";
 import { Badge, Banner, EmptyState, ErrorState } from "@/ui/feedback";
 import { SelectField } from "@/ui/form";
+import { t, tn } from "@/lib/i18n";
+import { VirtualDataList } from "@/ui/VirtualDataList";
 
 const two = (value: number | null) => String(value ?? 0).padStart(2, "0");
 
@@ -20,11 +21,11 @@ function targets(kind: MediaReleaseKind, items: Item[]): { id: number; label: st
     const seasons = new Map(items.filter((item) => item.kind === "season").map((season) => [season.id, season]));
     const out: { id: number; label: string; group: string }[] = [];
     for (const season of [...seasons.values()].sort((a, b) => (a.number ?? 0) - (b.number ?? 0))) {
-      const group = season.number === 0 ? "Specials" : `Season ${season.number ?? "?"}`;
-      out.push({ id: season.id, label: `The whole of ${group.toLowerCase()}`, group });
+      const group = season.number === 0 ? t("Specials") : t("Season {number}", { number: season.number ?? "?" });
+      out.push({ id: season.id, label: t("The whole of {group}", { group: group.toLowerCase() }), group });
       const episodes = items.filter((item) => item.kind === "episode" && item.parentId === season.id).sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
       for (const episode of episodes) {
-        out.push({ id: episode.id, label: `S${two(season.number)}E${two(episode.number)}${episode.name ? ` ${episode.name}` : ""}`, group });
+        out.push({ id: episode.id, label: t("S{two}E{two2}{value}", { two: two(season.number), two2: two(episode.number), value: episode.name ? ` ${episode.name}` : "" }), group });
       }
     }
     return out;
@@ -33,15 +34,15 @@ function targets(kind: MediaReleaseKind, items: Item[]): { id: number; label: st
     return items
       .filter((item) => item.kind === "album")
       .sort((a, b) => a.name.localeCompare(b.name))
-      .map((album) => ({ id: album.id, label: album.name, group: "Albums" }));
+      .map((album) => ({ id: album.id, label: album.name, group: t("Albums") }));
   }
   return [];
 }
 
 function Status({ release }: { release: SearchedRelease }) {
-  if (release.approved) return <Badge tone="ok">Approved</Badge>;
-  if (release.temporarilyRejected) return <Badge tone="warn">Not yet</Badge>;
-  return <Badge tone="danger">Rejected</Badge>;
+  if (release.approved) return <Badge tone="ok">{t("Approved")}</Badge>;
+  if (release.temporarilyRejected) return <Badge tone="warn">{t("Not yet")}</Badge>;
+  return <Badge tone="danger">{t("Rejected")}</Badge>;
 }
 
 function TitleCell({ release }: { release: SearchedRelease }) {
@@ -59,9 +60,9 @@ function TitleCell({ release }: { release: SearchedRelease }) {
       {rejections.length > 0 ? (
         <details className="text-xs font-normal text-ink-muted">
           <summary className="cursor-pointer">
-            {rejections.length === 1 ? "1 reason" : `${rejections.length} reasons`} it is not taken
+            {tn("One reason it is not taken", "{count} reasons it is not taken", rejections.length)}
           </summary>
-          <ul className="mt-1 list-disc pl-5">
+          <ul className="mt-1 list-disc ps-5">
             {rejections.map((rejection) => (
               <li key={`${rejection.spec}:${rejection.reason}`} className={rejection.kind === "temporary" ? "text-warn" : "text-danger"}>
                 {rejection.reason}
@@ -88,7 +89,7 @@ function Formats({ release }: { release: SearchedRelease }) {
 
 function Peers({ release }: { release: SearchedRelease }) {
   const { candidate } = release.decision;
-  if (candidate.protocol !== "torrent") return <span className="text-ink-muted">Usenet</span>;
+  if (candidate.protocol !== "torrent") return <span className="text-ink-muted">{t("Usenet")}</span>;
   const seeders = candidate.release.seeders;
   const peers = candidate.release.peers;
   return (
@@ -104,8 +105,8 @@ function Results({ releases, onGrab, grabbing }: { releases: SearchedRelease[]; 
   const shown = showRejected ? releases : releases.filter((release) => release.approved || release.temporarilyRejected);
   if (releases.length === 0) {
     return (
-      <EmptyState icon="search" title="No releases found">
-        The indexers returned nothing for this search.
+      <EmptyState icon="search" title={t("No releases found")}>
+        {t("The indexers returned nothing for this search.")}
       </EmptyState>
     );
   }
@@ -113,51 +114,57 @@ function Results({ releases, onGrab, grabbing }: { releases: SearchedRelease[]; 
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-ink-muted">
-          {releases.length} found, {approved} approved. Best first.
+          {t("{length} found, {approved} approved. Best first.", { length: releases.length, approved })}
         </p>
         <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
           <input type="checkbox" checked={showRejected} onChange={(event) => setShowRejected(event.target.checked)} className="size-5 accent-(--color-accent)" />
-          Show rejected releases
+          {t("Show rejected releases")}
         </label>
       </div>
       {shown.length === 0 ? (
-        <p className="text-sm text-ink-muted">Every release was rejected. Show them to see why.</p>
+        <p className="text-sm text-ink-muted">{t("Every release was rejected. Show them to see why.")}</p>
       ) : (
-        <DataList
-          label="Releases found"
-          rows={shown}
+        <VirtualDataList
+          label={t("Releases found")}
+          count={shown.length}
+          rowAt={(index) => shown[index]}
+          resetKey={showRejected ? "all" : "approved"}
+          actionsWidth="8rem"
           rowKey={(release) => release.key}
           columns={[
-            { id: "title", header: "Release", primary: true, cell: (release) => <TitleCell release={release} /> },
-            { id: "status", header: "Status", cell: (release) => <Status release={release} /> },
-            { id: "indexer", header: "Indexer", cell: (release) => release.decision.candidate.indexer.name },
+            { id: "title", header: t("Release"), primary: true, cell: (release) => <TitleCell release={release} /> },
+            { id: "status", header: t("Status"), width: "8rem", cell: (release) => <Status release={release} /> },
+            { id: "indexer", header: t("Indexer"), width: "8rem", cell: (release) => release.decision.candidate.indexer.name },
             {
               id: "age",
-              header: "Age",
+              header: t("Age"),
+              width: "6rem",
               wideOnly: true,
               cell: (release) => {
                 const date = release.decision.candidate.release.publishDate;
-                return date ? <time dateTime={date} title={formatDateTime(date)}>{formatRelative(date)}</time> : <span className="text-ink-muted">unknown</span>;
+                return date ? <time dateTime={date} title={formatDateTime(date)}>{formatRelative(date)}</time> : <span className="text-ink-muted">{t("unknown")}</span>;
               },
             },
             {
               id: "size",
-              header: "Size",
+              header: t("Size"),
+              width: "6rem",
               align: "end",
               cell: (release) => {
                 const size = release.decision.candidate.release.size;
-                return size === null || size === undefined ? <span className="text-ink-muted">unknown</span> : formatBytes(size);
+                return size === null || size === undefined ? <span className="text-ink-muted">{t("unknown")}</span> : formatBytes(size);
               },
             },
-            { id: "quality", header: "Quality", cell: (release) => release.decision.candidate.parsed.quality.quality.name },
+            { id: "quality", header: t("Quality"), width: "8rem", cell: (release) => release.decision.candidate.parsed.quality.quality.name },
             {
               id: "languages",
-              header: "Languages",
+              header: t("Languages"),
+              width: "8rem",
               wideOnly: true,
-              cell: (release) => release.decision.candidate.languages.map((language) => language.name).join(", ") || <span className="text-ink-muted">unknown</span>,
+              cell: (release) => release.decision.candidate.languages.map((language) => language.name).join(", ") || <span className="text-ink-muted">{t("unknown")}</span>,
             },
-            { id: "formats", header: "Custom formats", wideOnly: true, cell: (release) => <Formats release={release} /> },
-            { id: "peers", header: "Peers", wideOnly: true, cell: (release) => <Peers release={release} /> },
+            { id: "formats", header: t("Custom formats"), width: "10rem", wideOnly: true, cell: (release) => <Formats release={release} /> },
+            { id: "peers", header: t("Peers"), width: "6rem", wideOnly: true, cell: (release) => <Peers release={release} /> },
           ]}
           actions={(release) => (
             <Button
@@ -165,9 +172,9 @@ function Results({ releases, onGrab, grabbing }: { releases: SearchedRelease[]; 
               icon="download"
               busy={grabbing === release.key}
               onClick={() => onGrab(release)}
-              aria-label={`Grab ${release.decision.candidate.release.title ?? release.decision.candidate.parsed.releaseTitle}`}
+              aria-label={t("Grab {value}", { value: release.decision.candidate.release.title ?? release.decision.candidate.parsed.releaseTitle })}
             >
-              Grab
+              {t("Grab")}
             </Button>
           )}
         />
@@ -180,19 +187,19 @@ function AutomaticOutcome({ result }: { result: AutomaticSearchResult }) {
   const tone = result.grabbed.length > 0 ? "ok" : result.failed.length > 0 ? "danger" : "warn";
   const title =
     result.grabbed.length > 0
-      ? `${result.grabbed.length === 1 ? "1 release was" : `${result.grabbed.length} releases were`} sent to a download client`
+      ? tn("One release was sent to a download client", "{count} releases were sent to a download client", result.grabbed.length)
       : result.failed.length > 0
-        ? "Approved releases could not be sent to a download client"
+        ? t("Approved releases could not be sent to a download client")
         : result.found === 0
-          ? "The indexers found nothing"
-          : "No release was good enough to grab";
+          ? t("The indexers found nothing")
+          : t("No release was good enough to grab");
   return (
     <Banner tone={tone} title={title}>
       <p>
-        {result.found} found, {result.approved} approved.
+        {t("{found} found, {approved} approved.", { found: result.found, approved: result.approved })}
       </p>
       {result.grabbed.length > 0 ? (
-        <ul className="mt-1 list-disc pl-5">
+        <ul className="mt-1 list-disc ps-5">
           {result.grabbed.map((name) => (
             <li key={name} className="wrap-anywhere">
               {name}
@@ -201,7 +208,7 @@ function AutomaticOutcome({ result }: { result: AutomaticSearchResult }) {
         </ul>
       ) : null}
       {result.failed.length > 0 ? (
-        <ul className="mt-1 list-disc pl-5 text-danger">
+        <ul className="mt-1 list-disc ps-5 text-danger">
           {result.failed.map((line) => (
             <li key={line} className="wrap-anywhere">
               {line}
@@ -234,13 +241,13 @@ function SearchPanel({ title, kind, initialItem }: { title: TitleDetail; kind: M
 
   const automatic = useAction((asked: ReleaseSearchRequest) => apiPost<AutomaticSearchResult>("/release/search/automatic", asked), {
     refresh: ["queue"],
-    failed: `The search for ${what} did not finish.`,
+    failed: t("The search for {what} did not finish.", { what }),
   });
   const interactive = useMutation({ mutationFn: (asked: ReleaseSearchRequest) => apiPost<SearchedRelease[]>("/release/search", asked) });
   const grab = useAction((release: SearchedRelease) => apiPost<GrabResult>("/release/grab", { key: release.key }), {
     refresh: ["queue", "grab"],
-    done: (result, release) => `${release.decision.candidate.release.title ?? release.decision.candidate.parsed.releaseTitle} was sent to ${result.downloadClient}`,
-    failed: "The release was not grabbed.",
+    done: (result, release) => t("{value} was sent to {downloadClient}", { value: release.decision.candidate.release.title ?? release.decision.candidate.parsed.releaseTitle, downloadClient: result.downloadClient }),
+    failed: t("The release was not grabbed."),
   });
 
   const run = (which: "automatic" | "interactive") => {
@@ -253,12 +260,12 @@ function SearchPanel({ title, kind, initialItem }: { title: TitleDetail; kind: M
   return (
     <section aria-labelledby="title-releases" className="mb-8">
       <h2 id="title-releases" className="mb-3 text-lg font-semibold">
-        Releases
+        {t("Releases")}
       </h2>
       <div className="mb-4 flex flex-wrap items-end gap-3 rounded-xl border border-line bg-surface p-4">
         {title.versions.length > 1 ? (
           <div className="min-w-48">
-            <SelectField label="Version" value={String(version?.id ?? "")} onChange={(event) => setVersionId(Number(event.target.value))}>
+            <SelectField label={t("Version")} value={String(version?.id ?? "")} onChange={(event) => setVersionId(Number(event.target.value))}>
               {title.versions.map((candidate) => (
                 <option key={candidate.id} value={candidate.id}>
                   {candidate.name}
@@ -269,8 +276,8 @@ function SearchPanel({ title, kind, initialItem }: { title: TitleDetail; kind: M
         ) : null}
         {choices.length > 0 ? (
           <div className="min-w-64 flex-1">
-            <SelectField label="Search for" value={itemId} onChange={(event) => setItemId(event.target.value)}>
-              <option value="">Everything of {title.name}</option>
+            <SelectField label={t("Search for")} value={itemId} onChange={(event) => setItemId(event.target.value)}>
+              <option value="">{t("Everything of {name}", { name: title.name })}</option>
               {groups.map((group) => (
                 <optgroup key={group} label={group}>
                   {choices
@@ -287,15 +294,15 @@ function SearchPanel({ title, kind, initialItem }: { title: TitleDetail; kind: M
         ) : null}
         <div className="flex flex-wrap gap-2">
           <Button icon="download" busy={automatic.isPending} disabled={interactive.isPending} onClick={() => run("automatic")}>
-            Automatic search
+            {t("Automatic search")}
           </Button>
           <Button variant="primary" icon="search" busy={interactive.isPending} disabled={automatic.isPending} onClick={() => run("interactive")}>
-            Interactive search
+            {t("Interactive search")}
           </Button>
         </div>
       </div>
       {automatic.data ? <AutomaticOutcome result={automatic.data} /> : null}
-      {interactive.error ? <ErrorState title={`The search for ${what} failed.`} error={interactive.error} onRetry={() => run("interactive")} /> : null}
+      {interactive.error ? <ErrorState title={t("The search for {what} failed.", { what })} error={interactive.error} onRetry={() => run("interactive")} /> : null}
       {interactive.data ? <Results releases={interactive.data} onGrab={(release) => grab.mutate(release)} grabbing={grab.isPending ? grab.variables?.key : undefined} /> : null}
     </section>
   );

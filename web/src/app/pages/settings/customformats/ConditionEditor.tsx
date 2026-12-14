@@ -3,6 +3,7 @@ import { IconButton } from "@/ui/Button";
 import { Badge } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import type { ConditionDraft, FieldValue } from "./conditions";
+import { t } from "@/lib/i18n";
 
 function FieldControl({
   field,
@@ -15,7 +16,7 @@ function FieldControl({
   error: string | undefined;
   onChange: (value: FieldValue) => void;
 }) {
-  const help = [field.helpText, field.unit ? `In ${field.unit}.` : ""].filter(Boolean).join(" ") || undefined;
+  const help = [field.helpText, field.unit ? t("In {unit}.", { unit: field.unit }) : ""].filter(Boolean).join(" ") || undefined;
   switch (field.type) {
     case "checkbox":
       return <Switch label={field.label} help={help} checked={value === true} onChange={onChange} />;
@@ -90,15 +91,15 @@ export function ConditionEditor({
   const label = schema?.label ?? draft.implementation;
   return (
     <fieldset className="flex flex-col gap-3 rounded-lg border border-line p-3" data-testid="custom-format-condition">
-      <legend className="sr-only">{`${label} condition ${draft.name}`}</legend>
+      <legend className="sr-only">{t("{label} condition {name}", { label, name: draft.name })}</legend>
       <div className="flex items-center justify-between gap-2">
         <Badge tone="accent">{label}</Badge>
         <div className="flex gap-1">
-          <IconButton icon="plus" label={`Duplicate ${draft.name || label}`} onClick={onDuplicate} />
-          <IconButton icon="trash" label={`Remove ${draft.name || label}`} onClick={onRemove} />
+          <IconButton icon="plus" label={t("Duplicate {value}", { value: draft.name || label })} onClick={onDuplicate} />
+          <IconButton icon="trash" label={t("Remove {value}", { value: draft.name || label })} onClick={onRemove} />
         </div>
       </div>
-      <TextField label="Name" value={draft.name} error={errors?.[""]} onChange={(event) => onChange({ ...draft, name: event.target.value })} autoComplete="off" required />
+      <TextField label={t("Name")} value={draft.name} error={errors?.[""]} onChange={(event) => onChange({ ...draft, name: event.target.value })} autoComplete="off" required />
       {schema?.fields.map((field) => (
         <FieldControl
           key={field.name}
@@ -108,10 +109,10 @@ export function ConditionEditor({
           onChange={(value) => onChange({ ...draft, values: { ...draft.values, [field.name]: value } })}
         />
       ))}
-      <Switch label="Negate" help="The condition holds when it does not match." checked={draft.negate} onChange={(negate) => onChange({ ...draft, negate })} />
+      <Switch label={t("Negate")} help={t("The condition holds when it does not match.")} checked={draft.negate} onChange={(negate) => onChange({ ...draft, negate })} />
       <Switch
-        label="Required"
-        help="The format matches only when this condition holds. Of the conditions that are not required, at least one of each kind must hold."
+        label={t("Required")}
+        help={t("The format matches only when this condition holds. Of the conditions that are not required, at least one of each kind must hold.")}
         checked={draft.required}
         onChange={(required) => onChange({ ...draft, required })}
       />

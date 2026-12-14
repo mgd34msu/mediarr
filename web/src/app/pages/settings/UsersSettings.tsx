@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { TagPicker } from "@/app/TagPicker";
-import { apiDelete, apiPost, apiPut } from "@/lib/api";
+import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
 import { formatRelative } from "@/lib/format";
 import { mediaTypesQuery, rootFoldersQuery, settingsQuery } from "@/lib/queries";
 import { requestBlocklistQuery, requestRulesQuery, SLIDER_LABEL, slidersQuery } from "@/lib/requests";
@@ -22,6 +22,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { PermissionEditor } from "../users/Permissions";
+import { t } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface p-4";
 
@@ -55,11 +56,12 @@ function AuthForm({ stored }: { stored: AuthSettings }) {
   const [draft, setDraft] = useState<AuthSettings>(stored);
   const [proxies, setProxies] = useState(stored.trustedProxies.join(", "));
   const [networks, setNetworks] = useState(stored.trustedNetworks.join(", "));
+  const [allowed, setAllowed] = useState(stored.oidcAllowed.join(", "));
   const set = (change: Partial<AuthSettings>) => setDraft({ ...draft, ...change });
-  const save = useAction(() => apiPut<AuthSettings>("/settings/auth", { ...draft, trustedProxies: list(proxies), trustedNetworks: list(networks) }), {
+  const save = useAction(() => apiPut<AuthSettings>("/settings/auth", { ...draft, trustedProxies: list(proxies), trustedNetworks: list(networks), oidcAllowed: list(allowed) }), {
     refresh: ["settings/auth", "authStatus"],
-    done: () => "The sign-in settings were saved",
-    failed: "The sign-in settings were not saved.",
+    done: () => t("The sign-in settings were saved"),
+    failed: t("The sign-in settings were not saved."),
   });
   return (
     <form
@@ -71,73 +73,167 @@ function AuthForm({ stored }: { stored: AuthSettings }) {
       noValidate
     >
       <div className="grid gap-4 sm:grid-cols-2">
-        <SelectField label="How people sign in" value={draft.method} onChange={(event) => set({ method: event.target.value as AuthSettings["method"] })}>
-          <option value="forms">The sign-in page</option>
-          <option value="basic">The sign-in page, and the browser's own (Basic)</option>
-          <option value="external">A proxy in front signs them in (header)</option>
-          <option value="none">Nobody signs in: everyone is the owner</option>
+        <SelectField label={t("How people sign in")} value={draft.method} onChange={(event) => set({ method: event.target.value as AuthSettings["method"] })}>
+          <option value="forms">{t("The sign-in page")}</option>
+          <option value="basic">{t("The sign-in page, and the browser's own (Basic)")}</option>
+          <option value="external">{t("A proxy in front signs them in (header)")}</option>
+          <option value="oidc">{t("Single sign-on with an OpenID Connect provider")}</option>
+          <option value="none">{t("Nobody signs in: everyone is the owner")}</option>
         </SelectField>
-        <SelectField label="Signing in is needed" value={draft.required} onChange={(event) => set({ required: event.target.value as AuthSettings["required"] })}>
-          <option value="enabled">From everywhere</option>
-          <option value="disabledForLocalAddresses">Except from this network (as the owner)</option>
-          <option value="disabledForLocalhost">Except from this machine (as the owner)</option>
+        <SelectField label={t("Signing in is needed")} value={draft.required} onChange={(event) => set({ required: event.target.value as AuthSettings["required"] })}>
+          <option value="enabled">{t("From everywhere")}</option>
+          <option value="disabledForLocalAddresses">{t("Except from this network (as the owner)")}</option>
+          <option value="disabledForLocalhost">{t("Except from this machine (as the owner)")}</option>
         </SelectField>
       </div>
       {draft.required === "disabledForLocalAddresses" ? (
         <div className="grid gap-4 sm:grid-cols-2">
           <TextField
-            label="Further trusted networks"
-            help="Addresses or networks, separated by commas, that count as this network too, such as a VPN's 10.8.0.0/24."
+            label={t("Further trusted networks")}
+            help={t("Addresses or networks, separated by commas, that count as this network too, such as a VPN's 10.8.0.0/24.")}
             value={networks}
             onChange={(event) => setNetworks(event.target.value)}
           />
           <Switch
-            label="Trust carrier-grade NAT addresses"
-            help="100.64.0.0/10, the addresses Tailscale and some providers give out."
+            label={t("Trust carrier-grade NAT addresses")}
+            help={t("100.64.0.0/10, the addresses Tailscale and some providers give out.")}
             checked={draft.trustCgnatAddresses}
             onChange={(trustCgnatAddresses) => set({ trustCgnatAddresses })}
           />
         </div>
       ) : null}
       <TextField
-        label="Trusted proxies"
-        help="Addresses or networks, separated by commas, whose X-Forwarded-For, X-Forwarded-Proto and sign-in header are believed. Empty: none."
+        label={t("Trusted proxies")}
+        help={t("Addresses or networks, separated by commas, whose X-Forwarded-For, X-Forwarded-Proto and sign-in header are believed. Empty: none.")}
         value={proxies}
         onChange={(event) => setProxies(event.target.value)}
       />
       {draft.method === "external" ? (
         <div className="grid gap-4 sm:grid-cols-2">
-          <TextField label="Header with the user name" value={draft.externalUserHeader} onChange={(event) => set({ externalUserHeader: event.target.value })} />
-          <Switch label="Make users the proxy names" help="Off, only existing users get in." checked={draft.externalCreateUsers} onChange={(externalCreateUsers) => set({ externalCreateUsers })} />
+          <TextField label={t("Header with the user name")} value={draft.externalUserHeader} onChange={(event) => set({ externalUserHeader: event.target.value })} />
+          <Switch label={t("Make users the proxy names")} help={t("Off, only existing users get in.")} checked={draft.externalCreateUsers} onChange={(externalCreateUsers) => set({ externalCreateUsers })} />
         </div>
       ) : null}
       <fieldset className="grid gap-2 sm:grid-cols-2">
-        <legend className="mb-2 text-sm font-medium">Ways to sign in on the sign-in page</legend>
-        <Switch label="Mediarr accounts" help="The owner can always sign in with a password." checked={draft.localLogin} onChange={(localLogin) => set({ localLogin })} />
-        <Switch label="Plex" checked={draft.plexLogin} onChange={(plexLogin) => set({ plexLogin })} />
-        <Switch label="Jellyfin" help="With the first Jellyfin media server." checked={draft.jellyfinLogin} onChange={(jellyfinLogin) => set({ jellyfinLogin })} />
-        <Switch label="Emby" help="With the first Emby media server." checked={draft.embyLogin} onChange={(embyLogin) => set({ embyLogin })} />
+        <legend className="mb-2 text-sm font-medium">{t("Ways to sign in on the sign-in page")}</legend>
+        <Switch label={t("Mediarr accounts")} help={t("The owner can always sign in with a password.")} checked={draft.localLogin} onChange={(localLogin) => set({ localLogin })} />
+        <Switch label={t("Plex")} checked={draft.plexLogin} onChange={(plexLogin) => set({ plexLogin })} />
+        <Switch label={t("Jellyfin")} help={t("With the first Jellyfin media server.")} checked={draft.jellyfinLogin} onChange={(jellyfinLogin) => set({ jellyfinLogin })} />
+        <Switch label={t("Emby")} help={t("With the first Emby media server.")} checked={draft.embyLogin} onChange={(embyLogin) => set({ embyLogin })} />
+        <Switch label={t("Single sign-on (OpenID Connect)")} help={t("With the provider set up below.")} checked={draft.oidcLogin} onChange={(oidcLogin) => set({ oidcLogin })} />
       </fieldset>
+      {draft.method === "oidc" || draft.oidcLogin ? (
+        <fieldset className="grid gap-4 sm:grid-cols-2">
+          <legend className="mb-2 text-sm font-medium">{t("Single sign-on")}</legend>
+          <TextField
+            label={t("Issuer")}
+            help={t("The provider's address, starting with https://, whose /.well-known/openid-configuration describes it.")}
+            value={draft.oidcIssuer}
+            onChange={(event) => set({ oidcIssuer: event.target.value })}
+            autoComplete="off"
+          />
+          <TextField label={t("Client ID")} value={draft.oidcClientId} onChange={(event) => set({ oidcClientId: event.target.value })} autoComplete="off" />
+          <TextField
+            label={t("Scopes")}
+            help={t("Separated by spaces; openid among them.")}
+            value={draft.oidcScopes}
+            onChange={(event) => set({ oidcScopes: event.target.value })}
+            autoComplete="off"
+          />
+          <TextField
+            label={t("Redirect address")}
+            help={t("Where the provider sends people back to; register it with the provider. Empty: the application URL followed by /api/v1/auth/oidc/callback.")}
+            value={draft.oidcRedirectUrl}
+            onChange={(event) => set({ oidcRedirectUrl: event.target.value })}
+            autoComplete="off"
+          />
+          <TextField
+            label={t("Client secret file")}
+            help={t("A file on the server to read the client secret from, instead of the one kept below.")}
+            value={draft.oidcClientSecretFile}
+            onChange={(event) => set({ oidcClientSecretFile: event.target.value })}
+            autoComplete="off"
+          />
+          <TextField
+            label={t("Who may sign in")}
+            help={t("Verified email addresses or subjects at the provider, separated by commas. Empty: anyone whose verified email is that of a user here.")}
+            value={allowed}
+            onChange={(event) => setAllowed(event.target.value)}
+            autoComplete="off"
+          />
+          <Switch
+            label={t("Make users of those allowed")}
+            help={t("Someone allowed who is not a user yet becomes one, with the permissions below. Off, only existing users get in.")}
+            checked={draft.oidcCreateUsers}
+            onChange={(oidcCreateUsers) => set({ oidcCreateUsers })}
+          />
+        </fieldset>
+      ) : null}
       <Switch
-        label="Let in new media server users"
-        help="Someone with access to a media server signs in and becomes a user. Off, only imported users can."
+        label={t("Let in new media server users")}
+        help={t("Someone with access to a media server signs in and becomes a user. Off, only imported users can.")}
         checked={draft.newMediaServerUsers}
         onChange={(newMediaServerUsers) => set({ newMediaServerUsers })}
       />
       <TextField
-        label="Days a session lasts"
+        label={t("Days a session lasts")}
         inputMode="numeric"
         value={String(draft.sessionDays)}
         onChange={(event) => set({ sessionDays: numberOrNull(event.target.value) ?? 0 })}
       />
       <div>
-        <h3 className="mb-2 text-sm font-medium">What new users may do</h3>
+        <h3 className="mb-2 text-sm font-medium">{t("What new users may do")}</h3>
         <PermissionEditor value={draft.defaultPermissions} onChange={(defaultPermissions) => set({ defaultPermissions })} />
       </div>
       <div className="flex justify-end gap-2">
-        <Button onClick={() => setDraft(stored)}>Discard</Button>
+        <Button onClick={() => setDraft(stored)}>{t("Discard")}</Button>
         <Button variant="primary" type="submit" busy={save.isPending}>
-          Save
+          {t("Save")}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+interface SecretState {
+  set: boolean;
+}
+
+/** The OpenID Connect client secret: kept apart from the sign-in settings, never shown. */
+function OidcSecret() {
+  const state = useQuery({ queryKey: ["settings/authSecrets"], queryFn: ({ signal }) => apiGet<SecretState>("/system/oidc/secret", signal) });
+  const [secret, setSecret] = useState("");
+  const save = useAction((value: string) => apiPut<SecretState>("/system/oidc/secret", { password: value }), {
+    refresh: ["settings/authSecrets", "authStatus"],
+    done: (_, value) => (value === "" ? t("The client secret was removed") : t("The client secret was saved")),
+    failed: t("The client secret was not saved."),
+    onDone: () => setSecret(""),
+  });
+  return (
+    <form
+      className={`${card} mt-4 flex flex-col gap-4`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        save.mutate(secret);
+      }}
+      noValidate
+    >
+      <TextField
+        label={t("OIDC client secret")}
+        help={state.data?.set ? t("A secret is kept. Type a new one to replace it.") : t("Empty for a provider that takes none (a public client).")}
+        type="password"
+        autoComplete="new-password"
+        value={secret}
+        onChange={(event) => setSecret(event.target.value)}
+      />
+      <div className="flex justify-end gap-2">
+        {state.data?.set ? (
+          <Button busy={save.isPending && save.variables === ""} onClick={() => save.mutate("")}>
+            {t("Remove secret")}
+          </Button>
+        ) : null}
+        <Button variant="primary" type="submit" busy={save.isPending && save.variables !== ""} disabled={secret === ""}>
+          {t("Save secret")}
         </Button>
       </div>
     </form>
@@ -166,8 +262,8 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
   const set = (change: Partial<MediaRequestSettings>) => setDraft({ ...draft, ...change });
   const save = useAction(() => apiPut<MediaRequestSettings>("/settings/requests", draft), {
     refresh: ["settings/requests", "discover"],
-    done: () => "The request settings were saved",
-    failed: "The request settings were not saved.",
+    done: () => t("The request settings were saved"),
+    failed: t("The request settings were not saved."),
   });
   return (
     <form
@@ -179,16 +275,16 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
       noValidate
     >
       <div className={`${card} grid gap-4 sm:grid-cols-2`}>
-        <Switch label="Seasons can be requested one by one" checked={draft.partialRequests} onChange={(partialRequests) => set({ partialRequests })} />
-        <Switch label="Specials can be requested" checked={draft.allowSpecials} onChange={(allowSpecials) => set({ allowSpecials })} />
-        <Switch label="Hide what is available on Discover" checked={draft.hideAvailable} onChange={(hideAvailable) => set({ hideAvailable })} />
-        <Switch label="Hide what is blocklisted on Discover" checked={draft.hideBlocklisted} onChange={(hideBlocklisted) => set({ hideBlocklisted })} />
-        <TextField label="Region of Discover" help="ISO 3166-1, as US." value={draft.discoverRegion} onChange={(event) => set({ discoverRegion: event.target.value.trim().toUpperCase() })} />
-        <TextField label="Language of Discover" help="ISO 639-1, as en." value={draft.discoverLanguage} onChange={(event) => set({ discoverLanguage: event.target.value.trim() })} />
-        <TextField label="Only titles first made in" help="ISO 639-1 codes separated by |. Empty: all." value={draft.originalLanguage} onChange={(event) => set({ originalLanguage: event.target.value.trim() })} />
+        <Switch label={t("Seasons can be requested one by one")} checked={draft.partialRequests} onChange={(partialRequests) => set({ partialRequests })} />
+        <Switch label={t("Specials can be requested")} checked={draft.allowSpecials} onChange={(allowSpecials) => set({ allowSpecials })} />
+        <Switch label={t("Hide what is available on Discover")} checked={draft.hideAvailable} onChange={(hideAvailable) => set({ hideAvailable })} />
+        <Switch label={t("Hide what is blocklisted on Discover")} checked={draft.hideBlocklisted} onChange={(hideBlocklisted) => set({ hideBlocklisted })} />
+        <TextField label={t("Region of Discover")} help={t("ISO 3166-1, as US.")} value={draft.discoverRegion} onChange={(event) => set({ discoverRegion: event.target.value.trim().toUpperCase() })} />
+        <TextField label={t("Language of Discover")} help={t("ISO 639-1, as en.")} value={draft.discoverLanguage} onChange={(event) => set({ discoverLanguage: event.target.value.trim() })} />
+        <TextField label={t("Only titles first made in")} help={t("ISO 639-1 codes separated by |. Empty: all.")} value={draft.originalLanguage} onChange={(event) => set({ originalLanguage: event.target.value.trim() })} />
         <TextField
-          label="Days finished requests are kept"
-          help="Available or declined requests older than this are removed. 0 keeps them."
+          label={t("Days finished requests are kept")}
+          help={t("Available or declined requests older than this are removed. 0 keeps them.")}
           inputMode="numeric"
           value={String(draft.cleanupDays)}
           onChange={(event) => set({ cleanupDays: numberOrNull(event.target.value) ?? 0 })}
@@ -200,7 +296,7 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
         const usable = (folders.data ?? []).filter((folder) => folder.mediaType === type.id);
         const folderSelect = (label: string, value: number | null, onChange: (value: number | null) => void) => (
           <SelectField label={label} value={value === null ? "" : String(value)} onChange={(event) => onChange(numberOrNull(event.target.value))}>
-            <option value="">The first root folder</option>
+            <option value="">{t("The first root folder")}</option>
             {usable.map((folder) => (
               <option key={folder.id} value={folder.id}>
                 {folder.name || folder.path}
@@ -211,21 +307,21 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
         return (
           <fieldset key={type.id} className={`${card} flex flex-col gap-4`}>
             <legend className="px-1 text-base font-semibold">{type.plural}</legend>
-            <Switch label={`${type.plural} can be requested`} checked={media.enabled} onChange={(enabled) => change({ enabled })} />
+            <Switch label={t("{plural} can be requested", { plural: type.plural })} checked={media.enabled} onChange={(enabled) => change({ enabled })} />
             <div className="grid gap-4 sm:grid-cols-2">
-              <TextField label="Version" help="The version requests go to." value={media.versionName} onChange={(event) => change({ versionName: event.target.value })} />
-              {folderSelect("Root folder", media.rootFolderId, (rootFolderId) => change({ rootFolderId }))}
-              <TextField label="Quality profile id" inputMode="numeric" value={media.profileId === null ? "" : String(media.profileId)} onChange={(event) => change({ profileId: numberOrNull(event.target.value) })} />
-              <Switch label="Search when approved" checked={media.searchOnApprove} onChange={(searchOnApprove) => change({ searchOnApprove })} />
+              <TextField label={t("Version")} help={t("The version requests go to.")} value={media.versionName} onChange={(event) => change({ versionName: event.target.value })} />
+              {folderSelect(t("Root folder"), media.rootFolderId, (rootFolderId) => change({ rootFolderId }))}
+              <TextField label={t("Quality profile id")} inputMode="numeric" value={media.profileId === null ? "" : String(media.profileId)} onChange={(event) => change({ profileId: numberOrNull(event.target.value) })} />
+              <Switch label={t("Search when approved")} checked={media.searchOnApprove} onChange={(searchOnApprove) => change({ searchOnApprove })} />
               <TextField
-                label="Requests each user may make"
-                help="0 is no limit."
+                label={t("Requests each user may make")}
+                help={t("0 is no limit.")}
                 inputMode="numeric"
                 value={String(media.quota.limit)}
                 onChange={(event) => change({ quota: { ...media.quota, limit: numberOrNull(event.target.value) ?? 0 } })}
               />
               <TextField
-                label="In this many days"
+                label={t("In this many days")}
                 inputMode="numeric"
                 value={String(media.quota.days)}
                 onChange={(event) => change({ quota: { ...media.quota, days: numberOrNull(event.target.value) ?? 1 } })}
@@ -234,18 +330,18 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
             <TagPicker value={media.tags} onChange={(tags) => change({ tags })} />
             {type.id !== "artist" ? (
               <>
-                <Switch label="A 4K version can be requested" checked={media.fourKEnabled} onChange={(fourKEnabled) => change({ fourKEnabled })} />
+                <Switch label={t("A 4K version can be requested")} checked={media.fourKEnabled} onChange={(fourKEnabled) => change({ fourKEnabled })} />
                 {media.fourKEnabled ? (
                   <div className="grid gap-4 sm:grid-cols-2">
-                    <TextField label="4K version" value={media.fourKVersionName} onChange={(event) => change({ fourKVersionName: event.target.value })} />
-                    {folderSelect("4K root folder", media.fourKRootFolderId, (fourKRootFolderId) => change({ fourKRootFolderId }))}
+                    <TextField label={t("4K version")} value={media.fourKVersionName} onChange={(event) => change({ fourKVersionName: event.target.value })} />
+                    {folderSelect(t("4K root folder"), media.fourKRootFolderId, (fourKRootFolderId) => change({ fourKRootFolderId }))}
                     <TextField
-                      label="4K quality profile id"
+                      label={t("4K quality profile id")}
                       inputMode="numeric"
                       value={media.fourKProfileId === null ? "" : String(media.fourKProfileId)}
                       onChange={(event) => change({ fourKProfileId: numberOrNull(event.target.value) })}
                     />
-                    <TagPicker label="4K tags" value={media.fourKTags} onChange={(fourKTags) => change({ fourKTags })} />
+                    <TagPicker label={t("4K tags")} value={media.fourKTags} onChange={(fourKTags) => change({ fourKTags })} />
                   </div>
                 ) : null}
               </>
@@ -254,9 +350,9 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
         );
       })}
       <div className="flex justify-end gap-2">
-        <Button onClick={() => setDraft(stored)}>Discard</Button>
+        <Button onClick={() => setDraft(stored)}>{t("Discard")}</Button>
         <Button variant="primary" type="submit" busy={save.isPending}>
-          Save
+          {t("Save")}
         </Button>
       </div>
     </form>
@@ -300,42 +396,42 @@ function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose:
   });
   const save = useAction(() => (rule ? apiPut(`/request/rule/${rule.id}`, body()) : apiPost("/request/rule", body())), {
     refresh: ["mediaRequestRule"],
-    done: () => "The rule was saved",
-    failed: "The rule was not saved.",
+    done: () => t("The rule was saved"),
+    failed: t("The rule was not saved."),
     onDone: onClose,
   });
   return (
     <Dialog
       open
-      title={rule ? `Change ${rule.name}` : "Add a request rule"}
+      title={rule ? t("Change {name}", { name: rule.name }) : t("Add a request rule")}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={save.isPending} disabled={draft.name.trim() === ""} onClick={() => save.mutate(undefined)}>
-            Save
+            {t("Save")}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-4">
-        <TextField label="Name" value={draft.name} onChange={(event) => set({ name: event.target.value })} />
-        <SelectField label="For" value={draft.mediaType} onChange={(event) => set({ mediaType: event.target.value, rootFolderId: null })}>
+        <TextField label={t("Name")} value={draft.name} onChange={(event) => set({ name: event.target.value })} />
+        <SelectField label={t("For")} value={draft.mediaType} onChange={(event) => set({ mediaType: event.target.value, rootFolderId: null })}>
           {(mediaTypes.data ?? []).map((type) => (
             <option key={type.id} value={type.id}>
               {type.plural}
             </option>
           ))}
         </SelectField>
-        <p className="text-sm text-ink-muted">The rule applies to requests that match everything given below; empty matches all. The most specific rule wins.</p>
-        <TextField label="Genres" help="Separated by commas, as Animation, Documentary." value={genres} onChange={(event) => setGenres(event.target.value)} />
-        <TextField label="Original languages" help="ISO 639-1 codes, separated by commas, as ja." value={languages} onChange={(event) => setLanguages(event.target.value)} />
-        <TextField label="Keywords" help="Separated by commas, as anime." value={keywords} onChange={(event) => setKeywords(event.target.value)} />
-        <TextField label="User ids" help="Separated by commas. Empty: every user." value={users} onChange={(event) => setUsers(event.target.value)} />
-        <h3 className="text-sm font-semibold">Then</h3>
-        <TextField label="Version" help="Empty: the request's version." value={draft.versionName ?? ""} onChange={(event) => set({ versionName: event.target.value || null })} />
-        <SelectField label="Root folder" value={draft.rootFolderId === null ? "" : String(draft.rootFolderId)} onChange={(event) => set({ rootFolderId: numberOrNull(event.target.value) })}>
-          <option value="">Unchanged</option>
+        <p className="text-sm text-ink-muted">{t("The rule applies to requests that match everything given below; empty matches all. The most specific rule wins.")}</p>
+        <TextField label={t("Genres")} help={t("Separated by commas, as Animation, Documentary.")} value={genres} onChange={(event) => setGenres(event.target.value)} />
+        <TextField label={t("Original languages")} help={t("ISO 639-1 codes, separated by commas, as ja.")} value={languages} onChange={(event) => setLanguages(event.target.value)} />
+        <TextField label={t("Keywords")} help={t("Separated by commas, as anime.")} value={keywords} onChange={(event) => setKeywords(event.target.value)} />
+        <TextField label={t("User ids")} help={t("Separated by commas. Empty: every user.")} value={users} onChange={(event) => setUsers(event.target.value)} />
+        <h3 className="text-sm font-semibold">{t("Then")}</h3>
+        <TextField label={t("Version")} help={t("Empty: the request's version.")} value={draft.versionName ?? ""} onChange={(event) => set({ versionName: event.target.value || null })} />
+        <SelectField label={t("Root folder")} value={draft.rootFolderId === null ? "" : String(draft.rootFolderId)} onChange={(event) => set({ rootFolderId: numberOrNull(event.target.value) })}>
+          <option value="">{t("Unchanged")}</option>
           {(folders.data ?? [])
             .filter((folder) => folder.mediaType === draft.mediaType)
             .map((folder) => (
@@ -344,9 +440,9 @@ function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose:
               </option>
             ))}
         </SelectField>
-        <TextField label="Quality profile id" inputMode="numeric" value={draft.profileId === null ? "" : String(draft.profileId)} onChange={(event) => set({ profileId: numberOrNull(event.target.value) })} />
+        <TextField label={t("Quality profile id")} inputMode="numeric" value={draft.profileId === null ? "" : String(draft.profileId)} onChange={(event) => set({ profileId: numberOrNull(event.target.value) })} />
         <TagPicker value={draft.tags} onChange={(tags) => set({ tags })} />
-        <Switch label="Approve by itself" checked={draft.autoApprove} onChange={(autoApprove) => set({ autoApprove })} />
+        <Switch label={t("Approve by itself")} checked={draft.autoApprove} onChange={(autoApprove) => set({ autoApprove })} />
       </div>
     </Dialog>
   );
@@ -356,18 +452,18 @@ function Rules() {
   const rules = useQuery(requestRulesQuery());
   const [editing, setEditing] = useState<MediaRequestRule | "new" | null>(null);
   const [deleting, setDeleting] = useState<MediaRequestRule | null>(null);
-  const remove = useAction((id: number) => apiDelete(`/request/rule/${id}`), { refresh: ["mediaRequestRule"], done: () => "The rule was removed", failed: "The rule was not removed.", onDone: () => setDeleting(null) });
+  const remove = useAction((id: number) => apiDelete(`/request/rule/${id}`), { refresh: ["mediaRequestRule"], done: () => t("The rule was removed"), failed: t("The rule was not removed."), onDone: () => setDeleting(null) });
   return (
-    <Section title="Request rules" about="Send requests that match, for example of anime or of one user, to another root folder, profile or version, or approve them by themselves.">
+    <Section title={t("Request rules")} about={t("Send requests that match, for example of anime or of one user, to another root folder, profile or version, or approve them by themselves.")}>
       <div>
         <Button icon="plus" onClick={() => setEditing("new")}>
-          Add a rule
+          {t("Add a rule")}
         </Button>
       </div>
-      <QueryView query={rules} loading="Loading rules" failure="The rules could not be loaded." compact>
+      <QueryView query={rules} loading={t("Loading rules")} failure={t("The rules could not be loaded.")} compact>
         {(all) =>
           all.length === 0 ? (
-            <p className="text-sm text-ink-muted">No rules.</p>
+            <p className="text-sm text-ink-muted">{t("No rules.")}</p>
           ) : (
             <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
               {all.map((rule) => (
@@ -378,9 +474,9 @@ function Rules() {
                       {[rule.mediaType, ...rule.genres, ...rule.languages, ...rule.keywords, rule.users.length > 0 ? `${rule.users.length} users` : null].filter(Boolean).join(" · ")}
                     </p>
                   </div>
-                  {rule.autoApprove ? <Badge tone="ok">Approves</Badge> : null}
-                  <IconButton icon="edit" label={`Change ${rule.name}`} onClick={() => setEditing(rule)} />
-                  <IconButton icon="trash" label={`Remove ${rule.name}`} onClick={() => setDeleting(rule)} />
+                  {rule.autoApprove ? <Badge tone="ok">{t("Approves")}</Badge> : null}
+                  <IconButton icon="edit" label={t("Change {name}", { name: rule.name })} onClick={() => setEditing(rule)} />
+                  <IconButton icon="trash" label={t("Remove {name}", { name: rule.name })} onClick={() => setDeleting(rule)} />
                 </li>
               ))}
             </ul>
@@ -390,14 +486,14 @@ function Rules() {
       {editing ? <RuleDialog rule={editing === "new" ? null : editing} onClose={() => setEditing(null)} /> : null}
       <ConfirmDialog
         open={deleting !== null}
-        title={`Remove ${deleting?.name ?? "the rule"}?`}
-        confirmLabel="Remove"
+        title={t("Remove {value}?", { value: deleting?.name ?? t("the rule") })}
+        confirmLabel={t("Remove")}
         destructive
         busy={remove.isPending}
         onConfirm={() => deleting && remove.mutate(deleting.id)}
         onClose={() => setDeleting(null)}
       >
-        Requests already made are not changed.
+        {t("Requests already made are not changed.")}
       </ConfirmDialog>
     </Section>
   );
@@ -405,13 +501,13 @@ function Rules() {
 
 function Blocklist() {
   const blocked = useQuery(requestBlocklistQuery());
-  const unblock = useAction((id: number) => apiDelete(`/request/blocklist/${id}`), { refresh: ["mediaRequestBlock"], done: () => "It can be requested again", failed: "It was not taken off the blocklist." });
+  const unblock = useAction((id: number) => apiDelete(`/request/blocklist/${id}`), { refresh: ["mediaRequestBlock"], done: () => t("It can be requested again"), failed: t("It was not taken off the blocklist.") });
   return (
-    <Section title="Request blocklist" about="Titles nobody can request. Titles are put here from their page on Discover.">
-      <QueryView query={blocked} loading="Loading the blocklist" failure="The blocklist could not be loaded." compact>
+    <Section title={t("Request blocklist")} about={t("Titles nobody can request. Titles are put here from their page on Discover.")}>
+      <QueryView query={blocked} loading={t("Loading the blocklist")} failure={t("The blocklist could not be loaded.")} compact>
         {(all) =>
           all.length === 0 ? (
-            <p className="text-sm text-ink-muted">Nothing is blocklisted.</p>
+            <p className="text-sm text-ink-muted">{t("Nothing is blocklisted.")}</p>
           ) : (
             <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
               {all.map((entry) => (
@@ -423,7 +519,7 @@ function Blocklist() {
                     </p>
                   </div>
                   <Button variant="quiet" onClick={() => unblock.mutate(entry.id)}>
-                    Allow again
+                    {t("Allow again")}
                   </Button>
                 </li>
               ))}
@@ -438,15 +534,15 @@ function Blocklist() {
 const CUSTOM_KINDS: DiscoverSliderKind[] = ["movieKeyword", "seriesKeyword", "movieGenre", "seriesGenre", "studio", "network", "search", "movieStreaming", "seriesStreaming"];
 
 const DATA_HELP: Partial<Record<DiscoverSliderKind, string>> = {
-  movieKeyword: "The TMDB keyword id.",
-  seriesKeyword: "The TMDB keyword id.",
-  movieGenre: "The TMDB genre id.",
-  seriesGenre: "The TMDB genre id.",
-  studio: "The TMDB company id.",
-  network: "The TMDB network id.",
-  search: "The words to search for.",
-  movieStreaming: "Region and TMDB provider id, as US:8.",
-  seriesStreaming: "Region and TMDB provider id, as US:8.",
+  movieKeyword: t("The TMDB keyword id."),
+  seriesKeyword: t("The TMDB keyword id."),
+  movieGenre: t("The TMDB genre id."),
+  seriesGenre: t("The TMDB genre id."),
+  studio: t("The TMDB company id."),
+  network: t("The TMDB network id."),
+  search: t("The words to search for."),
+  movieStreaming: t("Region and TMDB provider id, as US:8."),
+  seriesStreaming: t("Region and TMDB provider id, as US:8."),
 };
 
 function SliderDialog({ slider, onClose }: { slider: DiscoverSlider | null; onClose: () => void }) {
@@ -455,32 +551,32 @@ function SliderDialog({ slider, onClose }: { slider: DiscoverSlider | null; onCl
   const [data, setData] = useState(slider?.data ?? "");
   const save = useAction(
     () => (slider ? apiPut(`/discover/slider/${slider.id}`, { kind, title, data, enabled: slider.enabled }) : apiPost("/discover/slider", { kind, title, data, enabled: true })),
-    { refresh: ["discoverSlider"], done: () => "The row was saved", failed: "The row was not saved.", onDone: onClose },
+    { refresh: ["discoverSlider"], done: () => t("The row was saved"), failed: t("The row was not saved."), onDone: onClose },
   );
   return (
     <Dialog
       open
-      title={slider ? "Change the row" : "Add a row"}
+      title={slider ? t("Change the row") : t("Add a row")}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={save.isPending} disabled={title.trim() === "" || data.trim() === ""} onClick={() => save.mutate(undefined)}>
-            Save
+            {t("Save")}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-4">
-        <SelectField label="What it shows" value={kind} onChange={(event) => setKind(event.target.value as DiscoverSliderKind)}>
+        <SelectField label={t("What it shows")} value={kind} onChange={(event) => setKind(event.target.value as DiscoverSliderKind)}>
           {CUSTOM_KINDS.map((one) => (
             <option key={one} value={one}>
               {SLIDER_LABEL[one]}
             </option>
           ))}
         </SelectField>
-        <TextField label="Title" value={title} onChange={(event) => setTitle(event.target.value)} />
-        <TextField label="Which" help={DATA_HELP[kind]} value={data} onChange={(event) => setData(event.target.value)} />
+        <TextField label={t("Title")} value={title} onChange={(event) => setTitle(event.target.value)} />
+        <TextField label={t("Which")} help={DATA_HELP[kind]} value={data} onChange={(event) => setData(event.target.value)} />
       </div>
     </Dialog>
   );
@@ -491,24 +587,24 @@ function Sliders() {
   const [editing, setEditing] = useState<DiscoverSlider | "new" | null>(null);
   const order = useAction((all: DiscoverSlider[]) => apiPut("/discover/slider/order", { sliders: all.map((one) => ({ id: one.id, enabled: one.enabled })) }), {
     refresh: ["discoverSlider"],
-    failed: "The rows were not changed.",
+    failed: t("The rows were not changed."),
   });
-  const remove = useAction((id: number) => apiDelete(`/discover/slider/${id}`), { refresh: ["discoverSlider"], done: () => "The row was removed", failed: "The row was not removed." });
-  const reset = useAction(() => apiPost("/discover/slider/reset"), { refresh: ["discoverSlider"], done: () => "The rows are as they were at first", failed: "The rows were not reset." });
+  const remove = useAction((id: number) => apiDelete(`/discover/slider/${id}`), { refresh: ["discoverSlider"], done: () => t("The row was removed"), failed: t("The row was not removed.") });
+  const reset = useAction(() => apiPost("/discover/slider/reset"), { refresh: ["discoverSlider"], done: () => t("The rows are as they were at first"), failed: t("The rows were not reset.") });
   return (
-    <Section title="Discover rows" about="The rows of Discover, in their order. Turned off rows are not shown.">
+    <Section title={t("Discover rows")} about={t("The rows of Discover, in their order. Turned off rows are not shown.")}>
       <div className="flex gap-2">
         <Button icon="plus" onClick={() => setEditing("new")}>
-          Add a row
+          {t("Add a row")}
         </Button>
         <Button icon="refresh" busy={reset.isPending} onClick={() => reset.mutate(undefined)}>
-          Reset
+          {t("Reset")}
         </Button>
       </div>
-      <QueryView query={sliders} loading="Loading rows" failure="The rows could not be loaded." compact>
+      <QueryView query={sliders} loading={t("Loading rows")} failure={t("The rows could not be loaded.")} compact>
         {(all) =>
           all.length === 0 ? (
-            <EmptyState icon="compass" title="No rows" />
+            <EmptyState icon="compass" title={t("No rows")} />
           ) : (
             <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
               {all.map((slider, index) => {
@@ -536,12 +632,12 @@ function Sliders() {
                         ) : null}
                       </span>
                     </label>
-                    <IconButton icon="back" className="rotate-90" label="Move up" disabled={index === 0} onClick={() => move(-1)} />
-                    <IconButton icon="forward" className="rotate-90" label="Move down" disabled={index === all.length - 1} onClick={() => move(1)} />
+                    <IconButton icon="back" className="rotate-90" label={t("Move up")} disabled={index === 0} onClick={() => move(-1)} />
+                    <IconButton icon="forward" className="rotate-90" label={t("Move down")} disabled={index === all.length - 1} onClick={() => move(1)} />
                     {!slider.builtin ? (
                       <>
-                        <IconButton icon="edit" label="Change" onClick={() => setEditing(slider)} />
-                        <IconButton icon="trash" label="Remove" onClick={() => remove.mutate(slider.id)} />
+                        <IconButton icon="edit" label={t("Change")} onClick={() => setEditing(slider)} />
+                        <IconButton icon="trash" label={t("Remove")} onClick={() => remove.mutate(slider.id)} />
                       </>
                     ) : null}
                   </li>
@@ -558,18 +654,23 @@ function Sliders() {
 
 /** Settings › Users: signing in, what new users may do, requests, rules, blocklist and Discover. */
 export function UsersSettingsPage() {
-  usePageTitle("Users", "Settings");
+  usePageTitle(t("Users"), t("Settings"));
   const auth = useQuery(settingsQuery<AuthSettings>("auth"));
   const requests = useQuery(settingsQuery<MediaRequestSettings>("requests"));
   return (
     <div className="flex flex-col gap-10">
-      <Section title="Signing in">
-        <QueryView query={auth} loading="Loading the sign-in settings" failure="The sign-in settings could not be loaded.">
-          {(stored) => <AuthForm key={JSON.stringify(stored)} stored={stored} />}
+      <Section title={t("Signing in")}>
+        <QueryView query={auth} loading={t("Loading the sign-in settings")} failure={t("The sign-in settings could not be loaded.")}>
+          {(stored) => (
+            <>
+              <AuthForm key={JSON.stringify(stored)} stored={stored} />
+              {stored.method === "oidc" || stored.oidcLogin ? <OidcSecret /> : null}
+            </>
+          )}
         </QueryView>
       </Section>
-      <Section title="Requests">
-        <QueryView query={requests} loading="Loading the request settings" failure="The request settings could not be loaded.">
+      <Section title={t("Requests")}>
+        <QueryView query={requests} loading={t("Loading the request settings")} failure={t("The request settings could not be loaded.")}>
           {(stored) => <RequestForm key={JSON.stringify(stored)} stored={stored} />}
         </QueryView>
       </Section>

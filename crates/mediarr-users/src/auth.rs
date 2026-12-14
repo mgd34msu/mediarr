@@ -362,6 +362,7 @@ impl Users {
             jellyfin_server: jellyfin,
             emby_server: emby,
             signed_in,
+            ui_language: self.inner.core.settings().get::<mediarr_core::ui::UiSettings>().ui_language,
         })
     }
 

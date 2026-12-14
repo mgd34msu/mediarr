@@ -35,6 +35,7 @@ pub mod scheduler;
 pub mod settings;
 pub mod tags;
 pub mod text;
+pub mod ui;
 
 pub use app::{Background, Core};
 pub use error::{Error, Result};

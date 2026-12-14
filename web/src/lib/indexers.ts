@@ -1,3 +1,4 @@
+import { formatAmount } from "@/lib/format";
 // What the indexer pages read, and the rules they share: how a setting is shown and sent, and
 // how a release is described.
 
@@ -27,6 +28,7 @@ import type {
   TagChange,
   TestOutcome,
 } from "./api-types";
+import { locale, t } from "@/lib/i18n";
 
 export type {
   AppProfile,
@@ -100,17 +102,6 @@ export interface HistoryView {
   eventType: "" | "query" | "rss" | "grab" | "auth";
 }
 
-export const historyQuery = (view: HistoryView) =>
-  queryOptions({
-    queryKey: ["indexerHistory", "page", view],
-    queryFn: ({ signal }) => {
-      const params = new URLSearchParams({ page: String(view.page), pageSize: String(HISTORY_PAGE_SIZE) });
-      if (view.eventType) params.set("eventType", view.eventType);
-      return apiGet<HistoryPage>(`/history?${params.toString()}`, signal);
-    },
-    placeholderData: keepPreviousData,
-  });
-
 /** The identifiers and details a search can narrow to, as typed: empty where not given. */
 export interface SearchDetails {
   imdbId: string;
@@ -154,8 +145,8 @@ export interface SearchView {
 export function detailProblem(key: keyof SearchDetails, value: string): string | undefined {
   const text = value.trim();
   if (text === "") return undefined;
-  if (NUMERIC_DETAILS.has(key)) return /^\d+$/.test(text) ? undefined : "A whole number.";
-  if (key === "imdbId") return /^(tt)?\d+$/i.test(text) ? undefined : "An IMDb id, such as tt0111161.";
+  if (NUMERIC_DETAILS.has(key)) return /^\d+$/.test(text) ? undefined : t("A whole number.");
+  if (key === "imdbId") return /^(tt)?\d+$/i.test(text) ? undefined : t("An IMDb id, such as tt0111161.");
   return undefined;
 }
 
@@ -302,10 +293,10 @@ export function proxyInputOf(source: ProxyResource, draft: ProxyDraft): ProxyInp
 
 /** "1 day", "3 hours": how long ago a release was published. */
 export function releaseAge(hours: number): string {
-  if (hours < 1) return `${Math.max(0, Math.round(hours * 60))} min`;
-  if (hours < 48) return `${Math.round(hours)} h`;
-  const days = Math.round(hours / 24);
-  return `${days.toLocaleString()} ${days === 1 ? "day" : "days"}`;
+  const short = (value: number, unit: "minute" | "hour") => new Intl.NumberFormat(locale(), { style: "unit", unit, unitDisplay: "short" }).format(value);
+  if (hours < 1) return short(Math.max(0, Math.round(hours * 60)), "minute");
+  if (hours < 48) return short(Math.round(hours), "hour");
+  return formatAmount(Math.round(hours / 24), "day");
 }
 
 /** Where the categories of a release are shown: the most specific name of each. */
@@ -325,15 +316,15 @@ export function filterSchema(list: IndexerSchema[], text: string, protocol: "" |
   );
 }
 
-export const PRIVACY_LABEL: Record<string, string> = { public: "Public", semiPrivate: "Semi-private", private: "Private" };
+export const PRIVACY_LABEL: Record<string, string> = { public: t("Public"), semiPrivate: t("Semi-private"), private: t("Private") };
 export const FLAG_LABEL: Record<IndexerFlag, string> = {
-  internal: "Internal",
-  exclusive: "Exclusive",
-  freeleech: "Freeleech",
-  neutralleech: "Neutral leech",
-  halfleech: "Half leech",
-  scene: "Scene",
-  doubleupload: "Double upload",
+  internal: t("Internal"),
+  exclusive: t("Exclusive"),
+  freeleech: t("Freeleech"),
+  neutralleech: t("Neutral leech"),
+  halfleech: t("Half leech"),
+  scene: t("Scene"),
+  doubleupload: t("Double upload"),
 };
 
-export const PROTOCOL_LABEL: Record<string, string> = { torrent: "Torrent", usenet: "Usenet" };
+export const PROTOCOL_LABEL: Record<string, string> = { torrent: t("Torrent"), usenet: t("Usenet") };

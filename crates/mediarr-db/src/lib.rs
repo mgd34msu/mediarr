@@ -18,6 +18,7 @@
 
 mod backup;
 mod instance;
+mod source;
 mod time;
 mod write;
 
@@ -38,6 +39,7 @@ pub use instance::{
     InstanceLock, SAFE_MODE_TABLE, SafeModeMark, lock_instance, safe_mode_marked, sqlite_lock_file,
 };
 pub use sea_orm;
+pub use source::SourceDb;
 pub use sea_orm_migration;
 pub use time::{Timestamp, now};
 pub use write::{Txn, WRITE_ATTEMPTS, WriteError, engine_code, expect_rows, is_collision};
@@ -140,6 +142,9 @@ pub enum Error {
     Db(#[from] DbErr),
     #[error("invalid database configuration: {0}")]
     Config(String),
+    /// A database of another application that is to be read cannot be.
+    #[error("{0}")]
+    Source(String),
     #[error("database file: {0}")]
     Fs(#[from] mediarr_fs::FsError),
     #[error("migration {name} failed: {source}")]

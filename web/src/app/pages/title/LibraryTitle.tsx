@@ -1,3 +1,5 @@
+import { cn } from "@/ui/cn";
+import { moduleOf } from "@/app/media/registry";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
@@ -26,6 +28,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge } from "@/ui/feedback";
 import { Switch } from "@/ui/form";
 import { Artwork } from "../MetadataSearch";
+import { t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 const REFRESH = ["title", "mediaFile", "history"];
@@ -37,7 +40,7 @@ export function TitleHero({ title, type, actions, children }: { title: Title; ty
   const poster = pickDataImage(images, "poster", "cover", "thumb");
   const logo = pickDataImage(images, "clearlogo", "logo");
   const runtime = dataText(title, "runtime");
-  const facts = [title.year, runtime ? formatRuntime(Number(runtime)) || `${runtime} min` : undefined, dataText(title, "certification"), dataText(title, "status")].filter(
+  const facts = [title.year, runtime ? formatRuntime(Number(runtime)) || t("{minutes} mins", { minutes: runtime }) : undefined, dataText(title, "certification"), dataText(title, "status")].filter(
     (fact) => fact !== undefined && fact !== null && fact !== "",
   );
   const ratings = dataRatings(title);
@@ -48,15 +51,16 @@ export function TitleHero({ title, type, actions, children }: { title: Title; ty
       {backdrop ? (
         <>
           <img src={pictureSrc(backdrop.url)} alt="" className="absolute inset-0 size-full object-cover" />
-          <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/85 to-canvas/40" />
+          <div className="absolute inset-0 bg-linear-to-t from-canvas via-canvas/85 to-canvas/40" />
+          <div className="absolute inset-0 bg-linear-to-r from-canvas/80 to-transparent rtl:bg-linear-to-l" />
         </>
       ) : (
-        <div className="absolute inset-0 bg-surface" />
+        <div className="absolute inset-0 bg-linear-to-br from-accent/20 via-surface to-canvas rtl:bg-linear-to-bl" />
       )}
       <div className="relative flex flex-col gap-6 px-4 pt-24 pb-6 sm:flex-row sm:items-end sm:px-6 sm:pt-40">
-        <Artwork src={poster ? pictureSrc(poster.url, 500) : undefined} alt="" icon={type.icon} className="aspect-[2/3] w-36 shrink-0 shadow-xl sm:w-48" />
+        <Artwork src={poster ? pictureSrc(poster.url, 500) : undefined} alt="" icon={type.icon} className={cn(moduleOf(type).artwork === "square" ? "aspect-square w-40 sm:w-56" : "aspect-[2/3] w-36 sm:w-48", "shrink-0 shadow-xl")} />
         <div className="min-w-0 flex-1">
-          {logo ? <img src={pictureSrc(logo.url, 70)} alt="" className="mb-3 h-12 w-auto max-w-full object-contain object-left sm:h-16" /> : null}
+          {logo ? <img src={pictureSrc(logo.url, 70)} alt="" className="mb-3 h-12 w-auto max-w-full object-contain object-left sm:h-16 rtl:object-right" /> : null}
           <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{title.name}</h1>
           {facts.length > 0 ? <p className="mt-2 text-ink-muted">{facts.join(" · ")}</p> : null}
           {tagline ? <p className="mt-2 text-ink-muted italic">{tagline}</p> : null}
@@ -87,19 +91,19 @@ export function TitleFacts({ title, type, area }: { title: Title; type: MediaTyp
     .map((field): [string, ReactNode] => [field.label, dataText(title, field.key) ?? null])
     .filter(([, value]) => value !== null);
   const original = dataText(title, "originalTitle");
-  if (original && original !== title.name) rows.unshift(["Original title", original]);
+  if (original && original !== title.name) rows.unshift([t("Original title"), original]);
   const language = dataText(title, "originalLanguage");
-  if (language) rows.push(["Original language", language]);
+  if (language) rows.push([t("Original language"), language]);
   if (collection) {
     rows.push([
-      "Collection",
+      t("Collection"),
       <Link key="collection" to="/$area/collections" params={{ area }} className="text-accent underline-offset-4 hover:underline">
         {collection.title}
       </Link>,
     ]);
   }
   const ids = Object.entries(title.links);
-  if (ids.length > 0) rows.push(["Identifiers", ids.map(([scheme, id]) => `${scheme} ${id}`).join(", ")]);
+  if (ids.length > 0) rows.push([t("Identifiers"), ids.map(([scheme, id]) => `${scheme} ${id}`).join(", ")]);
   if (rows.length === 0) return null;
   return (
     <dl className={`${card} mb-8 grid gap-x-6 gap-y-3 p-4 sm:grid-cols-2 lg:grid-cols-3`}>
@@ -120,7 +124,7 @@ export function TitleCast({ title }: { title: Title }) {
   return (
     <section aria-labelledby="title-cast" className="mb-8">
       <h2 id="title-cast" className="mb-3 text-lg font-semibold">
-        Cast
+        {t("Cast")}
       </h2>
       <ul className="-mx-4 flex snap-x gap-3 overflow-x-auto px-4 pb-2 sm:-mx-6 sm:px-6">
         {cast.map((credit, index) => (
@@ -153,15 +157,15 @@ export function TitleFiles({ title }: { title: TitleDetail }) {
   const [removing, setRemoving] = useState<MediaFile | null>(null);
   const remove = useAction((file: MediaFile) => apiDelete(`/file/${file.id}`), {
     refresh: REFRESH,
-    done: (_, file) => `${file.relativePath} was deleted`,
-    failed: "The file was not deleted.",
+    done: (_, file) => t("{relativePath} was deleted", { relativePath: file.relativePath }),
+    failed: t("The file was not deleted."),
     onDone: () => setRemoving(null),
   });
   const versions = new Map(title.versions.map((version) => [version.id, version.name]));
   const columns: Column<MediaFile>[] = [
     {
       id: "path",
-      header: "File",
+      header: t("File"),
       primary: true,
       cell: (file) => (
         <span className="wrap-anywhere">
@@ -170,43 +174,43 @@ export function TitleFiles({ title }: { title: TitleDetail }) {
         </span>
       ),
     },
-    { id: "quality", header: "Quality", cell: (file) => <Badge tone="accent">{file.qualityName}</Badge> },
-    { id: "media", header: "Media", wideOnly: true, cell: mediaText },
-    { id: "languages", header: "Languages", wideOnly: true, cell: (file) => file.languages.join(", ") },
-    { id: "group", header: "Group", wideOnly: true, cell: (file) => file.releaseGroup ?? "" },
-    { id: "score", header: "Score", wideOnly: true, cell: (file) => (file.customFormatScore === 0 ? "" : file.customFormatScore) },
-    { id: "size", header: "Size", align: "end", cell: (file) => formatBytes(file.size) },
+    { id: "quality", header: t("Quality"), cell: (file) => <Badge tone="accent">{file.qualityName}</Badge> },
+    { id: "media", header: t("Media"), wideOnly: true, cell: mediaText },
+    { id: "languages", header: t("Languages"), wideOnly: true, cell: (file) => file.languages.join(", ") },
+    { id: "group", header: t("Group"), wideOnly: true, cell: (file) => file.releaseGroup ?? "" },
+    { id: "score", header: t("Score"), wideOnly: true, cell: (file) => (file.customFormatScore === 0 ? "" : file.customFormatScore) },
+    { id: "size", header: t("Size"), align: "end", cell: (file) => formatBytes(file.size) },
   ];
   return (
     <section aria-labelledby="title-files" className="mb-8">
       <h2 id="title-files" className="mb-3 text-lg font-semibold">
-        Files
+        {t("Files")}
       </h2>
-      <QueryView query={files} loading="Loading the files" failure="The files could not be loaded." compact>
+      <QueryView query={files} loading={t("Loading the files")} failure={t("The files could not be loaded.")} compact>
         {(list) =>
           list.length === 0 ? (
-            <p className={`${card} p-4 text-sm text-ink-muted`}>Nothing is on disk for this yet.</p>
+            <p className={`${card} p-4 text-sm text-ink-muted`}>{t("Nothing is on disk for this yet.")}</p>
           ) : (
             <DataList
-              label="Files"
+              label={t("Files")}
               columns={columns}
               rows={list}
               rowKey={(file) => file.id}
-              actions={(file) => <IconButton icon="trash" label={`Delete ${file.relativePath}`} onClick={() => setRemoving(file)} />}
+              actions={(file) => <IconButton icon="trash" label={t("Delete {relativePath}", { relativePath: file.relativePath })} onClick={() => setRemoving(file)} />}
             />
           )
         }
       </QueryView>
       <ConfirmDialog
         open={removing !== null}
-        title="Delete this file?"
-        confirmLabel="Delete file"
+        title={t("Delete this file?")}
+        confirmLabel={t("Delete file")}
         destructive
         busy={remove.isPending}
         onConfirm={() => removing && remove.mutate(removing)}
         onClose={() => setRemoving(null)}
       >
-        {removing?.path} is deleted from disk, into the recycle bin when one is set in Media management.
+        {t("{path} is deleted from disk, into the recycle bin when one is set in Media management.", { path: removing?.path })}
       </ConfirmDialog>
     </section>
   );
@@ -231,43 +235,43 @@ export function TitleHistory({ titleId }: { titleId: number }) {
   const history = useQuery(titleHistoryQuery(titleId));
   const [open, setOpen] = useState<MediaHistoryRecord | null>(null);
   const columns: Column<MediaHistoryRecord>[] = [
-    { id: "event", header: "Event", cell: (record) => <Badge tone={eventTone(record)}>{EVENT_LABEL[record.eventType] ?? record.eventType}</Badge> },
-    { id: "source", header: "Release or file", primary: true, cell: (record) => <span className="wrap-anywhere">{record.sourceTitle}</span> },
-    { id: "quality", header: "Quality", wideOnly: true, cell: (record) => record.qualityName ?? "" },
-    { id: "date", header: "When", cell: (record) => <time dateTime={record.date}>{formatRelative(record.date)}</time> },
+    { id: "event", header: t("Event"), cell: (record) => <Badge tone={eventTone(record)}>{EVENT_LABEL[record.eventType] ?? record.eventType}</Badge> },
+    { id: "source", header: t("Release or file"), primary: true, cell: (record) => <span className="wrap-anywhere">{record.sourceTitle}</span> },
+    { id: "quality", header: t("Quality"), wideOnly: true, cell: (record) => record.qualityName ?? "" },
+    { id: "date", header: t("When"), cell: (record) => <time dateTime={record.date}>{formatRelative(record.date)}</time> },
   ];
   return (
     <section aria-labelledby="title-history" className="mb-8">
       <h2 id="title-history" className="mb-3 text-lg font-semibold">
-        History
+        {t("History")}
       </h2>
-      <QueryView query={history} loading="Loading the history" failure="The history could not be loaded." compact>
+      <QueryView query={history} loading={t("Loading the history")} failure={t("The history could not be loaded.")} compact>
         {(page) =>
           page.records.length === 0 ? (
-            <p className={`${card} p-4 text-sm text-ink-muted`}>Nothing has happened to this yet.</p>
+            <p className={`${card} p-4 text-sm text-ink-muted`}>{t("Nothing has happened to this yet.")}</p>
           ) : (
             <DataList
-              label="History"
+              label={t("History")}
               columns={columns}
               rows={page.records}
               rowKey={(record) => record.id}
-              actions={(record) => <IconButton icon="info" label={`Details of ${record.sourceTitle}`} onClick={() => setOpen(record)} />}
+              actions={(record) => <IconButton icon="info" label={t("Details of {sourceTitle}", { sourceTitle: record.sourceTitle })} onClick={() => setOpen(record)} />}
             />
           )
         }
       </QueryView>
       {open ? (
-        <Dialog open title={EVENT_LABEL[open.eventType] ?? open.eventType} onClose={() => setOpen(null)} footer={<Button onClick={() => setOpen(null)}>Close</Button>}>
+        <Dialog open title={EVENT_LABEL[open.eventType] ?? open.eventType} onClose={() => setOpen(null)} footer={<Button onClick={() => setOpen(null)}>{t("Close")}</Button>}>
           <dl className="grid gap-3 text-sm">
             {(
               [
-                ["Release or file", open.sourceTitle],
-                ["When", formatDateTime(open.date)],
-                ["Quality", open.qualityName],
-                ["Languages", open.languages.join(", ")],
-                ["Custom formats", open.customFormats.join(", ")],
-                ["Custom format score", open.customFormatScore ? String(open.customFormatScore) : ""],
-                ["Download id", open.downloadId],
+                [t("Release or file"), open.sourceTitle],
+                [t("When"), formatDateTime(open.date)],
+                [t("Quality"), open.qualityName],
+                [t("Languages"), open.languages.join(", ")],
+                [t("Custom formats"), open.customFormats.join(", ")],
+                [t("Custom format score"), open.customFormatScore ? String(open.customFormatScore) : ""],
+                [t("Download id"), open.downloadId],
                 ...Object.entries(open.data),
               ] as [string, string | null][]
             )
@@ -291,34 +295,34 @@ export function RenameDialog({ title, onClose }: { title: TitleDetail; onClose: 
   const [skipped, setSkipped] = useState<Set<number>>(() => new Set());
   const rename = useAction((fileIds: number[]) => apiPost<number>(`/title/${title.id}/rename`, { fileIds }), {
     refresh: REFRESH,
-    done: (count) => `${count} ${count === 1 ? "file was" : "files were"} renamed`,
-    failed: "The files were not renamed.",
+    done: (count) => tn("One file was renamed", "{count} files were renamed", count),
+    failed: t("The files were not renamed."),
     onDone: onClose,
   });
   const chosen = (preview.data ?? []).filter((entry) => !skipped.has(entry.fileId));
   return (
     <Dialog
       open
-      title={`Rename files of ${title.name}`}
+      title={t("Rename files of {name}", { name: title.name })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={rename.isPending} disabled={chosen.length === 0} onClick={() => rename.mutate(chosen.map((entry) => entry.fileId))}>
-            Rename {chosen.length > 0 ? chosen.length : ""}
+            {chosen.length > 0 ? t("Rename {count}", { count: chosen.length }) : t("Rename")}
           </Button>
         </>
       }
     >
-      <QueryView query={preview} loading="Working out the new names" failure="The new names could not be worked out." compact>
+      <QueryView query={preview} loading={t("Working out the new names")} failure={t("The new names could not be worked out.")} compact>
         {(entries: RenamePreview[]) =>
           entries.length === 0 ? (
-            <p className="text-sm text-ink-muted">Every file already has the name the naming settings give it.</p>
+            <p className="text-sm text-ink-muted">{t("Every file already has the name the naming settings give it.")}</p>
           ) : (
             <ul className="flex flex-col gap-3">
               {entries.map((entry) => (
                 <li key={entry.fileId}>
-                  <label className="flex cursor-pointer items-start gap-3" aria-label={`Rename ${entry.existingPath}`}>
+                  <label className="flex cursor-pointer items-start gap-3" aria-label={t("Rename {existingPath}", { existingPath: entry.existingPath })}>
                     <input
                       type="checkbox"
                       className="mt-1 size-5 shrink-0 accent-(--color-accent)"
@@ -349,48 +353,48 @@ export function RenameDialog({ title, onClose }: { title: TitleDetail; onClose: 
 export function DeleteTitleDialog({ title, type, onClose, onDeleted }: { title: TitleDetail; type: MediaTypeDescriptor; onClose: () => void; onDeleted: () => void }) {
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [exclude, setExclude] = useState(false);
-  // Films and artists are removed by their own routes, which also delete files and exclude.
-  const movie = type.id === "movie" || type.id === "artist";
+  // Some types are removed by their own routes, which also delete files and exclude.
+  const ownRemoval = moduleOf(type).ownRemoval;
   const remove = useAction(
     () =>
-      movie
+      ownRemoval
         ? apiDelete(`/${type.api}/${title.id}?deleteFiles=${deleteFiles}&addImportExclusion=${exclude}`)
         : apiDelete(`/title/${title.id}`),
     {
       refresh: REFRESH,
-      done: () => `${title.name} was removed from the library`,
-      failed: `${title.name} was not removed.`,
+      done: () => t("{name} was removed from the library", { name: title.name }),
+      failed: t("{name} was not removed.", { name: title.name }),
       onDone: onDeleted,
     },
   );
   return (
     <Dialog
       open
-      title={`Remove ${title.name}?`}
+      title={t("Remove {name}?", { name: title.name })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="danger" busy={remove.isPending} onClick={() => remove.mutate(undefined)}>
-            Remove {type.titleLabel.toLowerCase()}
+            {t("Remove {titleLabel}", { titleLabel: type.titleLabel.toLowerCase() })}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-3">
-        <p className="text-sm">Mediarr forgets this {type.titleLabel.toLowerCase()}, its versions and what it monitors.</p>
-        {movie ? (
+        <p className="text-sm">{t("Mediarr forgets this {titleLabel}, its versions and what it monitors.", { titleLabel: type.titleLabel.toLowerCase() })}</p>
+        {ownRemoval ? (
           <>
             <Switch
-              label="Delete its folders"
-              help="The folders and every file in them are deleted, into the recycle bin when one is set."
+              label={t("Delete its folders")}
+              help={t("The folders and every file in them are deleted, into the recycle bin when one is set.")}
               checked={deleteFiles}
               onChange={setDeleteFiles}
             />
-            <Switch label="Keep import lists from adding it again" help="It goes on the import list exclusions." checked={exclude} onChange={setExclude} />
+            <Switch label={t("Keep import lists from adding it again")} help={t("It goes on the import list exclusions.")} checked={exclude} onChange={setExclude} />
           </>
         ) : (
-          <p className="text-sm text-ink-muted">Files on disk are left as they are.</p>
+          <p className="text-sm text-ink-muted">{t("Files on disk are left as they are.")}</p>
         )}
       </div>
     </Dialog>
@@ -401,7 +405,7 @@ export function DeleteTitleDialog({ title, type, onClose, onDeleted }: { title: 
 export function scanText(results: ScanResult[]): string {
   const added = results.reduce((sum, result) => sum + result.added.length, 0);
   const missing = results.reduce((sum, result) => sum + result.missing.length, 0);
-  if (results.some((result) => result.folderMissing)) return "The folder is not on disk";
-  if (added === 0 && missing === 0) return "Nothing changed on disk";
-  return [added ? `${added} new ${added === 1 ? "file" : "files"}` : "", missing ? `${missing} gone` : ""].filter(Boolean).join(", ");
+  if (results.some((result) => result.folderMissing)) return t("The folder is not on disk");
+  if (added === 0 && missing === 0) return t("Nothing changed on disk");
+  return [added ? tn("One new file", "{count} new files", added) : "", missing ? tn("one gone", "{count} gone", missing) : ""].filter(Boolean).join(", ");
 }

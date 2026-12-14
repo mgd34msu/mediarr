@@ -29,6 +29,7 @@ import { Pagination } from "@/ui/Pagination";
 import { SearchBox } from "@/ui/SearchBox";
 import { LoadedSection } from "./General";
 import { qualityProfilesQuery } from "./profiles/common";
+import { locale, t, tn } from "@/lib/i18n";
 
 const REFRESH = ["importList", "health"];
 const SYNC_TASK = "ImportListSync";
@@ -38,15 +39,15 @@ const card = "rounded-xl border border-line bg-surface";
 type Draft = Record<string, unknown>;
 
 const GROUPS: [string, string][] = [
-  ["program", "Programs"],
-  ["tmdb", "TMDb"],
-  ["trakt", "Trakt"],
-  ["plex", "Plex"],
-  ["simkl", "Simkl"],
-  ["lastFm", "Last.fm"],
-  ["spotify", "Spotify"],
-  ["other", "Other"],
-  ["advanced", "Advanced"],
+  ["program", t("Programs")],
+  ["tmdb", t("TMDb")],
+  ["trakt", t("Trakt")],
+  ["plex", t("Plex")],
+  ["simkl", t("Simkl")],
+  ["lastFm", t("Last.fm")],
+  ["spotify", t("Spotify")],
+  ["other", t("Other")],
+  ["advanced", t("Advanced")],
 ];
 
 function toDraft(field: ListField, value: unknown): unknown {
@@ -84,8 +85,8 @@ function settingsOf(fields: ListField[], draft: Draft): { settings: Record<strin
     } else if (kind.type === "number") {
       const text = String(value).trim();
       const number = Number(text);
-      if (text === "" || !Number.isInteger(number)) errors[field.key] = "A whole number.";
-      else if (number < kind.min || number > kind.max) errors[field.key] = `From ${kind.min} to ${kind.max}.`;
+      if (text === "" || !Number.isInteger(number)) errors[field.key] = t("A whole number.");
+      else if (number < kind.min || number > kind.max) errors[field.key] = t("From {min} to {max}.", { min: kind.min, max: kind.max });
       else settings[field.key] = number;
     } else {
       if (field.required && typeof value === "string" && value.trim() === "") errors[field.key] = "Required.";
@@ -100,7 +101,7 @@ function OptionBoxes({ label, help, options, value, onChange }: { label: string;
     <fieldset className="flex min-w-0 flex-col gap-1.5">
       <legend className="mb-1.5 text-sm font-medium">{label}</legend>
       {options.length === 0 ? (
-        <p className="text-sm text-ink-muted">There is nothing to choose from yet.</p>
+        <p className="text-sm text-ink-muted">{t("There is nothing to choose from yet.")}</p>
       ) : (
         <ul className="grid gap-x-4 sm:grid-cols-2">
           {options.map((option) => (
@@ -129,7 +130,7 @@ function ActionChoices({ field, ready, value, onChange, request }: { field: List
   const action = field.kind.type === "multiSelect" ? (field.kind.action ?? "") : "";
   const load = useAction(() => apiPost<ImportListActionResult>(`/importlist/action/${action}`, request), {
     refresh: [],
-    failed: "The choices could not be loaded.",
+    failed: t("The choices could not be loaded."),
     onDone: (result) => {
       const data = result.data as { options?: { value: string; name: string }[] };
       setOptions(data.options ?? []);
@@ -140,7 +141,7 @@ function ActionChoices({ field, ready, value, onChange, request }: { field: List
       <OptionBoxes label={field.label} help={field.help} options={options.length > 0 ? options : value.map((one) => ({ value: one, name: one }))} value={value} onChange={onChange} />
       <div>
         <Button icon="refresh" busy={load.isPending} disabled={!ready} onClick={() => load.mutate(undefined)}>
-          Load choices
+          {t("Load choices")}
         </Button>
       </div>
     </div>
@@ -161,20 +162,20 @@ function SignIn({ field, request, signedIn, onSignedIn }: { field: ListField; re
   const [waiting, setWaiting] = useState<string | null>(null);
   const start = useAction(() => apiPost<ImportListActionResult>("/importlist/action/startAuth", request), {
     refresh: [],
-    failed: "The sign-in could not be started.",
+    failed: t("The sign-in could not be started."),
     onDone: (result) => {
       const data = result.data as Record<string, unknown>;
       setSession({ data, expiresAt: Date.now() + Math.max(60, Number(data.expiresIn ?? 600)) * 1000 });
-      setWaiting("Waiting for you to approve it.");
+      setWaiting(t("Waiting for you to approve it."));
     },
   });
   const finish = useAction((data: Record<string, unknown>) => apiPost<ImportListActionResult>("/importlist/action/finishAuth", { ...request, query: data }), {
     refresh: [],
-    failed: "The sign-in could not be finished.",
+    failed: t("The sign-in could not be finished."),
     onDone: (result) => {
       if (result.pending) {
         const message = (result.data as { message?: string }).message;
-        setWaiting(message ?? "Waiting for you to approve it.");
+        setWaiting(message ?? t("Waiting for you to approve it."));
         return;
       }
       setSession(null);
@@ -205,21 +206,21 @@ function SignIn({ field, request, signedIn, onSignedIn }: { field: ListField; re
     <div className="flex flex-col gap-2 rounded-lg border border-line p-3">
       <p className="text-sm font-medium">{field.label}</p>
       <p className="text-sm text-ink-muted">{field.help}</p>
-      {signedIn && !started ? <Badge tone="ok">Signed in</Badge> : null}
+      {signedIn && !started ? <Badge tone="ok">{t("Signed in")}</Badge> : null}
       {started ? (
         <div role="status" className="flex flex-col gap-1 text-sm">
           {url ? (
             <p>
-              Open{" "}
+              {t("Open")}{" "}
               <a href={url} target="_blank" rel="noreferrer noopener" className="text-accent underline wrap-anywhere">
                 {url}
               </a>
-              {code ? "" : " and approve the request."}
+              {code ? "" : " " + t("and approve the request.")}
             </p>
           ) : null}
           {code ? (
             <p>
-              Enter the code <strong className="font-mono text-base">{code}</strong> there.
+              {t("Enter the code")}{" "}<strong className="font-mono text-base">{code}</strong>{" "}{t("there.")}
             </p>
           ) : null}
           {typeof started.instructions === "string" ? <p className="text-ink-muted">{started.instructions}</p> : null}
@@ -228,7 +229,7 @@ function SignIn({ field, request, signedIn, onSignedIn }: { field: ListField; re
       ) : null}
       <div>
         <Button icon="play" busy={start.isPending} onClick={() => start.mutate(undefined)}>
-          {signedIn ? "Sign in again" : "Sign in"}
+          {signedIn ? t("Sign in again") : t("Sign in")}
         </Button>
       </div>
     </div>
@@ -285,7 +286,7 @@ function TestResult({ result }: { result: ImportListTestResult }) {
   if (result.failures.length === 0) {
     return (
       <p role="status" className="rounded-lg border border-ok/50 p-3 text-sm text-ok">
-        The list answered with {result.count} {result.count === 1 ? "title" : "titles"}.
+        {tn("The list answered with one title.", "The list answered with {count} titles.", result.count)}
       </p>
     );
   }
@@ -322,7 +323,7 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
 
   const { settings, errors } = settingsOf(kind.fields, draft);
   const nameError = name.trim() === "" ? "Required." : undefined;
-  const rootError = enableAuto && rootFolder === "" ? "A list that adds titles needs a root folder." : undefined;
+  const rootError = enableAuto && rootFolder === "" ? t("A list that adds titles needs a root folder.") : undefined;
   const valid = Object.keys(errors).length === 0 && !nameError && !rootError;
   const input: ImportListInput = {
     name: name.trim(),
@@ -342,13 +343,13 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
 
   const save = useAction(() => (list ? apiPut<ImportListResource>(`/importlist/${list.id}`, input) : apiPost<ImportListResource>("/importlist", input)), {
     refresh: REFRESH,
-    done: (saved) => `${saved.name} was saved`,
-    failed: "The import list was not saved.",
+    done: (saved) => t("{name} was saved", { name: saved.name }),
+    failed: t("The import list was not saved."),
     onDone: onClose,
   });
   const testing = useAction(() => apiPost<ImportListTestResult>(list ? `/importlist/${list.id}/test` : "/importlist/test", input), {
     refresh: list ? REFRESH : [],
-    failed: "The test could not be run.",
+    failed: t("The test could not be run."),
     onDone: (result) => setTest(result),
   });
 
@@ -367,11 +368,11 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
   return (
     <Dialog
       open
-      title={list ? `Edit ${list.name}` : `Add ${kind.name}`}
+      title={list ? t("Edit {name}", { name: list.name }) : t("Add {name}", { name: kind.name })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button
             icon="play"
             busy={testing.isPending}
@@ -382,10 +383,10 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
               testing.mutate(undefined);
             }}
           >
-            Test
+            {t("Test")}
           </Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending}>
-            Save
+            {t("Save")}
           </Button>
         </>
       }
@@ -395,14 +396,14 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
           {kind.description}{" "}
           {kind.infoUrl ? (
             <a href={kind.infoUrl} target="_blank" rel="noreferrer noopener" className="text-accent underline">
-              About {kind.name}
+              {t("About {name}", { name: kind.name })}
             </a>
           ) : null}
         </p>
-        <TextField label="Name" value={name} error={tried ? nameError : undefined} onChange={(event) => setName(event.target.value)} autoComplete="off" required />
+        <TextField label={t("Name")} value={name} error={tried ? nameError : undefined} onChange={(event) => setName(event.target.value)} autoComplete="off" required />
         {kind.mediaTypes.length > 1 && !list ? (
           <SelectField
-            label="Media type"
+            label={t("Media type")}
             value={mediaType}
             onChange={(event) => {
               setMediaType(event.target.value);
@@ -418,25 +419,25 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
             ))}
           </SelectField>
         ) : null}
-        <Switch label="Enabled" help="The list is read on schedule." checked={enabled} onChange={setEnabled} />
-        <Switch label="Add automatically" help="Titles the list returns are added to the library. Off, they are only shown." checked={enableAuto} onChange={setEnableAuto} />
-        <SelectField label="Root folder" help="Where titles from this list are added." error={tried ? rootError : undefined} value={rootFolder} onChange={(event) => setRootFolder(event.target.value)}>
-          <option value="">None</option>
+        <Switch label={t("Enabled")} help={t("The list is read on schedule.")} checked={enabled} onChange={setEnabled} />
+        <Switch label={t("Add automatically")} help={t("Titles the list returns are added to the library. Off, they are only shown.")} checked={enableAuto} onChange={setEnableAuto} />
+        <SelectField label={t("Root folder")} help={t("Where titles from this list are added.")} error={tried ? rootError : undefined} value={rootFolder} onChange={(event) => setRootFolder(event.target.value)}>
+          <option value="">{t("None")}</option>
           {rootFolders.map((folder) => (
             <option key={folder.id} value={folder.id}>
               {folder.path}
             </option>
           ))}
         </SelectField>
-        <SelectField label="Quality profile" help="The first in the list when none is chosen." value={profile} onChange={(event) => setProfile(event.target.value)}>
-          <option value="">Default</option>
+        <SelectField label={t("Quality profile")} help={t("The first in the list when none is chosen.")} value={profile} onChange={(event) => setProfile(event.target.value)}>
+          <option value="">{t("Default")}</option>
           {(profiles.data ?? []).map((one) => (
             <option key={one.id} value={one.id}>
               {one.name}
             </option>
           ))}
         </SelectField>
-        <SelectField label="Monitor" help="What is monitored of a title that is added." value={monitor} onChange={(event) => setMonitor(event.target.value)}>
+        <SelectField label={t("Monitor")} help={t("What is monitored of a title that is added.")} value={monitor} onChange={(event) => setMonitor(event.target.value)}>
           {(media?.monitorOptions ?? []).map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}
@@ -459,7 +460,7 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
           if (field.kind.type === "boolean") return <Switch key={field.key} label={field.label} help={field.help} checked={current === true} onChange={(on) => setVersionData({ ...versionData, [field.key]: on })} />;
           return null;
         })}
-        <Switch label="Search on add" help="Look for releases right after a title is added. Not done when nothing is monitored." checked={searchOnAdd} onChange={setSearchOnAdd} />
+        <Switch label={t("Search on add")} help={t("Look for releases right after a title is added. Not done when nothing is monitored.")} checked={searchOnAdd} onChange={setSearchOnAdd} />
         {visible.map((field) => {
           const kindOfField = field.kind;
           if (kindOfField.type === "signIn") {
@@ -487,11 +488,11 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
           }
           return <SettingControl key={field.key} field={field} value={draft[field.key]} error={shownErrors[field.key]} onChange={(value) => setDraft({ ...draft, [field.key]: value })} />;
         })}
-        {hasAdvanced ? <Switch label="Show advanced settings" checked={advanced} onChange={setAdvanced} /> : null}
+        {hasAdvanced ? <Switch label={t("Show advanced settings")} checked={advanced} onChange={setAdvanced} /> : null}
         {tags.length > 0 ? (
           <fieldset className="flex flex-col gap-2">
-            <legend className="mb-1 text-sm font-medium">Tags</legend>
-            <p className="text-sm text-ink-muted">Added to every title this list adds.</p>
+            <legend className="mb-1 text-sm font-medium">{t("Tags")}</legend>
+            <p className="text-sm text-ink-muted">{t("Added to every title this list adds.")}</p>
             {tags.map((tag) => (
               <Switch key={tag.id} label={tag.label} checked={chosenTags.includes(tag.id)} onChange={(on) => setChosenTags(on ? [...chosenTags, tag.id] : chosenTags.filter((id) => id !== tag.id))} />
             ))}
@@ -505,7 +506,7 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
 
 function KindPicker({ kinds, onPick, onClose }: { kinds: ImportListKindResource[]; onPick: (kind: ImportListKindResource) => void; onClose: () => void }) {
   return (
-    <Dialog open title="Add an import list" onClose={onClose}>
+    <Dialog open title={t("Add an import list")} onClose={onClose}>
       <div className="flex flex-col gap-6">
         {GROUPS.map(([type, label]) => {
           const list = kinds.filter((kind) => kind.listType === type);
@@ -516,7 +517,7 @@ function KindPicker({ kinds, onPick, onClose }: { kinds: ImportListKindResource[
               <ul className="grid gap-2 sm:grid-cols-2">
                 {list.map((kind) => (
                   <li key={kind.id}>
-                    <button type="button" onClick={() => onPick(kind)} className="flex min-h-11 w-full flex-col items-start rounded-lg border border-line px-3 py-2 text-left hover:border-accent">
+                    <button type="button" onClick={() => onPick(kind)} className="flex min-h-11 w-full flex-col items-start rounded-lg border border-line px-3 py-2 text-start hover:border-accent">
                       <span className="font-medium">{kind.name}</span>
                       <span className="text-xs text-ink-muted">{kind.description}</span>
                     </button>
@@ -539,17 +540,17 @@ function ListRow({ list, onEdit, onRemove, onSync }: { list: ImportListResource;
         <p className="font-medium">{list.name}</p>
         <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ink-muted">
           <span>{list.implementationName}</span>
-          {list.enabled ? <Badge tone="ok">Enabled</Badge> : <Badge>Disabled</Badge>}
-          {list.enableAuto ? <Badge tone="accent">Adds automatically</Badge> : <Badge>Only shown</Badge>}
-          {failing ? <Badge tone="danger">Left alone after failures</Badge> : null}
-          {list.health.lastSync ? <span>Read {new Date(list.health.lastSync).toLocaleString()}</span> : <span>Not read yet</span>}
+          {list.enabled ? <Badge tone="ok">{t("Enabled")}</Badge> : <Badge>{t("Disabled")}</Badge>}
+          {list.enableAuto ? <Badge tone="accent">{t("Adds automatically")}</Badge> : <Badge>{t("Only shown")}</Badge>}
+          {failing ? <Badge tone="danger">{t("Left alone after failures")}</Badge> : null}
+          {list.health.lastSync ? <span>{t("Read {value}", { value: new Date(list.health.lastSync).toLocaleString(locale()) })}</span> : <span>{t("Not read yet")}</span>}
         </p>
         {list.health.lastError ? <p className="mt-1 text-sm wrap-anywhere text-danger">{list.health.lastError}</p> : null}
       </div>
       <div className="flex shrink-0 gap-1">
-        <IconButton icon="refresh" label={`Read ${list.name} now`} onClick={onSync} />
-        <IconButton icon="edit" label={`Edit ${list.name}`} onClick={onEdit} />
-        <IconButton icon="trash" label={`Remove ${list.name}`} onClick={onRemove} />
+        <IconButton icon="refresh" label={t("Read {name} now", { name: list.name })} onClick={onSync} />
+        <IconButton icon="edit" label={t("Edit {name}", { name: list.name })} onClick={onEdit} />
+        <IconButton icon="trash" label={t("Remove {name}", { name: list.name })} onClick={onRemove} />
       </div>
     </li>
   );
@@ -564,22 +565,22 @@ function SyncOptions() {
   const number = Number(shown);
   const min = task ? task.minIntervalSecs / 3600 : 6;
   const max = task ? task.maxIntervalSecs / 3600 : 168;
-  const error = Number.isFinite(number) && number >= min && number <= max ? undefined : `From ${min} to ${max} hours.`;
+  const error = Number.isFinite(number) && number >= min && number <= max ? undefined : t("From {min} to {max} hours.", { min, max });
   const save = useAction(() => apiPut<Task>(`/task/${SYNC_TASK}`, { intervalSecs: Math.round(number * 3600) }), {
     refresh: ["task"],
-    done: () => "The interval was saved",
-    failed: "The interval was not saved.",
+    done: () => t("The interval was saved"),
+    failed: t("The interval was not saved."),
     onDone: () => setHours(null),
   });
-  const sync = useAction(() => apiPost<Command>("/importlist/sync", {}), { refresh: ["command", "importList"], done: () => "Reading the lists", failed: "The lists could not be read." });
+  const sync = useAction(() => apiPost<Command>("/importlist/sync", {}), { refresh: ["command", "importList"], done: () => t("Reading the lists"), failed: t("The lists could not be read.") });
   return (
     <section aria-labelledby="sync-heading" className={`${card} flex flex-col gap-3 p-4`}>
       <h2 id="sync-heading" className="text-lg font-semibold">
-        Reading the lists
+        {t("Reading the lists")}
       </h2>
       <TextField
-        label="Hours between readings"
-        help="A list is read no more often than its service allows, whatever is set here."
+        label={t("Hours between readings")}
+        help={t("A list is read no more often than its service allows, whatever is set here.")}
         inputMode="decimal"
         value={shown}
         error={error}
@@ -588,10 +589,10 @@ function SyncOptions() {
       />
       <div className="flex gap-2">
         <Button variant="primary" busy={save.isPending} disabled={!task || error !== undefined || hours === null} onClick={() => save.mutate(undefined)}>
-          Save
+          {t("Save")}
         </Button>
         <Button icon="refresh" busy={sync.isPending} onClick={() => sync.mutate(undefined)}>
-          Read lists now
+          {t("Read lists now")}
         </Button>
       </div>
     </section>
@@ -606,8 +607,8 @@ function ExclusionForm({ mediaTypes, onClose }: { mediaTypes: ImportListSchema["
   const [imdb, setImdb] = useState("");
   const [tried, setTried] = useState(false);
   const yearNumber = year.trim() === "" ? null : Number(year);
-  const yearError = yearNumber === null || (Number.isInteger(yearNumber) && yearNumber > 0 && yearNumber < 10000) ? undefined : "A four digit year.";
-  const linksError = tmdb.trim() === "" && imdb.trim() === "" ? "Give the TMDb id or the IMDb id." : undefined;
+  const yearError = yearNumber === null || (Number.isInteger(yearNumber) && yearNumber > 0 && yearNumber < 10000) ? undefined : t("A four digit year.");
+  const linksError = tmdb.trim() === "" && imdb.trim() === "" ? t("Give the TMDb id or the IMDb id.") : undefined;
   const titleError = title.trim() === "" ? "Required." : undefined;
   const links: Record<string, string> = {};
   if (tmdb.trim()) links.tmdb = tmdb.trim();
@@ -615,8 +616,8 @@ function ExclusionForm({ mediaTypes, onClose }: { mediaTypes: ImportListSchema["
   const input: ImportListExclusionInput = { mediaType, links, title: title.trim(), year: yearNumber };
   const save = useAction(() => apiPost<ImportListExclusionResource>("/exclusions", input), {
     refresh: ["importListExclusion"],
-    done: (saved) => `${saved.title} is excluded`,
-    failed: "The exclusion was not saved.",
+    done: (saved) => t("{title} is excluded", { title: saved.title }),
+    failed: t("The exclusion was not saved."),
     onDone: onClose,
   });
   const valid = !yearError && !linksError && !titleError;
@@ -628,20 +629,20 @@ function ExclusionForm({ mediaTypes, onClose }: { mediaTypes: ImportListSchema["
   return (
     <Dialog
       open
-      title="Exclude a title"
+      title={t("Exclude a title")}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form="exclusion-form" busy={save.isPending}>
-            Save
+            {t("Save")}
           </Button>
         </>
       }
     >
       <form id="exclusion-form" onSubmit={submit} className="flex flex-col gap-4" noValidate>
         {mediaTypes.length > 1 ? (
-          <SelectField label="Media type" value={mediaType} onChange={(event) => setMediaType(event.target.value)}>
+          <SelectField label={t("Media type")} value={mediaType} onChange={(event) => setMediaType(event.target.value)}>
             {mediaTypes.map((one) => (
               <option key={one.id} value={one.id}>
                 {one.label}
@@ -649,10 +650,10 @@ function ExclusionForm({ mediaTypes, onClose }: { mediaTypes: ImportListSchema["
             ))}
           </SelectField>
         ) : null}
-        <TextField label="Title" value={title} error={tried ? titleError : undefined} onChange={(event) => setTitle(event.target.value)} autoComplete="off" required />
-        <TextField label="Year" inputMode="numeric" value={year} error={tried ? yearError : undefined} onChange={(event) => setYear(event.target.value)} autoComplete="off" />
-        <TextField label="TMDb id" inputMode="numeric" value={tmdb} error={tried ? linksError : undefined} onChange={(event) => setTmdb(event.target.value)} autoComplete="off" />
-        <TextField label="IMDb id" placeholder="tt0000000" value={imdb} onChange={(event) => setImdb(event.target.value)} autoComplete="off" />
+        <TextField label={t("Title")} value={title} error={tried ? titleError : undefined} onChange={(event) => setTitle(event.target.value)} autoComplete="off" required />
+        <TextField label={t("Year")} inputMode="numeric" value={year} error={tried ? yearError : undefined} onChange={(event) => setYear(event.target.value)} autoComplete="off" />
+        <TextField label={t("TMDb id")} inputMode="numeric" value={tmdb} error={tried ? linksError : undefined} onChange={(event) => setTmdb(event.target.value)} autoComplete="off" />
+        <TextField label={t("IMDb id")} placeholder="tt0000000" value={imdb} onChange={(event) => setImdb(event.target.value)} autoComplete="off" />
       </form>
     </Dialog>
   );
@@ -667,19 +668,19 @@ function Exclusions({ schema }: { schema: ImportListSchema }) {
   const exclusions = useQuery(importListExclusionsQuery({ page, search }));
   const remove = useAction((ids: number[]) => (ids.length === 1 ? apiDelete(`/exclusions/${ids[0]}`) : apiDelete("/exclusions/bulk", { ids })), {
     refresh: ["importListExclusion"],
-    done: (_, ids) => (ids.length === 1 ? "The exclusion was removed" : `${ids.length} exclusions were removed`),
-    failed: "The exclusions were not removed.",
+    done: (_, ids) => (ids.length === 1 ? t("The exclusion was removed") : t("{length} exclusions were removed", { length: ids.length })),
+    failed: t("The exclusions were not removed."),
     onDone: () => {
       setRemoving(null);
       setSelected(new Set());
     },
   });
   const columns: Column<ImportListExclusionResource>[] = [
-    { id: "title", header: "Title", primary: true, cell: (row) => row.title },
-    { id: "year", header: "Year", cell: (row) => row.year ?? "" },
+    { id: "title", header: t("Title"), primary: true, cell: (row) => row.title },
+    { id: "year", header: t("Year"), cell: (row) => row.year ?? "" },
     {
       id: "links",
-      header: "Identifiers",
+      header: t("Identifiers"),
       wideOnly: true,
       cell: (row) =>
         Object.entries(row.links)
@@ -691,23 +692,23 @@ function Exclusions({ schema }: { schema: ImportListSchema }) {
     <section aria-labelledby="exclusions-heading" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id="exclusions-heading" className="text-lg font-semibold">
-          Exclusions
+          {t("Exclusions")}
         </h2>
         <div className="flex gap-2">
           {selected.size > 0 ? (
             <Button variant="danger" icon="trash" onClick={() => setRemoving([...selected].map(Number))}>
-              Remove {selected.size}
+              {t("Remove {size}", { size: selected.size })}
             </Button>
           ) : null}
           <Button icon="plus" onClick={() => setAdding(true)}>
-            Add exclusion
+            {t("Add exclusion")}
           </Button>
         </div>
       </div>
-      <p className="text-sm text-ink-muted">Titles on this list are never added by an import list, whichever list returns them.</p>
+      <p className="text-sm text-ink-muted">{t("Titles on this list are never added by an import list, whichever list returns them.")}</p>
       <SearchBox
         key={search}
-        label="Search exclusions"
+        label={t("Search exclusions")}
         value={search}
         onSearch={(text) => {
           setSearch(text);
@@ -715,21 +716,21 @@ function Exclusions({ schema }: { schema: ImportListSchema }) {
           setSelected(new Set());
         }}
       />
-      <QueryView query={exclusions} loading="Loading exclusions" failure="The exclusions could not be loaded.">
+      <QueryView query={exclusions} loading={t("Loading exclusions")} failure={t("The exclusions could not be loaded.")}>
         {(result) =>
           result.records.length === 0 ? (
-            <EmptyState icon="shield" title="No exclusions">
-              {search ? "No exclusion matches the search." : "Titles you exclude are listed here."}
+            <EmptyState icon="shield" title={t("No exclusions")}>
+              {search ? t("No exclusion matches the search.") : t("Titles you exclude are listed here.")}
             </EmptyState>
           ) : (
             <>
               <DataList
-                label="Exclusions"
+                label={t("Exclusions")}
                 columns={columns}
                 rows={result.records}
                 rowKey={(row) => row.id}
-                actions={(row) => <IconButton icon="trash" label={`Remove the exclusion of ${row.title}`} onClick={() => setRemoving([row.id])} />}
-                selection={{ selected, onChange: setSelected, label: (row) => `Select ${row.title}` }}
+                actions={(row) => <IconButton icon="trash" label={t("Remove the exclusion of {title}", { title: row.title })} onClick={() => setRemoving([row.id])} />}
+                selection={{ selected, onChange: setSelected, label: (row) => t("Select {title}", { title: row.title }) }}
               />
               <Pagination page={result.page} pageSize={PAGE_SIZE} total={result.total} onPage={setPage} />
             </>
@@ -739,14 +740,14 @@ function Exclusions({ schema }: { schema: ImportListSchema }) {
       {adding ? <ExclusionForm mediaTypes={schema.mediaTypes} onClose={() => setAdding(false)} /> : null}
       <ConfirmDialog
         open={removing !== null}
-        title="Remove the exclusions?"
-        confirmLabel="Remove"
+        title={t("Remove the exclusions?")}
+        confirmLabel={t("Remove")}
         destructive
         busy={remove.isPending}
         onConfirm={() => removing && remove.mutate(removing)}
         onClose={() => setRemoving(null)}
       >
-        Lists may add {removing && removing.length === 1 ? "this title" : "these titles"} again.
+        {tn("Lists may add this title again.", "Lists may add these titles again.", removing?.length ?? 0)}
       </ConfirmDialog>
     </section>
   );
@@ -762,36 +763,36 @@ export function ImportListsPage() {
   const [removing, setRemoving] = useState<ImportListResource | null>(null);
   const remove = useAction((list: ImportListResource) => apiDelete(`/importlist/${list.id}`), {
     refresh: REFRESH,
-    done: (_, list) => `${list.name} was removed`,
-    failed: "The import list was not removed.",
+    done: (_, list) => t("{name} was removed", { name: list.name }),
+    failed: t("The import list was not removed."),
     onDone: () => setRemoving(null),
   });
   const sync = useAction((list: ImportListResource) => apiPost<Command>("/importlist/sync", { listId: list.id }), {
     refresh: ["command", "importList"],
-    done: (_, list) => `Reading ${list.name}`,
-    failed: "The list could not be read.",
+    done: (_, list) => t("Reading {name}", { name: list.name }),
+    failed: t("The list could not be read."),
   });
 
   return (
     <>
-      <p className="mb-6 max-w-3xl text-ink-muted">Import lists tell Mediarr what to add: the lists of the services you use, and of other programs. Each list is read on schedule and what it returns is added to the library.</p>
-      <QueryView query={schema} loading="Loading" failure="The kinds of import list could not be loaded.">
+      <p className="mb-6 max-w-3xl text-ink-muted">{t("Import lists tell Mediarr what to add: the lists of the services you use, and of other programs. Each list is read on schedule and what it returns is added to the library.")}</p>
+      <QueryView query={schema} loading={t("Loading")} failure={t("The kinds of import list could not be loaded.")}>
         {(kindSchema) => (
           <div className="flex flex-col gap-10">
-            <QueryView query={lists} loading="Loading import lists" failure="The import lists could not be loaded.">
+            <QueryView query={lists} loading={t("Loading import lists")} failure={t("The import lists could not be loaded.")}>
               {(list) => (
                 <section aria-labelledby="lists-heading" className="flex flex-col gap-3">
                   <div className="flex items-center justify-between gap-3">
                     <h2 id="lists-heading" className="text-lg font-semibold">
-                      Import lists
+                      {t("Import lists")}
                     </h2>
                     <Button icon="plus" onClick={() => setPicking(true)}>
-                      Add list
+                      {t("Add list")}
                     </Button>
                   </div>
                   {list.length === 0 ? (
-                    <EmptyState icon="library" title="No import list yet">
-                      Add one to have titles added from a service or another program.
+                    <EmptyState icon="library" title={t("No import list yet")}>
+                      {t("Add one to have titles added from a service or another program.")}
                     </EmptyState>
                   ) : (
                     GROUPS.map(([type, label]) => {
@@ -832,14 +833,14 @@ export function ImportListsPage() {
       </QueryView>
       <ConfirmDialog
         open={removing !== null}
-        title="Remove this import list?"
-        confirmLabel="Remove list"
+        title={t("Remove this import list?")}
+        confirmLabel={t("Remove list")}
         destructive
         busy={remove.isPending}
         onConfirm={() => removing && remove.mutate(removing)}
         onClose={() => setRemoving(null)}
       >
-        Mediarr stops reading {removing?.name}. Titles it added stay in the library.
+        {t("Mediarr stops reading {name}. Titles it added stay in the library.", { name: removing?.name })}
       </ConfirmDialog>
     </>
   );

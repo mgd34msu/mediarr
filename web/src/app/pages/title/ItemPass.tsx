@@ -13,6 +13,7 @@ import { PageHeader } from "@/ui/PageHeader";
 import { SearchBox } from "@/ui/SearchBox";
 import { AreaUnknown, useArea } from "../Library";
 import { NotFound } from "../NotFound";
+import { t } from "@/lib/i18n";
 
 const REFRESH = ["title"];
 
@@ -23,12 +24,12 @@ function Row({ type, title }: { type: MediaTypeDescriptor; title: Title }) {
   const outer = type.itemKinds[0];
   const toggleTitle = useAction((input: { version: Version; monitored: boolean }) => apiPut<Version>(`/version/${input.version.id}`, { monitored: input.monitored }), {
     refresh: REFRESH,
-    failed: `${title.name} was not changed.`,
+    failed: t("{name} was not changed.", { name: title.name }),
   });
   const toggleItem = useAction(
     (input: { version: Version; item: Item; monitored: boolean }) =>
       apiPut(`/version/${input.version.id}/monitored`, { itemIds: [input.item.id], monitored: input.monitored, withDescendants: true }),
-    { refresh: REFRESH, failed: "Monitoring was not changed." },
+    { refresh: REFRESH, failed: t("Monitoring was not changed.") },
   );
   return (
     <li className="flex flex-col gap-3 px-4 py-3 md:flex-row md:items-center">
@@ -38,7 +39,7 @@ function Row({ type, title }: { type: MediaTypeDescriptor; title: Title }) {
         </Link>
         {title.year ? <span className="text-ink-muted"> ({title.year})</span> : null}
       </div>
-      <QueryView query={detail} loading={`Loading the ${outer?.plural.toLowerCase() ?? "items"}`} failure="This could not be loaded." compact>
+      <QueryView query={detail} loading={t("Loading the {value}", { value: outer?.plural.toLowerCase() ?? t("items") })} failure={t("This could not be loaded.")} compact>
         {(full: TitleDetail) => {
           const version = full.versions.find((candidate) => candidate.id === versionId) ?? full.versions[0];
           if (!version || !outer) return null;
@@ -49,7 +50,7 @@ function Row({ type, title }: { type: MediaTypeDescriptor; title: Title }) {
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
               {full.versions.length > 1 ? (
                 <select
-                  aria-label={`Version of ${title.name}`}
+                  aria-label={t("Version of {name}", { name: title.name })}
                   className="min-h-11 rounded-lg border border-line bg-surface px-2 text-sm"
                   value={version.id}
                   onChange={(event) => setVersionId(Number(event.target.value))}
@@ -67,7 +68,7 @@ function Row({ type, title }: { type: MediaTypeDescriptor; title: Title }) {
                 className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${version.monitored ? "border-accent bg-accent text-on-accent" : "border-line text-ink-muted"}`}
                 onClick={() => toggleTitle.mutate({ version, monitored: !version.monitored })}
               >
-                {version.monitored ? "Monitored" : "Not monitored"}
+                {version.monitored ? t("Monitored") : t("Not monitored")}
               </button>
               {outermost.map((item) => {
                 const on = item.monitoredIn.includes(version.id);
@@ -103,14 +104,14 @@ export function ItemPassPage() {
   const [search, setSearch] = useState("");
   const list = useQuery({ ...libraryQuery(type?.id ?? "", { page, search }), enabled: type !== undefined && type.itemKinds.length > 0 });
   const unable = known && (!type || type.itemKinds.length === 0);
-  usePageTitle(unable ? "Not found" : `${type?.itemKinds[0]?.label ?? ""} pass`, type?.plural);
+  usePageTitle(unable ? t("Not found") : t("{value} pass", { value: type?.itemKinds[0]?.label ?? "" }), type?.plural);
   if (unable) return <NotFound />;
   if (!type) return <AreaUnknown types={types} />;
   return (
     <>
-      <PageHeader title={`${type.itemKinds[0]?.label ?? ""} pass`} description={`What is monitored of many ${type.titlePlural.toLowerCase()} at once`} />
+      <PageHeader title={t("{value} pass", { value: type.itemKinds[0]?.label ?? "" })} description={t("What is monitored of many {titlePlural} at once", { titlePlural: type.titlePlural.toLowerCase() })} />
       <SearchBox
-        label={`Search ${type.plural.toLowerCase()}`}
+        label={t("Search {plural}", { plural: type.plural.toLowerCase() })}
         value={search}
         onSearch={(q) => {
           setSearch(q);
@@ -118,11 +119,11 @@ export function ItemPassPage() {
         }}
         className="mb-4 sm:max-w-sm"
       />
-      <QueryView query={list} loading={`Loading ${type.plural.toLowerCase()}`} failure={`${type.plural} could not be loaded.`}>
+      <QueryView query={list} loading={t("Loading {plural}", { plural: type.plural.toLowerCase() })} failure={t("{plural} could not be loaded.", { plural: type.plural })}>
         {(result) =>
           result.records.length === 0 ? (
-            <EmptyState icon={type.icon} title={`No ${type.titlePlural.toLowerCase()} here`}>
-              {type.titlePlural} that are added to the library are listed here.
+            <EmptyState icon={type.icon} title={t("No {titlePlural} here", { titlePlural: type.titlePlural.toLowerCase() })}>
+              {t("{titlePlural} that are added to the library are listed here.", { titlePlural: type.titlePlural })}
             </EmptyState>
           ) : (
             <>

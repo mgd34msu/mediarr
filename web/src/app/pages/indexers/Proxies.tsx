@@ -14,6 +14,7 @@ import { Banner, EmptyState } from "@/ui/feedback";
 import { TextField } from "@/ui/form";
 import { useToast } from "@/ui/toast";
 import { FieldInput, InfoBlocks } from "./fields";
+import { locale, t } from "@/lib/i18n";
 
 const REFRESH = ["indexerProxy", "tag"];
 
@@ -21,16 +22,16 @@ const REFRESH = ["indexerProxy", "tag"];
 function KindPicker({ onPick, onClose }: { onPick: (kind: ProxyResource) => void; onClose: () => void }) {
   const kinds = useQuery(proxySchemaQuery());
   return (
-    <Dialog open title="Add a proxy" onClose={onClose}>
-      <QueryView query={kinds} loading="Loading the kinds of proxy" failure="The kinds of proxy could not be loaded." compact>
+    <Dialog open title={t("Add a proxy")} onClose={onClose}>
+      <QueryView query={kinds} loading={t("Loading the kinds of proxy")} failure={t("The kinds of proxy could not be loaded.")} compact>
         {(list) => (
-          <ul className="flex flex-col gap-1" aria-label="Kinds of proxy">
+          <ul className="flex flex-col gap-1" aria-label={t("Kinds of proxy")}>
             {list.map((kind) => (
               <li key={kind.implementation}>
                 <button
                   type="button"
                   onClick={() => onPick(kind)}
-                  className="flex min-h-11 w-full items-center rounded-lg px-3 py-2 text-left font-medium hover:bg-canvas focus-visible:outline-2 focus-visible:outline-accent"
+                  className="flex min-h-11 w-full items-center rounded-lg px-3 py-2 text-start font-medium hover:bg-canvas focus-visible:outline-2 focus-visible:outline-accent"
                 >
                   {kind.name}
                 </button>
@@ -51,13 +52,13 @@ function ProxyForm({ source, added, kindName, onClose }: { source: ProxyResource
   const problems = new Map((tested?.problems ?? []).map((problem) => [problem.field, problem.message]));
   const save = useAction(() => (added ? apiPut<ProxyResource>(`/indexerproxy/${source.id}`, proxyInputOf(source, draft)) : apiPost<ProxyResource>("/indexerproxy", proxyInputOf(source, draft))), {
     refresh: REFRESH,
-    done: (saved) => (added ? `${saved.name} was saved` : `${saved.name} was added`),
-    failed: added ? "The proxy was not saved." : "The proxy was not added.",
+    done: (saved) => (added ? t("{name} was saved", { name: saved.name }) : t("{name} was added", { name: saved.name })),
+    failed: added ? t("The proxy was not saved.") : t("The proxy was not added."),
     onDone: onClose,
   });
   const test = useAction(() => apiPost<IndexerTestResult>("/indexerproxy/test", proxyInputOf(source, draft)), {
     refresh: [],
-    failed: "The proxy could not be tested.",
+    failed: t("The proxy could not be tested."),
     onDone: setTested,
   });
   const set = (name: string, value: FieldDraftValue) => setDraft((current) => ({ ...current, values: { ...current.values, [name]: value } }));
@@ -70,35 +71,35 @@ function ProxyForm({ source, added, kindName, onClose }: { source: ProxyResource
   return (
     <Dialog
       open
-      title={added ? `Edit ${source.name}` : `Add a ${kindName} proxy`}
+      title={added ? t("Edit {name}", { name: source.name }) : t("Add a {kindName} proxy", { kindName })}
       onClose={onClose}
       footer={
         <>
           <Button onClick={() => test.mutate(undefined)} busy={test.isPending} disabled={!ready}>
-            Test
+            {t("Test")}
           </Button>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending} disabled={!ready}>
-            {added ? "Save" : "Add proxy"}
+            {added ? t("Save") : t("Add proxy")}
           </Button>
         </>
       }
     >
       <form id={formId} onSubmit={submit} className="flex flex-col gap-4">
         {tested ? (
-          <Banner tone={tested.ok ? "ok" : "danger"} title={tested.ok ? "The test worked" : "The test failed"}>
+          <Banner tone={tested.ok ? "ok" : "danger"} title={tested.ok ? t("The test worked") : t("The test failed")}>
             {tested.message}
           </Banner>
         ) : null}
         <InfoBlocks fields={source.fields} />
-        <TextField label="Name" value={draft.name} required onChange={(event) => setDraft({ ...draft, name: event.target.value })} autoComplete="off" />
+        <TextField label={t("Name")} value={draft.name} required onChange={(event) => setDraft({ ...draft, name: event.target.value })} autoComplete="off" />
         {fields.map((field) => (
           <FieldInput key={field.name} field={field} value={draft.values[field.name] ?? (field.type === "multiselect" ? [] : "")} error={problems.get(field.name)} onChange={(value) => set(field.name, value)} />
         ))}
         <TagPicker
           value={draft.tags}
           onChange={(tags) => setDraft((current) => ({ ...current, tags }))}
-          help="Only indexers that carry one of these tags go through the proxy. With no tags it is used by none."
+          help={t("Only indexers that carry one of these tags go through the proxy. With no tags it is used by none.")}
         />
       </form>
     </Dialog>
@@ -121,8 +122,8 @@ export function ProxiesPage() {
 
   const remove = useAction((proxy: ProxyResource) => apiDelete(`/indexerproxy/${proxy.id}`), {
     refresh: REFRESH,
-    done: (_, proxy) => `${proxy.name} was deleted`,
-    failed: "The proxy was not deleted.",
+    done: (_, proxy) => t("{name} was deleted", { name: proxy.name }),
+    failed: t("The proxy was not deleted."),
     onDone: () => setRemoving(null),
   });
   const test = useAction(
@@ -132,7 +133,7 @@ export function ProxiesPage() {
     },
     {
       refresh: [],
-      failed: "The proxy could not be tested.",
+      failed: t("The proxy could not be tested."),
       onDone: (result, proxy) => {
         setTesting(null);
         toast.show(result.ok ? "ok" : "danger", `${proxy.name}: ${result.message}`);
@@ -141,56 +142,55 @@ export function ProxiesPage() {
   );
   const testAll = useAction(() => apiPost<TestOutcome[]>("/indexerproxy/testall"), {
     refresh: [],
-    done: (results) => (results.every((result) => result.ok) ? `All ${results.length.toLocaleString()} proxies work` : undefined),
-    failed: "The proxies could not be tested.",
+    done: (results) => (results.every((result) => result.ok) ? t("All {length} proxies work", { length: results.length.toLocaleString(locale()) }) : undefined),
+    failed: t("The proxies could not be tested."),
     onDone: (results) => {
       const failed = results.filter((result) => !result.ok);
       if (failed.length > 0) {
-        toast.show("danger", `${failed.length.toLocaleString()} of ${results.length.toLocaleString()} proxies failed the test`);
+        toast.show("danger", t("{length} of {length2} proxies failed the test", { length: failed.length.toLocaleString(locale()), length2: results.length.toLocaleString(locale()) }));
         setFailures(failed);
       }
     },
   });
 
   const columns: Column<ProxyResource>[] = [
-    { id: "name", header: "Proxy", primary: true, cell: (proxy) => proxy.name },
-    { id: "kind", header: "Kind", cell: kindOf },
-    { id: "tags", header: "Tags", cell: (proxy) => <TagLabels ids={proxy.tags} tags={tags.data} /> },
+    { id: "name", header: t("Proxy"), primary: true, cell: (proxy) => proxy.name },
+    { id: "kind", header: t("Kind"), cell: kindOf },
+    { id: "tags", header: t("Tags"), cell: (proxy) => <TagLabels ids={proxy.tags} tags={tags.data} /> },
   ];
 
   return (
     <>
       <p className="mb-4 max-w-2xl text-sm text-ink-muted">
-        An indexer goes through a proxy when the two share a tag. FlareSolverr gets past the browser checks some sites put in front of them; HTTP and SOCKS proxies carry an
-        indexer&apos;s requests.
+        {t("An indexer goes through a proxy when the two share a tag. FlareSolverr gets past the browser checks some sites put in front of them; HTTP and SOCKS proxies carry an indexer&apos;s requests.")}
       </p>
       <div className="mb-4 flex flex-wrap justify-end gap-2">
         {proxies.data && proxies.data.length > 0 ? (
           <Button icon="check" busy={testAll.isPending} onClick={() => testAll.mutate(undefined)}>
-            Test all
+            {t("Test all")}
           </Button>
         ) : null}
         <Button variant="primary" icon="plus" onClick={() => setPicking(true)}>
-          Add proxy
+          {t("Add proxy")}
         </Button>
       </div>
-      <QueryView query={proxies} loading="Loading proxies" failure="The proxies could not be loaded.">
+      <QueryView query={proxies} loading={t("Loading proxies")} failure={t("The proxies could not be loaded.")}>
         {(list) =>
           list.length === 0 ? (
-            <EmptyState icon="shield" title="No proxies yet" action={<Button onClick={() => setPicking(true)}>Add proxy</Button>}>
-              Indexers reach their sites directly until a proxy is added and tagged.
+            <EmptyState icon="shield" title={t("No proxies yet")} action={<Button onClick={() => setPicking(true)}>{t("Add proxy")}</Button>}>
+              {t("Indexers reach their sites directly until a proxy is added and tagged.")}
             </EmptyState>
           ) : (
             <DataList
-              label="Proxies"
+              label={t("Proxies")}
               columns={columns}
               rows={list}
               rowKey={(proxy) => proxy.id}
               actions={(proxy) => (
                 <>
-                  <IconButton icon="check" label={`Test ${proxy.name}`} busy={test.isPending && testing === proxy.id} onClick={() => test.mutate(proxy)} />
-                  <IconButton icon="edit" label={`Edit ${proxy.name}`} onClick={() => setEditing({ source: proxy, added: true })} />
-                  <IconButton icon="trash" label={`Delete ${proxy.name}`} onClick={() => setRemoving(proxy)} />
+                  <IconButton icon="check" label={t("Test {name}", { name: proxy.name })} busy={test.isPending && testing === proxy.id} onClick={() => test.mutate(proxy)} />
+                  <IconButton icon="edit" label={t("Edit {name}", { name: proxy.name })} onClick={() => setEditing({ source: proxy, added: true })} />
+                  <IconButton icon="trash" label={t("Delete {name}", { name: proxy.name })} onClick={() => setRemoving(proxy)} />
                 </>
               )}
             />
@@ -217,18 +217,18 @@ export function ProxiesPage() {
       {failures ? (
         <Dialog
           open
-          title="Proxies that failed the test"
+          title={t("Proxies that failed the test")}
           onClose={() => setFailures(null)}
           footer={
             <Button variant="primary" onClick={() => setFailures(null)}>
-              Close
+              {t("Close")}
             </Button>
           }
         >
           <ul className="flex flex-col gap-3">
             {failures.map((outcome) => (
               <li key={outcome.id} className="rounded-lg border border-line p-3">
-                <p className="font-medium">{names.get(outcome.id) ?? `Proxy ${outcome.id}`}</p>
+                <p className="font-medium">{names.get(outcome.id) ?? t("Proxy {id}", { id: outcome.id })}</p>
                 <p className="text-sm text-ink-muted wrap-anywhere">{outcome.message}</p>
               </li>
             ))}
@@ -237,14 +237,14 @@ export function ProxiesPage() {
       ) : null}
       <ConfirmDialog
         open={removing !== null}
-        title={`Delete ${removing?.name ?? "this proxy"}?`}
-        confirmLabel="Delete proxy"
+        title={t("Delete {value}?", { value: removing?.name ?? t("this proxy") })}
+        confirmLabel={t("Delete proxy")}
         destructive
         busy={remove.isPending}
         onConfirm={() => void (removing && remove.mutate(removing))}
         onClose={() => setRemoving(null)}
       >
-        Indexers that went through it reach their sites directly again, unless another proxy shares their tags.
+        {t("Indexers that went through it reach their sites directly again, unless another proxy shares their tags.")}
       </ConfirmDialog>
     </>
   );

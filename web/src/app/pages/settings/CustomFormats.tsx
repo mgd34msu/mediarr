@@ -10,6 +10,7 @@ import { Badge } from "@/ui/feedback";
 import { ReleaseMediaTypeSelect, releaseMediaTypesQuery } from "../releaseMediaTypes";
 import { conditionSchemaQuery, customFormatsQuery } from "./customformats/conditions";
 import { ExportDialog, FormatDialog, ImportDialog, NoFormats, REFRESH } from "./customformats/dialogs";
+import { t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 
@@ -36,31 +37,31 @@ function FormatCard({
 }) {
   return (
     <li className={`${card} flex items-start gap-3 p-4`} data-testid="custom-format">
-      <input type="checkbox" className="mt-1 size-5 shrink-0 accent-accent" aria-label={`Select ${format.name}`} checked={selected} onChange={(event) => onSelect(event.target.checked)} />
+      <input type="checkbox" className="mt-1 size-5 shrink-0 accent-accent" aria-label={t("Select {name}", { name: format.name })} checked={selected} onChange={(event) => onSelect(event.target.checked)} />
       <div className="min-w-0 flex-1">
         <p className="font-medium wrap-anywhere">{format.name}</p>
-        <ul className="mt-2 flex flex-wrap gap-1.5" aria-label={`Conditions of ${format.name}`}>
+        <ul className="mt-2 flex flex-wrap gap-1.5" aria-label={t("Conditions of {name}", { name: format.name })}>
           {format.specifications.map((spec, index) => {
             const kind = schemas.find((one) => one.implementation === spec.implementation)?.label ?? spec.implementation;
             const parts = [spec.negate ? "not" : "", spec.required ? "required" : ""].filter(Boolean).join(", ");
             return (
               <li key={`${spec.name}-${index}`} title={`${kind}${parts ? ` (${parts})` : ""}`}>
                 <Badge tone={spec.required ? "accent" : spec.negate ? "danger" : "neutral"}>
-                  {spec.negate ? "Not " : ""}
+                  {spec.negate ? t("Not") + " " : ""}
                   {spec.name}
-                  {spec.required ? " (required)" : ""}
+                  {spec.required ? " " + t("(required)") : ""}
                 </Badge>
               </li>
             );
           })}
         </ul>
-        {format.includeCustomFormatWhenRenaming ? <p className="mt-2 text-xs text-ink-muted">Named in renamed files</p> : null}
+        {format.includeCustomFormatWhenRenaming ? <p className="mt-2 text-xs text-ink-muted">{t("Named in renamed files")}</p> : null}
       </div>
       <div className="flex shrink-0 flex-wrap justify-end gap-1">
-        <IconButton icon="edit" label={`Edit ${format.name}`} onClick={onEdit} />
-        <IconButton icon="plus" label={`Copy ${format.name}`} onClick={onCopy} />
-        <IconButton icon="download" label={`Export ${format.name}`} onClick={onExport} />
-        <IconButton icon="trash" label={`Remove ${format.name}`} onClick={onRemove} />
+        <IconButton icon="edit" label={t("Edit {name}", { name: format.name })} onClick={onEdit} />
+        <IconButton icon="plus" label={t("Copy {name}", { name: format.name })} onClick={onCopy} />
+        <IconButton icon="download" label={t("Export {name}", { name: format.name })} onClick={onExport} />
+        <IconButton icon="trash" label={t("Remove {name}", { name: format.name })} onClick={onRemove} />
       </div>
     </li>
   );
@@ -80,8 +81,8 @@ function Formats({ type }: { type: ReleaseMediaType }) {
     (list: CustomFormat[]) => (list.length === 1 && list[0] ? apiDelete(`/customformat/${list[0].id}`) : apiDelete("/customformat/bulk", { ids: list.map((format) => format.id) })),
     {
       refresh: REFRESH,
-      done: (_, list) => (list.length === 1 && list[0] ? `${list[0].name} was removed` : `${list.length} custom formats were removed`),
-      failed: "Nothing was removed.",
+      done: (_, list) => (list.length === 1 && list[0] ? t("{name} was removed", { name: list[0].name }) : t("{length} custom formats were removed", { length: list.length })),
+      failed: t("Nothing was removed."),
       onDone: (_, list) => {
         setRemoving(null);
         setSelected(selected.filter((id) => !list.some((format) => format.id === id)));
@@ -90,9 +91,9 @@ function Formats({ type }: { type: ReleaseMediaType }) {
   );
 
   return (
-    <QueryView query={schemas} loading="Loading the conditions" failure="The conditions custom formats can have could not be loaded.">
+    <QueryView query={schemas} loading={t("Loading the conditions")} failure={t("The conditions custom formats can have could not be loaded.")}>
       {(schemaList) => (
-        <QueryView query={formats} loading="Loading custom formats" failure="The custom formats could not be loaded.">
+        <QueryView query={formats} loading={t("Loading custom formats")} failure={t("The custom formats could not be loaded.")}>
           {(list) => {
             const chosen = list.filter((format) => selected.includes(format.id));
             const allChosen = list.length > 0 && chosen.length === list.length;
@@ -100,17 +101,17 @@ function Formats({ type }: { type: ReleaseMediaType }) {
               <section aria-labelledby="formats-heading" className="flex flex-col gap-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <h2 id="formats-heading" className="text-lg font-semibold">
-                    Custom formats of {type.label}
+                    {t("Custom formats of {label}", { label: type.label })}
                   </h2>
                   <div className="flex flex-wrap gap-2">
                     {chosen.length > 0 ? (
                       <Button icon="trash" onClick={() => setRemoving(chosen)}>
-                        Remove {chosen.length}
+                        {t("Remove {length}", { length: chosen.length })}
                       </Button>
                     ) : null}
-                    <Button onClick={() => setImporting(true)}>Import</Button>
+                    <Button onClick={() => setImporting(true)}>{t("Import")}</Button>
                     <Button icon="plus" onClick={() => setAdding(true)}>
-                      Add format
+                      {t("Add format")}
                     </Button>
                   </div>
                 </div>
@@ -125,7 +126,7 @@ function Formats({ type }: { type: ReleaseMediaType }) {
                         checked={allChosen}
                         onChange={(event) => setSelected(event.target.checked ? list.map((format) => format.id) : [])}
                       />
-                      Select all
+                      {t("Select all")}
                     </label>
                     <ul className="grid gap-3 lg:grid-cols-2">
                       {list.map((format) => (
@@ -150,15 +151,16 @@ function Formats({ type }: { type: ReleaseMediaType }) {
                 {exporting ? <ExportDialog format={exporting} onClose={() => setExporting(null)} /> : null}
                 <ConfirmDialog
                   open={removing !== null}
-                  title={removing && removing.length === 1 ? "Remove this custom format?" : `Remove ${removing?.length ?? 0} custom formats?`}
-                  confirmLabel="Remove"
+                  title={removing && removing.length === 1 ? t("Remove this custom format?") : t("Remove {value} custom formats?", { value: removing?.length ?? 0 })}
+                  confirmLabel={t("Remove")}
                   destructive
                   busy={remove.isPending}
                   onConfirm={() => removing && remove.mutate(removing)}
                   onClose={() => setRemoving(null)}
                 >
-                  {removing && removing.length === 1 ? removing[0]?.name : removing?.map((format) => format.name).join(", ")} will no longer be matched, and quality profiles stop scoring{" "}
-                  {removing && removing.length === 1 ? "it" : "them"}.
+                  {tn("{names} will no longer be matched, and quality profiles stop scoring it.", "{names} will no longer be matched, and quality profiles stop scoring them.", removing?.length ?? 0, {
+                    names: removing?.map((format) => format.name).join(", "),
+                  })}
                 </ConfirmDialog>
               </section>
             );
@@ -175,12 +177,12 @@ export function CustomFormatsPage() {
   return (
     <>
       <p className="mb-6 max-w-3xl text-ink-muted">
-        Custom formats recognise what a release title says beyond its quality: a codec, an edition, a group, a language. Each quality profile gives every format a score, and releases with a higher score are preferred.
+        {t("Custom formats recognise what a release title says beyond its quality: a codec, an edition, a group, a language. Each quality profile gives every format a score, and releases with a higher score are preferred.")}
       </p>
-      <QueryView query={types} loading="Loading media types" failure="The media types could not be loaded.">
+      <QueryView query={types} loading={t("Loading media types")} failure={t("The media types could not be loaded.")}>
         {(list) => {
           const current = list.find((type) => type.mediaType === chosen) ?? list[0];
-          if (!current) return <p className="text-ink-muted">No media type takes releases.</p>;
+          if (!current) return <p className="text-ink-muted">{t("No media type takes releases.")}</p>;
           return (
             <div className="flex flex-col gap-6">
               {list.length > 1 ? (

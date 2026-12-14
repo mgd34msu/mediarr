@@ -28,7 +28,7 @@ pub struct LiveEnv {
 pub type AllowlistFn = fn() -> ReadAllowlist;
 
 /// Service name prefixes recognized in `.env.live` and the allowlist each one gets.
-pub const SERVICES: [(&str, AllowlistFn); 14] = [
+pub const SERVICES: [(&str, AllowlistFn); 16] = [
     ("SONARR", services::arr),
     ("RADARR", services::arr),
     ("LIDARR", services::arr),
@@ -42,6 +42,8 @@ pub const SERVICES: [(&str, AllowlistFn); 14] = [
     ("PLEX", services::plex),
     ("JELLYFIN", services::jellyfin),
     ("EMBY", services::jellyfin),
+    ("JELLYSEERR", services::seerr),
+    ("OVERSEERR", services::seerr),
     // A second spelling people use for the same thing.
     ("QBIT", services::qbittorrent),
 ];
@@ -124,6 +126,13 @@ fn value_of<'a>(key: &str, raw: &'a str) -> Result<&'a str, String> {
         ));
     }
     Ok(value)
+}
+
+/// Every live environment file this process finds, read: the same files, found the same way,
+/// as the guards every client carries are built from. Only names and values the caller asks
+/// for by key leave this; an error names the file and the line, never a value.
+pub fn discovered() -> Result<Vec<(std::path::PathBuf, LiveEnv)>, String> {
+    crate::ambient::files()
 }
 
 impl LiveEnv {

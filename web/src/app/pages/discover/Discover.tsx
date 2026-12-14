@@ -25,6 +25,7 @@ import { Button } from "@/ui/Button";
 import { Badge, ErrorState } from "@/ui/feedback";
 import { Icon } from "@/ui/Icon";
 import { EntryLink, NameTile, PosterShelf, Shelf } from "./Cards";
+import { t } from "@/lib/i18n";
 
 const HERO_MS = 8000;
 
@@ -46,13 +47,13 @@ function Hero() {
   const logo = pictureOf(entry.images, 70, "logo");
   const status = entry.status.availability !== "unknown" ? AVAILABILITY_LABEL[entry.status.availability] : null;
   return (
-    <section aria-label="Trending now" className="relative -mx-4 -mt-6 mb-8 overflow-hidden sm:-mx-6">
+    <section aria-label={t("Trending now")} className="relative -mx-4 -mt-6 mb-8 overflow-hidden sm:-mx-6">
       <div className="relative h-[22rem] sm:h-[30rem]">
         {backdrop ? <img key={backdrop} src={backdrop} alt="" className="absolute inset-0 size-full object-cover" /> : null}
-        <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/60 to-transparent" />
-        <div className="absolute inset-0 bg-gradient-to-r from-canvas/90 via-canvas/30 to-transparent" />
+        <div className="absolute inset-0 bg-linear-to-t from-canvas via-canvas/60 to-transparent" />
+        <div className="absolute inset-0 bg-linear-to-r from-canvas/90 via-canvas/30 to-transparent rtl:bg-linear-to-l" />
         <div className="absolute inset-x-0 bottom-0 flex flex-col gap-3 px-4 pb-8 sm:max-w-2xl sm:px-10">
-          <p className="text-xs font-semibold tracking-[0.2em] text-accent uppercase">Trending {entry.media === "series" ? "series" : "film"}</p>
+          <p className="text-xs font-semibold tracking-[0.2em] text-accent uppercase">{entry.media === "series" ? t("Trending series") : t("Trending film")}</p>
           {logo ? <img src={logo} alt={entry.title} className="h-14 w-auto max-w-full object-contain object-left sm:h-20" /> : <h2 className="text-3xl font-bold tracking-tight sm:text-5xl">{entry.title}</h2>}
           <p className="text-sm text-ink-muted">
             {[entry.year, entry.voteAverage ? `★ ${entry.voteAverage.toFixed(1)}` : null, status].filter(Boolean).join(" · ")}
@@ -65,18 +66,18 @@ function Hero() {
               className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-accent px-5 text-sm font-semibold text-on-accent hover:bg-accent-strong"
             >
               <Icon name="info" className="size-5" />
-              More about it
+              {t("More about it")}
             </EntryLink>
           </div>
         </div>
       </div>
       {entries.length > 1 ? (
-        <div className="absolute right-4 bottom-4 flex gap-1.5 sm:right-10">
+        <div className="absolute end-4 bottom-4 flex gap-1.5 sm:end-10">
           {entries.map((one, index) => (
             <button
               key={one.title}
               type="button"
-              aria-label={`Show ${one.title}`}
+              aria-label={t("Show {title}", { title: one.title })}
               aria-current={index === shown % entries.length || undefined}
               onClick={() => setShown(index)}
               className="flex size-6 items-center justify-center"
@@ -93,7 +94,7 @@ function Hero() {
 function SeeAll({ params, title }: { params: DiscoverListParams; title: string }) {
   return (
     <Link to="/discover/list" search={{ ...params, title }} className="inline-flex min-h-11 items-center px-2 text-sm text-accent hover:underline">
-      See all
+      {t("See all")}
     </Link>
   );
 }
@@ -172,7 +173,7 @@ function RecentRequestsRow({ title, all }: { title: string; all: boolean }) {
       busy={!requests.data}
       link={
         <Link to="/requests" className="inline-flex min-h-11 items-center px-2 text-sm text-accent hover:underline">
-          See all
+          {t("See all")}
         </Link>
       }
     >
@@ -292,18 +293,18 @@ function DiscoverSearchBox() {
   return (
     <form role="search" onSubmit={submit} className="relative z-10 -mt-2 mb-8 flex gap-2">
       <label className="sr-only" htmlFor="discover-search">
-        Search films, series, people and music
+        {t("Search films, series, people and music")}
       </label>
       <input
         id="discover-search"
         type="search"
         value={text}
         onChange={(event) => setText(event.target.value)}
-        placeholder="Search films, series, people and music"
+        placeholder={t("Search films, series, people and music")}
         className="min-h-12 w-full min-w-0 flex-1 rounded-xl border border-line bg-surface px-4 text-base shadow-sm placeholder:text-ink-muted"
       />
       <Button variant="primary" type="submit" icon="search">
-        Search
+        {t("Search")}
       </Button>
     </form>
   );
@@ -311,13 +312,13 @@ function DiscoverSearchBox() {
 
 /** The home of requesting: a hero, then the rows the settings list, like a streaming service. */
 export function DiscoverPage() {
-  usePageTitle("Discover");
+  usePageTitle(t("Discover"));
   const sliders = useQuery(slidersQuery());
   return (
     <div>
       <Hero />
       <DiscoverSearchBox />
-      {sliders.error && !sliders.data ? <ErrorState title="The rows of Discover could not be loaded." error={sliders.error} onRetry={() => void sliders.refetch()} /> : null}
+      {sliders.error && !sliders.data ? <ErrorState title={t("The rows of Discover could not be loaded.")} error={sliders.error} onRetry={() => void sliders.refetch()} /> : null}
       <div className="flex flex-col gap-10">
         {(sliders.data ?? [])
           .filter((slider) => slider.enabled)

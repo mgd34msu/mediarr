@@ -23,6 +23,7 @@ import { Dialog } from "@/ui/Dialog";
 import { Badge, Banner } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { FieldInput, InfoBlocks } from "./fields";
+import { t } from "@/lib/i18n";
 
 const REFRESH = ["indexer", "indexerStatus"];
 
@@ -34,27 +35,27 @@ function CaptchaLoader({ source, draft }: { source: IndexerSchema | IndexerResou
   const [answer, setAnswer] = useState<CaptchaAnswer | null>(null);
   const load = useAction(() => apiPost<CaptchaAnswer>("/indexer/action/checkCaptcha", inputOf(source, draft)), {
     refresh: [],
-    failed: "The captcha could not be loaded.",
+    failed: t("The captcha could not be loaded."),
     onDone: setAnswer,
   });
   const captcha = answer?.captchaRequest ?? null;
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-line p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm text-ink-muted">The site asks for a captcha when signing in. Load it, then type what it shows below.</p>
+        <p className="text-sm text-ink-muted">{t("The site asks for a captcha when signing in. Load it, then type what it shows below.")}</p>
         <Button icon="refresh" busy={load.isPending} onClick={() => load.mutate(undefined)}>
-          {answer ? "Load again" : "Load captcha"}
+          {answer ? t("Load again") : t("Load captcha")}
         </Button>
       </div>
       <div aria-live="polite">
         {answer === null ? null : captcha ? (
           <img
             src={`data:${captcha.contentType};base64,${captcha.imageData}`}
-            alt="The captcha the site shows; type its text into the captcha field"
+            alt={t("The captcha the site shows; type its text into the captcha field")}
             className="max-w-full rounded border border-line bg-white"
           />
         ) : (
-          <p className="text-sm text-ink-muted">The site asked for no captcha this time; the field can be left empty.</p>
+          <p className="text-sm text-ink-muted">{t("The site asked for no captcha this time; the field can be left empty.")}</p>
         )}
       </div>
     </div>
@@ -73,13 +74,13 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
 
   const save = useAction(() => (added ? apiPut<IndexerResource>(`/indexer/${source.id}`, inputOf(source, draft)) : apiPost<IndexerResource>("/indexer", inputOf(source, draft))), {
     refresh: REFRESH,
-    done: (saved) => (added ? `${saved.name} was saved` : `${saved.name} was added`),
-    failed: added ? "The indexer was not saved." : "The indexer was not added.",
+    done: (saved) => (added ? t("{name} was saved", { name: saved.name }) : t("{name} was added", { name: saved.name })),
+    failed: added ? t("The indexer was not saved.") : t("The indexer was not added."),
     onDone: onClose,
   });
   const test = useAction(() => apiPost<IndexerTestResult>("/indexer/test", inputOf(source, draft)), {
     refresh: [],
-    failed: "The indexer could not be tested.",
+    failed: t("The indexer could not be tested."),
     onDone: (result) => setTested(result),
   });
 
@@ -97,16 +98,16 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
   return (
     <Dialog
       open
-      title={added ? `Edit ${source.name}` : `Add ${source.name}`}
+      title={added ? t("Edit {name}", { name: source.name }) : t("Add {name}", { name: source.name })}
       onClose={onClose}
       footer={
         <>
           <Button onClick={() => test.mutate(undefined)} busy={test.isPending} disabled={!ready}>
-            Test
+            {t("Test")}
           </Button>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" type="submit" form={formId} busy={save.isPending} disabled={!ready}>
-            {added ? "Save" : "Add indexer"}
+            {added ? t("Save") : t("Add indexer")}
           </Button>
         </>
       }
@@ -119,18 +120,18 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
         </div>
         {source.description ? <p className="text-sm text-ink-muted">{source.description}</p> : null}
         {added && source.definitionMissing ? (
-          <Banner tone="warn" title="This indexer is outdated">
-            The definition it was added from is no longer available, so it cannot be used. Add the indexer again from a current definition.
+          <Banner tone="warn" title={t("This indexer is outdated")}>
+            {t("The definition it was added from is no longer available, so it cannot be used. Add the indexer again from a current definition.")}
           </Banner>
         ) : null}
         {tested ? (
-          <Banner tone={tested.ok ? "ok" : "danger"} title={tested.ok ? "The test worked" : "The test failed"}>
+          <Banner tone={tested.ok ? "ok" : "danger"} title={tested.ok ? t("The test worked") : t("The test failed")}>
             {tested.message}
           </Banner>
         ) : null}
         <InfoBlocks fields={source.fields} />
-        <TextField label="Name" value={draft.name} required onChange={(event) => setDraft({ ...draft, name: event.target.value })} autoComplete="off" />
-        <Switch label="Enabled" help="Searches use the indexer only while it is enabled." checked={draft.enable} onChange={(enable) => setDraft({ ...draft, enable })} />
+        <TextField label={t("Name")} value={draft.name} required onChange={(event) => setDraft({ ...draft, name: event.target.value })} autoComplete="off" />
+        <Switch label={t("Enabled")} help={t("Searches use the indexer only while it is enabled.")} checked={draft.enable} onChange={(enable) => setDraft({ ...draft, enable })} />
         {shown.map((field) => (
           <div key={field.name} className="flex flex-col gap-2">
             {field.name === CAPTCHA_FIELD ? <CaptchaLoader source={source} draft={draft} /> : null}
@@ -138,22 +139,22 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
           </div>
         ))}
         <TextField
-          label="Priority"
+          label={t("Priority")}
           type="number"
           inputMode="numeric"
           min={1}
           max={50}
-          help="From 1 to 50; when two indexers find the same release, the one with the lower number is preferred."
+          help={t("From 1 to 50; when two indexers find the same release, the one with the lower number is preferred.")}
           value={String(draft.priority)}
           onChange={(event) => setDraft({ ...draft, priority: Number(event.target.value) || 25 })}
         />
         <SelectField
-          label="App profile"
-          help="Which kinds of search the indexer takes part in."
+          label={t("App profile")}
+          help={t("Which kinds of search the indexer takes part in.")}
           value={draft.appProfileId === null ? "" : String(draft.appProfileId)}
           onChange={(event) => setDraft({ ...draft, appProfileId: event.target.value === "" ? null : Number(event.target.value) })}
         >
-          <option value="">The default profile</option>
+          <option value="">{t("The default profile")}</option>
           {(profiles.data ?? []).map((profile) => (
             <option key={profile.id} value={profile.id}>
               {profile.name}
@@ -163,9 +164,9 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
         <TagPicker
           value={draft.tags}
           onChange={(tags) => setDraft((current) => ({ ...current, tags }))}
-          help="An indexer goes through the proxies that share one of its tags."
+          help={t("An indexer goes through the proxies that share one of its tags.")}
         />
-        {hasAdvanced ? <Switch label="Show advanced settings" checked={showAdvanced} onChange={setShowAdvanced} /> : null}
+        {hasAdvanced ? <Switch label={t("Show advanced settings")} checked={showAdvanced} onChange={setShowAdvanced} /> : null}
       </form>
     </Dialog>
   );

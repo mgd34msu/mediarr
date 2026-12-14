@@ -6,15 +6,17 @@ import { apiDelete, apiPost } from "@/lib/api";
 import type { SubtitleActionResult, SubtitleBlacklistItem, SubtitleCount, SubtitleHistoryItem } from "@/lib/api-types";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { mediaTypesQuery } from "@/lib/queries";
-import { SUBTITLE_ACTIONS, subtitlePageSize, subtitleBlacklistQuery, subtitleHistoryQuery, subtitleProvidersQuery, subtitleStatsQuery } from "@/lib/subtitles";
+import { SUBTITLE_ACTIONS, subtitleBlacklistQuery, subtitlePageSize, subtitleProvidersQuery, subtitleStatsQuery } from "@/lib/subtitles";
 import { useAction } from "@/lib/useAction";
-import { usePageWithinRange } from "@/lib/usePageWithinRange";
 import { Button, IconButton } from "@/ui/Button";
 import { type Column, DataList } from "@/ui/DataList";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState, type Tone } from "@/ui/feedback";
 import { SelectField, Switch } from "@/ui/form";
 import { Pagination } from "@/ui/Pagination";
+import { t } from "@/lib/i18n";
+import { VirtualDataList } from "@/ui/VirtualDataList";
+import { serverList, usePagedRows } from "@/lib/paged";
 
 const card = "rounded-xl border border-line bg-surface";
 
@@ -52,19 +54,19 @@ function Details({ item, onClose }: { item: SubtitleHistoryItem; onClose: () => 
   const blacklist = useAction(() => apiPost<SubtitleActionResult>("/subtitle/history/blacklist", { historyId: item.id, deleteAndSearch }), {
     refresh: ["subtitleHistory", "subtitleBlacklist", "subtitle", "subtitleWanted"],
     done: (result) => result.message,
-    failed: "The subtitle was not blacklisted.",
+    failed: t("The subtitle was not blacklisted."),
     onDone: onClose,
   });
   const rows: [string, string][] = [
-    ["What happened", item.description],
-    ["When", formatDateTime(item.createdAt)],
-    ["Language", item.languageName ?? ""],
-    ["Provider", item.provider ?? ""],
-    ["Score", item.scorePercent !== null ? `${item.scorePercent.toFixed(2)}% (${item.score ?? 0} points)` : ""],
-    ["Matched", item.matched.join(", ")],
-    ["Not matched", item.notMatched.join(", ")],
-    ["Subtitle file", item.subtitlesPath ?? ""],
-    ["Media file", item.videoPath ?? ""],
+    [t("What happened"), item.description],
+    [t("When"), formatDateTime(item.createdAt)],
+    [t("Language"), item.languageName ?? ""],
+    [t("Provider"), item.provider ?? ""],
+    [t("Score"), item.scorePercent !== null ? t("{percent}% ({score} points)", { percent: item.scorePercent.toFixed(2), score: item.score ?? 0 }) : ""],
+    [t("Matched"), item.matched.join(", ")],
+    [t("Not matched"), item.notMatched.join(", ")],
+    [t("Subtitle file"), item.subtitlesPath ?? ""],
+    [t("Media file"), item.videoPath ?? ""],
   ];
   const canBlacklist = item.provider !== null && item.subtitleId !== null && !item.blacklisted;
   return (
@@ -74,10 +76,10 @@ function Details({ item, onClose }: { item: SubtitleHistoryItem; onClose: () => 
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Close</Button>
+          <Button onClick={onClose}>{t("Close")}</Button>
           {canBlacklist ? (
             <Button variant="danger" busy={blacklist.isPending} onClick={() => blacklist.mutate(undefined)}>
-              Blacklist
+              {t("Blacklist")}
             </Button>
           ) : null}
         </>
@@ -95,7 +97,7 @@ function Details({ item, onClose }: { item: SubtitleHistoryItem; onClose: () => 
       </dl>
       {canBlacklist ? (
         <div className="mt-4">
-          <Switch label="Delete it and search for another" checked={deleteAndSearch} onChange={setDeleteAndSearch} />
+          <Switch label={t("Delete it and search for another")} checked={deleteAndSearch} onChange={setDeleteAndSearch} />
         </div>
       ) : null}
     </Dialog>
@@ -109,7 +111,7 @@ function Counts({ title, counts }: { title: string; counts: SubtitleCount[] }) {
     <div className={`${card} p-4`}>
       <h3 className="mb-2 text-sm font-semibold">{title}</h3>
       {top.length === 0 ? (
-        <p className="text-sm text-ink-muted">Nothing yet.</p>
+        <p className="text-sm text-ink-muted">{t("Nothing yet.")}</p>
       ) : (
         <ul className="flex flex-col gap-1.5">
           {top.map((c) => (
@@ -132,38 +134,38 @@ function Statistics() {
     <section aria-labelledby="subtitle-stats" className="mb-8">
       <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
         <h2 id="subtitle-stats" className="text-lg font-semibold">
-          Statistics
+          {t("Statistics")}
         </h2>
         <div className="w-48">
-          <SelectField label="Period" value={String(days)} onChange={(event) => setDays(Number(event.target.value))}>
-            <option value="7">The last week</option>
-            <option value="30">The last month</option>
-            <option value="90">The last three months</option>
-            <option value="365">The last year</option>
+          <SelectField label={t("Period")} value={String(days)} onChange={(event) => setDays(Number(event.target.value))}>
+            <option value="7">{t("The last week")}</option>
+            <option value="30">{t("The last month")}</option>
+            <option value="90">{t("The last three months")}</option>
+            <option value="365">{t("The last year")}</option>
           </SelectField>
         </div>
       </div>
-      <QueryView query={stats} loading="Loading the statistics" failure="The statistics could not be loaded." compact>
+      <QueryView query={stats} loading={t("Loading the statistics")} failure={t("The statistics could not be loaded.")} compact>
         {(data) => {
           const total = data.days.reduce((sum, d) => sum + d.movies + d.episodes, 0);
           const most = Math.max(1, ...data.days.map((d) => d.movies + d.episodes));
           return (
             <div className="grid gap-3 md:grid-cols-3">
               <div className={`${card} p-4`}>
-                <h3 className="mb-2 text-sm font-semibold">Downloads by day: {total}</h3>
-                <div className="flex h-24 items-end gap-px" role="img" aria-label={`${total} subtitles downloaded in ${days} days`}>
+                <h3 className="mb-2 text-sm font-semibold">{t("Downloads by day: {total}", { total })}</h3>
+                <div className="flex h-24 items-end gap-px" role="img" aria-label={t("{total} subtitles downloaded in {days} days", { total, days })}>
                   {[...data.days].reverse().map((d) => (
                     <span
                       key={d.date}
-                      title={`${d.date}: ${d.movies} for films, ${d.episodes} for episodes`}
+                      title={t("{date}: {movies} for films, {episodes} for episodes", { date: d.date, movies: d.movies, episodes: d.episodes })}
                       className="flex-1 rounded-t bg-accent/70"
                       style={{ height: `${((d.movies + d.episodes) * 100) / most}%` }}
                     />
                   ))}
                 </div>
               </div>
-              <Counts title="By provider" counts={data.providers} />
-              <Counts title="By language" counts={data.languages} />
+              <Counts title={t("By provider")} counts={data.providers} />
+              <Counts title={t("By language")} counts={data.languages} />
             </div>
           );
         }}
@@ -178,52 +180,52 @@ function Blacklist() {
   const [clearing, setClearing] = useState(false);
   const remove = useAction((item: SubtitleBlacklistItem) => apiDelete(`/subtitle/blacklist/${item.id}`), {
     refresh: ["subtitleBlacklist", "subtitleHistory"],
-    done: () => "Taken off the blacklist",
-    failed: "It was not taken off the blacklist.",
+    done: () => t("Taken off the blacklist"),
+    failed: t("It was not taken off the blacklist."),
   });
   const clear = useAction(() => apiDelete("/subtitle/blacklist"), {
     refresh: ["subtitleBlacklist", "subtitleHistory"],
-    done: () => "The blacklist is empty",
-    failed: "The blacklist was not emptied.",
+    done: () => t("The blacklist is empty"),
+    failed: t("The blacklist was not emptied."),
     onDone: () => setClearing(false),
   });
   const columns: Column<SubtitleBlacklistItem>[] = [
-    { id: "label", header: "Media file", primary: true, cell: (item) => <TitleLink mediaType={item.mediaType} titleId={item.titleId} label={item.label} /> },
-    { id: "language", header: "Language", cell: (item) => item.languageName },
-    { id: "provider", header: "Provider", cell: (item) => item.provider },
-    { id: "id", header: "Subtitle", wideOnly: true, cell: (item) => <span className="wrap-anywhere">{item.subtitleId}</span> },
-    { id: "date", header: "Since", cell: (item) => <span title={formatDateTime(item.createdAt)}>{formatRelative(item.createdAt)}</span> },
+    { id: "label", header: t("Media file"), primary: true, cell: (item) => <TitleLink mediaType={item.mediaType} titleId={item.titleId} label={item.label} /> },
+    { id: "language", header: t("Language"), cell: (item) => item.languageName },
+    { id: "provider", header: t("Provider"), cell: (item) => item.provider },
+    { id: "id", header: t("Subtitle"), wideOnly: true, cell: (item) => <span className="wrap-anywhere">{item.subtitleId}</span> },
+    { id: "date", header: t("Since"), cell: (item) => <span title={formatDateTime(item.createdAt)}>{formatRelative(item.createdAt)}</span> },
   ];
   return (
     <section aria-labelledby="subtitle-blacklist" className="mb-8">
       <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
         <h2 id="subtitle-blacklist" className="text-lg font-semibold">
-          Blacklist
+          {t("Blacklist")}
         </h2>
         <Button icon="trash" disabled={(list.data?.total ?? 0) === 0} onClick={() => setClearing(true)}>
-          Empty the blacklist
+          {t("Empty the blacklist")}
         </Button>
       </div>
-      <QueryView query={list} loading="Loading the blacklist" failure="The blacklist could not be loaded." compact>
+      <QueryView query={list} loading={t("Loading the blacklist")} failure={t("The blacklist could not be loaded.")} compact>
         {(data) =>
           data.records.length === 0 ? (
-            <p className={`${card} p-4 text-sm text-ink-muted`}>No subtitle is blacklisted. Blacklist one from its history record.</p>
+            <p className={`${card} p-4 text-sm text-ink-muted`}>{t("No subtitle is blacklisted. Blacklist one from its history record.")}</p>
           ) : (
             <>
               <DataList
-                label="Blacklisted subtitles"
+                label={t("Blacklisted subtitles")}
                 columns={columns}
                 rows={data.records}
                 rowKey={(item) => item.id}
-                actions={(item) => <IconButton icon="close" label={`Take ${item.label} off the blacklist`} onClick={() => remove.mutate(item)} />}
+                actions={(item) => <IconButton icon="close" label={t("Take {label} off the blacklist", { label: item.label })} onClick={() => remove.mutate(item)} />}
               />
               <Pagination page={data.page} pageSize={subtitlePageSize()} total={data.total} onPage={setPage} />
             </>
           )
         }
       </QueryView>
-      <ConfirmDialog open={clearing} title="Empty the blacklist?" confirmLabel="Empty it" destructive busy={clear.isPending} onConfirm={() => clear.mutate(undefined)} onClose={() => setClearing(false)}>
-        Every blacklisted subtitle can be downloaded again.
+      <ConfirmDialog open={clearing} title={t("Empty the blacklist?")} confirmLabel={t("Empty it")} destructive busy={clear.isPending} onConfirm={() => clear.mutate(undefined)} onClose={() => setClearing(false)}>
+        {t("Every blacklisted subtitle can be downloaded again.")}
       </ConfirmDialog>
     </section>
   );
@@ -233,47 +235,46 @@ function Blacklist() {
 export function SubtitleHistoryPage() {
   const view = useSearch({ from: "/activity/subtitles" });
   const navigate = useNavigate({ from: "/activity/subtitles" });
-  const list = useQuery(subtitleHistoryQuery({ page: view.page, kind: view.kind, action: view.action, provider: view.provider }));
+  const list = usePagedRows(serverList<SubtitleHistoryItem>(["subtitleHistory", "list"], "/subtitle/history", { kind: view.kind, action: view.action, provider: view.provider }));
   const providers = useQuery(subtitleProvidersQuery());
-  usePageWithinRange(list, view.page, (page) => void navigate({ search: (old) => ({ ...old, page }), replace: true }));
   const [shown, setShown] = useState<SubtitleHistoryItem | null>(null);
   const columns: Column<SubtitleHistoryItem>[] = [
-    { id: "label", header: "Media file", primary: true, cell: (item) => <TitleLink mediaType={item.mediaType} titleId={item.titleId} label={item.label} /> },
+    { id: "label", header: t("Media file"), primary: true, cell: (item) => <TitleLink mediaType={item.mediaType} titleId={item.titleId} label={item.label} /> },
     {
       id: "action",
-      header: "Action",
+      header: t("Action"),
       cell: (item) => (
         <span className="flex flex-wrap gap-1">
           <Badge tone={actionTone(item.action)}>{SUBTITLE_ACTIONS[item.action] ?? item.action}</Badge>
-          {item.blacklisted ? <Badge tone="danger">Blacklisted</Badge> : null}
+          {item.blacklisted ? <Badge tone="danger">{t("Blacklisted")}</Badge> : null}
         </span>
       ),
     },
-    { id: "language", header: "Language", cell: (item) => item.languageName ?? "" },
-    { id: "provider", header: "Provider", wideOnly: true, cell: (item) => item.provider ?? "" },
-    { id: "score", header: "Score", wideOnly: true, align: "end", cell: (item) => (item.scorePercent !== null ? `${item.scorePercent.toFixed(1)}%` : "") },
-    { id: "date", header: "When", cell: (item) => <span title={formatDateTime(item.createdAt)}>{formatRelative(item.createdAt)}</span> },
+    { id: "language", header: t("Language"), cell: (item) => item.languageName ?? "" },
+    { id: "provider", header: t("Provider"), wideOnly: true, cell: (item) => item.provider ?? "" },
+    { id: "score", header: t("Score"), wideOnly: true, align: "end", cell: (item) => (item.scorePercent !== null ? `${item.scorePercent.toFixed(1)}%` : "") },
+    { id: "date", header: t("When"), cell: (item) => <span title={formatDateTime(item.createdAt)}>{formatRelative(item.createdAt)}</span> },
   ];
-  const set = (change: Partial<typeof view>) => void navigate({ search: (old) => ({ ...old, ...change, page: 1 }) });
+  const set = (change: Partial<typeof view>) => void navigate({ search: (old) => ({ ...old, ...change }) });
   return (
     <>
       <Statistics />
       <section aria-labelledby="subtitle-history" className="mb-8">
         <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
           <h2 id="subtitle-history" className="text-lg font-semibold">
-            History
+            {t("History")}
           </h2>
           <div className="flex flex-wrap items-end gap-3">
             <div className="w-40">
-              <SelectField label="Kind" value={view.kind} onChange={(event) => set({ kind: event.target.value })}>
-                <option value="">All</option>
-                <option value="movie">Films</option>
-                <option value="episode">Episodes</option>
+              <SelectField label={t("Kind")} value={view.kind} onChange={(event) => set({ kind: event.target.value })}>
+                <option value="">{t("All")}</option>
+                <option value="movie">{t("Films")}</option>
+                <option value="episode">{t("Episodes")}</option>
               </SelectField>
             </div>
             <div className="w-48">
-              <SelectField label="Action" value={view.action} onChange={(event) => set({ action: event.target.value })}>
-                <option value="">All actions</option>
+              <SelectField label={t("Action")} value={view.action} onChange={(event) => set({ action: event.target.value })}>
+                <option value="">{t("All actions")}</option>
                 {Object.entries(SUBTITLE_ACTIONS).map(([value, label]) => (
                   <option key={value} value={value}>
                     {label}
@@ -282,8 +283,8 @@ export function SubtitleHistoryPage() {
               </SelectField>
             </div>
             <div className="w-48">
-              <SelectField label="Provider" value={view.provider} onChange={(event) => set({ provider: event.target.value })}>
-                <option value="">All providers</option>
+              <SelectField label={t("Provider")} value={view.provider} onChange={(event) => set({ provider: event.target.value })}>
+                <option value="">{t("All providers")}</option>
                 {(providers.data ?? []).map((p) => (
                   <option key={p.key} value={p.key}>
                     {p.name}
@@ -293,23 +294,24 @@ export function SubtitleHistoryPage() {
             </div>
           </div>
         </div>
-        <QueryView query={list} loading="Loading the history" failure="The history could not be loaded.">
-          {(page) =>
-            page.records.length === 0 ? (
-              <EmptyState icon="history" title="Nothing has been done with subtitles yet">
-                Downloads, uploads, syncs, translations and deletions of subtitles are listed here.
+        <QueryView query={list.first} loading={t("Loading the history")} failure={t("The history could not be loaded.")}>
+          {() =>
+            list.total === 0 ? (
+              <EmptyState icon="history" title={t("Nothing has been done with subtitles yet")}>
+                {t("Downloads, uploads, syncs, translations and deletions of subtitles are listed here.")}
               </EmptyState>
             ) : (
-              <>
-                <DataList
-                  label="Subtitle history"
-                  columns={columns}
-                  rows={page.records}
-                  rowKey={(item) => item.id}
-                  actions={(item) => <IconButton icon="info" label={`Details of ${item.label}`} onClick={() => setShown(item)} />}
-                />
-                <Pagination page={page.page} pageSize={subtitlePageSize()} total={page.total} onPage={(next) => void navigate({ search: (old) => ({ ...old, page: next }) })} />
-              </>
+              <VirtualDataList
+                label={t("Subtitle history")}
+                columns={columns}
+                count={list.total ?? 0}
+                rowAt={list.rowAt}
+                onRange={list.setRange}
+                resetKey={`${view.kind}|${view.action}|${view.provider}`}
+                rowKey={(item) => item.id}
+                actionsWidth="4rem"
+                actions={(item) => <IconButton icon="info" label={t("Details of {label}", { label: item.label })} onClick={() => setShown(item)} />}
+              />
             )
           }
         </QueryView>

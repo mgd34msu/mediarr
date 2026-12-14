@@ -2,7 +2,7 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, type LinkProps, Outlet, useLocation } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { hasAny, useMe } from "@/lib/auth";
-import { healthQuery, mediaTypesQuery, settingsQuery, statusQuery } from "@/lib/queries";
+import { healthQuery, mediaTypesQuery, queueStatusQuery, settingsQuery, statusQuery } from "@/lib/queries";
 import { setInstanceName, setUiSettings, type UiSettings, useInstanceName, useUiSettings } from "@/lib/uiSettings";
 import { applyDefaultTheme } from "@/lib/theme";
 import { localSrc } from "@/lib/requests";
@@ -15,6 +15,9 @@ import { Button, IconButton, Spinner } from "@/ui/Button";
 import { cn } from "@/ui/cn";
 import { Dialog } from "@/ui/Dialog";
 import { Icon } from "@/ui/Icon";
+import { useArrowKeys } from "@/ui/keys";
+import { CommandActivity, Shortcuts } from "./ShellExtras";
+import { t, tn } from "@/lib/i18n";
 
 // The phone's bottom bar has room for this many media areas between Home and More.
 const AREAS_IN_BAR = 3;
@@ -22,7 +25,7 @@ const AREAS_IN_BAR = 3;
 const item =
   "flex items-center gap-3 rounded-lg px-3 text-ink-muted hover:bg-surface-raised hover:text-ink data-[status=active]:bg-surface-raised data-[status=active]:text-ink";
 // In the sidebar: icon over a short label on a tablet, icon beside the label on a desktop.
-const sideItem = cn(item, "min-h-11 py-2 md:flex-col md:gap-1 md:px-1 md:text-center md:text-xs lg:flex-row lg:gap-3 lg:px-3 lg:text-left lg:text-sm");
+const sideItem = cn(item, "min-h-11 py-2 md:flex-col md:gap-1 md:px-1 md:text-center md:text-xs lg:flex-row lg:gap-3 lg:px-3 lg:text-start lg:text-sm");
 const barItem = "flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-1 text-xs text-ink-muted data-[status=active]:text-accent";
 const sheetItem = cn(item, "min-h-12 text-base");
 
@@ -40,7 +43,7 @@ function HealthDot({ issues }: { issues: Health }) {
     return (
       <span className="inline-flex min-w-5 items-center justify-center rounded-full border border-line px-1.5 text-xs font-semibold text-ink-muted" data-unknown="" data-testid="health-unknown">
         <span aria-hidden="true">?</span>
-        <span className="sr-only">health not known</span>
+        <span className="sr-only">{t("health not known")}</span>
       </span>
     );
   }
@@ -54,7 +57,7 @@ function HealthDot({ issues }: { issues: Health }) {
     >
       <span aria-hidden="true">{count}</span>
       <span className="sr-only">
-        {count} health {count === 1 ? "issue" : "issues"}
+        {tn("One health issue", "{count} health issues", count)}
       </span>
     </span>
   );
@@ -72,7 +75,7 @@ function AreaLink({ type, className, onClick, children }: { type: MediaTypeDescr
 export function ThemeButton() {
   const theme = useTheme();
   const other: Theme = theme === "dark" ? "light" : "dark";
-  return <IconButton icon={theme === "dark" ? "sun" : "moon"} label={`Switch to the ${other} theme`} onClick={() => chooseTheme(other)} />;
+  return <IconButton icon={theme === "dark" ? "sun" : "moon"} label={t("Switch to the {other} theme", { other })} onClick={() => chooseTheme(other)} />;
 }
 
 /** Says that updates arrive as they happen, when the UI settings ask for it. */
@@ -80,9 +83,9 @@ function LiveBadge({ state }: { state: ConnectionState }) {
   const { showLiveBadge } = useUiSettings();
   if (!showLiveBadge || state !== "online") return null;
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent" data-testid="live-badge" title="Changes show as they happen">
+    <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-xs font-semibold text-accent" data-testid="live-badge" title={t("Changes show as they happen")}>
       <span aria-hidden="true" className="size-1.5 rounded-full bg-accent" />
-      Live
+      {t("Live")}
     </span>
   );
 }
@@ -92,7 +95,7 @@ function Connection({ state }: { state: ConnectionState }) {
   return (
     <p role="status" className="flex items-center justify-center gap-2 bg-warn/15 px-4 py-2 text-sm" data-testid="offline-notice">
       <Icon name="offline" className="size-4 shrink-0 text-warn" />
-      The connection to the server was lost. Trying again
+      {t("The connection to the server was lost. Trying again")}
     </p>
   );
 }
@@ -101,7 +104,7 @@ function Connection({ state }: { state: ConnectionState }) {
 function AttentionDot({ issues, className }: { issues: Health; className?: string }) {
   const level = issues === null ? null : worst(issues);
   if (issues !== null && !level) return null;
-  return <span className={cn("absolute -top-1 -right-1.5 size-2.5 rounded-full", issues === null ? "border border-ink-muted bg-surface" : level === "error" ? "bg-danger" : "bg-warn", className)} />;
+  return <span className={cn("absolute -top-1 -end-1.5 size-2.5 rounded-full", issues === null ? "border border-ink-muted bg-surface" : level === "error" ? "bg-danger" : "bg-warn", className)} />;
 }
 
 /** A place the navigation leads to, for those who may go there. */
@@ -110,6 +113,18 @@ interface NavLink {
   label: string;
   icon: string;
   exact?: boolean;
+  /** How many there are of what the place is about, when that is worth a glance: downloads in the queue. */
+  count?: number;
+}
+
+/** The number beside a place in the navigation. */
+function NavCount({ count }: { count: number | undefined }) {
+  if (!count) return null;
+  return (
+    <span className="ms-auto inline-flex min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-xs font-semibold text-on-accent md:absolute md:-top-1 md:-end-2 lg:static">
+      {count > 99 ? "99+" : count}
+    </span>
+  );
 }
 
 /** What the signed-in user may reach: requesting for everyone, the rest by permission. */
@@ -117,18 +132,19 @@ function useNav(): { requesting: NavLink[]; managing: NavLink[]; library: boolea
   const me = useMe();
   const permissions = me.user.permissions;
   const admin = hasAny(permissions, "MANAGE_SETTINGS");
+  const queue = useQuery({ ...queueStatusQuery(), enabled: admin });
   const requesting: NavLink[] = [];
-  if (admin) requesting.push({ to: "/", label: "Home", icon: "home", exact: true });
-  requesting.push({ to: admin ? "/discover" : "/", label: "Discover", icon: "compass", exact: true });
-  requesting.push({ to: "/requests", label: "Requests", icon: "inbox" });
-  if (hasAny(permissions, "VIEW_ISSUES", "CREATE_ISSUES", "MANAGE_ISSUES")) requesting.push({ to: "/issues", label: "Issues", icon: "flag" });
+  if (admin) requesting.push({ to: "/", label: t("Home"), icon: "home", exact: true });
+  requesting.push({ to: admin ? "/discover" : "/", label: t("Discover"), icon: "compass", exact: true });
+  requesting.push({ to: "/requests", label: t("Requests"), icon: "inbox" });
+  if (hasAny(permissions, "VIEW_ISSUES", "CREATE_ISSUES", "MANAGE_ISSUES")) requesting.push({ to: "/issues", label: t("Issues"), icon: "flag" });
   const managing: NavLink[] = [];
-  if (hasAny(permissions, "MANAGE_USERS")) managing.push({ to: "/users", label: "Users", icon: "users" });
+  if (hasAny(permissions, "MANAGE_USERS")) managing.push({ to: "/users", label: t("Users"), icon: "users" });
   if (admin) {
-    managing.push({ to: "/calendar", label: "Calendar", icon: "history" });
-    managing.push({ to: "/wanted", label: "Wanted", icon: "search" });
-    managing.push({ to: "/activity", label: "Activity", icon: "download" });
-    managing.push({ to: "/indexers", label: "Indexers", icon: "indexer" });
+    managing.push({ to: "/calendar", label: t("Calendar"), icon: "history" });
+    managing.push({ to: "/wanted", label: t("Wanted"), icon: "search" });
+    managing.push({ to: "/activity", label: t("Activity"), icon: "download", ...(queue.data ? { count: queue.data.total } : {}) });
+    managing.push({ to: "/indexers", label: t("Indexers"), icon: "indexer" });
   }
   return { requesting, managing, library: hasAny(permissions, "MANAGE_SETTINGS", "MANAGE_REQUESTS"), admin };
 }
@@ -155,7 +171,7 @@ function AreasUnknown({ state, className }: { state: "loading" | "failed"; class
       <span role="status" data-loading="" className={className}>
         <Spinner className="shrink-0" />
         <span>
-          Loading<span className="sr-only"> the media types</span>
+          {t("Loading")}<span className="sr-only">{" "}{t("the media types")}</span>
         </span>
       </span>
     );
@@ -164,7 +180,7 @@ function AreasUnknown({ state, className }: { state: "loading" | "failed"; class
     <span className={className} data-unknown="" data-testid="areas-unknown">
       <Icon name="warning" className="size-5 shrink-0 text-danger" />
       <span>
-        Not loaded<span className="sr-only">: the media types</span>
+        {t("Not loaded")}<span className="sr-only">{t(": the media types")}</span>
       </span>
     </span>
   );
@@ -176,7 +192,7 @@ function ShellLoading({ what }: { what: string[] }) {
   return (
     <span role="status" data-loading="" className="inline-flex size-11 shrink-0 items-center justify-center text-ink-muted" data-testid="shell-loading">
       <Spinner />
-      <span className="sr-only">Loading {what.join(" and ")}</span>
+      <span className="sr-only">{t("Loading {what}", { what: what.join(" and ") })}</span>
     </span>
   );
 }
@@ -185,8 +201,9 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
   const nav = useNav();
   const instanceName = useInstanceName();
   const types = nav.library ? areas.types : [];
+  const arrows = useArrowKeys("vertical");
   return (
-    <nav aria-label="Main" className="sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-line bg-surface md:flex md:w-24 lg:w-60">
+    <nav ref={arrows} aria-label={t("Main")} className="sticky top-0 hidden h-dvh shrink-0 flex-col border-e border-line bg-surface md:flex md:w-24 lg:w-60">
       <div className="flex h-16 items-center gap-2 px-4 md:justify-center lg:justify-start">
         <Icon name="library" className="size-6 shrink-0 text-accent" />
         <span className="text-lg font-semibold md:hidden lg:inline">{instanceName}</span>
@@ -209,8 +226,19 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
         {nav.managing.length > 0 || nav.admin ? <div className="my-2 border-t border-line" /> : null}
         {nav.managing.map((link) => (
           <Link key={link.label} to={link.to} className={sideItem}>
-            <Icon name={link.icon} />
+            <span className="relative">
+              <Icon name={link.icon} />
+              <span className="lg:hidden">
+                <NavCount count={link.count} />
+              </span>
+            </span>
             {link.label}
+            {link.count ? (
+              <span className="hidden lg:contents">
+                <NavCount count={link.count} />
+                <span className="sr-only">{t("{count} in the queue", { count: link.count })}</span>
+              </span>
+            ) : null}
           </Link>
         ))}
         {nav.admin ? (
@@ -222,7 +250,7 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
                 <AttentionDot issues={issues} className="lg:hidden" />
               </span>
               <span className="flex items-center gap-2">
-                System
+                {t("System")}
                 <span className="md:sr-only lg:not-sr-only">
                   <HealthDot issues={issues} />
                 </span>
@@ -230,16 +258,21 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
             </Link>
             <Link to="/settings" className={sideItem}>
               <Icon name="settings" />
-              Settings
+              {t("Settings")}
             </Link>
           </>
         ) : null}
       </div>
+      {nav.admin ? (
+        <div className="border-t border-line p-2 empty:hidden">
+          <CommandActivity className="w-full justify-center lg:justify-start" />
+        </div>
+      ) : null}
       <div className="border-t border-line p-2">
         <Me compact />
       </div>
       <div className="flex items-center justify-between gap-2 border-t border-line p-2 md:flex-col lg:flex-row">
-        <span className="min-w-0 px-2 text-xs text-ink-muted md:hidden lg:inline">{version ? `Version ${version}` : ""}</span>
+        <span className="min-w-0 px-2 text-xs text-ink-muted md:hidden lg:inline">{version ? t("Version {version}", { version }) : ""}</span>
         <ShellLoading what={loading} />
         <ThemeButton />
       </div>
@@ -257,9 +290,11 @@ function BottomBar({ areas, issues }: { areas: Areas; issues: Health }) {
   const shownTypes = types.slice(0, Math.max(0, AREAS_IN_BAR - inBar.length));
   const restTypes = types.slice(shownTypes.length);
   const close = () => setOpen(false);
+  const barArrows = useArrowKeys("horizontal");
+  const sheetArrows = useArrowKeys("vertical");
   return (
     <>
-      <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-40 flex border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden">
+      <nav ref={barArrows} aria-label={t("Main")} className="fixed inset-x-0 bottom-0 z-40 flex border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden">
         {inBar.map((link) => (
           <Link key={link.label} to={link.to} activeOptions={{ exact: link.exact ?? false }} className={barItem}>
             <Icon name={link.icon} />
@@ -278,11 +313,11 @@ function BottomBar({ areas, issues }: { areas: Areas; issues: Health }) {
             <Icon name="menu" />
             {nav.admin ? <AttentionDot issues={issues} /> : null}
           </span>
-          More
+          {t("More")}
         </button>
       </nav>
-      <Dialog open={open} title="More" onClose={close}>
-        <nav aria-label="More" className="flex flex-col gap-1">
+      <Dialog open={open} title={t("More")} onClose={close}>
+        <nav ref={sheetArrows} aria-label={t("More")} className="flex flex-col gap-1">
           {rest.map((link) => (
             <Link key={link.label} to={link.to} className={sheetItem} onClick={close}>
               <Icon name={link.icon} />
@@ -299,17 +334,18 @@ function BottomBar({ areas, issues }: { areas: Areas; issues: Health }) {
             <Link key={link.label} to={link.to} className={sheetItem} onClick={close}>
               <Icon name={link.icon} />
               {link.label}
+              <NavCount count={link.count} />
             </Link>
           ))}
           {nav.admin ? (
             <>
               <Link to="/system" className={sheetItem} onClick={close}>
                 <Icon name="system" />
-                System <HealthDot issues={issues} />
+                {t("System")}{" "}<HealthDot issues={issues} />
               </Link>
               <Link to="/settings" className={sheetItem} onClick={close}>
                 <Icon name="settings" />
-                Settings
+                {t("Settings")}
               </Link>
             </>
           ) : null}
@@ -358,7 +394,7 @@ function ShellProblems({ reads }: { reads: ShellRead[] }) {
           for (const read of failed) void read.query.refetch();
         }}
       >
-        Try again
+        {t("Try again")}
       </Button>
     </div>
   );
@@ -389,21 +425,21 @@ export function Shell() {
   const allReads: ShellRead[] = [
     {
       query: mediaTypes,
-      what: "the media types",
-      unknown: "The media types could not be loaded: the navigation is without them.",
-      kept: "The media types could not be loaded again: the navigation shows them as they were.",
+      what: t("the media types"),
+      unknown: t("The media types could not be loaded: the navigation is without them."),
+      kept: t("The media types could not be loaded again: the navigation shows them as they were."),
     },
     {
       query: status,
-      what: "the status of the server",
-      unknown: "The status of the server could not be read: it is not known whether safe mode is on.",
-      kept: "The status of the server could not be read again: safe mode is shown as it was.",
+      what: t("the status of the server"),
+      unknown: t("The status of the server could not be read: it is not known whether safe mode is on."),
+      kept: t("The status of the server could not be read again: safe mode is shown as it was."),
     },
     {
       query: health,
-      what: "the health of the system",
-      unknown: "The health of the system could not be read: it is not known whether something needs attention.",
-      kept: "The health of the system could not be read again: what is shown of it is from before.",
+      what: t("the health of the system"),
+      unknown: t("The health of the system could not be read: it is not known whether something needs attention."),
+      kept: t("The health of the system could not be read again: what is shown of it is from before."),
     },
   ];
   // Only an administrator is told about the health of the system.
@@ -425,18 +461,19 @@ export function Shell() {
 
   return (
     <div className="flex min-h-dvh flex-col md:flex-row">
-      <a href="#content" className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-accent focus:px-4 focus:py-2 focus:text-on-accent">
-        Skip to the content
+      <a href="#content" className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:start-2 focus:z-50 focus:rounded-lg focus:bg-accent focus:px-4 focus:py-2 focus:text-on-accent">
+        {t("Skip to the content")}
       </a>
       <Sidebar areas={areas} issues={issues} version={status.data?.version} loading={loading} />
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-surface pr-2 pl-4 md:hidden">
+        <header className="flex h-14 shrink-0 items-center justify-between border-b border-line bg-surface pe-2 ps-4 md:hidden">
           <span className="flex items-center gap-2 text-lg font-semibold">
             <Icon name="library" className="size-6 text-accent" />
             {instanceName}
           </span>
           <span className="flex items-center gap-2">
             <LiveBadge state={connection} />
+            {admin ? <CommandActivity className="px-2" /> : null}
             <ShellLoading what={loading} />
             <ThemeButton />
           </span>
@@ -449,7 +486,7 @@ export function Shell() {
             <p role="note" className="flex items-center justify-center gap-2 bg-warn/15 px-4 py-2 text-center text-sm" data-testid="safe-mode-banner">
               <Icon name="shield" className="size-4 shrink-0 text-warn" />
               <span>
-                <strong className="font-semibold">Safe mode is on.</strong> Files, download clients and media servers are not changed.
+                <strong className="font-semibold">{t("Safe mode is on.")}</strong>{" "}{t("Files, download clients and media servers are not changed.")}
               </span>
             </p>
           ) : null}
@@ -460,6 +497,7 @@ export function Shell() {
         </main>
       </div>
       <BottomBar areas={areas} issues={issues} />
+      <Shortcuts admin={admin} areas={hasAny(me.user.permissions, "MANAGE_SETTINGS", "MANAGE_REQUESTS") ? areas.types : []} />
     </div>
   );
 }

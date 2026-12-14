@@ -14,6 +14,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, Banner, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { Icon } from "@/ui/Icon";
+import { t } from "@/lib/i18n";
 
 /** The input with every field given, as the form holds it. */
 type ServerForm = { [K in keyof MediaServerInput]-?: Exclude<MediaServerInput[K], undefined> };
@@ -57,24 +58,24 @@ function PlexDevices({ onPick }: { onPick: (host: string, port: number, ssl: boo
   const plexAccount = me.user.userType === "plex" || me.user.plexUsername !== null;
   const devices = useQuery(plexDevicesQuery(plexAccount));
   if (!plexAccount) return null;
-  if (devices.isLoading) return <p className="text-sm text-ink-muted">Asking plex.tv for your servers…</p>;
-  if (devices.error) return <p className="text-sm text-ink-muted">Your Plex servers could not be listed: {devices.error.message}</p>;
+  if (devices.isLoading) return <p className="text-sm text-ink-muted">{t("Asking plex.tv for your servers…")}</p>;
+  if (devices.error) return <p className="text-sm text-ink-muted">{t("Your Plex servers could not be listed: {message}", { message: devices.error.message })}</p>;
   const connections = (devices.data ?? []).flatMap((device) => device.connections.filter((connection) => !connection.relay).map((connection) => ({ device, connection })));
   if (connections.length === 0) return null;
   return (
     <SelectField
-      label="One of your Plex servers"
-      help="Fills in the address below; the token of your Plex sign-in is used."
+      label={t("One of your Plex servers")}
+      help={t("Fills in the address below; the token of your Plex sign-in is used.")}
       value=""
       onChange={(event) => {
         const found = connections[Number(event.target.value)];
         if (found) onPick(found.connection.address, found.connection.port, found.connection.protocol === "https", found.device.name);
       }}
     >
-      <option value="">Choose…</option>
+      <option value="">{t("Choose…")}</option>
       {connections.map(({ device, connection }, index) => (
         <option key={`${device.clientIdentifier}:${connection.uri}`} value={index}>
-          {device.name} · {connection.local ? "local" : "remote"} · {connection.uri}
+          {device.name} · {connection.local ? t("local") : t("remote")} · {connection.uri}
         </option>
       ))}
     </SelectField>
@@ -92,15 +93,15 @@ function ServerDialog({ server, onClose }: { server: MediaServerView | null; onC
   const query = usePlexAccount ? "?usePlexAccount=true" : "";
   const test = useAction(() => apiPost<MediaServerTest>(`/mediaserver/test${query}${server ? `${query ? "&" : "?"}id=${server.id}` : ""}`, input), {
     refresh: [],
-    failed: "The server could not be tried.",
+    failed: t("The server could not be tried."),
     onDone: setTested,
   });
   const save = useAction(
     () => (server ? apiPut<MediaServerView>(`/mediaserver/${server.id}${query}`, input) : apiPost<MediaServerView>(`/mediaserver${query}`, input)),
     {
       refresh: ["mediaServer"],
-      done: (saved) => `${saved.name} was saved`,
-      failed: "The media server was not saved.",
+      done: (saved) => t("{name} was saved", { name: saved.name }),
+      failed: t("The media server was not saved."),
       onDone: onClose,
     },
   );
@@ -108,23 +109,23 @@ function ServerDialog({ server, onClose }: { server: MediaServerView | null; onC
   return (
     <Dialog
       open
-      title={server ? `Change ${server.name}` : "Add a media server"}
+      title={server ? t("Change {name}", { name: server.name }) : t("Add a media server")}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button icon="check" busy={test.isPending} disabled={input.host.trim() === "" || tokenNeeded} onClick={() => test.mutate(undefined)}>
-            Try
+            {t("Try")}
           </Button>
           <Button variant="primary" busy={save.isPending} disabled={input.host.trim() === "" || input.name.trim() === "" || tokenNeeded} onClick={() => save.mutate(undefined)}>
-            Save
+            {t("Save")}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-4">
         {!server ? (
-          <div role="radiogroup" aria-label="Kind" className="grid grid-cols-3 gap-2">
+          <div role="radiogroup" aria-label={t("Kind")} className="grid grid-cols-3 gap-2">
             {(["plex", "jellyfin", "emby"] as const).map((kind) => (
               <button
                 key={kind}
@@ -151,43 +152,43 @@ function ServerDialog({ server, onClose }: { server: MediaServerView | null; onC
             }}
           />
         ) : null}
-        <TextField label="Name" value={input.name} onChange={(event) => set({ name: event.target.value })} />
+        <TextField label={t("Name")} value={input.name} onChange={(event) => set({ name: event.target.value })} />
         <div className="grid gap-4 sm:grid-cols-[1fr_8rem]">
-          <TextField label="Host" placeholder="192.168.1.10" value={input.host} onChange={(event) => set({ host: event.target.value.trim() })} />
-          <TextField label="Port" inputMode="numeric" value={String(input.port)} onChange={(event) => set({ port: Number(event.target.value) || 0 })} />
+          <TextField label={t("Host")} placeholder="192.168.1.10" value={input.host} onChange={(event) => set({ host: event.target.value.trim() })} />
+          <TextField label={t("Port")} inputMode="numeric" value={String(input.port)} onChange={(event) => set({ port: Number(event.target.value) || 0 })} />
         </div>
-        <Switch label="Use HTTPS" checked={input.useSsl} onChange={(useSsl) => set({ useSsl })} />
-        <TextField label="URL base" help="When the server is behind a reverse proxy under a path, as /jellyfin." value={input.urlBase} onChange={(event) => set({ urlBase: event.target.value.trim() })} />
+        <Switch label={t("Use HTTPS")} checked={input.useSsl} onChange={(useSsl) => set({ useSsl })} />
+        <TextField label={t("URL base")} help={t("When the server is behind a reverse proxy under a path, as /jellyfin.")} value={input.urlBase} onChange={(event) => set({ urlBase: event.target.value.trim() })} />
         {input.kind === "plex" ? (
-          <Switch label="Use the token of my Plex sign-in" checked={usePlexAccount} onChange={setUsePlexAccount} />
+          <Switch label={t("Use the token of my Plex sign-in")} checked={usePlexAccount} onChange={setUsePlexAccount} />
         ) : null}
         {!usePlexAccount ? (
           <TextField
-            label={input.kind === "plex" ? "Plex token" : "API key"}
+            label={input.kind === "plex" ? t("Plex token") : t("API key")}
             type="password"
             autoComplete="off"
-            help={server?.hasToken ? "Left empty, the saved one is kept." : input.kind === "plex" ? "The X-Plex-Token of an account that owns the server." : "Made in the server's dashboard under API keys."}
+            help={server?.hasToken ? t("Left empty, the saved one is kept.") : input.kind === "plex" ? t("The X-Plex-Token of an account that owns the server.") : t("Made in the server's dashboard under API keys.")}
             value={input.token ?? ""}
             onChange={(event) => set({ token: event.target.value === "" ? (server ? null : "") : event.target.value })}
           />
         ) : null}
         <TextField
-          label="Address for people"
-          help="Where links to play a title lead, when it differs from the address above, as https://app.plex.tv."
+          label={t("Address for people")}
+          help={t("Where links to play a title lead, when it differs from the address above, as https://app.plex.tv.")}
           value={input.externalUrl ?? ""}
           onChange={(event) => set({ externalUrl: event.target.value.trim() || null })}
         />
-        <Switch label="Enabled" checked={input.enabled} onChange={(enabled) => set({ enabled })} />
-        <Switch label="Read what was watched" help="Play counts and watched episodes, from the server's own accounts." checked={input.syncWatchStatus} onChange={(syncWatchStatus) => set({ syncWatchStatus })} />
-        <Switch label="Scan after imports" help="Tells the server to scan a library when Mediarr imports into one of its folders." checked={input.scanOnImport} onChange={(scanOnImport) => set({ scanOnImport })} />
+        <Switch label={t("Enabled")} checked={input.enabled} onChange={(enabled) => set({ enabled })} />
+        <Switch label={t("Read what was watched")} help={t("Play counts and watched episodes, from the server's own accounts.")} checked={input.syncWatchStatus} onChange={(syncWatchStatus) => set({ syncWatchStatus })} />
+        <Switch label={t("Scan after imports")} help={t("Tells the server to scan a library when Mediarr imports into one of its folders.")} checked={input.scanOnImport} onChange={(scanOnImport) => set({ scanOnImport })} />
         {tested ? (
           <Banner tone={tested.ok ? "ok" : "danger"} title={tested.message}>
             {tested.identity ? (
               <p>
-                {tested.identity.serverName ?? ""} {tested.identity.version ? `· version ${tested.identity.version}` : ""}
+                {tested.identity.serverName ?? ""} {tested.identity.version ? t("· version {version}", { version: tested.identity.version }) : ""}
               </p>
             ) : null}
-            {tested.libraries.length > 0 ? <p>Libraries: {tested.libraries.map((library) => library.name).join(", ")}</p> : null}
+            {tested.libraries.length > 0 ? <p>{t("Libraries: {map}", { map: tested.libraries.map((library) => library.name).join(", ") })}</p> : null}
           </Banner>
         ) : null}
       </div>
@@ -200,32 +201,32 @@ function ServerCard({ server, safeMode }: { server: MediaServerView; safeMode: b
   const [deleting, setDeleting] = useState(false);
   const refresh = useAction(() => apiPost<MediaServerView>(`/mediaserver/${server.id}/library/refresh`), {
     refresh: ["mediaServer"],
-    done: () => `The libraries of ${server.name} were read again`,
-    failed: "The libraries were not read.",
+    done: () => t("The libraries of {name} were read again", { name: server.name }),
+    failed: t("The libraries were not read."),
   });
   const sync = useAction((recent: boolean) => apiPost<Command>(`/mediaserver/${server.id}/sync${recent ? "?recent=true" : ""}`), {
     refresh: ["command"],
-    done: () => `A sync of ${server.name} was started`,
-    failed: "The sync was not started.",
+    done: () => t("A sync of {name} was started", { name: server.name }),
+    failed: t("The sync was not started."),
   });
   const test = useAction(() => apiPost<MediaServerTest>(`/mediaserver/${server.id}/test`), {
     refresh: ["mediaServer"],
     done: (result) => (result.ok ? `${server.name}: ${result.message}` : undefined),
-    failed: `${server.name} could not be reached.`,
+    failed: t("{name} could not be reached.", { name: server.name }),
   });
   const toggle = useAction((change: { libraryId: number; enabled: boolean }) => apiPut<MediaServerView>(`/mediaserver/${server.id}/library/${change.libraryId}`, { enabled: change.enabled }), {
     refresh: ["mediaServer"],
-    failed: "The library was not changed.",
+    failed: t("The library was not changed."),
   });
   const scan = useAction((libraryId: number) => apiPost(`/mediaserver/${server.id}/library/${libraryId}/scan`), {
     refresh: [],
-    done: () => "The server was asked to scan",
-    failed: "The scan was not started.",
+    done: () => t("The server was asked to scan"),
+    failed: t("The scan was not started."),
   });
   const remove = useAction(() => apiDelete(`/mediaserver/${server.id}`), {
     refresh: ["mediaServer"],
-    done: () => `${server.name} was removed`,
-    failed: `${server.name} was not removed.`,
+    done: () => t("{name} was removed", { name: server.name }),
+    failed: t("{name} was not removed.", { name: server.name }),
     onDone: () => setDeleting(false),
   });
   return (
@@ -237,51 +238,51 @@ function ServerCard({ server, safeMode }: { server: MediaServerView; safeMode: b
             {server.name}
           </h2>
           <p className="text-sm text-ink-muted">
-            {SERVER_KIND_LABEL[server.kind]} · {server.useSsl ? "https" : "http"}://{server.host}:{server.port}
+            {SERVER_KIND_LABEL[server.kind]} · {server.useSsl ? t("https") : t("http")}://{server.host}:{server.port}
             {server.urlBase}
-            {server.version ? ` · version ${server.version}` : ""}
+            {server.version ? " " + t("· version {version}", { version: server.version }) : ""}
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
-            {server.enabled ? <Badge tone="ok">Enabled</Badge> : <Badge>Disabled</Badge>}
-            {server.scanOnImport ? <Badge>Scans after imports</Badge> : null}
-            {server.syncWatchStatus ? <Badge>Reads watch status</Badge> : null}
-            <span className="text-xs text-ink-muted">{server.lastSyncAt ? `Synced ${formatRelative(server.lastSyncAt)}` : "Not synced yet"}</span>
+            {server.enabled ? <Badge tone="ok">{t("Enabled")}</Badge> : <Badge>{t("Disabled")}</Badge>}
+            {server.scanOnImport ? <Badge>{t("Scans after imports")}</Badge> : null}
+            {server.syncWatchStatus ? <Badge>{t("Reads watch status")}</Badge> : null}
+            <span className="text-xs text-ink-muted">{server.lastSyncAt ? t("Synced {relative}", { relative: formatRelative(server.lastSyncAt) }) : t("Not synced yet")}</span>
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button icon="check" busy={test.isPending} onClick={() => test.mutate(undefined)}>
-            Try
+            {t("Try")}
           </Button>
           <Button icon="refresh" busy={sync.isPending} onClick={() => sync.mutate(false)}>
-            Sync
+            {t("Sync")}
           </Button>
           <Button busy={sync.isPending} onClick={() => sync.mutate(true)}>
-            Sync recent
+            {t("Sync recent")}
           </Button>
           <Button icon="edit" onClick={() => setEditing(true)}>
-            Change
+            {t("Change")}
           </Button>
           <Button variant="quiet" icon="trash" onClick={() => setDeleting(true)}>
-            Remove
+            {t("Remove")}
           </Button>
         </div>
       </div>
       {server.lastError ? (
         <div className="mt-3">
-          <Banner tone="danger" title="The last contact failed.">
+          <Banner tone="danger" title={t("The last contact failed.")}>
             {server.lastError}
           </Banner>
         </div>
       ) : null}
       <div className="mt-4">
         <div className="mb-2 flex items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold">Libraries</h3>
+          <h3 className="text-sm font-semibold">{t("Libraries")}</h3>
           <Button variant="quiet" icon="refresh" busy={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
-            Read again
+            {t("Read again")}
           </Button>
         </div>
         {server.libraries.length === 0 ? (
-          <p className="text-sm text-ink-muted">None known yet.</p>
+          <p className="text-sm text-ink-muted">{t("None known yet.")}</p>
         ) : (
           <ul className="divide-y divide-line rounded-lg border border-line">
             {server.libraries.map((library) => (
@@ -297,12 +298,12 @@ function ServerCard({ server, safeMode }: { server: MediaServerView; safeMode: b
                   <span className="min-w-0 font-medium">
                     {library.name}
                     <span className="block truncate text-xs font-normal text-ink-muted">
-                      {library.kind} · {library.itemCount} items{library.locations.length > 0 ? ` · ${library.locations.join(", ")}` : ""}
+                      {t("{kind} · {itemCount} items", { kind: library.kind, itemCount: library.itemCount })}{library.locations.length > 0 ? ` · ${library.locations.join(", ")}` : ""}
                     </span>
                   </span>
                 </label>
-                <Button variant="quiet" disabled={safeMode} title={safeMode ? "Safe mode is on" : undefined} onClick={() => scan.mutate(library.id)}>
-                  Scan
+                <Button variant="quiet" disabled={safeMode} title={safeMode ? t("Safe mode is on") : undefined} onClick={() => scan.mutate(library.id)}>
+                  {t("Scan")}
                 </Button>
               </li>
             ))}
@@ -312,14 +313,14 @@ function ServerCard({ server, safeMode }: { server: MediaServerView; safeMode: b
       {editing ? <ServerDialog server={server} onClose={() => setEditing(false)} /> : null}
       <ConfirmDialog
         open={deleting}
-        title={`Remove ${server.name}?`}
-        confirmLabel="Remove"
+        title={t("Remove {name}?", { name: server.name })}
+        confirmLabel={t("Remove")}
         destructive
         busy={remove.isPending}
         onConfirm={() => remove.mutate(undefined)}
         onClose={() => setDeleting(false)}
       >
-        What was synced from it is forgotten. Nothing on the server itself changes.
+        {t("What was synced from it is forgotten. Nothing on the server itself changes.")}
       </ConfirmDialog>
     </article>
   );
@@ -327,7 +328,7 @@ function ServerCard({ server, safeMode }: { server: MediaServerView; safeMode: b
 
 /** Settings › Media servers: Plex, Jellyfin and Emby, which libraries are synced, scanning. */
 export function MediaServersPage() {
-  usePageTitle("Media servers", "Settings");
+  usePageTitle(t("Media servers"), t("Settings"));
   const servers = useQuery(mediaServersQuery());
   const status = useQuery(statusQuery());
   const [adding, setAdding] = useState(false);
@@ -335,17 +336,17 @@ export function MediaServersPage() {
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-2xl text-sm text-ink-muted">
-          What the media servers have is how requests become available. Each server is synced every day, and what was added recently every few minutes.
+          {t("What the media servers have is how requests become available. Each server is synced every day, and what was added recently every few minutes.")}
         </p>
         <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
-          Add
+          {t("Add")}
         </Button>
       </div>
-      <QueryView query={servers} loading="Loading media servers" failure="The media servers could not be loaded.">
+      <QueryView query={servers} loading={t("Loading media servers")} failure={t("The media servers could not be loaded.")}>
         {(list) =>
           list.length === 0 ? (
-            <EmptyState icon="server" title="No media servers">
-              Add Plex, Jellyfin or Emby.
+            <EmptyState icon="server" title={t("No media servers")}>
+              {t("Add Plex, Jellyfin or Emby.")}
             </EmptyState>
           ) : (
             <div className="flex flex-col gap-4">

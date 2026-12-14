@@ -13,11 +13,12 @@ import { AddToLibraryDialog } from "./AddToLibrary";
 import { AreaUnknown, useArea } from "./Library";
 import { Artwork } from "./MetadataSearch";
 import { NotFound } from "./NotFound";
+import { locale, t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 
 function ratingText(rating: Rating): string {
-  const votes = rating.votes ? ` (${rating.votes.toLocaleString()} votes)` : "";
+  const votes = rating.votes ? ` (${rating.votes.toLocaleString(locale())} votes)` : "";
   return `${rating.source} ${rating.value.toFixed(1)}${votes}`;
 }
 
@@ -48,7 +49,7 @@ function Hero({
       {backdrop ? (
         <>
           <img src={imageSrc(backdrop)} alt="" className="absolute inset-0 size-full object-cover" />
-          <div className="absolute inset-0 bg-gradient-to-t from-canvas via-canvas/85 to-canvas/40" />
+          <div className="absolute inset-0 bg-linear-to-t from-canvas via-canvas/85 to-canvas/40" />
         </>
       ) : (
         <div className="absolute inset-0 bg-surface" />
@@ -105,7 +106,7 @@ function People({ credits }: { credits: Credit[] }) {
   return (
     <section aria-labelledby="detail-cast" className="mb-8">
       <h2 id="detail-cast" className="mb-3 text-lg font-semibold">
-        Cast
+        {t("Cast")}
       </h2>
       <ul className="-mx-4 flex snap-x gap-3 overflow-x-auto px-4 pb-2 sm:-mx-6 sm:px-6">
         {cast.map((credit, index) => {
@@ -127,13 +128,13 @@ function Sources({ freshness, sources }: { freshness: Freshness; sources: string
   const stale = staleNote(freshness);
   return (
     <div className="mb-6 flex flex-col gap-3">
-      {stale ? <Banner tone="warn" title="Shown from the cache">{stale}</Banner> : null}
+      {stale ? <Banner tone="warn" title={t("Shown from the cache")}>{stale}</Banner> : null}
       <p className="flex flex-wrap items-center gap-1.5 text-sm text-ink-muted">
-        From
+        {t("From")}
         {sources.map((source) => (
           <Badge key={source}>{source}</Badge>
         ))}
-        {freshness.fetchedAt ? <span>· asked {formatDateTime(freshness.fetchedAt)}</span> : null}
+        {freshness.fetchedAt ? <span>{t("· asked {dateTime}", { dateTime: formatDateTime(freshness.fetchedAt) })}</span> : null}
       </p>
     </div>
   );
@@ -171,16 +172,16 @@ function MovieDetail({ movie, type, freshness }: { movie: Movie; type: MediaType
       <Overview text={movie.overview} tagline={movie.tagline} />
       <Facts
         rows={[
-          ["Original title", movie.originalTitle !== movie.title ? movie.originalTitle : null],
-          ["In cinemas", movie.inCinemas],
-          ["Digital release", movie.digitalRelease],
-          ["Physical release", movie.physicalRelease],
-          ["Studios", movie.studios.map((studio) => studio.name).join(", ")],
-          ["Collection", movie.collection?.title],
-          ["Ratings", movie.ratings.map(ratingText).join(", ")],
-          ["Identifiers", <Identifiers key="ids" ids={movie.ids} />],
+          [t("Original title"), movie.originalTitle !== movie.title ? movie.originalTitle : null],
+          [t("In cinemas"), movie.inCinemas],
+          [t("Digital release"), movie.digitalRelease],
+          [t("Physical release"), movie.physicalRelease],
+          [t("Studios"), movie.studios.map((studio) => studio.name).join(", ")],
+          [t("Collection"), movie.collection?.title],
+          [t("Ratings"), movie.ratings.map(ratingText).join(", ")],
+          [t("Identifiers"), <Identifiers key="ids" ids={movie.ids} />],
           [
-            "Website",
+            t("Website"),
             movie.website ? (
               <a href={movie.website} target="_blank" rel="noreferrer noopener" className="text-accent underline-offset-4 hover:underline">
                 {movie.website}
@@ -201,10 +202,10 @@ function EpisodeRow({ episode }: { episode: Episode }) {
       <Artwork src={still ? imageSrc(still, 180) : undefined} alt="" icon="tv" className="hidden aspect-video w-32 shrink-0 sm:block" />
       <div className="min-w-0 flex-1">
         <p className="font-medium">
-          <span className="text-ink-muted tabular-nums">{episode.number}.</span> {episode.title ?? `Episode ${episode.number}`}
+          <span className="text-ink-muted tabular-nums">{episode.number}.</span> {episode.title ?? t("Episode {number}", { number: episode.number })}
           {episode.finale ? (
-            <span className="ml-2">
-              <Badge tone="accent">{episode.finale} finale</Badge>
+            <span className="ms-2">
+              <Badge tone="accent">{t("{finale} finale", { finale: episode.finale })}</Badge>
             </span>
           ) : null}
         </p>
@@ -236,22 +237,22 @@ function SeriesDetail({ series, type, freshness }: { series: Series; type: Media
       <Overview text={series.overview} />
       <Facts
         rows={[
-          ["Original title", series.originalTitle !== series.title ? series.originalTitle : null],
-          ["First aired", series.firstAired],
-          ["Last aired", series.lastAired],
-          ["Airs", [series.airDays.join(", "), series.airTime].filter(Boolean).join(" at ")],
-          ["Networks", series.networks.map((network) => network.name).join(", ")],
-          ["Ratings", series.ratings.map(ratingText).join(", ")],
-          ["Identifiers", <Identifiers key="ids" ids={series.ids} />],
+          [t("Original title"), series.originalTitle !== series.title ? series.originalTitle : null],
+          [t("First aired"), series.firstAired],
+          [t("Last aired"), series.lastAired],
+          [t("Airs"), series.airTime ? (series.airDays.length > 0 ? t("{days} at {time}", { days: series.airDays.join(", "), time: series.airTime }) : series.airTime) : series.airDays.join(", ")],
+          [t("Networks"), series.networks.map((network) => network.name).join(", ")],
+          [t("Ratings"), series.ratings.map(ratingText).join(", ")],
+          [t("Identifiers"), <Identifiers key="ids" ids={series.ids} />],
         ]}
       />
       <section aria-labelledby="detail-seasons" className="mb-8">
         <h2 id="detail-seasons" className="mb-3 text-lg font-semibold">
-          Seasons
+          {t("Seasons")}
         </h2>
         {numbers.length === 0 ? (
-          <EmptyState icon="tv" title="No seasons are known">
-            The providers have not listed any episodes for this series.
+          <EmptyState icon="tv" title={t("No seasons are known")}>
+            {t("The providers have not listed any episodes for this series.")}
           </EmptyState>
         ) : (
           <div className="flex flex-col gap-3">
@@ -262,17 +263,17 @@ function SeriesDetail({ series, type, freshness }: { series: Series; type: Media
               const panel = `season-${number}`;
               return (
                 <div key={number} className={card}>
-                  <button type="button" aria-expanded={expanded} aria-controls={panel} onClick={() => setOpen(expanded ? null : number)} className="flex min-h-12 w-full items-center gap-3 px-4 text-left">
+                  <button type="button" aria-expanded={expanded} aria-controls={panel} onClick={() => setOpen(expanded ? null : number)} className="flex min-h-12 w-full items-center gap-3 px-4 text-start">
                     <Icon name="chevronDown" className={`size-5 shrink-0 transition-transform ${expanded ? "" : "-rotate-90"}`} />
-                    <span className="flex-1 font-medium">{number === 0 ? "Specials" : (season?.title ?? `Season ${number}`)}</span>
+                    <span className="flex-1 font-medium">{number === 0 ? t("Specials") : (season?.title ?? t("Season {number}", { number }))}</span>
                     <span className="text-sm text-ink-muted">
-                      {episodes.length || season?.episodeCount || 0} episodes
+                      {tn("One episode", "{count} episodes", episodes.length || season?.episodeCount || 0)}
                       {season?.airDate ? ` · ${season.airDate.slice(0, 4)}` : ""}
                     </span>
                   </button>
                   {expanded ? (
                     <ul id={panel} className="divide-y divide-line border-t border-line">
-                      {episodes.length === 0 ? <li className="px-4 py-3 text-sm text-ink-muted">No episodes are listed.</li> : episodes.map((episode) => <EpisodeRow key={`${episode.season}-${episode.number}`} episode={episode} />)}
+                      {episodes.length === 0 ? <li className="px-4 py-3 text-sm text-ink-muted">{t("No episodes are listed.")}</li> : episodes.map((episode) => <EpisodeRow key={`${episode.season}-${episode.number}`} episode={episode} />)}
                     </ul>
                   ) : null}
                 </div>
@@ -323,12 +324,12 @@ function ArtistDetail({ artist, type, freshness }: { artist: Artist; type: Media
       <Overview text={artist.overview} />
       <Facts
         rows={[
-          ["Sort name", artist.sortName !== artist.name ? artist.sortName : null],
-          ["Also known as", artist.aliases.map((alias) => alias.title).slice(0, 10).join(", ")],
-          ["Ratings", artist.ratings.map(ratingText).join(", ")],
-          ["Identifiers", <Identifiers key="ids" ids={artist.ids} />],
+          [t("Sort name"), artist.sortName !== artist.name ? artist.sortName : null],
+          [t("Also known as"), artist.aliases.map((alias) => alias.title).slice(0, 10).join(", ")],
+          [t("Ratings"), artist.ratings.map(ratingText).join(", ")],
+          [t("Identifiers"), <Identifiers key="ids" ids={artist.ids} />],
           [
-            "Links",
+            t("Links"),
             artist.links.length > 0 ? (
               <span className="flex flex-wrap gap-x-3">
                 {artist.links.slice(0, 12).map((link) => (
@@ -366,7 +367,7 @@ function ReleaseTracks({ release }: { release: Release }) {
           <ol className="divide-y divide-line">
             {medium.tracks.map((track) => (
               <li key={`${medium.position}-${track.position}`} className="flex min-h-10 items-center gap-3 py-1.5">
-                <span className="w-8 text-right text-sm text-ink-muted tabular-nums">{track.number}</span>
+                <span className="w-8 text-end text-sm text-ink-muted tabular-nums">{track.number}</span>
                 <span className="min-w-0 flex-1 truncate">{track.title}</span>
                 <span className="text-sm text-ink-muted tabular-nums">{duration(track.durationMs)}</span>
               </li>
@@ -391,19 +392,19 @@ function AlbumDetail({ album, type, freshness }: { album: Album; type: MediaType
       <Overview text={album.overview} />
       <Facts
         rows={[
-          ["Disambiguation", album.disambiguation],
-          ["Ratings", album.ratings.map(ratingText).join(", ")],
-          ["Identifiers", <Identifiers key="ids" ids={album.ids} />],
+          [t("Disambiguation"), album.disambiguation],
+          [t("Ratings"), album.ratings.map(ratingText).join(", ")],
+          [t("Identifiers"), <Identifiers key="ids" ids={album.ids} />],
         ]}
       />
       <section aria-labelledby="detail-tracks" className={`${card} mb-8 p-4`}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <h2 id="detail-tracks" className="text-lg font-semibold">
-            Tracks
+            {t("Tracks")}
           </h2>
           {releases.length > 1 ? (
             <label className="flex items-center gap-2 text-sm">
-              <span className="text-ink-muted">Release</span>
+              <span className="text-ink-muted">{t("Release")}</span>
               <select value={chosen} onChange={(event) => setChosen(Number(event.target.value))} className="min-h-10 max-w-72 rounded-lg border border-line bg-canvas px-2">
                 {releases.map((entry, index) => (
                   <option key={entry.ids.musicbrainz ?? index} value={index}>
@@ -424,7 +425,7 @@ function AlbumDetail({ album, type, freshness }: { album: Album; type: MediaType
             <ReleaseTracks release={release} />
           </>
         ) : (
-          <p className="text-sm text-ink-muted">No release of this album is listed.</p>
+          <p className="text-sm text-ink-muted">{t("No release of this album is listed.")}</p>
         )}
       </section>
     </>
@@ -444,7 +445,7 @@ function BackLink({ type }: { type: MediaTypeDescriptor }) {
   return (
     <p className="mb-4">
       <Link to="/$area/search" params={{ area: type.area }} search={{ q: "", scope: "title" }} className="text-sm text-accent underline-offset-4 hover:underline">
-        Find {type.titlePlural.toLowerCase()}
+        {t("Find {titlePlural}", { titlePlural: type.titlePlural.toLowerCase() })}
       </Link>
     </p>
   );
@@ -457,7 +458,7 @@ export function MetadataTitlePage() {
   const answer = useQuery({ ...metadataTitleQuery(type?.id ?? "", source, id), enabled: sources !== undefined });
   const data = answer.data;
   const [adding, setAdding] = useState(false);
-  usePageTitle(known && !type ? "Not found" : (data?.movie?.title ?? data?.series?.title ?? data?.artist?.name ?? type?.titleLabel));
+  usePageTitle(known && !type ? t("Not found") : (data?.movie?.title ?? data?.series?.title ?? data?.artist?.name ?? type?.titleLabel));
 
   if (known && !type) return <NotFound />;
   if (!type) return <AreaUnknown types={types} />;
@@ -469,14 +470,14 @@ export function MetadataTitlePage() {
         <BackLink type={type} />
         {data ? (
           <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
-            Add to the library
+            {t("Add to the library")}
           </Button>
         ) : null}
       </div>
       {adding && data ? (
         <AddToLibraryDialog type={type} source={source} id={id} name={data.movie?.title ?? data.series?.title ?? data.artist?.name ?? type.titleLabel} onClose={() => setAdding(false)} />
       ) : null}
-      <QueryView query={answer} loading={`Asking the providers about this ${type.titleLabel.toLowerCase()}`} failure={`The ${type.titleLabel.toLowerCase()} could not be loaded.`}>
+      <QueryView query={answer} loading={t("Asking the providers about this {titleLabel}", { titleLabel: type.titleLabel.toLowerCase() })} failure={t("The {titleLabel} could not be loaded.", { titleLabel: type.titleLabel.toLowerCase() })}>
         {(title) =>
           title.movie ? (
             <MovieDetail movie={title.movie} type={type} freshness={title.freshness} />
@@ -498,7 +499,7 @@ export function MetadataAlbumPage() {
   const { area, source, id } = useParams({ from: "/$area/album/$source/$id" });
   const { type, known, types, metadataKnown, sources } = useMetadataType(area);
   const answer = useQuery({ ...metadataAlbumQuery(type?.id ?? "", source, id), enabled: sources !== undefined });
-  usePageTitle(known && !type ? "Not found" : (answer.data?.album.title ?? "Album"));
+  usePageTitle(known && !type ? t("Not found") : (answer.data?.album.title ?? t("Album")));
 
   if (known && !type) return <NotFound />;
   if (!type) return <AreaUnknown types={types} />;
@@ -507,7 +508,7 @@ export function MetadataAlbumPage() {
   return (
     <>
       <BackLink type={type} />
-      <QueryView query={answer} loading="Asking the providers about this album" failure="The album could not be loaded.">
+      <QueryView query={answer} loading={t("Asking the providers about this album")} failure={t("The album could not be loaded.")}>
         {(value) => <AlbumDetail album={value.album} type={type} freshness={value.freshness} />}
       </QueryView>
     </>

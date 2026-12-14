@@ -1,30 +1,30 @@
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost } from "@/lib/api";
 import { formatBytes, formatDuration, formatRelative } from "@/lib/format";
-import { PAGE_SIZE, queueQuery, queueStatusQuery } from "@/lib/queries";
+import { queueStatusQuery } from "@/lib/queries";
 import type { Command, QueueItem, TrackedState } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
-import { usePageWithinRange } from "@/lib/usePageWithinRange";
 import { Button, IconButton } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { Badge, EmptyState, type Tone } from "@/ui/feedback";
 import { Switch } from "@/ui/form";
-import { Pagination } from "@/ui/Pagination";
+import { t } from "@/lib/i18n";
+import { VirtualList } from "@/ui/VirtualList";
+import { serverList, usePagedRows } from "@/lib/paged";
 
 const REFRESH = ["queue", "blocklist"];
 
 const STATES: Record<TrackedState, [string, Tone]> = {
-  downloading: ["Downloading", "accent"],
-  importBlocked: ["Import blocked", "warn"],
-  importPending: ["Waiting to import", "neutral"],
-  importing: ["Importing", "accent"],
-  imported: ["Imported", "ok"],
-  failedPending: ["Failed", "danger"],
-  failed: ["Failed", "danger"],
-  ignored: ["Removed", "neutral"],
+  downloading: [t("Downloading"), "accent"],
+  importBlocked: [t("Import blocked"), "warn"],
+  importPending: [t("Waiting to import"), "neutral"],
+  importing: [t("Importing"), "accent"],
+  imported: [t("Imported"), "ok"],
+  failedPending: [t("Failed"), "danger"],
+  failed: [t("Failed"), "danger"],
+  ignored: [t("Removed"), "neutral"],
 };
 
 /** A release that waits to be grabbed, not a download. */
@@ -34,12 +34,12 @@ function isWaiting(item: QueueItem): boolean {
 
 function stateOf(item: QueueItem): [string, Tone] {
   if (item.status === "delay") return ["Delayed", "neutral"];
-  if (item.status === "downloadClientUnavailable") return ["Waiting for a download client", "warn"];
-  if (item.status === "fallback") return ["Kept in reserve", "neutral"];
+  if (item.status === "downloadClientUnavailable") return [t("Waiting for a download client"), "warn"];
+  if (item.status === "fallback") return [t("Kept in reserve"), "neutral"];
   if (item.trackedState === "downloading") {
-    if (item.status === "paused") return ["Paused", "neutral"];
-    if (item.status === "queued") return ["Queued", "neutral"];
-    if (item.status === "completed") return ["Finished", "ok"];
+    if (item.status === "paused") return [t("Paused"), "neutral"];
+    if (item.status === "queued") return [t("Queued"), "neutral"];
+    if (item.status === "completed") return [t("Finished"), "ok"];
     if (item.status === "warning") return ["Downloading, with a warning", "warn"];
   }
   return STATES[item.trackedState];
@@ -59,7 +59,7 @@ function Progress({ item }: { item: QueueItem }) {
     <div className="mt-2">
       <div
         role="progressbar"
-        aria-label={`Progress of ${item.title}`}
+        aria-label={t("Progress of {title}", { title: item.title })}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(done)}
@@ -69,10 +69,10 @@ function Progress({ item }: { item: QueueItem }) {
       </div>
       <p className="mt-1 flex flex-wrap gap-x-3 text-xs text-ink-muted">
         <span>
-          {formatBytes(item.size - item.sizeLeft)} of {formatBytes(item.size)}
+          {t("{bytes} of {bytes2}", { bytes: formatBytes(item.size - item.sizeLeft), bytes2: formatBytes(item.size) })}
         </span>
-        {item.timeLeft !== null && item.sizeLeft > 0 ? <span>{formatDuration(item.timeLeft * 1000)} left</span> : null}
-        {item.seedRatio !== null ? <span>Ratio {item.seedRatio.toFixed(2)}</span> : null}
+        {item.timeLeft !== null && item.sizeLeft > 0 ? <span>{t("{duration} left", { duration: formatDuration(item.timeLeft * 1000) })}</span> : null}
+        {item.seedRatio !== null ? <span>{t("Ratio {seedRatio}", { seedRatio: item.seedRatio.toFixed(2) })}</span> : null}
       </p>
     </div>
   );
@@ -93,18 +93,18 @@ function RemoveDialog({ item, onClose }: { item: QueueItem; onClose: () => void 
       });
       return apiDelete(`/queue/${item.id}?${query.toString()}`);
     },
-    { refresh: REFRESH, done: () => `${item.title} was removed from the queue`, failed: "It was not removed.", onDone: onClose },
+    { refresh: REFRESH, done: () => t("{title} was removed from the queue", { title: item.title }), failed: t("It was not removed."), onDone: onClose },
   );
   return (
     <Dialog
       open
-      title="Remove from the queue"
+      title={t("Remove from the queue")}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="danger" busy={remove.isPending} onClick={() => remove.mutate(undefined)}>
-            Remove
+            {t("Remove")}
           </Button>
         </>
       }
@@ -112,22 +112,22 @@ function RemoveDialog({ item, onClose }: { item: QueueItem; onClose: () => void 
       <div className="flex flex-col gap-3">
         <p className="text-sm wrap-anywhere text-ink-muted">{item.title}</p>
         {isWaiting(item) ? (
-          <Switch label="Add the release to the blocklist" help="It is not grabbed again." checked={blocklist} onChange={setBlocklist} />
+          <Switch label={t("Add the release to the blocklist")} help={t("It is not grabbed again.")} checked={blocklist} onChange={setBlocklist} />
         ) : (
-          <Switch label="Remove from the download client" help="The download and its files are removed from the client." checked={removeFromClient} onChange={setRemoveFromClient} />
+          <Switch label={t("Remove from the download client")} help={t("The download and its files are removed from the client.")} checked={removeFromClient} onChange={setRemoveFromClient} />
         )}
         {!removeFromClient && !isWaiting(item) ? (
           <Switch
-            label="Move to the post-import category"
-            help="The download stays in the client but leaves Mediarr's category, so it is not found again."
+            label={t("Move to the post-import category")}
+            help={t("The download stays in the client but leaves Mediarr's category, so it is not found again.")}
             checked={changeCategory}
             onChange={setChangeCategory}
           />
         ) : null}
         {item.grabbed ? (
           <>
-            <Switch label="Add the release to the blocklist" help="It is not grabbed again." checked={blocklist} onChange={setBlocklist} />
-            {blocklist ? <Switch label="Do not search for another release" checked={skipRedownload} onChange={setSkipRedownload} /> : null}
+            <Switch label={t("Add the release to the blocklist")} help={t("It is not grabbed again.")} checked={blocklist} onChange={setBlocklist} />
+            {blocklist ? <Switch label={t("Do not search for another release")} checked={skipRedownload} onChange={setSkipRedownload} /> : null}
           </>
         ) : null}
       </div>
@@ -139,17 +139,17 @@ function Entry({ item, onRemove }: { item: QueueItem; onRemove: () => void }) {
   const [label, tone] = stateOf(item);
   const retry = useAction(() => apiPost<QueueItem>(`/queue/${item.id}/retry`), {
     refresh: REFRESH,
-    done: (after) => (after.trackedState === "imported" ? `${item.title} was imported` : `${item.title} was tried again`),
-    failed: "It could not be tried again.",
+    done: (after) => (after.trackedState === "imported" ? t("{title} was imported", { title: item.title }) : t("{title} was tried again", { title: item.title })),
+    failed: t("It could not be tried again."),
   });
   const grabNow = useAction(() => apiPost(`/queue/grab/${item.id}`), {
     refresh: REFRESH,
     done: () => `${item.title} was sent to a download client`,
-    failed: "It could not be grabbed.",
+    failed: t("It could not be grabbed."),
   });
   const canRetry = item.grabbed && (item.trackedState === "importBlocked" || item.trackedState === "importPending" || item.trackedState === "failed" || item.trackedState === "failedPending");
   return (
-    <li className="px-4 py-3" data-testid="queue-item">
+    <div className="px-4 py-3" data-testid="queue-item">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <p className="font-medium wrap-anywhere">{item.titleName ?? item.title}</p>
@@ -159,13 +159,13 @@ function Entry({ item, onRemove }: { item: QueueItem; onRemove: () => void }) {
             <span>{item.downloadClient}</span>
             {item.quality ? <Badge>{item.quality}</Badge> : null}
             {item.indexer ? <span>{item.indexer}</span> : null}
-            <span title={item.added}>Added {formatRelative(item.added)}</span>
+            <span title={item.added}>{t("Added {relative}", { relative: formatRelative(item.added) })}</span>
           </p>
         </div>
         <div className="flex shrink-0 gap-1">
-          {isWaiting(item) ? <IconButton icon="download" label={`Grab ${item.title} now`} busy={grabNow.isPending} onClick={() => grabNow.mutate(undefined)} /> : null}
-          {canRetry ? <IconButton icon="refresh" label={`Try ${item.title} again`} busy={retry.isPending} onClick={() => retry.mutate(undefined)} /> : null}
-          <IconButton icon="trash" label={`Remove ${item.title}`} onClick={onRemove} />
+          {isWaiting(item) ? <IconButton icon="download" label={t("Grab {title} now", { title: item.title })} busy={grabNow.isPending} onClick={() => grabNow.mutate(undefined)} /> : null}
+          {canRetry ? <IconButton icon="refresh" label={t("Try {title} again", { title: item.title })} busy={retry.isPending} onClick={() => retry.mutate(undefined)} /> : null}
+          <IconButton icon="trash" label={t("Remove {title}", { title: item.title })} onClick={onRemove} />
         </div>
       </div>
       <Progress item={item} />
@@ -180,50 +180,48 @@ function Entry({ item, onRemove }: { item: QueueItem; onRemove: () => void }) {
           {item.errorMessage && item.statusMessages.length === 0 ? <li>{item.errorMessage}</li> : null}
         </ul>
       ) : null}
-    </li>
+    </div>
   );
 }
 
 export function ActivityQueuePage() {
-  const view = useSearch({ from: "/activity/queue" });
-  const navigate = useNavigate({ from: "/activity/queue" });
-  const queue = useQuery(queueQuery({ page: view.page }));
+  const queue = usePagedRows(serverList<QueueItem>(["queue", "list"], "/queue"));
   const status = useQuery(queueStatusQuery());
-  usePageWithinRange(queue, view.page, (page) => void navigate({ search: { page }, replace: true }));
   const [removing, setRemoving] = useState<QueueItem | null>(null);
   const refresh = useAction(() => apiPost<Command>("/queue/refresh"), {
     refresh: ["command"],
-    done: () => "The download clients are being asked about the downloads",
-    failed: "The queue was not refreshed.",
+    done: () => t("The download clients are being asked about the downloads"),
+    failed: t("The queue was not refreshed."),
   });
 
   return (
     <section aria-labelledby="queue-heading">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <h2 id="queue-heading" className="flex items-center gap-2 text-lg font-semibold">
-          Queue
-          {status.data && status.data.errors > 0 ? <Badge tone="danger">{status.data.errors} with errors</Badge> : null}
-          {status.data && status.data.warnings > 0 ? <Badge tone="warn">{status.data.warnings} with warnings</Badge> : null}
+          {t("Queue")}
+          {status.data && status.data.errors > 0 ? <Badge tone="danger">{t("{errors} with errors", { errors: status.data.errors })}</Badge> : null}
+          {status.data && status.data.warnings > 0 ? <Badge tone="warn">{t("{warnings} with warnings", { warnings: status.data.warnings })}</Badge> : null}
         </h2>
         <Button icon="refresh" busy={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
-          Check now
+          {t("Check now")}
         </Button>
       </div>
-      <QueryView query={queue} loading="Loading the queue" failure="The queue could not be loaded.">
-        {(page) =>
-          page.records.length === 0 ? (
-            <EmptyState icon="download" title="Nothing is downloading">
-              Releases Mediarr grabs show here until they are imported.
+      <QueryView query={queue.first} loading={t("Loading the queue")} failure={t("The queue could not be loaded.")}>
+        {() =>
+          queue.total === 0 ? (
+            <EmptyState icon="download" title={t("Nothing is downloading")}>
+              {t("Releases Mediarr grabs show here until they are imported.")}
             </EmptyState>
           ) : (
-            <>
-              <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
-                {page.records.map((item) => (
-                  <Entry key={item.id} item={item} onRemove={() => setRemoving(item)} />
-                ))}
-              </ul>
-              <Pagination page={page.page} pageSize={PAGE_SIZE} total={page.total} onPage={(next) => void navigate({ search: { page: next } })} />
-            </>
+            <VirtualList
+              label={t("Queue")}
+              count={queue.total ?? 0}
+              rowAt={queue.rowAt}
+              onRange={queue.setRange}
+              rowKey={(item) => item.id}
+              estimate={96}
+              render={(item) => <Entry item={item} onRemove={() => setRemoving(item)} />}
+            />
           )
         }
       </QueryView>

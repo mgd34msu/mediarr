@@ -19,6 +19,7 @@ import type {
   SettingsView,
   TitleAnswer,
 } from "./api-types";
+import { locale, t } from "@/lib/i18n";
 
 export const metadataProvidersQuery = () =>
   queryOptions({ queryKey: ["metadataProvider", "list"], queryFn: ({ signal }) => apiGet<ProviderStatus[]>("/metadata/provider", signal) });
@@ -127,10 +128,10 @@ export function primaryId(source: string, ids: Record<string, string>): { source
 /** "Served from the cache, as of …" when what is shown is not current, and nothing otherwise. */
 export function staleNote(freshness: Freshness): string | undefined {
   if (!freshness.stale) return undefined;
-  const since = freshness.staleSince ? new Date(freshness.staleSince).toLocaleString() : undefined;
+  const since = freshness.staleSince ? new Date(freshness.staleSince).toLocaleString(locale()) : undefined;
   return since
-    ? `The providers could not be asked, so this is what was kept from them; it has been out of date since ${since}.`
-    : "The providers could not be asked, so this is what was kept from them.";
+    ? t("The providers could not be asked, so this is what was kept from them; it has been out of date since {since}.", { since })
+    : t("The providers could not be asked, so this is what was kept from them.");
 }
 
 /** Milliseconds as minutes and seconds: 3:07. */
@@ -140,26 +141,26 @@ export function duration(ms: number | null | undefined): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-export const KIND_LABEL: Record<string, string> = { movie: "Films", series: "Series", music: "Music" };
+export const KIND_LABEL: Record<string, string> = { movie: t("Films"), series: t("Series"), music: t("Music") };
 
 export const CAPABILITY_LABEL: Record<string, string> = {
-  search: "Search",
-  lookup: "Lookup",
-  details: "Details",
-  credits: "People",
-  artwork: "Artwork",
-  crossReferences: "Identifiers",
-  sceneMappings: "Scene numbering",
-  animeMappings: "Anime mappings",
-  discovery: "Discovery",
+  search: t("Search"),
+  lookup: t("Lookup"),
+  details: t("Details"),
+  credits: t("People"),
+  artwork: t("Artwork"),
+  crossReferences: t("Identifiers"),
+  sceneMappings: t("Scene numbering"),
+  animeMappings: t("Anime mappings"),
+  discovery: t("Discovery"),
 };
 
 export const CLASS_LABEL: Record<string, string> = {
-  search: "Searches",
-  details: "Details",
-  children: "Seasons, episodes and albums",
-  artwork: "Artwork",
-  crossReference: "Identifiers",
-  sceneMapping: "Scene numbering",
-  animeList: "Anime lists",
+  search: t("Searches"),
+  details: t("Details"),
+  children: t("Seasons, episodes and albums"),
+  artwork: t("Artwork"),
+  crossReference: t("Identifiers"),
+  sceneMapping: t("Scene numbering"),
+  animeList: t("Anime lists"),
 };

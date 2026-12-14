@@ -21,6 +21,7 @@ import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge, Banner } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
+import { t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
 const REFRESH = ["subtitle", "subtitleWanted", "subtitleHistory"];
@@ -38,17 +39,17 @@ function LanguagePicker({ value, onChange, label }: { value: string; onChange: (
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       <SelectField label={label} value={code} onChange={(event) => set(event.target.value, mark)}>
-        <option value="">Choose a language</option>
+        <option value="">{t("Choose a language")}</option>
         {(languages.data ?? []).map((l) => (
           <option key={l.code} value={l.code}>
             {l.name}
           </option>
         ))}
       </SelectField>
-      <SelectField label="Kind" value={mark} onChange={(event) => set(code, event.target.value)}>
-        <option value="">Normal</option>
-        <option value="forced">Forced</option>
-        <option value="hi">Hearing impaired</option>
+      <SelectField label={t("Kind")} value={mark} onChange={(event) => set(code, event.target.value)}>
+        <option value="">{t("Normal")}</option>
+        <option value="forced">{t("Forced")}</option>
+        <option value="hi">{t("Hearing impaired")}</option>
       </SelectField>
     </div>
   );
@@ -62,20 +63,20 @@ function ProfilePicker({ overview }: { overview: SubtitleTitleOverview }) {
         useDefault: value === "default",
         profileId: value === "default" || value === "none" ? null : Number(value),
       }),
-    { refresh: REFRESH, done: () => "The language profile was changed", failed: "The language profile was not changed." },
+    { refresh: REFRESH, done: () => t("The language profile was changed"), failed: t("The language profile was not changed.") },
   );
   const value = overview.usesDefault ? "default" : overview.profileId === null ? "none" : String(overview.profileId);
   return (
     <div className="max-w-sm">
       <SelectField
-        label="Language profile"
+        label={t("Language profile")}
         value={value}
         disabled={choose.isPending}
         onChange={(event) => choose.mutate(event.target.value)}
-        help={overview.usesDefault ? `The media type's default: ${overview.profileName ?? "none"}` : undefined}
+        help={overview.usesDefault ? t("The media type's default: {value}", { value: overview.profileName ?? t("none") }) : undefined}
       >
-        <option value="default">The media type's default</option>
-        <option value="none">None: no subtitles are wanted</option>
+        <option value="default">{t("The media type's default")}</option>
+        <option value="none">{t("None: no subtitles are wanted")}</option>
         {(profiles.data ?? []).map((profile) => (
           <option key={profile.id} value={profile.id}>
             {profile.name}
@@ -92,16 +93,16 @@ function ManualSearch({ file, onClose }: { file: SubtitleFileOverview; onClose: 
   const [showFiltered, setShowFiltered] = useState(false);
   const search = useAction((languages: string[]) => apiPost<SubtitleSearchAnswer>(`/subtitle/file/${file.mediaFileId}/search`, { languages }), {
     refresh: ["subtitleProvider"],
-    failed: "The providers could not be searched.",
+    failed: t("The providers could not be searched."),
     onDone: (result) => setAnswer(result),
   });
   const download = useAction(
     (result: SubtitleSearchResult) => apiPost<SubtitleActionResult>(`/subtitle/file/${file.mediaFileId}/download`, { token: result.token }),
-    { refresh: REFRESH, done: (result) => result.message, failed: "The subtitle was not downloaded." },
+    { refresh: REFRESH, done: (result) => result.message, failed: t("The subtitle was not downloaded.") },
   );
   const results = (answer?.results ?? []).filter((r) => showFiltered || !r.filtered);
   return (
-    <Dialog open title={`Search subtitles for ${file.label}`} onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
+    <Dialog open title={t("Search subtitles for {label}", { label: file.label })} onClose={onClose} footer={<Button onClick={onClose}>{t("Close")}</Button>}>
       <form
         className="mb-4 flex flex-col gap-3"
         onSubmit={(event: FormEvent) => {
@@ -109,51 +110,51 @@ function ManualSearch({ file, onClose }: { file: SubtitleFileOverview; onClose: 
           search.mutate(language ? [language] : []);
         }}
       >
-        <LanguagePicker label="Language (the profile's when none is chosen)" value={language} onChange={setLanguage} />
+        <LanguagePicker label={t("Language (the profile's when none is chosen)")} value={language} onChange={setLanguage} />
         <div>
           <Button type="submit" variant="primary" icon="search" busy={search.isPending}>
-            Search
+            {t("Search")}
           </Button>
         </div>
       </form>
       {answer ? (
         <div className="flex flex-col gap-3">
           {answer.failures.length > 0 ? (
-            <Banner tone="warn" title="Some providers failed">
+            <Banner tone="warn" title={t("Some providers failed")}>
               {answer.failures.join("; ")}
             </Banner>
           ) : null}
-          {answer.throttled.length > 0 ? <p className="text-sm text-ink-muted">Left alone after errors: {answer.throttled.join(", ")}</p> : null}
-          <Switch label="Show results the profile's release words filter out" checked={showFiltered} onChange={setShowFiltered} />
+          {answer.throttled.length > 0 ? <p className="text-sm text-ink-muted">{t("Left alone after errors: {throttled}", { throttled: answer.throttled.join(", ") })}</p> : null}
+          <Switch label={t("Show results the profile's release words filter out")} checked={showFiltered} onChange={setShowFiltered} />
           {results.length === 0 ? (
-            <p className="text-sm text-ink-muted">No provider has a subtitle for this.</p>
+            <p className="text-sm text-ink-muted">{t("No provider has a subtitle for this.")}</p>
           ) : (
-            <ul className="flex flex-col gap-2" aria-label="Results">
+            <ul className="flex flex-col gap-2" aria-label={t("Results")}>
               {results.map((result) => (
                 <li key={result.token} className={`${card} flex flex-col gap-2 p-3`}>
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge tone={result.scorePercent >= 90 ? "ok" : result.scorePercent >= 70 ? "accent" : "warn"}>{result.scorePercent.toFixed(0)}%</Badge>
                     <span className="font-medium">{result.languageName}</span>
                     <span className="text-sm text-ink-muted">{result.providerName}</span>
-                    {result.hearingImpaired ? <Badge>HI</Badge> : null}
-                    {result.forced ? <Badge>Forced</Badge> : null}
-                    {result.machine ? <Badge tone="warn">Machine</Badge> : null}
-                    {result.filtered ? <Badge tone="danger">Filtered</Badge> : null}
-                    <span className="ml-auto">
+                    {result.hearingImpaired ? <Badge>{t("HI")}</Badge> : null}
+                    {result.forced ? <Badge>{t("Forced")}</Badge> : null}
+                    {result.machine ? <Badge tone="warn">{t("Machine")}</Badge> : null}
+                    {result.filtered ? <Badge tone="danger">{t("Filtered")}</Badge> : null}
+                    <span className="ms-auto">
                       <Button icon="download" busy={download.isPending && download.variables?.token === result.token} onClick={() => download.mutate(result)}>
-                        Download
+                        {t("Download")}
                       </Button>
                     </span>
                   </div>
                   {result.releases.length > 0 ? <p className="text-sm wrap-anywhere">{result.releases.join(" · ")}</p> : null}
                   <p className="text-xs text-ink-muted">
-                    Matches: {result.matches.join(", ") || "none"}
-                    {result.dontMatch.length > 0 ? ` · Not: ${result.dontMatch.join(", ")}` : ""}
-                    {result.uploader ? ` · By ${result.uploader}` : ""}
+                    {t("Matches: {matches}", { matches: result.matches.join(", ") || t("none") })}
+                    {result.dontMatch.length > 0 ? " " + t("· Not: {dontMatch}", { dontMatch: result.dontMatch.join(", ") }) : ""}
+                    {result.uploader ? " " + t("· By {uploader}", { uploader: result.uploader }) : ""}
                   </p>
                   {result.pageLink ? (
                     <a href={result.pageLink} target="_blank" rel="noreferrer noopener" className="text-sm text-accent underline-offset-4 hover:underline">
-                      The subtitle's page
+                      {t("The subtitle's page")}
                     </a>
                   ) : null}
                 </li>
@@ -184,22 +185,22 @@ function Upload({ file, onClose }: { file: SubtitleFileOverview; onClose: () => 
   const inputId = useId();
   const upload = useAction(
     async () => {
-      if (!chosen) throw new Error("Choose a file first.");
+      if (!chosen) throw new Error(t("Choose a file first."));
       const content = await readBase64(chosen);
       return apiPost<SubtitleActionResult>(`/subtitle/file/${file.mediaFileId}/upload`, { language, fileName: chosen.name, content });
     },
-    { refresh: REFRESH, done: (result) => result.message, failed: "The subtitle was not uploaded.", onDone: onClose },
+    { refresh: REFRESH, done: (result) => result.message, failed: t("The subtitle was not uploaded."), onDone: onClose },
   );
   return (
     <Dialog
       open
-      title={`Upload a subtitle for ${file.label}`}
+      title={t("Upload a subtitle for {label}", { label: file.label })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={upload.isPending} disabled={!chosen || !language} onClick={() => upload.mutate(undefined)}>
-            Upload
+            {t("Upload")}
           </Button>
         </>
       }
@@ -207,11 +208,11 @@ function Upload({ file, onClose }: { file: SubtitleFileOverview; onClose: () => 
       <div className="flex flex-col gap-3">
         <div className="flex flex-col gap-1.5">
           <label htmlFor={inputId} className="text-sm font-medium">
-            Subtitle file (SRT, ASS, SSA, VTT, SUB, or a ZIP, RAR or 7z holding one)
+            {t("Subtitle file (SRT, ASS, SSA, VTT, SUB, or a ZIP, RAR or 7z holding one)")}
           </label>
           <input id={inputId} type="file" accept=".srt,.ass,.ssa,.vtt,.sub,.txt,.smi,.zip,.rar,.7z,.gz" onChange={(event) => setChosen(event.target.files?.[0] ?? null)} />
         </div>
-        <LanguagePicker label="Language" value={language} onChange={setLanguage} />
+        <LanguagePicker label={t("Language")} value={language} onChange={setLanguage} />
       </div>
     </Dialog>
   );
@@ -237,14 +238,14 @@ function UploadSeveral({ files, onClose }: { files: SubtitleFileOverview[]; onCl
         return { file, mediaFileId: match ? String(match.mediaFileId) : "", language: info?.language ?? "" };
       });
     },
-    { refresh: [], failed: "The names of the files could not be read.", onDone: setPlanned },
+    { refresh: [], failed: t("The names of the files could not be read."), onDone: setPlanned },
   );
   const ready = planned.length > 0 && planned.every((plan) => plan.mediaFileId !== "" && plan.language !== "");
   const upload = useAction(
     async () => {
       let done = 0;
       for (const plan of planned) {
-        setProgress(`Uploading ${plan.file.name} (${done + 1} of ${planned.length})`);
+        setProgress(t("Uploading {name} ({number} of {total})", { name: plan.file.name, number: done + 1, total: planned.length }));
         const content = await readBase64(plan.file);
         await apiPost<SubtitleActionResult>(`/subtitle/file/${plan.mediaFileId}/upload`, { language: plan.language, fileName: plan.file.name, content });
         done += 1;
@@ -254,7 +255,7 @@ function UploadSeveral({ files, onClose }: { files: SubtitleFileOverview[]; onCl
     {
       refresh: REFRESH,
       done: (count) => `${count} subtitle${count === 1 ? " was" : "s were"} uploaded`,
-      failed: "Not every subtitle was uploaded.",
+      failed: t("Not every subtitle was uploaded."),
       onDone: onClose,
     },
   );
@@ -262,13 +263,13 @@ function UploadSeveral({ files, onClose }: { files: SubtitleFileOverview[]; onCl
   return (
     <Dialog
       open
-      title="Upload several subtitles"
+      title={t("Upload several subtitles")}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={upload.isPending} disabled={!ready} onClick={() => upload.mutate(undefined)}>
-            Upload {planned.length > 0 ? planned.length : ""}
+            {planned.length > 0 ? tn("Upload {count} subtitle", "Upload {count} subtitles", planned.length) : t("Upload")}
           </Button>
         </>
       }
@@ -276,7 +277,7 @@ function UploadSeveral({ files, onClose }: { files: SubtitleFileOverview[]; onCl
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
           <label htmlFor={inputId} className="text-sm font-medium">
-            Subtitle files; each is put with the episode and language its name says, which you can change
+            {t("Subtitle files; each is put with the episode and language its name says, which you can change")}
           </label>
           <input
             id={inputId}
@@ -294,15 +295,15 @@ function UploadSeveral({ files, onClose }: { files: SubtitleFileOverview[]; onCl
             {planned.map((plan, index) => (
               <li key={`${plan.file.name}-${index}`} className="flex flex-col gap-2 rounded-lg border border-line p-3">
                 <p className="text-sm font-medium wrap-anywhere">{plan.file.name}</p>
-                <SelectField label="Episode" value={plan.mediaFileId} onChange={(event) => change(index, { mediaFileId: event.target.value })}>
-                  <option value="">Choose the episode</option>
+                <SelectField label={t("Episode")} value={plan.mediaFileId} onChange={(event) => change(index, { mediaFileId: event.target.value })}>
+                  <option value="">{t("Choose the episode")}</option>
                   {files.map((media) => (
                     <option key={media.mediaFileId} value={String(media.mediaFileId)}>
                       {media.episodeTitle ? `${media.label} · ${media.episodeTitle}` : media.label}
                     </option>
                   ))}
                 </SelectField>
-                <LanguagePicker label="Language" value={plan.language} onChange={(language) => change(index, { language })} />
+                <LanguagePicker label={t("Language")} value={plan.language} onChange={(language) => change(index, { language })} />
               </li>
             ))}
           </ul>
@@ -316,8 +317,8 @@ function UploadSeveral({ files, onClose }: { files: SubtitleFileOverview[]; onCl
 function ContentDialog({ track, onClose }: { track: SubtitleTrack; onClose: () => void }) {
   const content = useQuery({ queryKey: ["subtitle", "content", track.id], queryFn: ({ signal }) => apiGet<SubtitleContent>(`/subtitle/track/${track.id}/content`, signal) });
   return (
-    <Dialog open title={track.languageName} onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
-      <QueryView query={content} loading="Reading the subtitle" failure="The subtitle could not be read." compact>
+    <Dialog open title={track.languageName} onClose={onClose} footer={<Button onClick={onClose}>{t("Close")}</Button>}>
+      <QueryView query={content} loading={t("Reading the subtitle")} failure={t("The subtitle could not be read.")} compact>
         {(data) => (
           <>
             <p className="mb-2 text-sm text-ink-muted wrap-anywhere">
@@ -342,23 +343,23 @@ function ModsDialog({ track, onClose }: { track: SubtitleTrack; onClose: () => v
           .filter(([, on]) => on)
           .map(([id]) => (args[id]?.trim() ? `${id}(${args[id]?.trim()})` : id)),
       }),
-    { refresh: REFRESH, done: (result) => result.message, failed: "The subtitle was not changed.", onDone: onClose },
+    { refresh: REFRESH, done: (result) => result.message, failed: t("The subtitle was not changed."), onDone: onClose },
   );
   return (
     <Dialog
       open
-      title={`Modify ${track.languageName}`}
+      title={t("Modify {languageName}", { languageName: track.languageName })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={apply.isPending} disabled={!Object.values(chosen).some(Boolean)} onClick={() => apply.mutate(undefined)}>
-            Apply
+            {t("Apply")}
           </Button>
         </>
       }
     >
-      <QueryView query={mods} loading="Loading the modifications" failure="The modifications could not be loaded." compact>
+      <QueryView query={mods} loading={t("Loading the modifications")} failure={t("The modifications could not be loaded.")} compact>
         {(list) => (
           <div className="flex flex-col gap-3">
             {list.map((mod) => (
@@ -366,7 +367,7 @@ function ModsDialog({ track, onClose }: { track: SubtitleTrack; onClose: () => v
                 <Switch label={mod.name} help={mod.description} checked={chosen[mod.id] ?? false} onChange={(on) => setChosen((old) => ({ ...old, [mod.id]: on }))} />
                 {chosen[mod.id] && mod.args.length > 0 ? (
                   <TextField
-                    label={`Settings: ${mod.args.join(", ")}`}
+                    label={t("Settings: {args}", { args: mod.args.join(", ") })}
                     placeholder={mod.args.map((a) => `${a}=`).join(",")}
                     value={args[mod.id] ?? ""}
                     onChange={(event) => setArgs((old) => ({ ...old, [mod.id]: event.target.value }))}
@@ -394,40 +395,40 @@ function SyncDialog({ track, file, onClose }: { track: SubtitleTrack; file: Subt
         noFixFramerate,
         gss,
       }),
-    { refresh: REFRESH, done: (result) => result.message, failed: "The subtitle was not synced.", onDone: onClose },
+    { refresh: REFRESH, done: (result) => result.message, failed: t("The subtitle was not synced."), onDone: onClose },
   );
   const embedded = file.subtitles.filter((t) => t.embeddedTrack !== null);
   return (
     <Dialog
       open
-      title={`Sync ${track.languageName}`}
+      title={t("Sync {languageName}", { languageName: track.languageName })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={sync.isPending} onClick={() => sync.mutate(undefined)}>
-            Sync
+            {t("Sync")}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-3">
-        <SelectField label="Align to" value={reference} onChange={(event) => setReference(event.target.value)}>
-          <option value="">The audio (the original language's track when known)</option>
+        <SelectField label={t("Align to")} value={reference} onChange={(event) => setReference(event.target.value)}>
+          <option value="">{t("The audio (the original language's track when known)")}</option>
           {file.audioLanguages.map((language, index) => (
             <option key={`a${index}`} value={`a:${index}`}>
-              Audio track {index + 1}: {language}
+              {t("Audio track {number}: {language}", { number: index + 1, language })}
             </option>
           ))}
-          {embedded.map((t) => (
-            <option key={`s${t.id}`} value={`s:${t.embeddedTrack}`}>
-              Subtitle track {t.embeddedTrack}: {t.languageName}
+          {embedded.map((track) => (
+            <option key={`s${track.id}`} value={`s:${track.embeddedTrack}`}>
+              {t("Subtitle track {embeddedTrack}: {languageName}", { embeddedTrack: track.embeddedTrack, languageName: track.languageName })}
             </option>
           ))}
         </SelectField>
-        <TextField label="Largest offset, in seconds" inputMode="numeric" value={maxOffset} onChange={(event) => setMaxOffset(event.target.value)} />
-        <Switch label="Do not fix the frame rate" checked={noFixFramerate} onChange={setNoFixFramerate} />
-        <Switch label="Golden-section search" help="Finds the frame-rate ratio more finely; slower." checked={gss} onChange={setGss} />
+        <TextField label={t("Largest offset, in seconds")} inputMode="numeric" value={maxOffset} onChange={(event) => setMaxOffset(event.target.value)} />
+        <Switch label={t("Do not fix the frame rate")} checked={noFixFramerate} onChange={setNoFixFramerate} />
+        <Switch label={t("Golden-section search")} help={t("Finds the frame-rate ratio more finely; slower.")} checked={gss} onChange={setGss} />
       </div>
     </Dialog>
   );
@@ -438,24 +439,24 @@ function TranslateDialog({ track, onClose }: { track: SubtitleTrack; onClose: ()
   const translate = useAction(() => apiPost<SubtitleActionResult>(`/subtitle/track/${track.id}/translate`, { language }), {
     refresh: REFRESH,
     done: (result) => result.message,
-    failed: "The subtitle was not translated.",
+    failed: t("The subtitle was not translated."),
     onDone: onClose,
   });
   return (
     <Dialog
       open
-      title={`Translate ${track.languageName}`}
+      title={t("Translate {languageName}", { languageName: track.languageName })}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t("Cancel")}</Button>
           <Button variant="primary" busy={translate.isPending} disabled={!language} onClick={() => translate.mutate(undefined)}>
-            Translate
+            {t("Translate")}
           </Button>
         </>
       }
     >
-      <LanguagePicker label="Into" value={language} onChange={setLanguage} />
+      <LanguagePicker label={t("Into")} value={language} onChange={setLanguage} />
     </Dialog>
   );
 }
@@ -468,13 +469,13 @@ function FileSubtitles({ file, onOpen }: { file: SubtitleFileOverview; onOpen: (
   const names = useLanguageNames();
   const searchNow = useAction(() => apiPost<Command>("/command", { name: "SubtitleSearchFile", body: { mediaFileId: file.mediaFileId } }), {
     refresh: ["command"],
-    done: () => `Searching subtitles for ${file.label}`,
-    failed: "The search was not started.",
+    done: () => t("Searching subtitles for {label}", { label: file.label }),
+    failed: t("The search was not started."),
   });
   const extract = useAction((track: SubtitleTrack) => apiPost<SubtitleActionResult>(`/subtitle/track/${track.id}/extract`), {
     refresh: REFRESH,
     done: (result) => result.message,
-    failed: "The track was not extracted.",
+    failed: t("The track was not extracted."),
   });
   const textCodecs = ["subrip", "ass", "ssa", "webvtt", "mov_text", "text"];
   return (
@@ -486,19 +487,19 @@ function FileSubtitles({ file, onOpen }: { file: SubtitleFileOverview; onOpen: (
         </div>
         <div className="flex flex-wrap gap-2">
           <Button icon="search" busy={searchNow.isPending} onClick={() => searchNow.mutate(undefined)}>
-            Search
+            {t("Search")}
           </Button>
           <Button icon="more" onClick={() => onOpen({ kind: "search", file })}>
-            Manual search
+            {t("Manual search")}
           </Button>
           <Button icon="plus" onClick={() => onOpen({ kind: "upload", file })}>
-            Upload
+            {t("Upload")}
           </Button>
         </div>
       </div>
       {file.missing.length > 0 ? (
         <p className="flex flex-wrap items-center gap-1.5 text-sm">
-          <span className="text-ink-muted">Missing:</span>
+          <span className="text-ink-muted">{t("Missing:")}</span>
           {file.missing.map((key) => (
             <Badge key={key} tone="warn">
               {languageLabel(key, names)}
@@ -507,30 +508,30 @@ function FileSubtitles({ file, onOpen }: { file: SubtitleFileOverview; onOpen: (
         </p>
       ) : null}
       {file.subtitles.length === 0 ? (
-        <p className="text-sm text-ink-muted">No subtitle is known for this file.</p>
+        <p className="text-sm text-ink-muted">{t("No subtitle is known for this file.")}</p>
       ) : (
-        <ul className="divide-y divide-line rounded-lg border border-line" aria-label={`Subtitles of ${file.label}`}>
+        <ul className="divide-y divide-line rounded-lg border border-line" aria-label={t("Subtitles of {label}", { label: file.label })}>
           {file.subtitles.map((track) => (
             <li key={track.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
               <span className="min-w-0 flex-1">
                 <span className="font-medium">{track.languageName}</span>{" "}
                 <span className="text-sm text-ink-muted">
-                  {track.embeddedTrack !== null ? `embedded track ${track.embeddedTrack} (${track.codec ?? "?"})` : (track.format ?? "").toUpperCase()}
+                  {track.embeddedTrack !== null ? t("embedded track {embeddedTrack} ({value})", { embeddedTrack: track.embeddedTrack, value: track.codec ?? "?" }) : (track.format ?? "").toUpperCase()}
                   {track.provider ? ` · ${track.provider}` : ""}
-                  {track.path ? ` · added ${formatRelative(track.addedAt)}` : ""}
+                  {track.path ? " " + t("· added {relative}", { relative: formatRelative(track.addedAt) }) : ""}
                 </span>
               </span>
               {track.path ? (
                 <span className="flex flex-wrap gap-1">
-                  <IconButton icon="info" label={`Show ${track.languageName}`} onClick={() => onOpen({ kind: "content", file, track })} />
-                  <IconButton icon="edit" label={`Modify ${track.languageName}`} onClick={() => onOpen({ kind: "mods", file, track })} />
-                  <IconButton icon="refresh" label={`Sync ${track.languageName}`} onClick={() => onOpen({ kind: "sync", file, track })} />
-                  <IconButton icon="compass" label={`Translate ${track.languageName}`} onClick={() => onOpen({ kind: "translate", file, track })} />
-                  <IconButton icon="trash" label={`Delete ${track.languageName}`} onClick={() => onOpen({ kind: "delete", file, track })} />
+                  <IconButton icon="info" label={t("Show {languageName}", { languageName: track.languageName })} onClick={() => onOpen({ kind: "content", file, track })} />
+                  <IconButton icon="edit" label={t("Modify {languageName}", { languageName: track.languageName })} onClick={() => onOpen({ kind: "mods", file, track })} />
+                  <IconButton icon="refresh" label={t("Sync {languageName}", { languageName: track.languageName })} onClick={() => onOpen({ kind: "sync", file, track })} />
+                  <IconButton icon="compass" label={t("Translate {languageName}", { languageName: track.languageName })} onClick={() => onOpen({ kind: "translate", file, track })} />
+                  <IconButton icon="trash" label={t("Delete {languageName}", { languageName: track.languageName })} onClick={() => onOpen({ kind: "delete", file, track })} />
                 </span>
               ) : textCodecs.includes(track.codec ?? "") ? (
                 <Button icon="download" busy={extract.isPending && extract.variables?.id === track.id} onClick={() => extract.mutate(track)}>
-                  Extract
+                  {t("Extract")}
                 </Button>
               ) : null}
             </li>
@@ -555,18 +556,18 @@ function SubtitlesPanel({ titleId }: { titleId: number }) {
   const [several, setSeveral] = useState(false);
   const searchAll = useAction(() => apiPost<Command>("/command", { name: "SubtitleSearchTitle", body: { titleId } }), {
     refresh: ["command"],
-    done: () => "Searching for the missing subtitles",
-    failed: "The search was not started.",
+    done: () => t("Searching for the missing subtitles"),
+    failed: t("The search was not started."),
   });
   const index = useAction(() => apiPost<Command>("/command", { name: "SubtitleIndexTitle", body: { titleId } }), {
     refresh: ["command", "subtitle"],
-    done: () => "Looking at the subtitles on disk again",
-    failed: "The subtitles were not looked at again.",
+    done: () => t("Looking at the subtitles on disk again"),
+    failed: t("The subtitles were not looked at again."),
   });
   const remove = useAction((track: SubtitleTrack) => apiDelete<SubtitleActionResult>(`/subtitle/track/${track.id}`), {
     refresh: REFRESH,
     done: (result) => result.message,
-    failed: "The subtitle was not deleted.",
+    failed: t("The subtitle was not deleted."),
     onDone: () => setOpen(null),
   });
   const close = () => setOpen(null);
@@ -574,28 +575,28 @@ function SubtitlesPanel({ titleId }: { titleId: number }) {
     <section aria-labelledby="title-subtitles" className="mb-8">
       <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
         <h2 id="title-subtitles" className="text-lg font-semibold">
-          Subtitles
+          {t("Subtitles")}
         </h2>
         <div className="flex flex-wrap gap-2">
           <Button icon="search" busy={searchAll.isPending} onClick={() => searchAll.mutate(undefined)}>
-            Search all missing
+            {t("Search all missing")}
           </Button>
           <Button icon="refresh" busy={index.isPending} onClick={() => index.mutate(undefined)}>
-            Look at disk again
+            {t("Look at disk again")}
           </Button>
           {overview.data && overview.data.files.some((file) => file.episode !== null) ? (
             <Button icon="plus" onClick={() => setSeveral(true)}>
-              Upload several
+              {t("Upload several")}
             </Button>
           ) : null}
         </div>
       </div>
-      <QueryView query={overview} loading="Loading the subtitles" failure="The subtitles could not be loaded." compact>
+      <QueryView query={overview} loading={t("Loading the subtitles")} failure={t("The subtitles could not be loaded.")} compact>
         {(data) => (
           <div className="flex flex-col gap-3">
             <ProfilePicker overview={data} />
             {data.files.length === 0 ? (
-              <p className={`${card} p-4 text-sm text-ink-muted`}>There is no media file to have subtitles yet.</p>
+              <p className={`${card} p-4 text-sm text-ink-muted`}>{t("There is no media file to have subtitles yet.")}</p>
             ) : (
               <ul className="flex flex-col gap-3">
                 {data.files.map((file) => (
@@ -615,14 +616,14 @@ function SubtitlesPanel({ titleId }: { titleId: number }) {
       {open?.kind === "translate" ? <TranslateDialog track={open.track} onClose={close} /> : null}
       <ConfirmDialog
         open={open?.kind === "delete"}
-        title="Delete this subtitle?"
-        confirmLabel="Delete subtitle"
+        title={t("Delete this subtitle?")}
+        confirmLabel={t("Delete subtitle")}
         destructive
         busy={remove.isPending}
         onConfirm={() => open?.kind === "delete" && remove.mutate(open.track)}
         onClose={close}
       >
-        {open?.kind === "delete" ? `${open.track.path ?? ""} is deleted from disk.` : ""}
+        {open?.kind === "delete" ? t("{value} is deleted from disk.", { value: open.track.path ?? "" }) : ""}
       </ConfirmDialog>
     </section>
   );

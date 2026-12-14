@@ -187,8 +187,12 @@ export function isIconName(name: string): name is IconName {
  * An icon by name. Names come from the server as well (a media type names its own icon), so
  * an unknown name is drawn as the generic icon instead of failing.
  */
+// Drawings that point the way the text runs: mirrored in a language written right to left.
+const DIRECTIONAL: ReadonlySet<string> = new Set(["chevronLeft", "chevronRight"]);
+
 export function Icon({ name, className, title }: { name: string; className?: string; title?: string }) {
   const shown = isIconName(name) ? name : "generic";
+  const mirrored = DIRECTIONAL.has(shown) ? " rtl:-scale-x-100" : "";
   return (
     <svg
       viewBox="0 0 24 24"
@@ -199,7 +203,7 @@ export function Icon({ name, className, title }: { name: string; className?: str
       strokeWidth="1.8"
       strokeLinecap="round"
       strokeLinejoin="round"
-      className={className ?? "size-5 shrink-0"}
+      className={(className ?? "size-5 shrink-0") + mirrored}
       data-icon={shown}
       {...(title ? { role: "img", "aria-label": title } : { "aria-hidden": true })}
     >
