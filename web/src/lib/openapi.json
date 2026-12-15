@@ -35045,6 +35045,316 @@
         }
       }
     },
+    "/system/update": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "The state of updating: the version that runs, a new one ready to install, and how the\nlast update ended.",
+        "operationId": "getUpdateStatus",
+        "responses": {
+          "200": {
+            "description": "The state of updating",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateStatus"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/update/archive": {
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Takes an update archive (zip, tar, tar.gz, tar.xz or tar.zst: a built program, or source)\nas the request's body and prepares the update from it.",
+        "operationId": "uploadUpdateArchive",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "description": "The file's name on the sender's side, to show.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sha256",
+            "in": "query",
+            "description": "The SHA-256 the archive must have, in hex.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The archive",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The command that prepares it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Command"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/update/install": {
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Installs the prepared update: a backup is made, and Mediarr restarts with the new program.\nIf the new version does not come up, the previous one is put back by itself.",
+        "operationId": "installUpdate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstallUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Mediarr is restarting with the new version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateStarted"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/update/log": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "What the preparation of an update printed, from the line asked for on.",
+        "operationId": "getUpdateLog",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The lines after this many are returned.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The lines",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateLog"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/update/prepare": {
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Prepares an update from the repository or the source folder set under the update\nsettings, or from an archive on this machine: the source is fetched and built, or the\nprogram in the archive taken, and the new program is put aside, ready to install.",
+        "operationId": "prepareUpdate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrepareRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The command that prepares it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Command"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/system/update/staged": {
+      "delete": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Throws away the prepared update.",
+        "operationId": "discardUpdate",
+        "responses": {
+          "204": {
+            "description": "It was thrown away"
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/system/updates": {
       "get": {
         "tags": [
@@ -42895,6 +43205,22 @@
           }
         }
       },
+      "ClockCheckSettings": {
+        "type": "object",
+        "description": "The settings of the clock check.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the clock is checked at all.",
+            "default": true
+          },
+          "server": {
+            "type": "string",
+            "description": "The time server: a host name or address, with `:port` when it is not 123.",
+            "default": "pool.ntp.org"
+          }
+        }
+      },
       "CollectionMovie": {
         "type": "object",
         "description": "A film of a collection.",
@@ -43090,6 +43416,15 @@
             "$ref": "#/components/schemas/BTreeMap"
           }
         }
+      },
+      "Comparison": {
+        "type": "string",
+        "description": "How the staged program compares with the one that runs.",
+        "enum": [
+          "newer",
+          "same",
+          "older"
+        ]
       },
       "ConfigCopy": {
         "type": "string",
@@ -48617,6 +48952,47 @@
             "items": {
               "$ref": "#/components/schemas/FieldProblem"
             }
+          }
+        }
+      },
+      "InstallUpdate": {
+        "type": "object",
+        "properties": {
+          "allowOlder": {
+            "type": "boolean",
+            "description": "Install even when the prepared version is older than the one that runs.",
+            "default": false
+          }
+        }
+      },
+      "Installed": {
+        "type": "object",
+        "description": "What the updater installed last.",
+        "required": [
+          "version",
+          "origin",
+          "sha256",
+          "installedAt"
+        ],
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "origin": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "installedAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -57448,6 +57824,40 @@
           }
         }
       },
+      "PrepareRequest": {
+        "type": "object",
+        "description": "What to prepare an update from.",
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "`repository`, `folder` or `archive`."
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The archive: a full path on this machine."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name the archive is shown with; its file name when absent."
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The SHA-256 the archive must have, in hex."
+          }
+        }
+      },
       "PreviewFile": {
         "type": "object",
         "description": "A file a writer would write.",
@@ -61339,6 +61749,64 @@
             "format": "int64"
           }
         }
+      },
+      "Staged": {
+        "type": "object",
+        "description": "A new program, ready to install.",
+        "required": [
+          "version",
+          "sha256",
+          "size",
+          "origin",
+          "preparedAt"
+        ],
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "description": "SHA-256 of the program, in hex."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "origin": {
+            "type": "string",
+            "description": "Where it came from: the repository and branch, the folder, or the archive."
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit it was built from, when the source was a git checkout."
+          },
+          "preparedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "StagedView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Staged"
+          },
+          {
+            "type": "object",
+            "required": [
+              "comparison"
+            ],
+            "properties": {
+              "comparison": {
+                "$ref": "#/components/schemas/Comparison"
+              }
+            }
+          }
+        ]
       },
       "Stats": {
         "type": "object",
@@ -65756,6 +66224,181 @@
           },
           "path": {
             "type": "string"
+          }
+        }
+      },
+      "UpdateLog": {
+        "type": "object",
+        "description": "The log of the last preparation.",
+        "required": [
+          "run",
+          "lines",
+          "next",
+          "preparing"
+        ],
+        "properties": {
+          "run": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Which preparation this is the log of; it changes when another starts.",
+            "minimum": 0
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The lines after the one asked for."
+          },
+          "next": {
+            "type": "integer",
+            "description": "The number of lines so far: ask for the lines after this next time.",
+            "minimum": 0
+          },
+          "preparing": {
+            "type": "boolean"
+          }
+        }
+      },
+      "UpdateOutcome": {
+        "type": "object",
+        "description": "How an update ended.",
+        "required": [
+          "outcome",
+          "fromVersion",
+          "toVersion",
+          "message",
+          "at"
+        ],
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "description": "`installed`, `rolledBack` or `failed`."
+          },
+          "fromVersion": {
+            "type": "string"
+          },
+          "toVersion": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "UpdateSettings": {
+        "type": "object",
+        "description": "Where the update source is and which programs build it.",
+        "properties": {
+          "repository": {
+            "type": "string",
+            "description": "A git repository to clone and pull: an `https://`, `ssh://` or `git@host:path` address.",
+            "default": ""
+          },
+          "branch": {
+            "type": "string",
+            "description": "The branch of the repository; its default branch when empty.",
+            "default": ""
+          },
+          "sourceFolder": {
+            "type": "string",
+            "description": "A folder on this machine with the source. When it is a git checkout with an upstream\nbranch, it is pulled first.",
+            "default": ""
+          },
+          "git": {
+            "type": "string",
+            "description": "The git program; looked for on this machine when empty.",
+            "default": ""
+          },
+          "cargo": {
+            "type": "string",
+            "description": "The cargo program; looked for on this machine when empty.",
+            "default": ""
+          },
+          "bun": {
+            "type": "string",
+            "description": "The bun program; looked for on this machine when empty.",
+            "default": ""
+          }
+        }
+      },
+      "UpdateStarted": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateStatus": {
+        "type": "object",
+        "description": "The state of updating.",
+        "required": [
+          "version",
+          "preparing"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "The version that runs."
+          },
+          "installPath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The program that is replaced by an update."
+          },
+          "installed": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Installed",
+                "description": "What the updater installed, when that is the version that runs."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "staged": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StagedView",
+                "description": "A new program that is ready to install."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UpdateOutcome",
+                "description": "How the last update ended."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preparing": {
+            "type": "boolean",
+            "description": "Whether an update is being prepared."
+          },
+          "blocked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why updates cannot be prepared or installed here; null when they can."
           }
         }
       },

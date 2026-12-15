@@ -68,6 +68,10 @@ pub fn rule_for(method: &Method, path: &str) -> Rule {
         }
         "mediaserver" => SETTINGS,
         "system" if second == "status" => Rule::SignedIn,
+        // Updating runs programs and replaces the program itself; choosing where the update
+        // comes from decides what code runs. Both are for administrators.
+        "system" if second == "update" => Rule::Any(&[p::ADMIN]),
+        "settings" if second == "updates" => Rule::Any(&[p::ADMIN]),
         // How dates and lists are shown is read by every page.
         "settings" if reads && second == "ui" => Rule::SignedIn,
         "mediatype" => Rule::SignedIn,

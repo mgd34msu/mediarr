@@ -129,6 +129,8 @@ application's own pages and from programs; a page of another site gets `403`, co
         mediarr_downloads::settings::DownloadHandling,
         mediarr_indexers::service::IndexerSettings,
         mediarr_metadata::mirror::CopySettings,
+        crate::update::UpdateSettings,
+        mediarr_maintenance::clock::ClockCheckSettings,
         mediarr_releases::decision::DecisionSettings,
         mediarr_users::settings::AuthSettings,
         mediarr_users::settings::MediaRequestSettings,
@@ -148,6 +150,12 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(system::restart))
         .routes(routes!(system::shutdown))
         .routes(routes!(system::updates))
+        .routes(routes!(system::update_status))
+        .routes(routes!(system::update_log))
+        .routes(routes!(system::prepare_update))
+        .routes(routes!(system::upload_update_archive))
+        .routes(routes!(system::install_update))
+        .routes(routes!(system::discard_update))
         .routes(routes!(system::announcements, system::dismiss_announcement))
         .routes(routes!(system::routes))
         .routes(routes!(system::duplicate_routes))
@@ -485,6 +493,21 @@ impl ApiError {
 
     pub fn invalid(message: impl Into<String>) -> Self {
         Self { status: StatusCode::BAD_REQUEST, code: "invalid", message: message.into() }
+    }
+
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self { status: StatusCode::CONFLICT, code: "conflict", message: message.into() }
+    }
+
+    /// Something inside went wrong: the detail goes to the log, not to whoever is asking.
+    pub fn internal(message: impl Into<String>) -> Self {
+        let message = message.into();
+        tracing::error!(error = %message, "request failed with an internal error");
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal",
+            message: "Something went wrong on the server; the log has the details".to_string(),
+        }
     }
 }
 

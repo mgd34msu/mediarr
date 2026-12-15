@@ -21,6 +21,7 @@ use mediarr_core::scheduler::TaskDefinition;
 use mediarr_db::sea_orm_migration::MigrationTrait;
 
 pub mod cleanup;
+pub mod clock;
 pub mod entity;
 pub mod migrations;
 pub mod model;
@@ -50,6 +51,8 @@ impl Extension for MaintenanceExtension {
     }
 
     async fn attach(&self, core: &mediarr_core::Core) -> mediarr_core::Result<()> {
+        core.settings().register::<clock::ClockCheckSettings>();
+        core.health().register(Arc::new(clock::ClockCheck(core.clone())));
         let maintenance = Maintenance::new(core.clone());
         core.commands().register(Arc::new(RulesCommand(maintenance.clone())))?;
         core.scheduler().register(

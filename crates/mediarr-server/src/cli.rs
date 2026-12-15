@@ -99,6 +99,12 @@ pub struct Cli {
     #[arg(long)]
     pub openapi: bool,
 
+    /// Open the data directory and the database as a start would, bringing the database up to
+    /// this version, then close them and exit without serving. The updater runs a new program
+    /// this way before it hands over to it.
+    #[arg(long, hide = true)]
+    pub check_start: bool,
+
     /// Something to do instead of running the application.
     #[command(subcommand)]
     pub command: Option<Command>,

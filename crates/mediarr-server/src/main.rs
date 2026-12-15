@@ -23,7 +23,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if cli.tray && cli.command.is_none() && !cli.openapi {
+    if cli.tray && cli.command.is_none() && !cli.openapi && !cli.check_start {
         // The icon's event loop takes this thread, the main one, as macOS requires; the
         // application runs on the runtime's threads.
         #[cfg(feature = "tray")]
@@ -47,6 +47,19 @@ async fn run(cli: Cli) -> ExitCode {
         return match write_openapi(std::io::stdout().lock()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,
+        };
+    }
+    if cli.check_start {
+        // Only the first line of the result is read by the updater.
+        return match mediarr_server::check_start(&cli.overrides(), media_modules()).await {
+            Ok(()) => {
+                let _ = writeln!(std::io::stdout(), "mediarr: the start check passed");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                let _ = writeln!(std::io::stderr(), "mediarr: the start check failed: {e}");
+                ExitCode::FAILURE
+            }
         };
     }
     if let Some(Command::LiftSafeMode(_)) = &cli.command {

@@ -410,6 +410,21 @@ export const SECTIONS: Record<string, SectionSpec> = {
       },
     },
   },
+  clockCheck: {
+    title: t("Clock check"),
+    about: t(
+      "Whether this machine's clock is right, asked of a time server. Indexer sign-ins and signed requests fail when the clock is off: a warning at five minutes, an error at a day. Point it at your router or NAS to keep the question on your network.",
+    ),
+    fields: {
+      enabled: { label: t("Check the clock") },
+      server: {
+        label: t("Time server"),
+        help: t(
+          "A host name or address, with :port when it is not 123. pool.ntp.org by default.",
+        ),
+      },
+    },
+  },
   logs: {
     title: t("Logging"),
     fields: {
@@ -802,6 +817,8 @@ const ELSEWHERE = new Set([
   "mediaServerClient",
   "mediaManagement",
   "importLists",
+  "metadataCopies",
+  "updates",
 ]);
 
 /** Every section of settings the server has, the ones media types bring included. */

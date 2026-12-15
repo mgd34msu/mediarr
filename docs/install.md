@@ -14,6 +14,11 @@ Mediarr finds them on the `PATH`, or at the paths set in its settings (the `ffpr
 the media management settings, the `fpcalc` path in the music settings, `ffmpeg` in the
 subtitle settings).
 
+Mediarr sends nothing about you or your installation anywhere: no telemetry, no usage
+statistics, no crash reports, no update checks, no announcements fetched from a server. It
+talks only to the services you configure (indexers, download clients, media servers,
+notification targets) and to the metadata sources and lists you use.
+
 After installing, open `http://<machine>:7979` (or `http://localhost:7979` on the same
 machine). The first visit asks you to create the owner account. Then add root folders,
 indexers and download clients under Settings, or import an existing setup
@@ -26,6 +31,7 @@ indexers and download clients under Settings, or import an existing setup
 - [macOS](#macos)
 - [Building from source](#building-from-source)
 - [Updating](#updating)
+  - [Updating in place](#updating-in-place)
 
 ## Docker
 
@@ -453,3 +459,63 @@ sudo systemctl stop mediarr
 sudo install -m 0755 mediarr /usr/local/bin/mediarr
 sudo systemctl start mediarr
 ```
+
+### Updating in place
+
+System › Updates can update Mediarr by itself, from one of three sources:
+
+- **A git repository** (Updates › Source): Mediarr clones it into `updates/source` in its data
+  directory the first time, and fetches the branch you set (or the default branch) each time
+  after.
+- **A source folder** on the machine: when it is a git checkout whose branch has an upstream,
+  it is pulled first (`git pull --ff-only`); otherwise it is built as it is.
+- **An archive**, uploaded in the browser or given by its path on the machine: zip, tar,
+  tar.gz, tar.xz or tar.zst. If it holds a built `mediarr` program, that program is used. If
+  it holds the source, the source is built. You can give the SHA-256 the archive must have.
+
+Building needs `git` (for a repository), [Bun](https://bun.sh) and a Rust toolchain (`cargo`)
+on the machine. Mediarr finds them on its `PATH`, in `~/.cargo/bin` and `~/.bun/bin`, or at
+the paths set under Updates › Source. The build runs at a low priority with half of the
+processors, so the server stays usable; its output shows live on the page. The build output is
+kept in `updates/target` in the data directory, so later builds are faster.
+
+When the new program is built, Mediarr starts it once to read its version and shows the
+version, its SHA-256 and where it came from. An older version than the one that runs is only
+installed when you confirm it.
+
+**Install** makes a backup (kind *update*) and restarts. While the database is closed, the
+program is replaced: the old one stays beside it with `.previous` added to its name, and with
+SQLite the database file is copied. The new program then opens the data directory and the
+database once (`mediarr --check-start`, which upgrades the database) before it takes over. If
+that check fails, or the new version later fails to start or exits three times before it is
+serving, Mediarr puts the old program back, along with the database copy, and starts it
+again. With PostgreSQL the database is not copied: if the old version then refuses the
+newer database, restore the update backup. System › Updates shows how the last update ended.
+
+The updater is off in three cases:
+
+- **Docker:** a program replaced inside a container would be undone by the next image. Update
+  the image instead.
+- **Package managers:** a Mediarr installed by a package manager is updated with that package
+  manager.
+- **Safe mode:** safe mode does not allow running programs or replacing files outside the data
+  directory.
+
+Only administrators can install updates or change where they come from.
+
+**With systemd**, the shipped unit makes `/usr/local/bin` read-only to Mediarr. It also forbids
+writable executable memory, which Bun needs to run. To let Mediarr update itself:
+
+1. Put the program in a folder the `mediarr` user owns.
+2. Add the drop-in `packaging/systemd/self-update.conf`.
+
+```sh
+sudo install -d -o mediarr -g mediarr /opt/mediarr
+sudo install -m 0755 -o mediarr -g mediarr mediarr /opt/mediarr/mediarr
+sudo install -D -m 0644 packaging/systemd/self-update.conf /etc/systemd/system/mediarr.service.d/self-update.conf
+sudo systemctl daemon-reload && sudo systemctl restart mediarr
+```
+
+The Rust toolchain and Bun must then be installed for the `mediarr` user (its home is its data
+directory, `/var/lib/mediarr`), or anywhere on the machine, with their paths set under
+Updates › Source.

@@ -465,3 +465,200 @@ pub async fn flush_dns_entry(
         Err(ApiError::not_found(format!("no lookup of {host} is cached")))
     }
 }
+
+fn updater(core: &Core) -> Result<std::sync::Arc<crate::update::Updater>, ApiError> {
+    core.service::<crate::update::Updater>().ok_or_else(|| ApiError::internal("the updater is not attached"))
+}
+
+/// The state of updating: the version that runs, a new one ready to install, and how the
+/// last update ended.
+#[utoipa::path(
+    get,
+    path = "/system/update",
+    operation_id = "getUpdateStatus",
+    tag = "System",
+    responses((status = 200, description = "The state of updating", body = crate::update::UpdateStatus), answers::Internal)
+)]
+pub async fn update_status(State(core): State<Core>) -> ApiResult<crate::update::UpdateStatus> {
+    Ok(Json(updater(&core)?.status().await))
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateLogQuery {
+    /// The lines after this many are returned.
+    #[serde(default)]
+    pub after: usize,
+}
+
+/// What the preparation of an update printed, from the line asked for on.
+#[utoipa::path(
+    get,
+    path = "/system/update/log",
+    operation_id = "getUpdateLog",
+    tag = "System",
+    params(UpdateLogQuery),
+    responses((status = 200, description = "The lines", body = crate::update::UpdateLog), answers::Internal)
+)]
+pub async fn update_log(
+    State(core): State<Core>,
+    super::Query(query): super::Query<UpdateLogQuery>,
+) -> ApiResult<crate::update::UpdateLog> {
+    Ok(Json(updater(&core)?.log(query.after)))
+}
+
+/// Prepares an update from the repository or the source folder set under the update
+/// settings, or from an archive on this machine: the source is fetched and built, or the
+/// program in the archive taken, and the new program is put aside, ready to install.
+#[utoipa::path(
+    post,
+    path = "/system/update/prepare",
+    operation_id = "prepareUpdate",
+    tag = "System",
+    request_body = crate::update::PrepareRequest,
+    responses(
+        (status = 201, description = "The command that prepares it", body = mediarr_core::commands::Command),
+        answers::Invalid,
+        answers::Conflict,
+        answers::Internal
+    )
+)]
+pub async fn prepare_update(
+    State(core): State<Core>,
+    super::Body(request): super::Body<crate::update::PrepareRequest>,
+) -> Result<(axum::http::StatusCode, Json<mediarr_core::commands::Command>), ApiError> {
+    if let Some(reason) = updater(&core)?.blocked() {
+        return Err(ApiError::conflict(reason));
+    }
+    let body = serde_json::to_value(&request).map_err(|e| ApiError::invalid(e.to_string()))?;
+    let command = core
+        .commands()
+        .push(
+            crate::update::PREPARE,
+            body,
+            mediarr_core::commands::Priority::Normal,
+            mediarr_core::commands::Trigger::Manual,
+        )
+        .await?;
+    Ok((axum::http::StatusCode::CREATED, Json(command)))
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateArchiveQuery {
+    /// The file's name on the sender's side, to show.
+    pub name: String,
+    /// The SHA-256 the archive must have, in hex.
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+/// Most bytes an uploaded update archive may have.
+const MAX_UPDATE_ARCHIVE: u64 = 8 * 1024 * 1024 * 1024;
+
+/// Takes an update archive (zip, tar, tar.gz, tar.xz or tar.zst: a built program, or source)
+/// as the request's body and prepares the update from it.
+#[utoipa::path(
+    post,
+    path = "/system/update/archive",
+    operation_id = "uploadUpdateArchive",
+    tag = "System",
+    params(UpdateArchiveQuery),
+    request_body(content = Vec<u8>, content_type = "application/octet-stream", description = "The archive"),
+    responses(
+        (status = 201, description = "The command that prepares it", body = mediarr_core::commands::Command),
+        answers::Invalid,
+        answers::Conflict,
+        answers::Internal
+    )
+)]
+pub async fn upload_update_archive(
+    State(core): State<Core>,
+    super::Query(query): super::Query<UpdateArchiveQuery>,
+    body: axum::body::Body,
+) -> Result<(axum::http::StatusCode, Json<mediarr_core::commands::Command>), ApiError> {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    let updater = updater(&core)?;
+    let path = updater.archive_slot().await.map_err(ApiError::conflict)?;
+    let mut file = core.fs().create(&path).await.map_err(|e| ApiError::internal(e.to_string()))?;
+    let mut stream = body.into_data_stream();
+    let mut written: u64 = 0;
+    while let Some(block) = stream.next().await {
+        let block = block.map_err(|e| ApiError::invalid(format!("the upload broke off: {e}")))?;
+        written += block.len() as u64;
+        if written > MAX_UPDATE_ARCHIVE {
+            drop(file);
+            let _ = core.fs().remove_file(&path).await;
+            return Err(ApiError::invalid("an update archive is at most 8 GiB"));
+        }
+        file.write_all(&block).await.map_err(|e| ApiError::internal(e.to_string()))?;
+    }
+    file.flush().await.map_err(|e| ApiError::internal(e.to_string()))?;
+    drop(file);
+    let request = crate::update::PrepareRequest {
+        source: "archive".into(),
+        path: Some(path.to_string_lossy().into_owned()),
+        name: Some(query.name),
+        sha256: query.sha256,
+    };
+    let body = serde_json::to_value(&request).map_err(|e| ApiError::invalid(e.to_string()))?;
+    let command = core
+        .commands()
+        .push(
+            crate::update::PREPARE,
+            body,
+            mediarr_core::commands::Priority::Normal,
+            mediarr_core::commands::Trigger::Manual,
+        )
+        .await?;
+    Ok((axum::http::StatusCode::CREATED, Json(command)))
+}
+
+#[derive(Debug, Default, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InstallUpdate {
+    /// Install even when the prepared version is older than the one that runs.
+    pub allow_older: bool,
+}
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStarted {
+    pub message: String,
+}
+
+/// Installs the prepared update: a backup is made, and Mediarr restarts with the new program.
+/// If the new version does not come up, the previous one is put back by itself.
+#[utoipa::path(
+    post,
+    path = "/system/update/install",
+    operation_id = "installUpdate",
+    tag = "System",
+    request_body = InstallUpdate,
+    responses(
+        (status = 202, description = "Mediarr is restarting with the new version", body = UpdateStarted),
+        answers::Conflict,
+        answers::Internal
+    )
+)]
+pub async fn install_update(
+    State(core): State<Core>,
+    super::Body(request): super::Body<InstallUpdate>,
+) -> Result<(axum::http::StatusCode, Json<UpdateStarted>), ApiError> {
+    let message = updater(&core)?.install(request.allow_older).await.map_err(ApiError::conflict)?;
+    Ok((axum::http::StatusCode::ACCEPTED, Json(UpdateStarted { message })))
+}
+
+/// Throws away the prepared update.
+#[utoipa::path(
+    delete,
+    path = "/system/update/staged",
+    operation_id = "discardUpdate",
+    tag = "System",
+    responses((status = 204, description = "It was thrown away"), answers::Conflict, answers::Internal)
+)]
+pub async fn discard_update(State(core): State<Core>) -> Result<axum::http::StatusCode, ApiError> {
+    updater(&core)?.discard().await.map_err(ApiError::conflict)?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}

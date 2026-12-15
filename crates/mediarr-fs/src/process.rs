@@ -167,16 +167,80 @@ impl Fs {
     }
 }
 
+impl Fs {
+    /// Runs a program the user asked for, as [`Fs::run_program`] does, and hands every line it
+    /// prints (standard output and standard error alike) to `lines` as it comes, for a long
+    /// job whose progress is shown while it runs, such as a build. Returns the exit code;
+    /// `None` when the program was ended by a signal. Refused in safe mode.
+    pub async fn run_program_lines(
+        &self,
+        program: &Path,
+        spec: Program,
+        lines: tokio::sync::mpsc::UnboundedSender<String>,
+    ) -> Result<Option<i32>> {
+        use tokio::io::AsyncBufReadExt;
+        if self.safe_mode() {
+            return Err(self.refuse(Mutation::Execute, program));
+        }
+        let fail = |source: std::io::Error| FsError::Io { op: "run", path: program.to_path_buf(), source };
+        let mut command = tokio::process::Command::new(program);
+        command
+            .args(&spec.args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        for (name, value) in &spec.env {
+            command.env(name, value);
+        }
+        if let Some(dir) = &spec.working_dir {
+            command.current_dir(dir);
+        }
+        let mut child = command.spawn().map_err(fail)?;
+        let forward = |stream: Option<Box<dyn tokio::io::AsyncRead + Unpin + Send>>| {
+            let lines = lines.clone();
+            async move {
+                let Some(stream) = stream else { return };
+                let mut reader = tokio::io::BufReader::new(stream).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let _ = lines.send(line);
+                }
+            }
+        };
+        let out = forward(child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>));
+        let err = forward(child.stderr.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>));
+        let timeout = spec.timeout.unwrap_or(DEFAULT_TIMEOUT);
+        let run = async {
+            let ((), (), status) = tokio::join!(out, err, child.wait());
+            status
+        };
+        match tokio::time::timeout(timeout, run).await {
+            Ok(Ok(status)) => Ok(status.code()),
+            Ok(Err(e)) => Err(fail(e)),
+            Err(_) => Err(fail(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("the program did not finish within {} seconds", timeout.as_secs()),
+            ))),
+        }
+    }
+}
+
 /// Starts this program again, with the arguments it was started with, in place of the running
 /// process: on Unix the process image is replaced, keeping its process id for the service
 /// manager; elsewhere a new process is started and this one ends. Returns only when the new
 /// program could not be started, with the reason. Called after the application has closed
 /// its database and let go of its data directory.
 pub fn restart_current_process() -> std::io::Error {
-    let program = match std::env::current_exe() {
-        Ok(program) => program,
-        Err(error) => return error,
-    };
+    match std::env::current_exe() {
+        Ok(program) => restart_as(&program),
+        Err(error) => error,
+    }
+}
+
+/// As [`restart_current_process`], starting the program at `program` instead: after an
+/// update has put a new program where this one was started from, that is the one to start,
+/// while this process's own file is the old one under another name.
+pub fn restart_as(program: &Path) -> std::io::Error {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut command = std::process::Command::new(program);
     command.args(args);

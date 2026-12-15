@@ -6707,6 +6707,121 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The state of updating: the version that runs, a new one ready to install, and how the
+         *     last update ended.
+         */
+        get: operations["getUpdateStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/update/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Takes an update archive (zip, tar, tar.gz, tar.xz or tar.zst: a built program, or source)
+         *     as the request's body and prepares the update from it.
+         */
+        post: operations["uploadUpdateArchive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/update/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Installs the prepared update: a backup is made, and Mediarr restarts with the new program.
+         *     If the new version does not come up, the previous one is put back by itself.
+         */
+        post: operations["installUpdate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/update/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the preparation of an update printed, from the line asked for on. */
+        get: operations["getUpdateLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/update/prepare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Prepares an update from the repository or the source folder set under the update
+         *     settings, or from an archive on this machine: the source is fetched and built, or the
+         *     program in the archive taken, and the new program is put aside, ready to install.
+         */
+        post: operations["prepareUpdate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/update/staged": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Throws away the prepared update. */
+        delete: operations["discardUpdate"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/updates": {
         parameters: {
             query?: never;
@@ -8775,6 +8890,19 @@ export interface components {
             /** @description The category a client files this media type's downloads under unless told otherwise. */
             defaultCategory: string;
         };
+        /** @description The settings of the clock check. */
+        ClockCheckSettings: {
+            /**
+             * @description Whether the clock is checked at all.
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * @description The time server: a host name or address, with `:port` when it is not 123.
+             * @default pool.ntp.org
+             */
+            server: string;
+        };
         /** @description A film of a collection. */
         CollectionMovie: {
             /**
@@ -8848,6 +8976,11 @@ export interface components {
             kind: string;
             ids: components["schemas"]["BTreeMap"];
         };
+        /**
+         * @description How the staged program compares with the one that runs.
+         * @enum {string}
+         */
+        Comparison: "newer" | "same" | "older";
         /**
          * @description What an archive holds of the configuration file.
          * @enum {string}
@@ -10719,6 +10852,22 @@ export interface components {
             ok: boolean;
             message: string;
             problems?: components["schemas"]["FieldProblem"][];
+        };
+        InstallUpdate: {
+            /**
+             * @description Install even when the prepared version is older than the one that runs.
+             * @default false
+             */
+            allowOlder: boolean;
+        };
+        /** @description What the updater installed last. */
+        Installed: {
+            version: string;
+            commit?: string | null;
+            origin: string;
+            sha256: string;
+            /** Format: date-time */
+            installedAt: string;
         };
         IssueCommentInput: {
             message: string;
@@ -13992,6 +14141,17 @@ export interface components {
             /** Format: int32 */
             score: number;
         };
+        /** @description What to prepare an update from. */
+        PrepareRequest: {
+            /** @description `repository`, `folder` or `archive`. */
+            source: string;
+            /** @description The archive: a full path on this machine. */
+            path?: string | null;
+            /** @description The name the archive is shown with; its file name when absent. */
+            name?: string | null;
+            /** @description The SHA-256 the archive must have, in hex. */
+            sha256?: string | null;
+        };
         /** @description A file a writer would write. */
         PreviewFile: {
             /** @description The path below the folder of the title. */
@@ -15256,6 +15416,23 @@ export interface components {
             numberOfQueries: number;
             /** Format: int64 */
             numberOfGrabs: number;
+        };
+        /** @description A new program, ready to install. */
+        Staged: {
+            version: string;
+            /** @description SHA-256 of the program, in hex. */
+            sha256: string;
+            /** Format: int64 */
+            size: number;
+            /** @description Where it came from: the repository and branch, the folder, or the archive. */
+            origin: string;
+            /** @description The commit it was built from, when the source was a git checkout. */
+            commit?: string | null;
+            /** Format: date-time */
+            preparedAt: string;
+        };
+        StagedView: components["schemas"]["Staged"] & {
+            comparison: components["schemas"]["Comparison"];
         };
         Stats: {
             indexers: components["schemas"]["IndexerStats"][];
@@ -17149,6 +17326,80 @@ export interface components {
         UnmappedFolder: {
             name: string;
             path: string;
+        };
+        /** @description The log of the last preparation. */
+        UpdateLog: {
+            /**
+             * Format: int64
+             * @description Which preparation this is the log of; it changes when another starts.
+             */
+            run: number;
+            /** @description The lines after the one asked for. */
+            lines: string[];
+            /** @description The number of lines so far: ask for the lines after this next time. */
+            next: number;
+            preparing: boolean;
+        };
+        /** @description How an update ended. */
+        UpdateOutcome: {
+            /** @description `installed`, `rolledBack` or `failed`. */
+            outcome: string;
+            fromVersion: string;
+            toVersion: string;
+            message: string;
+            /** Format: date-time */
+            at: string;
+        };
+        /** @description Where the update source is and which programs build it. */
+        UpdateSettings: {
+            /**
+             * @description A git repository to clone and pull: an `https://`, `ssh://` or `git@host:path` address.
+             * @default
+             */
+            repository: string;
+            /**
+             * @description The branch of the repository; its default branch when empty.
+             * @default
+             */
+            branch: string;
+            /**
+             * @description A folder on this machine with the source. When it is a git checkout with an upstream
+             *     branch, it is pulled first.
+             * @default
+             */
+            sourceFolder: string;
+            /**
+             * @description The git program; looked for on this machine when empty.
+             * @default
+             */
+            git: string;
+            /**
+             * @description The cargo program; looked for on this machine when empty.
+             * @default
+             */
+            cargo: string;
+            /**
+             * @description The bun program; looked for on this machine when empty.
+             * @default
+             */
+            bun: string;
+        };
+        UpdateStarted: {
+            message: string;
+        };
+        /** @description The state of updating. */
+        UpdateStatus: {
+            /** @description The version that runs. */
+            version: string;
+            /** @description The program that is replaced by an update. */
+            installPath?: string | null;
+            installed?: components["schemas"]["Installed"] | null;
+            staged?: components["schemas"]["StagedView"] | null;
+            last?: components["schemas"]["UpdateOutcome"] | null;
+            /** @description Whether an update is being prepared. */
+            preparing: boolean;
+            /** @description Why updates cannot be prepared or installed here; null when they can. */
+            blocked?: string | null;
         };
         UserApiKeyCreated: components["schemas"]["UserApiKeyView"] & {
             /** @description The key. It is not shown again. */
@@ -48127,6 +48378,271 @@ export interface operations {
              *     instead: anything but text where one of a fixed set of words is expected.)
              */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getUpdateStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The state of updating */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStatus"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    uploadUpdateArchive: {
+        parameters: {
+            query: {
+                /** @description The file's name on the sender's side, to show. */
+                name: string;
+                /** @description The SHA-256 the archive must have, in hex. */
+                sha256?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The archive */
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            /** @description The command that prepares it */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Command"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    installUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstallUpdate"];
+            };
+        };
+        responses: {
+            /** @description Mediarr is restarting with the new version */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStarted"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getUpdateLog: {
+        parameters: {
+            query?: {
+                /** @description The lines after this many are returned. */
+                after?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The lines */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateLog"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    prepareUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrepareRequest"];
+            };
+        };
+        responses: {
+            /** @description The command that prepares it */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Command"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    discardUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description It was thrown away */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

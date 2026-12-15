@@ -10,6 +10,7 @@ pub mod tls;
 pub mod tokens;
 #[cfg(feature = "tray")]
 pub mod tray;
+pub mod update;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -85,6 +86,13 @@ pub(crate) async fn gates(overrides: &Overrides) -> Result<(Config, Fs, HttpClie
     let mut hosts = mediarr_metadata::hosts()?;
     hosts.merge(&mediarr_importlists::hosts()?);
     hosts.merge(&mediarr_trash::hosts()?);
+    // The default time server of the clock check: a question about the time, nothing more.
+    let mut time = mediarr_http::policy::Policy::new();
+    time.allow_web_content(
+        "time server",
+        mediarr_http::policy::WebContent::host(mediarr_http::ntp::DEFAULT_SERVER).and_subdomains(),
+    )?;
+    hosts.merge(&time);
     #[allow(clippy::disallowed_methods)] // The one place the HTTP client is built.
     let http = HttpClient::builder().policy(hosts).safe_mode(config.safe_mode).build()?;
     Ok((config, fs, http))
@@ -109,6 +117,15 @@ pub async fn open(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> 
     connect_services(&core);
     use_config_file(&core, overrides);
     Ok(core)
+}
+
+/// Opens the application as a start would (the data directory, the database and its
+/// migrations, every extension) and closes it again, serving nothing. A new program proves
+/// this way that it can take over before an update hands over to it.
+pub async fn check_start(overrides: &Overrides, modules: Vec<Arc<dyn MediaModule>>) -> Result<(), StartError> {
+    let core = open(overrides, modules).await?;
+    core.close().await;
+    Ok(())
 }
 
 /// Runs `mediarr migrate` on a stopped application: opens the data directory and the database
@@ -434,6 +451,28 @@ pub async fn serve_reporting(
     if fs.safe_mode() {
         fs.hold_process_to_safe_mode().map_err(StartError::SafeMode)?;
     }
+    // A new version that has not come up yet is counted here, and put back when it failed.
+    update::on_start(&fs, &config).await;
+    let (update_fs, update_config) = (fs.clone(), config.clone());
+    let served = serve_opened(cli, modules, stop, listening, config, fs, http).await;
+    match &served {
+        Err(error) => update::on_failed_start(&update_fs, &update_config, &error.to_string()).await,
+        // The database is closed: an update chosen for this restart is put in place now.
+        Ok(Exit::Restart) => update::on_restart(&update_fs, &update_config).await,
+        Ok(Exit::Stopped) => {}
+    }
+    served
+}
+
+async fn serve_opened(
+    cli: &Cli,
+    modules: Vec<Arc<dyn MediaModule>>,
+    stop: impl Future<Output = ()> + Send + 'static,
+    listening: impl FnOnce(&Core, &str),
+    config: Config,
+    fs: Fs,
+    http: HttpClient,
+) -> Result<Exit, StartError> {
     // The socket comes first: a second process started with the same settings stops here,
     // before it has created, migrated or restored anything.
     let address = SocketAddr::new(config.bind, config.port);
@@ -452,6 +491,7 @@ pub async fn serve_reporting(
     // data that carries the safe-mode mark unless safe mode is on.
     let core = Core::open_with(config, fs, http, modules, extensions()).await?;
     connect_services(&core);
+    update::attach(&core)?;
     use_config_file(&core, &cli.overrides());
     store_log_of(&core);
     let config = core.config().clone();
@@ -479,6 +519,7 @@ pub async fn serve_reporting(
         "mediarr listening"
     );
     listening(&core, &local_url(&config));
+    update::on_serving(&core).await;
     // Stopping is asked for by the signal the caller waits for, or from inside the
     // application: the Shutdown and Restart commands.
     let (ending, ended) = tokio::sync::watch::channel(false);

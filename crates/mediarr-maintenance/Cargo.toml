@@ -13,6 +13,7 @@ chrono.workspace = true
 mediarr-core.workspace = true
 mediarr-db.workspace = true
 mediarr-downloads.workspace = true
+mediarr-http.workspace = true
 mediarr-import.workspace = true
 mediarr-mediaservers.workspace = true
 mediarr-movies.workspace = true
