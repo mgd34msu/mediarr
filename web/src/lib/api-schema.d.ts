@@ -6830,8 +6830,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The version that runs, how it is updated, and the changelog the build carries. Mediarr
-         *     is updated by its package or its container image, never by itself.
+         * The version that runs, how it is updated, and the changelog the build carries. Updating
+         *     in place is under `/system/update`.
          */
         get: operations["getSystemUpdates"];
         put?: never;
@@ -17870,7 +17870,10 @@ export interface components {
         /** @description The version that runs and how it is updated. */
         VersionInfo: {
             version: string;
-            /** @description How a newer version is installed: Mediarr does not update itself. */
+            /**
+             * @description How this installation is updated: `external` (in place, from System, Updates),
+             *     `docker` (a new image) or the package manager it came from.
+             */
             updateMechanism: string;
             changelog: components["schemas"]["ChangelogEntry"][];
         };

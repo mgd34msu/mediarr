@@ -103,7 +103,8 @@ for target in "${targets[@]}"; do
     install -m 0644 LICENSE README.md "$stage/"
     install -m 0644 docs/*.md "$stage/docs/"
     install -m 0644 packaging/systemd/mediarr.service packaging/systemd/mediarr.sysusers \
-        packaging/systemd/mediarr.tmpfiles packaging/systemd/mediarr.env "$stage/systemd/"
+        packaging/systemd/mediarr.tmpfiles packaging/systemd/mediarr.env \
+        packaging/systemd/self-update.conf "$stage/systemd/"
     tar -C "$out" -czf "$out/$name.tar.gz" --owner=0 --group=0 "$name"
     rm -rf "$stage"
     (cd "$out" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")

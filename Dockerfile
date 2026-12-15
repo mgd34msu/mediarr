@@ -107,7 +107,8 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
 
 LABEL org.opencontainers.image.title="Mediarr" \
       org.opencontainers.image.description="Movies, series, music, indexers, subtitles and requests in one application" \
-      org.opencontainers.image.licenses="GPL-3.0-or-later"
+      org.opencontainers.image.licenses="GPL-3.0-or-later" \
+      org.opencontainers.image.source="https://github.com/mgd34msu/mediarr"
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/mediarr-entrypoint"]
 CMD []

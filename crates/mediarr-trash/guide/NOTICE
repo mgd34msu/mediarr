@@ -3,8 +3,7 @@ Bundled TRaSH Guides data
 
 Source:   https://github.com/TRaSH-Guides/Guides (the `docs/json` folder)
 Branch:   master
-Commit:   6056d757c128dceb22449a9c002b53334798e7de (2026-12-13), the pin recorded in
-          parity/upstream-pins.toml under [trash-guides]
+Commit:   6056d757c128dceb22449a9c002b53334798e7de (2026-12-13)
 Contents: radarr/ and sonarr/, each with cf/, cf-groups/, quality-profiles/,
           quality-profile-groups/, quality-size/, naming/ and conflicts.json, copied unchanged.
           The guide-only formats and the dummy files are not bundled: sync tools do not use them.

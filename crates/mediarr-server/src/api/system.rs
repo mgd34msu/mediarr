@@ -192,8 +192,8 @@ pub async fn shutdown(State(core): State<Core>) -> (axum::http::StatusCode, Json
     (axum::http::StatusCode::ACCEPTED, Json(StopAccepted { what: mediarr_core::host::StopRequest::Shutdown }))
 }
 
-/// The version that runs, how it is updated, and the changelog the build carries. Mediarr
-/// is updated by its package or its container image, never by itself.
+/// The version that runs, how it is updated, and the changelog the build carries. Updating
+/// in place is under `/system/update`.
 #[utoipa::path(
     get,
     path = "/system/updates",

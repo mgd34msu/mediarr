@@ -127,7 +127,7 @@ function SourceForm({ saved }: { saved: UpdateSettings }) {
           help={t(
             "An https://, ssh:// or git@host:path address. It is cloned into the data directory and fetched at every update.",
           )}
-          placeholder="https://github.com/owner/mediarr.git"
+          placeholder="https://github.com/mgd34msu/mediarr.git"
           {...field("repository")}
         />
         <TextField

@@ -182,7 +182,7 @@ pub struct Lifted {
 /// Takes the safe-mode mark off the data directory and the database `overrides` name: the
 /// `lift-safe-mode` command, which the user runs on a stopped application. Only the program's
 /// `main` calls this; nothing in the running application can reach it, and there is no way to
-/// it through the API (GOAL.md, hard rule 6: only the user lifts these rules).
+/// it through the API: only the person running the machine lifts safe mode.
 ///
 /// It takes the data directory and the database for itself first, exactly as a starting
 /// application does, so it refuses while another process works on either. Nothing is

@@ -9,9 +9,9 @@
 //! [`Lifecycle`] carries a request to shut down or restart from a command or the API to the
 //! program that runs the server, which ends serving and, for a restart, starts itself again.
 //!
-//! Mediarr is updated by its package or its image, never by itself: [`VersionInfo`] says which
-//! version runs and what changed in it, from what the build carries, and the first start of a
-//! new version is announced to the notifications as an application update.
+//! [`VersionInfo`] says which version runs, how it is updated (in place, from System, Updates,
+//! or by its container image or package) and what changed in it, from what the build carries.
+//! The first start of a new version is announced to the notifications as an application update.
 
 use std::sync::Arc;
 
@@ -392,7 +392,8 @@ pub struct ChangelogEntry {
 #[serde(rename_all = "camelCase")]
 pub struct VersionInfo {
     pub version: String,
-    /// How a newer version is installed: Mediarr does not update itself.
+    /// How this installation is updated: `external` (in place, from System, Updates),
+    /// `docker` (a new image) or the package manager it came from.
     pub update_mechanism: String,
     pub changelog: Vec<ChangelogEntry>,
 }

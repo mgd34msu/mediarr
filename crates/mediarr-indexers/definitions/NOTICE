@@ -3,8 +3,7 @@ Bundled Cardigann indexer definitions
 
 Source:   https://github.com/Prowlarr/Indexers (the `definitions` folder)
 Branch:   master
-Commit:   087e4e662a2bcf71e8d4e45c7bb35434b7f78a19 (2026-12-13), the pin recorded in
-          parity/upstream-pins.toml under [prowlarr-indexers]
+Commit:   087e4e662a2bcf71e8d4e45c7bb35434b7f78a19 (2026-12-13)
 Contents: definitions/v11/*.yml and definitions/v12/*.yml with each folder's schema.json, and
           the VERSIONS file, copied unchanged. A definition in v12 takes the place of the one
           with the same id in v11, as Prowlarr does (it asks for version 12 and falls back).

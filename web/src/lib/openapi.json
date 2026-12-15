@@ -35360,7 +35360,7 @@
         "tags": [
           "System"
         ],
-        "summary": "The version that runs, how it is updated, and the changelog the build carries. Mediarr\nis updated by its package or its container image, never by itself.",
+        "summary": "The version that runs, how it is updated, and the changelog the build carries. Updating\nin place is under `/system/update`.",
         "operationId": "getSystemUpdates",
         "responses": {
           "200": {
@@ -67565,7 +67565,7 @@
           },
           "updateMechanism": {
             "type": "string",
-            "description": "How a newer version is installed: Mediarr does not update itself."
+            "description": "How this installation is updated: `external` (in place, from System, Updates),\n`docker` (a new image) or the package manager it came from."
           },
           "changelog": {
             "type": "array",

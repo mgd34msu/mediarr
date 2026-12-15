@@ -108,15 +108,29 @@ Mediarr runs on your network and works for you only:
 
 ## Quick start
 
-From source on Linux (Rust 1.90 or newer, Bun 1.3 or newer, a C compiler):
+**Container image**, for linux/amd64 and linux/arm64:
 
 ```sh
+docker run -d --name mediarr -p 7979:7979 \
+  -e PUID=1000 -e PGID=1000 \
+  -v /srv/mediarr:/config -v /srv/media:/media -v /srv/downloads:/downloads \
+  ghcr.io/mgd34msu/mediarr:latest
+```
+
+**Linux archives** for x86_64 and aarch64 are attached to each
+[release](https://github.com/mgd34msu/mediarr/releases). For the systemd setup, see
+[docs/install.md](docs/install.md#linux-with-systemd).
+
+**From source** (Rust 1.90 or newer, Bun 1.3 or newer, a C compiler):
+
+```sh
+git clone https://github.com/mgd34msu/mediarr.git && cd mediarr
 (cd web && bun install --frozen-lockfile && bun run build)
 cargo build --release -p mediarr-server --bin mediarr
 ./target/release/mediarr --data-dir ./data
 ```
 
-With Docker Compose, from a checkout of the source:
+**Docker Compose**, from a checkout of the source:
 
 ```sh
 # First edit the volumes, PUID/PGID and MEDIARR_ALLOWED_HOSTS in docker-compose.yml.
@@ -140,6 +154,9 @@ Settings › Migration.
   - sign-in, trusted proxies, safe mode, metadata keys and backups.
 - [Migration](docs/migration.md): moving from Sonarr, Radarr, Lidarr, Prowlarr, Bazarr,
   Jellyseerr and Overseerr.
+- [Changelog](CHANGELOG.md), and [security reports](SECURITY.md).
+- Bugs and requests go to [GitHub issues](https://github.com/mgd34msu/mediarr/issues); pull
+  requests are welcome.
 - [`packaging/`](packaging/): example files:
   - the systemd unit and its self-update drop-in;
   - the launchd agent and the Windows service configuration;

@@ -15,3 +15,9 @@ dist/
 
 # TypeScript incremental build state
 *.tsbuildinfo
+
+# Development notes and tracking kept outside the published tree.
+/GOAL.md
+/parity/
+/tools/
+/scripts/fetch-reference

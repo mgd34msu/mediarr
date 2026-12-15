@@ -1,0 +1,16 @@
+name: Feature request
+description: Something Mediarr should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you want to do
+      description: The task, and how you do it today.
+    validations:
+      required: true
+  - type: textarea
+    id: upstream
+    attributes:
+      label: Upstream behaviour
+      description: If Sonarr, Radarr, Lidarr, Prowlarr, Bazarr or Seerr does this, how it behaves there.

@@ -35,8 +35,9 @@ indexers and download clients under Settings, or import an existing setup
 
 ## Docker
 
-Build the image from a checkout of the source (see [Building the image](#building-the-image)),
-then run it:
+The image is published as `ghcr.io/mgd34msu/mediarr` for linux/amd64 and linux/arm64, tagged
+with each version (`0.1.0`, `0.1`) and `latest`. To build it yourself from a checkout of the
+source, see [Building the image](#building-the-image).
 
 ```sh
 docker run -d --name mediarr \
@@ -47,7 +48,7 @@ docker run -d --name mediarr \
   -v /srv/media:/media \
   -v /srv/downloads:/downloads \
   --restart unless-stopped \
-  mediarr:latest
+  ghcr.io/mgd34msu/mediarr:latest
 ```
 
 The image:
@@ -155,8 +156,10 @@ proxies: [configuration.md](configuration.md#trusted-proxies) and `packaging/rev
 ## Linux with systemd
 
 Release archives (`mediarr-<version>-x86_64-unknown-linux-gnu.tar.gz` and
-`…-aarch64-unknown-linux-gnu.tar.gz`, from [Building from source](#building-from-source)) hold
-the binary, this documentation and the files in `packaging/systemd/`. The binary needs glibc
+`…-aarch64-unknown-linux-gnu.tar.gz`) are attached to each
+[release on GitHub](https://github.com/mgd34msu/mediarr/releases), each with a `.sha256` file;
+[Building from source](#building-from-source) makes the same archives. They hold the binary,
+this documentation and the files in `packaging/systemd/`. The binary needs glibc
 2.28 or newer (any distribution from 2018 on); the `-musl` builds need nothing.
 
 ```sh

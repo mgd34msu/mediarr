@@ -7,7 +7,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
 license = "GPL-3.0-or-later"
-repository = "https://localhost/mediarr"
+repository = "https://github.com/mgd34msu/mediarr"
+homepage = "https://github.com/mgd34msu/mediarr"
 publish = false
 
 [workspace.dependencies]
