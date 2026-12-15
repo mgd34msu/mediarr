@@ -28,11 +28,9 @@ Mediarr runs on your network and works for you only:
 
 ## Why
 
-I was tired of keeping track of the same library across five or six apps: each with its own
-settings, its own queue, its own idea of what a title is, and its own way of failing. I also
-wanted to host as much as possible myself, on my own network, instead of depending on other
-people's servers. That is why Mediarr can keep whole local copies of TMDB and TVmaze, talks to
-your own MusicBrainz server, and never phones home.
+I made Mediarr mainly because I was tired of having multiple apps to maintain.
+I also wanted to host as much as possible locally, which is why it can keep its own copies of
+TMDB and TVmaze.
 
 ## What it does
 
