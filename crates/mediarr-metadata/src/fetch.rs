@@ -534,6 +534,11 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
+    /// Whether adult titles are asked for in searches and lists to browse.
+    pub(crate) fn include_adult(&self) -> &'static str {
+        if self.shared.settings.get::<MetadataSettings>().hide_adult_titles { "false" } else { "true" }
+    }
+
     pub(crate) fn new(shared: Arc<Shared>, runtime: Arc<Runtime>, mode: Mode) -> Self {
         Self { shared, runtime, mode, parts: Mutex::new(Age::default()) }
     }

@@ -94,12 +94,12 @@ fn localized(ask: Ask, query: &DiscoverQuery) -> Ask {
 }
 
 /// The request for one page of a list.
-fn list_ask(query: &DiscoverQuery) -> Result<(Ask, Option<DiscoverMedia>)> {
+fn list_ask(query: &DiscoverQuery, adult: &str) -> Result<(Ask, Option<DiscoverMedia>)> {
     let page = query.page.clamp(1, MAX_PAGE).to_string();
     let kind = query.kind;
     let discover = |kind: DiscoverMedia| -> Result<Ask> {
         Ok(Ask::get(API, &["discover", segment(kind)?])?
-            .query("include_adult", "false")
+            .query("include_adult", adult)
             .query("sort_by", "popularity.desc"))
     };
     let need = |kind: Option<DiscoverMedia>| -> Result<DiscoverMedia> {
@@ -160,7 +160,7 @@ fn list_ask(query: &DiscoverQuery) -> Result<(Ask, Option<DiscoverMedia>)> {
                 Some(kind) => segment(kind)?,
                 None => "multi",
             };
-            Ask::get(API, &["search", of])?.query("query", term).query("include_adult", "false")
+            Ask::get(API, &["search", of])?.query("query", term).query("include_adult", adult)
         }
     };
     Ok((localized(ask.query("page", &page), query), kind))
@@ -189,7 +189,7 @@ fn credit(entry: &Value) -> Option<PersonCredit> {
 #[async_trait::async_trait]
 impl Discovery for super::Tmdb {
     async fn list(&self, session: &Session, query: &DiscoverQuery) -> Result<DiscoverPage> {
-        let (ask, kind) = list_ask(query)?;
+        let (ask, kind) = list_ask(query, session.include_adult())?;
         let found = session.json(Class::Search, ask).await?;
         Ok(page_of(&found, kind))
     }

@@ -464,7 +464,7 @@ impl Search for Tmdb {
     async fn search(&self, session: &Session, kind: Kind, query: &Query) -> Result<Vec<Hit>> {
         let mut ask = Ask::get(API, &["search", path(kind)?])?
             .query("query", &query.term)
-            .query("include_adult", "false")
+            .query("include_adult", session.include_adult())
             .query("language", LANGUAGE)
             .query("page", "1");
         if let Some(year) = query.year {

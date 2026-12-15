@@ -38,10 +38,10 @@ const MODES: { value: CopyMode; label: string }[] = [
 
 const ABOUT: Record<Source, string> = {
   tmdb: t(
-    "Every movie and series is indexed from TMDB's daily lists, so search and lookups work for all of them. Titles at least as popular as set below are copied whole; others are copied the first time they are looked up. Changes are read from TMDB's lists of changes. Needs your TMDB key.",
+    "Every movie and series is copied whole, adult titles included: over a million titles, read at TMDB's limit of 20 a second, most popular first, which takes a day or more the first time. Search and lookups work for every title from the start. Changes are read from TMDB's lists of changes. Needs your TMDB key.",
   ),
   tvmaze: t(
-    "Every show is indexed. Shows at least as followed as set below are copied whole, with every episode. Changes are read from TVmaze's list of updated shows.",
+    "Every show is copied whole with every episode, most followed first. Changes are read from TVmaze's list of updated shows.",
   ),
   thexem: t(
     "Scene numbering for every series TheXEM maps, read whole at every update.",
@@ -65,49 +65,6 @@ function stateOf(status: MetadataCopyStatus): { tone: Tone; label: string } {
   if (!status.ready) return { tone: "warn", label: t("Not filled yet") };
   return { tone: "ok", label: t("Ready") };
 }
-
-function number(
-  text: string,
-  least: number,
-  most: number,
-  whole: boolean,
-): number | string {
-  const value = Number(text.trim());
-  if (
-    text.trim() === "" ||
-    !Number.isFinite(value) ||
-    (whole && !Number.isInteger(value))
-  )
-    return whole ? t("A whole number.") : t("A number.");
-  if (value < least || value > most)
-    return t("A number from {least} to {most}.", { least, most });
-  return value;
-}
-
-/** The fields typed as text, by source and name. */
-type Typed = Record<string, string>;
-
-function typedOf(settings: MetadataCopySettings): Typed {
-  return {
-    "tmdb.movieMinPopularity": String(settings.tmdb.movieMinPopularity),
-    "tmdb.seriesMinPopularity": String(settings.tmdb.seriesMinPopularity),
-    "tmdb.updateHours": String(settings.tmdb.updateHours),
-    "tvmaze.minWeight": String(settings.tvmaze.minWeight),
-    "tvmaze.updateHours": String(settings.tvmaze.updateHours),
-    "thexem.updateHours": String(settings.thexem.updateHours),
-    "animelists.updateHours": String(settings.animelists.updateHours),
-  };
-}
-
-const NUMBERS: Record<string, [number, number, boolean]> = {
-  "tmdb.movieMinPopularity": [0, 100000, false],
-  "tmdb.seriesMinPopularity": [0, 100000, false],
-  "tmdb.updateHours": [1, 720, true],
-  "tvmaze.minWeight": [0, 100, true],
-  "tvmaze.updateHours": [1, 720, true],
-  "thexem.updateHours": [1, 720, true],
-  "animelists.updateHours": [1, 720, true],
-};
 
 function Progress({ status }: { status: MetadataCopyStatus }) {
   const progress = status.progress;
@@ -141,17 +98,11 @@ function Progress({ status }: { status: MetadataCopyStatus }) {
 function CopyCard({
   status,
   settings,
-  typed,
-  errorOf,
   setSettings,
-  setTyped,
 }: {
   status: MetadataCopyStatus;
   settings: MetadataCopySettings;
-  typed: Typed;
-  errorOf: (key: string) => string | undefined;
   setSettings: (next: MetadataCopySettings) => void;
-  setTyped: (key: string, value: string) => void;
 }) {
   const source = status.source as Source;
   const [deleting, setDeleting] = useState(false);
@@ -181,16 +132,6 @@ function CopyCard({
       ...settings,
       [source]: { ...settings[source], mode: value },
     });
-  const numberField = (key: string, label: string, help?: string) => (
-    <TextField
-      label={label}
-      help={help}
-      inputMode="decimal"
-      value={typed[key] ?? ""}
-      error={errorOf(key)}
-      onChange={(event) => setTyped(key, event.target.value)}
-    />
-  );
   const pausable = source !== "musicbrainz" ? settings[source] : null;
 
   return (
@@ -232,58 +173,18 @@ function CopyCard({
             }
           />
         ) : null}
-        {mode !== "live" && source === "tmdb" ? (
-          <>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {numberField(
-                "tmdb.movieMinPopularity",
-                t("Least popularity of movies copied whole"),
-                t(
-                  "0 copies every movie: over a million, read at up to 20 a second.",
-                ),
-              )}
-              {numberField(
-                "tmdb.seriesMinPopularity",
-                t("Least popularity of series copied whole"),
-                t("0 copies every series."),
-              )}
-            </div>
-            <Switch
-              label={t("Copy adult titles")}
-              checked={settings.tmdb.includeAdult}
-              onChange={(checked) =>
-                setSettings({
-                  ...settings,
-                  tmdb: { ...settings.tmdb, includeAdult: checked },
-                })
-              }
-            />
-          </>
-        ) : null}
-        {mode !== "live" && source === "tvmaze"
-          ? numberField(
-              "tvmaze.minWeight",
-              t("Least weight of shows copied whole"),
-              t(
-                "0 to 100: how much a show is followed at TVmaze. 0 copies every show.",
-              ),
-            )
-          : null}
         {mode !== "live" && pausable ? (
-          <div className="grid gap-3 sm:grid-cols-2">
-            {numberField(`${source}.updateHours`, t("Hours between updates"))}
-            <Switch
-              label={t("Pause updates")}
-              help={t("The copy is still read; it is not brought up to date.")}
-              checked={pausable.paused}
-              onChange={(checked) =>
-                setSettings({
-                  ...settings,
-                  [source]: { ...pausable, paused: checked },
-                })
-              }
-            />
-          </div>
+          <Switch
+            label={t("Pause the daily update")}
+            help={t("The copy is still read; it is not brought up to date.")}
+            checked={pausable.paused}
+            onChange={(checked) =>
+              setSettings({
+                ...settings,
+                [source]: { ...pausable, paused: checked },
+              })
+            }
+          />
         ) : null}
       </div>
       {source !== "musicbrainz" &&
@@ -383,81 +284,34 @@ function CopiesForm({
   statuses: MetadataCopyStatus[];
 }) {
   const [edited, setEdited] = useState<MetadataCopySettings | null>(null);
-  const [typedEdits, setTypedEdits] = useState<Typed | null>(null);
   const settings = edited ?? saved;
-  const typed = typedEdits ?? typedOf(saved);
-  const checked = Object.fromEntries(
-    Object.entries(NUMBERS).map(([key, [least, most, whole]]) => [
-      key,
-      number(typed[key] ?? "", least, most, whole),
-    ]),
-  );
-  const errorOf = (key: string) =>
-    typedEdits && typeof checked[key] === "string"
-      ? (checked[key] as string)
-      : undefined;
-  const valid = Object.values(checked).every(
-    (value) => typeof value === "number",
-  );
-  const changed = edited !== null || typedEdits !== null;
-  const whole = (): MetadataCopySettings => {
-    const value = (key: string) => checked[key] as number;
-    return {
-      ...settings,
-      folder: settings.folder.trim(),
-      tmdb: {
-        ...settings.tmdb,
-        movieMinPopularity: value("tmdb.movieMinPopularity"),
-        seriesMinPopularity: value("tmdb.seriesMinPopularity"),
-        updateHours: value("tmdb.updateHours"),
-      },
-      tvmaze: {
-        ...settings.tvmaze,
-        minWeight: value("tvmaze.minWeight"),
-        updateHours: value("tvmaze.updateHours"),
-      },
-      thexem: { ...settings.thexem, updateHours: value("thexem.updateHours") },
-      animelists: {
-        ...settings.animelists,
-        updateHours: value("animelists.updateHours"),
-      },
-      musicbrainz: {
-        ...settings.musicbrainz,
-        server: settings.musicbrainz.server.trim(),
-      },
-    };
-  };
+  const changed = edited !== null;
+  const whole = (): MetadataCopySettings => ({
+    ...settings,
+    folder: settings.folder.trim(),
+    musicbrainz: {
+      ...settings.musicbrainz,
+      server: settings.musicbrainz.server.trim(),
+    },
+  });
   const save = useAction(
     async (next: MetadataCopySettings) => {
       const stored = await apiPut<MetadataCopySettings>(
         `/settings/${SECTION}`,
         next,
       );
-      // A copy that was just switched on starts filling now rather than at the next hourly check.
-      for (const source of [
-        "tmdb",
-        "tvmaze",
-        "thexem",
-        "animelists",
-      ] as const) {
-        if (saved[source].mode === "live" && stored[source].mode !== "live")
-          await apiPost<Command>(`/metadata/copies/${source}/update`);
-      }
       return stored;
     },
     {
       refresh: KEYS,
       done: () => t("The local copies were saved"),
       failed: t("The local copies were not saved."),
-      onDone: () => {
-        setEdited(null);
-        setTypedEdits(null);
-      },
+      onDone: () => setEdited(null),
     },
   );
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (valid) save.mutate(whole());
+    save.mutate(whole());
   };
   return (
     <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
@@ -481,10 +335,7 @@ function CopiesForm({
             key={status.source}
             status={status}
             settings={settings}
-            typed={typed}
-            errorOf={errorOf}
             setSettings={setEdited}
-            setTyped={(key, value) => setTypedEdits({ ...typed, [key]: value })}
           />
         ))}
       </ul>
@@ -493,7 +344,6 @@ function CopiesForm({
           <Button
             onClick={() => {
               setEdited(null);
-              setTypedEdits(null);
             }}
           >
             {t("Discard")}
@@ -503,7 +353,7 @@ function CopiesForm({
           variant="primary"
           type="submit"
           busy={save.isPending}
-          disabled={!changed || !valid}
+          disabled={!changed}
         >
           {t("Save")}
         </Button>

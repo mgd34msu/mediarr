@@ -6,27 +6,25 @@
 //! 1. an index of every show from that list, each as TVmaze gives it, which answers search,
 //!    lookups by the identifiers of other sites, and the plain question for a show;
 //! 2. the full answers (the show with its seasons, cast, other names and pictures, and every
-//!    episode) of the shows at least as followed as the settings say, asked exactly as
-//!    Mediarr asks for them;
+//!    episode) of every show, asked exactly as Mediarr asks for them, the most followed first;
 //! 3. brought up to date from TVmaze's list of changed shows.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 use url::Url;
 
-use mediarr_db::copy::{Item, Store};
-use super::{Run, body_of};
+use mediarr_db::copy::{Batch, Item, Store};
+use super::{Run, body_of, pump};
 use crate::error::{Error, Result};
 use crate::fetch::{Ask, Mode, Session};
 use crate::gateway::Gateway;
 use crate::providers::tvmaze::{API, episodes_ask, show_ask};
 
 const SHOW: &str = "show";
-const AT_ONCE: usize = 4;
+const AT_ONCE: usize = 8;
 
 /// What the index keeps of a show, as TVmaze lists it.
 fn item_of(show: &Value, complete: bool) -> Option<Item> {
@@ -128,27 +126,29 @@ fn not_json(e: serde_json::Error) -> Error {
 }
 
 /// Reads one show whole: the show with what is embedded in it, and its episodes.
-async fn read_show(session: &Session, store: &Store, id: &str) -> Result<()> {
+async fn read_show(session: &Session, id: &str) -> Result<Batch> {
     let show = show_ask(id)?;
     let body = match session.fetch_raw(&show, false).await {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(Error::NotFound(_)) => {
-            store.remove_item(SHOW, id).await?;
-            store.remove_docs_under(&format!("{API}/shows/{id}?")).await?;
-            store.remove_docs_under(&format!("{API}/shows/{id}/")).await?;
-            return Ok(());
-        }
+        Err(Error::NotFound(_)) => return Ok(gone(id)),
         Err(error) => return Err(error),
     };
     let episodes = episodes_ask(id)?;
     let listed = session.fetch_raw(&episodes, false).await?;
-    store.put_doc(&episodes.key(), &String::from_utf8_lossy(&listed)).await?;
-    store.put_doc(&show.key(), &body).await?;
     let value: Value = serde_json::from_str(&body).map_err(not_json)?;
-    if let Some(item) = item_of(&value, true) {
-        store.put_item(&item).await?;
+    Ok(Batch {
+        items: item_of(&value, true).into_iter().collect(),
+        docs: vec![(episodes.key(), String::from_utf8_lossy(&listed).into_owned()), (show.key(), body)],
+        gone: Vec::new(),
+    })
+}
+
+/// A show TVmaze does not have any more, with every answer about it.
+fn gone(id: &str) -> Batch {
+    Batch {
+        gone: vec![(SHOW, id.to_string(), vec![format!("{API}/shows/{id}?"), format!("{API}/shows/{id}/")])],
+        ..Batch::default()
     }
-    Ok(())
 }
 
 /// Reads the list of every show into the index, from the page an interrupted read reached.
@@ -174,7 +174,18 @@ async fn index(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option
         for show in shows {
             let Some(mut item) = item_of(show, false) else { continue };
             // A show read whole keeps its other names; the list does not have them.
-            if let Some((_, true)) = store.item(SHOW, &item.id).await? {
+            if let Some((kept, true)) = store.item(SHOW, &item.id).await? {
+                // Changed at TVmaze since it was read whole: it is read whole again.
+                if show["updated"].as_i64() > kept["updated"].as_i64() {
+                    match read_show(session, &item.id).await {
+                        Ok(batch) => store.write(batch).await?,
+                        Err(error) if super::fatal(&error) => return Err(error),
+                        Err(error) => {
+                            tracing::debug!(id = item.id, %error, "a changed TVmaze show could not be read again");
+                        }
+                    }
+                    continue;
+                }
                 item.complete = true;
                 if let Some((body, _)) = store.doc(&show_ask(&item.id)?.key()).await?
                     && let Some(whole) = serde_json::from_str::<Value>(&body).ok().and_then(|s| item_of(&s, true))
@@ -215,53 +226,37 @@ async fn changes(session: &Session, store: &Store, run: &Run<'_>) -> Result<Opti
         .map(|(id, _)| id.clone())
         .collect();
     let total = changed.len() as u64;
-    let mut done = 0;
-    let mut reads = futures_util::stream::iter(changed.into_iter().map(|id| async move {
+    let pumped = pump(store, run, "reading changed shows", 0, total, changed, AT_ONCE, |id| async move {
         let outcome = async {
             if store.is_complete(SHOW, &id).await? {
-                return read_show(session, store, &id).await;
+                return read_show(session, &id).await;
             }
             let plain = Ask::get(API, &["shows", &id])?;
             match session.fetch_raw(&plain, false).await {
                 Ok(bytes) => {
                     let show: Value = serde_json::from_slice(&bytes).map_err(not_json)?;
-                    if let Some(item) = item_of(&show, false) {
-                        store.put_item(&item).await?;
-                    }
-                    Ok(())
+                    Ok(Batch { items: item_of(&show, false).into_iter().collect(), ..Batch::default() })
                 }
-                Err(Error::NotFound(_)) => Ok(store.remove_item(SHOW, &id).await?),
+                Err(Error::NotFound(_)) => Ok(gone(&id)),
                 Err(error) => Err(error),
             }
         }
         .await;
         (outcome, id)
-    }))
-    .buffer_unordered(AT_ONCE);
-    while let Some((outcome, id)) = reads.next().await {
-        done += 1;
-        run.report("reading changed shows", done, total);
-        if let Err(error) = outcome {
-            if matches!(error, Error::Unreachable { .. }) {
-                return Err(error);
-            }
-            tracing::debug!(id, %error, "a changed TVmaze show could not be read again");
-        }
-        if run.stopped() {
-            return Ok(None);
-        }
-    }
-    Ok(Some(total))
+    })
+    .await?;
+    Ok(pumped.map(|_| total))
 }
 
-/// Reads whole the shows at least as followed as the settings say that are not whole yet.
-async fn fill(session: &Session, store: &Store, run: &Run<'_>, least: f64) -> Result<Option<u64>> {
+/// Reads whole every show that is not whole yet, the most followed first.
+async fn fill(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option<u64>> {
+    let least = f64::MIN;
     let total = store.count_pending(SHOW, least).await?;
     let mut done = 0;
     let mut failed: HashSet<String> = HashSet::new();
     loop {
         let batch: Vec<String> = store
-            .pending(SHOW, least, 200 + failed.len() as u64)
+            .pending(SHOW, least, 1000 + failed.len() as u64)
             .await?
             .into_iter()
             .filter(|id| !failed.contains(id))
@@ -269,29 +264,17 @@ async fn fill(session: &Session, store: &Store, run: &Run<'_>, least: f64) -> Re
         if batch.is_empty() {
             return Ok(Some(done));
         }
-        let mut reads = futures_util::stream::iter(
-            batch.into_iter().map(|id| async move { (read_show(session, store, &id).await, id) }),
-        )
-        .buffer_unordered(AT_ONCE);
-        while let Some((outcome, id)) = reads.next().await {
-            done += 1;
-            run.report("reading shows", done, total.max(done));
-            if let Err(error) = outcome {
-                if matches!(error, Error::Unreachable { .. }) {
-                    return Err(error);
-                }
-                tracing::debug!(id, %error, "a TVmaze show could not be read for the copy");
-                failed.insert(id);
-            }
-            if run.stopped() {
-                return Ok(None);
-            }
-        }
+        let pumped = pump(store, run, "reading shows", done, total, batch, AT_ONCE, |id| async move {
+            (read_show(session, &id).await, id)
+        })
+        .await?;
+        let Some(pumped) = pumped else { return Ok(None) };
+        done += pumped.done;
+        failed.extend(pumped.failed);
     }
 }
 
 pub(super) async fn sync(gateway: &Arc<Gateway>, store: &Store, run: &Run<'_>) -> Result<Option<String>> {
-    let settings = run.copies.settings().tvmaze;
     let runtime = gateway.runtime("tvmaze")?;
     let session = gateway.session(runtime, Mode::Normal);
     let started = Utc::now().timestamp();
@@ -311,7 +294,7 @@ pub(super) async fn sync(gateway: &Arc<Gateway>, store: &Store, run: &Run<'_>) -
         }
     }
     store.set_state("changes_since", &started.to_string()).await?;
-    match fill(&session, store, run, f64::from(settings.min_weight)).await? {
+    match fill(&session, store, run).await? {
         Some(0) => {}
         Some(n) => said.push(format!("{n} shows read whole")),
         None => return Ok(None),

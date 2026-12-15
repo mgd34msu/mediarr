@@ -135,10 +135,12 @@ impl Extension for Metadata {
         core.commands().register(Arc::new(tasks::PurgeCommand(gateway.clone())))?;
         core.settings().register::<mirror::CopySettings>();
         core.commands().register(Arc::new(mirror::SyncCommand(gateway.clone())))?;
-        // Each copy is updated when it is due; the hourly run looks which are.
+        // The copies are updated daily. The update also runs at every start, so that a fill a
+        // restart stopped goes on at once.
         core.scheduler().register(
-            TaskDefinition::every(mirror::SYNC, Duration::from_secs(3600)).min(Duration::from_secs(900)),
+            TaskDefinition::every(mirror::SYNC, Duration::from_secs(24 * 3600)).min(Duration::from_secs(3600)).at_start(),
         )?;
+        mirror::follow_settings(core);
         core.health().register(Arc::new(mirror::CopyBehindCheck(gateway.clone())));
         core.housekeeping().register(Arc::new(tasks::CacheJob(gateway.clone())));
         // Answers past their time are asked for again in the background, so that what the

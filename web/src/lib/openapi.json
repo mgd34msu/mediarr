@@ -53361,37 +53361,29 @@
           "tmdb": {
             "$ref": "#/components/schemas/TmdbCopy",
             "default": {
-              "includeAdult": false,
               "mode": "localFirst",
-              "movieMinPopularity": 3.0,
-              "paused": false,
-              "seriesMinPopularity": 3.0,
-              "updateHours": 24
+              "paused": false
             }
           },
           "tvmaze": {
             "$ref": "#/components/schemas/TvmazeCopy",
             "default": {
-              "minWeight": 0,
               "mode": "localFirst",
-              "paused": false,
-              "updateHours": 24
+              "paused": false
             }
           },
           "thexem": {
             "$ref": "#/components/schemas/WholeCopy",
             "default": {
               "mode": "localOnly",
-              "paused": false,
-              "updateHours": 24
+              "paused": false
             }
           },
           "animelists": {
             "$ref": "#/components/schemas/WholeCopy",
             "default": {
               "mode": "localOnly",
-              "paused": false,
-              "updateHours": 24
+              "paused": false
             }
           },
           "musicbrainz": {
@@ -61221,6 +61213,10 @@
           },
           "cache": {
             "$ref": "#/components/schemas/CacheLimits"
+          },
+          "hideAdultTitles": {
+            "type": "boolean",
+            "description": "Adult titles are left out of searches and lists to browse."
           }
         },
         "additionalProperties": false
@@ -64502,30 +64498,6 @@
             "$ref": "#/components/schemas/CopyMode",
             "default": "localFirst"
           },
-          "movieMinPopularity": {
-            "type": "number",
-            "format": "double",
-            "description": "Movies whose popularity in TMDB's daily export is at least this are copied whole; 0\ncopies every movie. Others are kept once they are looked up.",
-            "default": 3.0
-          },
-          "seriesMinPopularity": {
-            "type": "number",
-            "format": "double",
-            "description": "The same for series.",
-            "default": 3.0
-          },
-          "includeAdult": {
-            "type": "boolean",
-            "description": "Adult titles are copied too.",
-            "default": false
-          },
-          "updateHours": {
-            "type": "integer",
-            "format": "int32",
-            "description": "Hours between updates.",
-            "default": 24,
-            "minimum": 0
-          },
           "paused": {
             "type": "boolean",
             "description": "The update does not run.",
@@ -65765,19 +65737,6 @@
           "mode": {
             "$ref": "#/components/schemas/CopyMode",
             "default": "localFirst"
-          },
-          "minWeight": {
-            "type": "integer",
-            "format": "int32",
-            "description": "Shows whose weight at TVmaze (0 to 100, how much they are followed) is at least this\nare copied whole, with their episodes; 0 copies every show. Every show is in the index.",
-            "default": 0,
-            "minimum": 0
-          },
-          "updateHours": {
-            "type": "integer",
-            "format": "int32",
-            "default": 24,
-            "minimum": 0
           },
           "paused": {
             "type": "boolean",
@@ -67068,12 +67027,6 @@
           "mode": {
             "$ref": "#/components/schemas/CopyMode",
             "default": "localOnly"
-          },
-          "updateHours": {
-            "type": "integer",
-            "format": "int32",
-            "default": 24,
-            "minimum": 0
           },
           "paused": {
             "type": "boolean",

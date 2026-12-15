@@ -25,7 +25,7 @@ import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
 import { Badge, Banner, EmptyState, type Tone } from "@/ui/feedback";
-import { SelectField, TextField } from "@/ui/form";
+import { SelectField, Switch, TextField } from "@/ui/form";
 import { MetadataCopies } from "./MetadataCopies";
 import { MetadataWriters } from "./MetadataWriters";
 import { locale, t, tn } from "@/lib/i18n";
@@ -540,6 +540,7 @@ interface GeneralDraft {
   keepStaleDays: string;
   imageMaxMegabytes: string;
   imageKeepDays: string;
+  hideAdultTitles: boolean;
 }
 
 function draftOf(view: SettingsView): GeneralDraft {
@@ -550,6 +551,7 @@ function draftOf(view: SettingsView): GeneralDraft {
     keepStaleDays: String(view.cache.keepStaleDays),
     imageMaxMegabytes: String(view.cache.imageMaxMegabytes),
     imageKeepDays: String(view.cache.imageKeepDays),
+    hideAdultTitles: view.hideAdultTitles ?? false,
   };
 }
 
@@ -585,6 +587,7 @@ function GeneralForm({ view }: { view: SettingsView }) {
         ...view,
         contact: draft.contact.trim(),
         longestWaitSeconds: checked.longestWaitSeconds as number,
+        hideAdultTitles: draft.hideAdultTitles,
         cache: {
           maxMegabytes: checked.maxMegabytes as number,
           keepStaleDays: checked.keepStaleDays as number,
@@ -599,7 +602,7 @@ function GeneralForm({ view }: { view: SettingsView }) {
       onDone: () => setEdited(null),
     },
   );
-  const field = (key: keyof GeneralDraft) => ({
+  const field = (key: Exclude<keyof GeneralDraft, "hideAdultTitles">) => ({
     value: draft[key],
     onChange: (event: { target: { value: string } }) =>
       setEdited({ ...draft, [key]: event.target.value }),
@@ -621,6 +624,16 @@ function GeneralForm({ view }: { view: SettingsView }) {
         )}
         autoComplete="off"
         {...field("contact")}
+      />
+      <Switch
+        label={t("Hide adult titles")}
+        help={t(
+          "Left out of searches and of the lists to browse. They are still copied, and can still be found by their identifier.",
+        )}
+        checked={draft.hideAdultTitles}
+        onChange={(checked) =>
+          setEdited({ ...draft, hideAdultTitles: checked })
+        }
       />
       <TextField
         label={t("Longest wait for a rate limit, in seconds")}

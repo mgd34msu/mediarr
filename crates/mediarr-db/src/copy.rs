@@ -39,9 +39,27 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS ext (kind TEXT NOT NULL, scheme TEXT NOT NULL, value TEXT NOT NULL, id TEXT NOT NULL, \
      PRIMARY KEY (kind, scheme, value, id))",
     "CREATE INDEX IF NOT EXISTS ext_of_item ON ext (kind, id)",
-    "CREATE VIRTUAL TABLE IF NOT EXISTS names USING fts5(kind UNINDEXED, id UNINDEXED, text, \
+    "CREATE INDEX IF NOT EXISTS item_to_read ON item (kind, complete, popularity)",
+    // The names of items, found by item through an ordinary index; the full-text index over
+    // them is kept in step by the triggers. A full-text table cannot find the rows of one
+    // item but by reading all of them.
+    "CREATE TABLE IF NOT EXISTS name (rowid INTEGER PRIMARY KEY, kind TEXT NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS name_of_item ON name (kind, id)",
+    "CREATE VIRTUAL TABLE IF NOT EXISTS names USING fts5(text, content = 'name', content_rowid = 'rowid', \
      tokenize = 'unicode61 remove_diacritics 2')",
+    "CREATE TRIGGER IF NOT EXISTS name_added AFTER INSERT ON name BEGIN \
+     INSERT INTO names (rowid, text) VALUES (new.rowid, new.text); END",
+    "CREATE TRIGGER IF NOT EXISTS name_removed AFTER DELETE ON name BEGIN \
+     INSERT INTO names (names, rowid, text) VALUES ('delete', old.rowid, old.text); END",
     "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+];
+
+/// Copies made before names had a table of their own: the names are moved into it and the
+/// full-text index is built again over them.
+const NAMES_MOVED: &[&str] = &[
+    "CREATE TABLE name (rowid INTEGER PRIMARY KEY, kind TEXT NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL)",
+    "INSERT INTO name (kind, id, text) SELECT kind, id, text FROM names",
+    "DROP TABLE names",
 ];
 
 /// What one item of a copy is known as and found by.
@@ -103,7 +121,7 @@ fn match_query(words: &str) -> Option<String> {
     let tokens: Vec<String> = words
         .split(|c: char| !c.is_alphanumeric())
         .filter(|t| !t.is_empty())
-        .take(12)
+        .take(32)
         .map(|t| format!("\"{}\"", t.to_lowercase()))
         .collect();
     let last = tokens.len().checked_sub(1)?;
@@ -119,6 +137,82 @@ fn match_query(words: &str) -> Option<String> {
 
 fn simple(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// What one writer puts into a copy at once.
+#[derive(Debug, Default)]
+pub struct Batch {
+    /// Answers, by the address they answer, as the source gave them.
+    pub docs: Vec<(String, String)>,
+    pub items: Vec<Item>,
+    /// Items that are gone at their source: kind, id, and the addresses whose answers go
+    /// with them (every answer whose address starts with one).
+    pub gone: Vec<(&'static str, String, Vec<String>)>,
+}
+
+impl Batch {
+    pub fn len(&self) -> usize {
+        self.docs.len() + self.items.len() + self.gone.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+fn like_prefix(prefix: &str) -> String {
+    format!("{}%", prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
+}
+
+async fn write_item<C: ConnectionTrait>(conn: &C, item: &Item, now: i64) -> std::result::Result<(), sea_orm::DbErr> {
+    let run = |sql: &str, values: Vec<Value>| conn.execute_raw(Store::statement(sql, values));
+    let complete = if item.complete { 1 } else { 0 };
+    run(
+        "INSERT INTO item (kind, id, name, year, popularity, summary, complete, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT (kind, id) DO UPDATE SET name = excluded.name, year = excluded.year, \
+         popularity = excluded.popularity, summary = excluded.summary, \
+         complete = MAX(item.complete, excluded.complete), updated_at = excluded.updated_at",
+        vec![
+            item.kind.into(),
+            item.id.clone().into(),
+            item.name.clone().into(),
+            item.year.into(),
+            item.popularity.into(),
+            item.summary.to_string().into(),
+            complete.into(),
+            now.into(),
+        ],
+    )
+    .await?;
+    run("DELETE FROM name WHERE kind = ? AND id = ?", vec![item.kind.into(), item.id.clone().into()]).await?;
+    let mut seen = HashSet::new();
+    for name in item.names.iter().chain(std::iter::once(&item.name)) {
+        let name = name.trim();
+        if name.is_empty() || !seen.insert(simple(name)) {
+            continue;
+        }
+        run("INSERT INTO name (kind, id, text) VALUES (?, ?, ?)", vec![
+            item.kind.into(),
+            item.id.clone().into(),
+            name.into(),
+        ])
+        .await?;
+    }
+    run("DELETE FROM ext WHERE kind = ? AND id = ?", vec![item.kind.into(), item.id.clone().into()]).await?;
+    for (scheme, value) in &item.external {
+        let value = value.trim();
+        if value.is_empty() || value == "0" {
+            continue;
+        }
+        run("INSERT OR IGNORE INTO ext (kind, scheme, value, id) VALUES (?, ?, ?, ?)", vec![
+            item.kind.into(),
+            (*scheme).into(),
+            value.to_lowercase().into(),
+            item.id.clone().into(),
+        ])
+        .await?;
+    }
+    Ok(())
 }
 
 impl Store {
@@ -138,8 +232,28 @@ impl Store {
         });
         options.max_connections(4).min_connections(1).sqlx_logging(false);
         let conn = Database::connect(options).await.map_err(|e| store_error(path, e))?;
+        let old_names = conn
+            .query_all_raw(Self::statement(
+                "SELECT sql FROM sqlite_master WHERE name = 'names' AND sql LIKE '%UNINDEXED%'",
+                Vec::new(),
+            ))
+            .await
+            .map_err(|e| store_error(path, e))?;
+        let moving = !old_names.is_empty();
+        if moving {
+            let txn = conn.begin().await.map_err(|e| store_error(path, e))?;
+            for statement in NAMES_MOVED {
+                txn.execute_unprepared(statement).await.map_err(|e| store_error(path, e))?;
+            }
+            txn.commit().await.map_err(|e| store_error(path, e))?;
+        }
         for statement in SCHEMA {
             conn.execute_unprepared(statement).await.map_err(|e| store_error(path, e))?;
+        }
+        if moving {
+            conn.execute_unprepared("INSERT INTO names (names) VALUES ('rebuild')")
+                .await
+                .map_err(|e| store_error(path, e))?;
         }
         Ok(Self { conn, path: path.to_path_buf() })
     }
@@ -176,19 +290,21 @@ impl Store {
     }
 
     pub async fn put_doc(&self, key: &str, body: &str) -> Result<()> {
+        // Compressing is work for a processor of its own, not for the task that asks.
+        let owned = body.to_string();
+        let packed = tokio::task::spawn_blocking(move || compress(&owned))
+            .await
+            .map_err(|e| store_error(&self.path, e))?;
         self.run(
             "INSERT INTO doc (key, body, fetched_at) VALUES (?, ?, ?) \
              ON CONFLICT (key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at",
-            vec![key.into(), compress(body).into(), Utc::now().timestamp().into()],
+            vec![key.into(), packed.into(), Utc::now().timestamp().into()],
         )
         .await
     }
 
     pub async fn remove_docs_under(&self, prefix: &str) -> Result<()> {
-        self.run("DELETE FROM doc WHERE key = ? OR key LIKE ? ESCAPE '\\'", vec![
-            prefix.into(),
-            format!("{}%", prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")).into(),
-        ])
+        self.run("DELETE FROM doc WHERE key = ? OR key LIKE ? ESCAPE '\\'", vec![prefix.into(), like_prefix(prefix).into()])
         .await
     }
 
@@ -200,70 +316,60 @@ impl Store {
     // ----- items -------------------------------------------------------------------------
 
     pub async fn put_item(&self, item: &Item) -> Result<()> {
-        let txn = self.conn.begin().await.map_err(|e| store_error(&self.path, e))?;
-        let run = |sql: &str, values: Vec<Value>| {
-            let statement = Self::statement(sql, values);
-            let txn = &txn;
-            async move { txn.execute_raw(statement).await }
-        };
-        let complete = if item.complete { 1 } else { 0 };
-        run(
-            "INSERT INTO item (kind, id, name, year, popularity, summary, complete, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT (kind, id) DO UPDATE SET name = excluded.name, year = excluded.year, \
-             popularity = excluded.popularity, summary = excluded.summary, \
-             complete = MAX(item.complete, excluded.complete), updated_at = excluded.updated_at",
-            vec![
-                item.kind.into(),
-                item.id.clone().into(),
-                item.name.clone().into(),
-                item.year.into(),
-                item.popularity.into(),
-                item.summary.to_string().into(),
-                complete.into(),
-                Utc::now().timestamp().into(),
-            ],
-        )
+        self.write(Batch { items: vec![item.clone()], ..Batch::default() }).await
+    }
+
+    /// Writes many answers and items at once, in one transaction: a copy is filled by many
+    /// requests side by side and written by one writer.
+    pub async fn write(&self, batch: Batch) -> Result<()> {
+        if batch.docs.is_empty() && batch.items.is_empty() && batch.gone.is_empty() {
+            return Ok(());
+        }
+        let Batch { docs, items, gone } = batch;
+        // Compressing is work for processors of their own, not for the task that writes.
+        let packed = tokio::task::spawn_blocking(move || {
+            docs.into_iter().map(|(key, body)| (key, compress(&body))).collect::<Vec<_>>()
+        })
         .await
         .map_err(|e| store_error(&self.path, e))?;
-        run("DELETE FROM names WHERE kind = ? AND id = ?", vec![item.kind.into(), item.id.clone().into()])
+        let now = Utc::now().timestamp();
+        let txn = self.conn.begin().await.map_err(|e| store_error(&self.path, e))?;
+        let fail = |e: sea_orm::DbErr| store_error(&self.path, e);
+        for (key, body) in packed {
+            txn.execute_raw(Self::statement(
+                "INSERT INTO doc (key, body, fetched_at) VALUES (?, ?, ?) \
+                 ON CONFLICT (key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at",
+                vec![key.into(), body.into(), now.into()],
+            ))
             .await
-            .map_err(|e| store_error(&self.path, e))?;
-        let mut seen = HashSet::new();
-        for name in item.names.iter().chain(std::iter::once(&item.name)) {
-            let name = name.trim();
-            if name.is_empty() || !seen.insert(simple(name)) {
-                continue;
-            }
-            run("INSERT INTO names (kind, id, text) VALUES (?, ?, ?)", vec![
-                item.kind.into(),
-                item.id.clone().into(),
-                name.into(),
-            ])
-            .await
-            .map_err(|e| store_error(&self.path, e))?;
+            .map_err(fail)?;
         }
-        run("DELETE FROM ext WHERE kind = ? AND id = ?", vec![item.kind.into(), item.id.clone().into()])
-            .await
-            .map_err(|e| store_error(&self.path, e))?;
-        for (scheme, value) in &item.external {
-            let value = value.trim();
-            if value.is_empty() || value == "0" {
-                continue;
-            }
-            run("INSERT OR IGNORE INTO ext (kind, scheme, value, id) VALUES (?, ?, ?, ?)", vec![
-                item.kind.into(),
-                (*scheme).into(),
-                value.to_lowercase().into(),
-                item.id.clone().into(),
-            ])
-            .await
-            .map_err(|e| store_error(&self.path, e))?;
+        for item in &items {
+            write_item(&txn, item, now).await.map_err(fail)?;
         }
-        txn.commit().await.map_err(|e| store_error(&self.path, e))
+        for (kind, id, prefixes) in gone {
+            for table in ["item", "name", "ext"] {
+                txn.execute_raw(Self::statement(
+                    &format!("DELETE FROM {table} WHERE kind = ? AND id = ?"),
+                    vec![kind.into(), id.clone().into()],
+                ))
+                .await
+                .map_err(fail)?;
+            }
+            for prefix in prefixes {
+                txn.execute_raw(Self::statement(
+                    "DELETE FROM doc WHERE key = ? OR key LIKE ? ESCAPE '\\'",
+                    vec![prefix.clone().into(), like_prefix(&prefix).into()],
+                ))
+                .await
+                .map_err(fail)?;
+            }
+        }
+        txn.commit().await.map_err(fail)
     }
 
     pub async fn remove_item(&self, kind: &str, id: &str) -> Result<()> {
-        for table in ["item", "names", "ext"] {
+        for table in ["item", "name", "ext"] {
             self.run(&format!("DELETE FROM {table} WHERE kind = ? AND id = ?"), vec![kind.into(), id.into()])
                 .await?;
         }
@@ -320,16 +426,16 @@ impl Store {
         Ok(())
     }
 
-    /// Puts what an index lists of many items: a new item is added with its name, one that
-    /// is there gets the popularity listed.
-    pub async fn put_index(&self, kind: &str, entries: &[(String, String, f64)]) -> Result<u64> {
+    /// Puts what an index lists of many items, as `(id, name, popularity, adult)`: a new item
+    /// is added with its name, one that is there gets the popularity listed.
+    pub async fn put_index(&self, kind: &str, entries: &[(String, String, f64, bool)]) -> Result<u64> {
         let mut added = 0;
         let now = Utc::now().timestamp();
         for chunk in entries.chunks(5000) {
             let txn = self.conn.begin().await.map_err(|e| store_error(&self.path, e))?;
-            for (id, name, popularity) in chunk {
+            for (id, name, popularity, adult) in chunk {
                 let summary = serde_json::json!({ "id": id.parse::<i64>().ok(), "name": name, "title": name,
-                    "original_title": name, "original_name": name, "popularity": popularity });
+                    "original_title": name, "original_name": name, "popularity": popularity, "adult": adult });
                 let inserted = txn
                     .execute_raw(Self::statement(
                         "INSERT OR IGNORE INTO item (kind, id, name, popularity, summary, complete, updated_at) \
@@ -350,7 +456,7 @@ impl Store {
                     added += 1;
                     if !name.trim().is_empty() {
                         txn.execute_raw(Self::statement(
-                            "INSERT INTO names (kind, id, text) VALUES (?, ?, ?)",
+                            "INSERT INTO name (kind, id, text) VALUES (?, ?, ?)",
                             vec![kind.into(), id.clone().into(), name.clone().into()],
                         ))
                         .await
@@ -426,10 +532,12 @@ impl Store {
         let Some(query) = match_query(words) else { return Ok(Vec::new()) };
         let rows = self
             .rows(
-                "SELECT m.id AS id, m.rank AS rank, m.text AS text, item.summary AS summary, item.popularity AS popularity, item.year AS year \
-                 FROM (SELECT id, text, bm25(names) AS rank FROM names WHERE names MATCH ? AND kind = ? ORDER BY rank LIMIT 400) AS m \
-                 JOIN item ON item.kind = ? AND item.id = m.id",
-                vec![query.into(), kind.into(), kind.into()],
+                "SELECT n.id AS id, m.score AS rank, n.text AS text, item.summary AS summary, item.popularity AS popularity, item.year AS year \
+                 FROM (SELECT rowid, bm25(names) AS score FROM names WHERE names MATCH ? ORDER BY score LIMIT 5000) AS m \
+                 JOIN name AS n ON n.rowid = m.rowid \
+                 JOIN item ON item.kind = n.kind AND item.id = n.id \
+                 WHERE n.kind = ?",
+                vec![query.into(), kind.into()],
             )
             .await?;
         let wanted = simple(words);

@@ -54,6 +54,9 @@ pub struct MetadataSettings {
     pub longest_wait_seconds: u64,
     pub sources: BTreeMap<String, SourceOrder>,
     pub cache: CacheLimits,
+    /// Adult titles are left out of searches and lists to browse. They are still copied and
+    /// can still be looked up by their identifier.
+    pub hide_adult_titles: bool,
 }
 
 impl Default for MetadataSettings {
@@ -63,6 +66,7 @@ impl Default for MetadataSettings {
             longest_wait_seconds: 10,
             sources: BTreeMap::new(),
             cache: CacheLimits::default(),
+            hide_adult_titles: false,
         }
     }
 }

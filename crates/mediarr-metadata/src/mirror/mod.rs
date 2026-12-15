@@ -42,6 +42,10 @@ use mediarr_db::copy::Store;
 /// The command that fills and updates the copies.
 pub const SYNC: &str = "SyncMetadataCopies";
 
+/// A copy updated this long ago or less is not updated again by the daily run: the run is
+/// daily, give or take the time an update takes.
+const UPDATED_RECENTLY: chrono::TimeDelta = chrono::TimeDelta::hours(20);
+
 /// The sources that can be copied, in the order they are shown.
 pub const SOURCES: [&str; 5] = ["tmdb", "tvmaze", "thexem", "animelists", "musicbrainz"];
 
@@ -63,15 +67,6 @@ pub enum CopyMode {
 #[serde(rename_all = "camelCase", default)]
 pub struct TmdbCopy {
     pub mode: CopyMode,
-    /// Movies whose popularity in TMDB's daily export is at least this are copied whole; 0
-    /// copies every movie. Others are kept once they are looked up.
-    pub movie_min_popularity: f64,
-    /// The same for series.
-    pub series_min_popularity: f64,
-    /// Adult titles are copied too.
-    pub include_adult: bool,
-    /// Hours between updates.
-    pub update_hours: u32,
     /// The update does not run.
     pub paused: bool,
 }
@@ -80,10 +75,6 @@ impl Default for TmdbCopy {
     fn default() -> Self {
         Self {
             mode: CopyMode::LocalFirst,
-            movie_min_popularity: 3.0,
-            series_min_popularity: 3.0,
-            include_adult: false,
-            update_hours: 24,
             paused: false,
         }
     }
@@ -94,16 +85,12 @@ impl Default for TmdbCopy {
 #[serde(rename_all = "camelCase", default)]
 pub struct TvmazeCopy {
     pub mode: CopyMode,
-    /// Shows whose weight at TVmaze (0 to 100, how much they are followed) is at least this
-    /// are copied whole, with their episodes; 0 copies every show. Every show is in the index.
-    pub min_weight: u32,
-    pub update_hours: u32,
     pub paused: bool,
 }
 
 impl Default for TvmazeCopy {
     fn default() -> Self {
-        Self { mode: CopyMode::LocalFirst, min_weight: 0, update_hours: 24, paused: false }
+        Self { mode: CopyMode::LocalFirst, paused: false }
     }
 }
 
@@ -112,13 +99,12 @@ impl Default for TvmazeCopy {
 #[serde(rename_all = "camelCase", default)]
 pub struct WholeCopy {
     pub mode: CopyMode,
-    pub update_hours: u32,
     pub paused: bool,
 }
 
 impl Default for WholeCopy {
     fn default() -> Self {
-        Self { mode: CopyMode::LocalOnly, update_hours: 24, paused: false }
+        Self { mode: CopyMode::LocalOnly, paused: false }
     }
 }
 
@@ -146,13 +132,6 @@ pub struct CopySettings {
     pub musicbrainz: MusicBrainzCopy,
 }
 
-fn check_hours(name: &str, hours: u32) -> std::result::Result<(), String> {
-    if !(1..=24 * 30).contains(&hours) {
-        return Err(format!("the {name} copy is updated every 1 to 720 hours"));
-    }
-    Ok(())
-}
-
 impl Section for CopySettings {
     const KEY: &'static str = "metadataCopies";
 
@@ -164,18 +143,6 @@ impl Section for CopySettings {
         if !folder.is_empty() && !Path::new(folder).is_absolute() {
             return Err("the folder of the copies is a full path, or empty for the data directory".into());
         }
-        for popularity in [self.tmdb.movie_min_popularity, self.tmdb.series_min_popularity] {
-            if !popularity.is_finite() || !(0.0..=100_000.0).contains(&popularity) {
-                return Err("the least popularity is a number from 0 up".into());
-            }
-        }
-        if self.tvmaze.min_weight > 100 {
-            return Err("the least weight of a TVmaze show is 0 to 100".into());
-        }
-        check_hours("TMDB", self.tmdb.update_hours)?;
-        check_hours("TVmaze", self.tvmaze.update_hours)?;
-        check_hours("TheXEM", self.thexem.update_hours)?;
-        check_hours("anime list", self.animelists.update_hours)?;
         let server = self.musicbrainz.server.trim();
         if !server.is_empty() {
             match url::Url::parse(server) {
@@ -209,16 +176,6 @@ impl CopySettings {
             "thexem" => self.thexem.paused,
             "animelists" => self.animelists.paused,
             _ => false,
-        }
-    }
-
-    fn update_hours(&self, source: &str) -> Option<u32> {
-        match source {
-            "tmdb" => Some(self.tmdb.update_hours),
-            "tvmaze" => Some(self.tvmaze.update_hours),
-            "thexem" => Some(self.thexem.update_hours),
-            "animelists" => Some(self.animelists.update_hours),
-            _ => None,
         }
     }
 }
@@ -404,7 +361,10 @@ impl Copies {
         // A copy that was never filled is not relied on.
         let relied_on = mode == CopyMode::LocalOnly && ready;
         let found = match provider {
-            "tmdb" => tmdb::answer(&store, key, ready, relied_on).await,
+            "tmdb" => {
+                let hide = self.settings.get::<crate::settings::MetadataSettings>().hide_adult_titles;
+                tmdb::answer(&store, key, ready, relied_on, hide).await
+            }
             "tvmaze" => tvmaze::answer(&store, key, ready, relied_on).await,
             "thexem" | "animelists" => whole::answer(&store, key).await,
             _ => return Answer::Pass,
@@ -486,11 +446,11 @@ impl Copies {
         status.last_update = state("last_update").await.and_then(|at| at.parse().ok());
         status.last_error = state("last_error").await;
         status.last_result = state("last_result").await;
-        if let (Some(last), Some(hours)) = (status.last_update, settings.update_hours(source))
+        if let Some(last) = status.last_update
             && status.mode != CopyMode::Live
             && !status.paused
         {
-            status.next_update = Some(last + chrono::Duration::hours(i64::from(hours)));
+            status.next_update = Some(last + chrono::Duration::days(1));
         }
         if let Ok((items, complete)) = store.item_count().await {
             status.items = items;
@@ -524,6 +484,73 @@ impl Copies {
         }
         Ok(())
     }
+}
+
+/// An error that ends a fill: the source cannot be reached, or will not take the key.
+pub(crate) fn fatal(error: &Error) -> bool {
+    matches!(error, Error::KeyRejected { .. } | Error::NoKey { .. } | Error::Unreachable { .. })
+}
+
+/// What [`pump`] did.
+pub(crate) struct Pumped {
+    pub done: u64,
+    pub failed: Vec<String>,
+}
+
+/// Reads many items side by side, `at_once` at a time (the source's rate limit holds the
+/// requests back as it must), and writes what they give with one writer, many at a time.
+/// None when the run was stopped; what was read until then is written.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn pump<F, Fut>(
+    store: &Store,
+    run: &Run<'_>,
+    phase: &str,
+    done_before: u64,
+    total: u64,
+    ids: Vec<String>,
+    at_once: usize,
+    read: F,
+) -> Result<Option<Pumped>>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = (Result<mediarr_db::copy::Batch>, String)>,
+{
+    use futures_util::StreamExt as _;
+    const WRITE_EVERY: usize = 400;
+    let mut reads = futures_util::stream::iter(ids.into_iter().map(read)).buffer_unordered(at_once);
+    let mut pending = mediarr_db::copy::Batch::default();
+    let mut written = std::time::Instant::now();
+    let mut done = 0;
+    let mut failed = Vec::new();
+    while let Some((outcome, id)) = reads.next().await {
+        done += 1;
+        run.report(phase, done_before + done, total.max(done_before + done));
+        match outcome {
+            Ok(batch) => {
+                pending.docs.extend(batch.docs);
+                pending.items.extend(batch.items);
+                pending.gone.extend(batch.gone);
+            }
+            Err(error) if fatal(&error) => {
+                store.write(pending).await?;
+                return Err(error);
+            }
+            Err(error) => {
+                tracing::debug!(source = run.source, id, %error, "an item could not be read for the local copy");
+                failed.push(id);
+            }
+        }
+        if pending.len() >= WRITE_EVERY || written.elapsed() >= std::time::Duration::from_secs(5) {
+            store.write(std::mem::take(&mut pending)).await?;
+            written = std::time::Instant::now();
+        }
+        if run.stopped() {
+            store.write(pending).await?;
+            return Ok(None);
+        }
+    }
+    store.write(pending).await?;
+    Ok(Some(Pumped { done, failed }))
 }
 
 /// What a fill or an update hands its work: where to report and when to stop.
@@ -580,12 +607,13 @@ impl Gateway {
         let copies = self.copies();
         let name = source_name(source);
         let outcome: Result<Option<String>> = async {
-            let settings = copies.settings();
             let store = copies.store(source).await?;
             let ready = store.state("ready").await?.is_some();
             let last: Option<DateTime<Utc>> = store.state("last_update").await?.and_then(|at| at.parse().ok());
-            let hours = i64::from(settings.update_hours(source).unwrap_or(24));
-            let due = !ready || last.is_none_or(|at| Utc::now() - at >= chrono::Duration::hours(hours));
+            // Copies are updated once a day. A start of the application, or a change of the
+            // settings, also runs the update: it goes on with a fill that is not finished and
+            // catches up a day that was missed, and leaves alone a copy updated today.
+            let due = !ready || last.is_none_or(|at| Utc::now() - at >= UPDATED_RECENTLY);
             if !asked && !due {
                 return Ok(None);
             }
@@ -629,7 +657,36 @@ impl Gateway {
     }
 }
 
-/// Fills and updates the copies; scheduled every hour, each copy runs when it is due.
+/// When the settings of the copies change, a copy that was switched on starts filling at once,
+/// not at the next daily run. Copies updated today are left alone by that run.
+pub fn follow_settings(core: &mediarr_core::Core) {
+    let mut events = core.events().subscribe();
+    let commands = core.commands().clone();
+    let resource = format!("settings/{}", <CopySettings as Section>::KEY);
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                mediarr_core::events::Received::Event(event) if event.resource == resource => {
+                    let pushed = commands
+                        .push(
+                            SYNC,
+                            serde_json::Value::Null,
+                            mediarr_core::commands::Priority::Normal,
+                            mediarr_core::commands::Trigger::System,
+                        )
+                        .await;
+                    if let Err(error) = pushed {
+                        tracing::warn!(%error, "the local metadata copies could not be started");
+                    }
+                }
+                mediarr_core::events::Received::Closed => return,
+                _ => {}
+            }
+        }
+    });
+}
+
+/// Fills and updates the copies; scheduled daily, and at every start of the application.
 #[derive(Debug)]
 pub struct SyncCommand(pub Arc<Gateway>);
 
@@ -704,10 +761,7 @@ impl HealthCheck for CopyBehindCheck {
                 ));
                 continue;
             }
-            let hours = self.0.copies().settings().update_hours(&status.source).unwrap_or(24);
-            let behind = status
-                .last_update
-                .is_some_and(|at| Utc::now() - at > chrono::Duration::hours(i64::from(hours) * 3));
+            let behind = status.last_update.is_some_and(|at| Utc::now() - at > chrono::Duration::days(3));
             if status.ready && behind && !status.paused {
                 issues.push(HealthIssue::new(
                     Level::Warning,

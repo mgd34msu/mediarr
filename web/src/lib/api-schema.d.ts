@@ -12612,37 +12612,29 @@ export interface components {
             folder: string;
             /**
              * @default {
-             *       "includeAdult": false,
              *       "mode": "localFirst",
-             *       "movieMinPopularity": 3,
-             *       "paused": false,
-             *       "seriesMinPopularity": 3,
-             *       "updateHours": 24
+             *       "paused": false
              *     }
              */
             tmdb: components["schemas"]["TmdbCopy"];
             /**
              * @default {
-             *       "minWeight": 0,
              *       "mode": "localFirst",
-             *       "paused": false,
-             *       "updateHours": 24
+             *       "paused": false
              *     }
              */
             tvmaze: components["schemas"]["TvmazeCopy"];
             /**
              * @default {
              *       "mode": "localOnly",
-             *       "paused": false,
-             *       "updateHours": 24
+             *       "paused": false
              *     }
              */
             thexem: components["schemas"]["WholeCopy"];
             /**
              * @default {
              *       "mode": "localOnly",
-             *       "paused": false,
-             *       "updateHours": 24
+             *       "paused": false
              *     }
              */
             animelists: components["schemas"]["WholeCopy"];
@@ -15214,6 +15206,8 @@ export interface components {
                 [key: string]: components["schemas"]["SourceOrder"];
             };
             cache: components["schemas"]["CacheLimits"];
+            /** @description Adult titles are left out of searches and lists to browse. */
+            hideAdultTitles?: boolean;
         };
         /** @description Something the list of a media type's titles can be ordered by. */
         SortKey: {
@@ -16696,30 +16690,6 @@ export interface components {
             /** @default localFirst */
             mode: components["schemas"]["CopyMode"];
             /**
-             * Format: double
-             * @description Movies whose popularity in TMDB's daily export is at least this are copied whole; 0
-             *     copies every movie. Others are kept once they are looked up.
-             * @default 3
-             */
-            movieMinPopularity: number;
-            /**
-             * Format: double
-             * @description The same for series.
-             * @default 3
-             */
-            seriesMinPopularity: number;
-            /**
-             * @description Adult titles are copied too.
-             * @default false
-             */
-            includeAdult: boolean;
-            /**
-             * Format: int32
-             * @description Hours between updates.
-             * @default 24
-             */
-            updateHours: number;
-            /**
              * @description The update does not run.
              * @default false
              */
@@ -17173,18 +17143,6 @@ export interface components {
         TvmazeCopy: {
             /** @default localFirst */
             mode: components["schemas"]["CopyMode"];
-            /**
-             * Format: int32
-             * @description Shows whose weight at TVmaze (0 to 100, how much they are followed) is at least this
-             *     are copied whole, with their episodes; 0 copies every show. Every show is in the index.
-             * @default 0
-             */
-            minWeight: number;
-            /**
-             * Format: int32
-             * @default 24
-             */
-            updateHours: number;
             /** @default false */
             paused: boolean;
         };
@@ -17696,11 +17654,6 @@ export interface components {
         WholeCopy: {
             /** @default localOnly */
             mode: components["schemas"]["CopyMode"];
-            /**
-             * Format: int32
-             * @default 24
-             */
-            updateHours: number;
             /** @default false */
             paused: boolean;
         };

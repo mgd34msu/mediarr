@@ -118,6 +118,9 @@ pub struct SettingsView {
     /// that is left out goes back to the order it declared.
     pub sources: BTreeMap<String, SourceOrder>,
     pub cache: CacheLimits,
+    /// Adult titles are left out of searches and lists to browse.
+    #[serde(default)]
+    pub hide_adult_titles: bool,
 }
 
 /// A media type that has metadata, and the providers it can take it from.
@@ -629,6 +632,7 @@ impl Gateway {
             longest_wait_seconds: stored.longest_wait_seconds,
             sources: self.media.iter().map(|media| (media.id.clone(), self.order(media))).collect(),
             cache: stored.cache,
+            hide_adult_titles: stored.hide_adult_titles,
         }
     }
 
@@ -643,6 +647,7 @@ impl Gateway {
             longest_wait_seconds: view.longest_wait_seconds,
             sources: view.sources,
             cache: view.cache,
+            hide_adult_titles: view.hide_adult_titles,
         };
         self.shared.settings.set(&stored).await?;
         let view = self.settings();
