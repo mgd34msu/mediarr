@@ -629,6 +629,8 @@ struct Library<'a> {
     /// The source items each file holds, by file id.
     file_items: HashMap<i64, Vec<String>>,
     by_link: HashMap<String, i64>,
+    /// The folders of titles that no root folder here contains, by the folder they are in.
+    detached: std::collections::BTreeMap<String, usize>,
 }
 
 fn parent_of(record: &Value, keys: &[&str]) -> Option<i64> {
@@ -741,6 +743,7 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         files,
         file_items,
         by_link: by_link.into_iter().map(|(k, id)| (k.to_lowercase(), id)).collect(),
+        detached: Default::default(),
     };
     let total = titles.len() as u64;
     for (n, record) in titles.iter().enumerate() {
@@ -755,6 +758,20 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
     }
     ctx.progress("importing", &src.key, "title", total, total);
+    for (parent, count) in std::mem::take(&mut lib.detached) {
+        ctx.tally.unmapped(
+            &src.key,
+            "library",
+            parent.clone(),
+            Some(format!("{count} titles")),
+            format!(
+                "{parent} is not a root folder on this machine: these titles were imported without a root folder, \
+                 with their files as {} knew them. Add {parent} as a root folder once it is reachable here, or map it \
+                 to a folder of this machine on the migration page, and they are attached to it.",
+                src.key
+            ),
+        );
+    }
     ctx.flush().await
 }
 
@@ -787,15 +804,19 @@ async fn title(
         ctx.tally.skipped(&src.key, "title", name, "it has no folder");
         return Ok(());
     };
-    let Some((root_id, folder)) = root_for(lib, &path) else {
-        ctx.tally.skipped(
-            &src.key,
-            "title",
-            name,
-            format!("its folder {path} is not inside a root folder of Mediarr; add the root folder first"),
-        );
-        return Ok(());
-    };
+    // A folder no root folder here contains, such as one on a disk of the install's machine,
+    // still brings the title over: its version is kept at that path without a root folder.
+    let placement = root_for(lib, &path);
+    let detached = placement.is_none();
+    let (root_id, folder) = placement.unwrap_or((0, String::new()));
+    if detached {
+        let parent = path
+            .trim_end_matches(['/', '\\'])
+            .rsplit_once(['/', '\\'])
+            .map(|(parent, _)| if parent.is_empty() { "/".to_string() } else { parent.to_string() })
+            .unwrap_or_else(|| path.clone());
+        *lib.detached.entry(parent).or_default() += 1;
+    }
     let source_numeric = v::i(record, "id").unwrap_or(0);
     let nodes = match lib.app {
         SourceApp::Sonarr => {
@@ -913,15 +934,18 @@ async fn title(
                 versions: vec![NewVersion {
                     name: version_name_wanted.clone(),
                     root_folder_id: root_id,
-                    folder: Some(if single_folder {
-                        folder.clone()
-                    } else {
-                        folder.rsplit(['/', '\\']).next().unwrap_or(&folder).to_string()
+                    folder: (!detached).then(|| {
+                        if single_folder {
+                            folder.clone()
+                        } else {
+                            folder.rsplit(['/', '\\']).next().unwrap_or(&folder).to_string()
+                        }
                     }),
                     profile_id: profile.filter(|p| *p > 0),
                     monitored,
                     data: data.clone(),
                     tags: real(tags.clone()),
+                    detached_path: detached.then(|| path.clone()),
                 }],
                 tags: Vec::new(),
                 links: links.into_iter().collect(),
@@ -938,7 +962,7 @@ async fn title(
                 .first()
                 .cloned()
                 .ok_or_else(|| Error::Internal("a title was added without its version".into()))?;
-            if !single_folder {
+            if !single_folder && !detached {
                 version = ctx
                     .core
                     .library()
@@ -959,7 +983,7 @@ async fn title(
                 &source_id,
                 &path,
                 &version_name_wanted,
-                root_id,
+                (!detached).then_some(root_id),
                 profile,
                 monitored,
                 &data,
@@ -1039,7 +1063,7 @@ async fn existing_version(
     source_id: &str,
     path: &str,
     wanted_name: &str,
-    root_id: i64,
+    root_id: Option<i64>,
     profile: Option<i64>,
     monitored: bool,
     data: &Value,
@@ -1061,7 +1085,9 @@ async fn existing_version(
                 monitored: Some(monitored),
                 data: Some(data.clone()),
                 tags: Some(real(tags.to_vec())),
-                folder: (trimmed(&version.path) != trimmed(path)).then(|| path.to_string()),
+                // A folder no root folder contains cannot be given to a version that has one.
+                folder: (root_id.is_some() && trimmed(&version.path) != trimmed(path))
+                    .then(|| path.to_string()),
                 ..Default::default()
             };
             library.update_version(version.id, change).await
@@ -1074,20 +1100,23 @@ async fn existing_version(
             };
             let new = NewVersion {
                 name,
-                root_folder_id: root_id,
-                folder: Some(if single_folder {
-                    folder.to_string()
-                } else {
-                    folder.rsplit(['/', '\\']).next().unwrap_or(folder).to_string()
+                root_folder_id: root_id.unwrap_or(0),
+                folder: root_id.is_some().then(|| {
+                    if single_folder {
+                        folder.to_string()
+                    } else {
+                        folder.rsplit(['/', '\\']).next().unwrap_or(folder).to_string()
+                    }
                 }),
                 profile_id: profile.filter(|p| *p > 0),
                 monitored,
                 data: data.clone(),
                 tags: real(tags.to_vec()),
+                detached_path: root_id.is_none().then(|| path.to_string()),
             };
             let mut version = library.add_version(detail.title.id, new).await?;
             ctx.tally.imported(&src.key, "version");
-            if !single_folder {
+            if !single_folder && root_id.is_some() {
                 version = library
                     .update_version(
                         version.id,

@@ -53244,7 +53244,8 @@
           "ok",
           "appName",
           "version",
-          "message"
+          "message",
+          "prowlarr"
         ],
         "properties": {
           "source": {
@@ -53268,8 +53269,32 @@
           },
           "message": {
             "type": "string"
+          },
+          "prowlarr": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The addresses of Prowlarr installs this install's indexers are synced from, as this\ninstall reaches them, when the plan does not read a Prowlarr yet."
           }
         }
+      },
+      "MigrationFolderMapping": {
+        "type": "object",
+        "description": "A folder as the installs name it, such as `/smbshares/movies` or `D:\\Films`, and the same\nfolder on this machine.",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "MigrationKindCount": {
         "type": "object",
@@ -53396,6 +53421,7 @@
         "required": [
           "id",
           "sources",
+          "folderMappings",
           "createdAt"
         ],
         "properties": {
@@ -53406,6 +53432,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MigrationSource"
+            }
+          },
+          "folderMappings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MigrationFolderMapping"
             }
           },
           "createdAt": {
@@ -53426,6 +53458,13 @@
             "items": {
               "$ref": "#/components/schemas/MigrationSourceInput"
             }
+          },
+          "folderMappings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MigrationFolderMapping"
+            },
+            "description": "Where the folders the installs name are on this machine. Paths no mapping covers are\nkept as the installs give them."
           }
         },
         "additionalProperties": false

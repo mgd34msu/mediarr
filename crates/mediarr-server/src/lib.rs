@@ -132,7 +132,18 @@ pub async fn migrate(
             .service::<mediarr_migrate::Migrator>()
             .ok_or_else(|| mediarr_core::Error::Internal("the importer is not attached".into()))?;
         let sources = mediarr_migrate::service::cli_sources(&args.from, &args.sqlite).await?;
-        let plan = migrator.create_plan(mediarr_migrate::model::PlanInput { sources }).await?;
+        let mut folder_mappings = Vec::new();
+        for given in &args.map_folder {
+            let Some((from, to)) = given.split_once('=') else {
+                return Err(StartError::Core(mediarr_core::Error::invalid(format!(
+                    "--map-folder {given}: give it as THEIRS=HERE"
+                ))));
+            };
+            folder_mappings
+                .push(mediarr_migrate::model::FolderMapping { from: from.to_string(), to: to.to_string() });
+        }
+        let plan =
+            migrator.create_plan(mediarr_migrate::model::PlanInput { sources, folder_mappings }).await?;
         Ok::<_, StartError>(migrator.execute(&plan.id, args.dry_run, None).await?)
     }
     .await;

@@ -515,6 +515,7 @@ impl ArtistService {
                 monitored: request.monitored,
                 data: version_data,
                 tags: Vec::new(),
+                detached_path: None,
             }],
             tags: request.tags.clone(),
             links: data::links_of(&artist),

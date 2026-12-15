@@ -271,6 +271,7 @@ impl MovieService {
                 monitored: request.monitored && monitor != "none",
                 data: version_data,
                 tags: Vec::new(),
+                detached_path: None,
             }],
             tags: request.tags.clone(),
             links: data::links_of(&movie),

@@ -78,6 +78,10 @@ pub async fn metadata_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         }
         let outcome = match target {
+            // Lidarr's None profile is Mediarr's: both are fixed, and the same.
+            Some(t) if existing.iter().any(|p| p.id == t && p.name.eq_ignore_ascii_case("None")) => {
+                profiles.get(t).await.map(|p| (p, false))
+            }
             Some(t) => profiles.update(t, input).await.map(|p| (p, false)),
             None => profiles.create(input).await.map(|p| (p, true)),
         };

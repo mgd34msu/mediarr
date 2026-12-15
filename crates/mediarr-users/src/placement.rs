@@ -155,6 +155,7 @@ impl Users {
             monitored: true,
             data: serde_json::json!({}),
             tags: tags.clone(),
+            detached_path: None,
         };
         let items = request_item::Entity::find()
             .filter(request_item::Column::RequestId.eq(row.id))
@@ -245,6 +246,7 @@ impl Users {
                         monitored: true,
                         data: serde_json::json!({}),
                         tags: Vec::new(),
+                        detached_path: None,
                     },
                     Vec::new(),
                 )?;

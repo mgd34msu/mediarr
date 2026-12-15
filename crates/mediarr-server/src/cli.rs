@@ -134,6 +134,11 @@ pub struct Migrate {
     #[arg(long = "sqlite", value_name = "[NAME=]PATH")]
     pub sqlite: Vec<String>,
 
+    /// Where a folder the installs name is on this machine, as THEIRS=HERE, such as
+    /// /smbshares/movies=/mnt/movies. Repeat for more folders.
+    #[arg(long = "map-folder", value_name = "THEIRS=HERE")]
+    pub map_folder: Vec<String>,
+
     /// Read everything and report what would be imported, without importing anything.
     #[arg(long)]
     pub dry_run: bool,

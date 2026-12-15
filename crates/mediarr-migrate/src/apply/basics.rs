@@ -124,7 +124,10 @@ pub async fn root_folders(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     &src.key,
                     "rootFolder",
                     &path,
-                    format!("it cannot be reached from this machine ({e}); mount it at the same path first"),
+                    format!(
+                        "it cannot be reached from this machine ({e}); its titles come over without a root folder \
+                         and are attached when it is added, or map it to a folder of this machine"
+                    ),
                 ),
             }
             continue;
@@ -139,7 +142,12 @@ pub async fn root_folders(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 ctx.tally.imported(&src.key, "rootFolder");
                 ctx.remember(src, "rootFolder", &id, folder.id).await?;
             }
-            Err(e) => ctx.tally.skipped(&src.key, "rootFolder", &path, e.to_string()),
+            Err(e) => ctx.tally.skipped(
+                &src.key,
+                "rootFolder",
+                &path,
+                format!("{e}; its titles come over without a root folder and are attached when it is added"),
+            ),
         }
     }
     Ok(())

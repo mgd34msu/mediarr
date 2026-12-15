@@ -344,6 +344,7 @@ export type MetadataProfile = components["schemas"]["MetadataProfile"];
 export type MetadataProfileInput = components["schemas"]["MetadataProfileInput"];
 export type MigrationAccess = components["schemas"]["MigrationAccess"];
 export type MigrationConnectionTest = components["schemas"]["MigrationConnectionTest"];
+export type MigrationFolderMapping = components["schemas"]["MigrationFolderMapping"];
 export type MigrationKindCount = components["schemas"]["MigrationKindCount"];
 export type MigrationLiveSource = components["schemas"]["MigrationLiveSource"];
 export type MigrationMaskedCredential = components["schemas"]["MigrationMaskedCredential"];

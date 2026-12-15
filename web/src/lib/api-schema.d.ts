@@ -12577,6 +12577,19 @@ export interface components {
             appName: string | null;
             version: string | null;
             message: string;
+            /**
+             * @description The addresses of Prowlarr installs this install's indexers are synced from, as this
+             *     install reaches them, when the plan does not read a Prowlarr yet.
+             */
+            prowlarr: string[];
+        };
+        /**
+         * @description A folder as the installs name it, such as `/smbshares/movies` or `D:\Films`, and the same
+         *     folder on this machine.
+         */
+        MigrationFolderMapping: {
+            from: string;
+            to: string;
         };
         /** @description The counts of one kind of record of one install. */
         MigrationKindCount: {
@@ -12637,12 +12650,18 @@ export interface components {
         MigrationPlan: {
             id: string;
             sources: components["schemas"]["MigrationSource"][];
+            folderMappings: components["schemas"]["MigrationFolderMapping"][];
             /** Format: date-time */
             createdAt: string;
         };
         /** @description The installs to import from together. */
         MigrationPlanInput: {
             sources: components["schemas"]["MigrationSourceInput"][];
+            /**
+             * @description Where the folders the installs name are on this machine. Paths no mapping covers are
+             *     kept as the installs give them.
+             */
+            folderMappings?: components["schemas"]["MigrationFolderMapping"][];
         };
         /** @description What the importer is doing, as the event bus carries it while a run goes on. */
         MigrationProgress: {

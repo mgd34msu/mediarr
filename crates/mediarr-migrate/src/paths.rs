@@ -1,0 +1,108 @@
+//! Folders as the installs see them, put where the same folders are on this machine.
+//!
+//! An install usually runs on another machine, or in a container, and names its library
+//! folders as it sees them (`/smbshares/movies`, `/data/tv`, `D:\Films`). A folder mapping
+//! says where that folder is here; every path read from the installs is put through the
+//! mappings before anything is imported. A path no mapping covers is kept as it is.
+
+use serde_json::Value;
+
+use crate::model::FolderMapping;
+use crate::source::SourceData;
+
+/// The fields of the records read that hold a path on the install's machine.
+const PATH_FIELDS: &[&str] = &["path", "localPath", "rootFolderPath", "folderPath", "video_path"];
+
+/// At most this many mappings in a plan.
+pub const MAPPINGS_MAX: usize = 100;
+
+/// Checks the mappings a plan was given and puts them in the form they are applied in.
+pub fn check(given: Vec<FolderMapping>) -> Result<Vec<FolderMapping>, String> {
+    if given.len() > MAPPINGS_MAX {
+        return Err(format!("a plan takes at most {MAPPINGS_MAX} folder mappings"));
+    }
+    let mut out: Vec<FolderMapping> = Vec::new();
+    for m in given {
+        let from = trimmed(m.from.trim()).to_string();
+        let to = trimmed(m.to.trim()).to_string();
+        if from.is_empty() && to.is_empty() {
+            continue;
+        }
+        if from.is_empty() || to.is_empty() {
+            return Err("a folder mapping needs both the install's folder and the folder on this machine".into());
+        }
+        if from.len() > 4096 || to.len() > 4096 {
+            return Err("a folder in a folder mapping can be at most 4096 characters".into());
+        }
+        if !std::path::Path::new(&to).is_absolute() {
+            return Err(format!("{to} is not a full path on this machine; it must start with /"));
+        }
+        if out.iter().any(|o| same(&o.from, &from)) {
+            return Err(format!("the folder {from} is mapped twice"));
+        }
+        out.push(FolderMapping { from, to });
+    }
+    // The longest first, so that the innermost folder wins.
+    out.sort_by_key(|m| std::cmp::Reverse(m.from.len()));
+    Ok(out)
+}
+
+/// Puts every path of what was read through the mappings.
+pub fn apply(data: &mut SourceData, mappings: &[FolderMapping]) {
+    if mappings.is_empty() {
+        return;
+    }
+    for records in data.lists.values_mut() {
+        for record in records.iter_mut() {
+            map_record(record, mappings);
+        }
+    }
+}
+
+fn map_record(record: &mut Value, mappings: &[FolderMapping]) {
+    let Some(object) = record.as_object_mut() else { return };
+    for field in PATH_FIELDS {
+        if let Some(Value::String(path)) = object.get_mut(*field)
+            && let Some(mapped) = map(path, mappings)
+        {
+            *path = mapped;
+        }
+    }
+}
+
+/// The path on this machine, when a mapping covers `path`.
+pub fn map(path: &str, mappings: &[FolderMapping]) -> Option<String> {
+    for m in mappings {
+        let Some(rest) = below(&m.from, path) else { continue };
+        let rest = rest.trim_start_matches(['/', '\\']).replace('\\', "/");
+        return Some(if rest.is_empty() { m.to.clone() } else { format!("{}/{rest}", m.to) });
+    }
+    None
+}
+
+/// What is left of `path` after `folder`, when `path` is `folder` or lies inside it. Windows
+/// paths are told apart without regard to case and with either slash.
+fn below<'a>(folder: &str, path: &'a str) -> Option<&'a str> {
+    let windows = folder.contains('\\') || folder.as_bytes().get(1) == Some(&b':');
+    let head = path.get(..folder.len())?;
+    let matches = if windows {
+        head.replace('\\', "/").eq_ignore_ascii_case(&folder.replace('\\', "/"))
+    } else {
+        head == folder
+    };
+    if !matches {
+        return None;
+    }
+    let rest = &path[folder.len()..];
+    (rest.is_empty() || rest.starts_with(['/', '\\'])).then_some(rest)
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.replace('\\', "/").eq_ignore_ascii_case(&b.replace('\\', "/"))
+}
+
+/// A folder without the slashes at its end; `/` stays `/`.
+fn trimmed(path: &str) -> &str {
+    let t = path.trim_end_matches(['/', '\\']);
+    if t.is_empty() && !path.is_empty() { &path[..1] } else { t }
+}

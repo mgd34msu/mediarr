@@ -271,6 +271,12 @@ pub struct NewVersion {
     /// Tags of this version alone, besides the tags of its title.
     #[serde(default)]
     pub tags: Vec<i64>,
+    /// Never from the API: the whole path of a version brought over from another install
+    /// whose folder no root folder here contains, such as one on a disk this machine does not
+    /// have. The version is kept without a root folder at that path (`root_folder_id` is not
+    /// looked at), and gets its root folder when one that contains the path is added.
+    #[serde(skip)]
+    pub detached_path: Option<String>,
 }
 
 fn yes() -> bool {
@@ -502,6 +508,7 @@ struct CheckedItem {
 struct CheckedVersion {
     name: String,
     root_folder_id: i64,
+    detached_path: Option<String>,
     profile_id: Option<i64>,
     folder: Option<String>,
     monitored: bool,
@@ -1564,9 +1571,18 @@ fn check_version(
     text::json("the settings of a version", &new.data)?;
     let data = fields::complete_settings(&descriptor.version_fields, &new.data).map_err(Error::invalid)?;
     module.check_version_data(&data).map_err(Error::invalid)?;
+    let detached_path = match new.detached_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        Some(path) => {
+            let path = crate::root_folders::normalize(path)?.display().to_string();
+            check_path_length(&path)?;
+            Some(path)
+        }
+        None => None,
+    };
     Ok(CheckedVersion {
         name,
         root_folder_id: new.root_folder_id,
+        detached_path,
         profile_id: new.profile_id,
         folder,
         monitored: new.monitored,
@@ -1754,7 +1770,46 @@ async fn insert_version(
     position: i32,
     profile_id: Option<i64>,
 ) -> Result<title_version::Model> {
-    let root = find_root(txn, new.root_folder_id, &title.media_type).await?;
+    let name = &new.name;
+    let (root_id, path) = match &new.detached_path {
+        Some(path) => (None, path.clone()),
+        None => {
+            let root = find_root(txn, new.root_folder_id, &title.media_type).await?;
+            (Some(root.id), version_folder(title, new, position, &root)?)
+        }
+    };
+    let row = title_version::ActiveModel {
+        title_id: Set(title.id),
+        name: Set(name.clone()),
+        name_key: Set(text::id_key(name)),
+        position: Set(position),
+        profile_id: Set(profile_id),
+        root_folder_id: Set(root_id),
+        path: Set(path.clone()),
+        monitored: Set(new.monitored),
+        data: Set(new.data.clone()),
+        added_at: Set(mediarr_db::now()),
+        ..Default::default()
+    }
+    .insert(txn)
+    .await
+    .map_err(unique_as_conflict(|| {
+        format!(
+            "{} already has a version named {name}, or the folder {path} is used by another version",
+            title.name
+        )
+    }))?;
+    crate::tags::replace_links(txn, VERSION_TAG_KIND, row.id, &new.tags).await?;
+    Ok(row)
+}
+
+/// The path of a new version inside its root folder.
+fn version_folder(
+    title: &title::Model,
+    new: &CheckedVersion,
+    position: i32,
+    root: &root_folder::Model,
+) -> Result<String> {
     let name = &new.name;
     let folder = match &new.folder {
         Some(folder) => folder.clone(),
@@ -1777,29 +1832,7 @@ async fn insert_version(
     check_folder(&folder)?;
     let path = join(&root.path, &folder);
     check_path_length(&path)?;
-    let row = title_version::ActiveModel {
-        title_id: Set(title.id),
-        name: Set(name.clone()),
-        name_key: Set(text::id_key(name)),
-        position: Set(position),
-        profile_id: Set(profile_id),
-        root_folder_id: Set(Some(root.id)),
-        path: Set(path.clone()),
-        monitored: Set(new.monitored),
-        data: Set(new.data.clone()),
-        added_at: Set(mediarr_db::now()),
-        ..Default::default()
-    }
-    .insert(txn)
-    .await
-    .map_err(unique_as_conflict(|| {
-        format!(
-            "{} already has a version named {name}, or the folder {path} is used by another version",
-            title.name
-        )
-    }))?;
-    crate::tags::replace_links(txn, VERSION_TAG_KIND, row.id, &new.tags).await?;
-    Ok(row)
+    Ok(path)
 }
 
 fn check_path_length(path: &str) -> Result<()> {

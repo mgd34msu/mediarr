@@ -17,7 +17,7 @@ use mediarr_db::SourceDb;
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, EntityTrait, QueryOrder, QuerySelect};
 use mediarr_http::{HttpClient, ImportSource};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::apply;
 use crate::ctx::{Ctx, PROGRESS_RESOURCE};
@@ -165,9 +165,15 @@ impl Migrator {
             }
             sources.push(source);
         }
+        let folder_mappings = crate::paths::check(input.folder_mappings).map_err(Error::invalid)?;
         let n = self.counter.fetch_add(1, Ordering::Relaxed);
         let id = format!("{:x}{n:x}", Utc::now().timestamp_micros());
-        let plan = Plan { id, sources: sources.iter().map(Source::view).collect(), created_at: Utc::now() };
+        let plan = Plan {
+            id,
+            sources: sources.iter().map(Source::view).collect(),
+            folder_mappings,
+            created_at: Utc::now(),
+        };
         let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
         plans.push(StoredPlan { plan: plan.clone(), sources });
         if plans.len() > PLANS_KEPT {
@@ -268,6 +274,7 @@ impl Migrator {
     pub async fn test(&self, plan_id: &str) -> Result<Vec<ConnectionTest>> {
         let stored = self.stored(plan_id)?;
         let client = self.client(&stored.sources)?;
+        let reads_prowlarr = stored.sources.iter().any(|s| s.app == SourceApp::Prowlarr);
         let mut out = Vec::new();
         for src in &stored.sources {
             let result = match (&src.sqlite, &client) {
@@ -280,6 +287,11 @@ impl Migrator {
                             app_name: name,
                             version,
                             message: "the install answered".into(),
+                            prowlarr: if reads_prowlarr || src.app.media_type().is_none() {
+                                Vec::new()
+                            } else {
+                                prowlarr_of(&api).await
+                            },
                         },
                         Err(e) => failed_test(src, e),
                     },
@@ -433,6 +445,8 @@ impl Migrator {
                     d
                 }
             };
+            let mut read = read;
+            crate::paths::apply(&mut read, &stored.plan.folder_mappings);
             let unreachable = read.problems.iter().any(|(k, _)| k == "connection");
             for (kind, problem) in &read.problems {
                 tally.failed(&src.key, kind, crate::report::label_of(kind), problem.clone());
@@ -602,7 +616,59 @@ fn summary_of(row: &run::Model) -> RunSummary {
 }
 
 fn failed_test(src: &Source, message: String) -> ConnectionTest {
-    ConnectionTest { source: src.key.clone(), ok: false, app_name: None, version: None, message }
+    ConnectionTest {
+        source: src.key.clone(),
+        ok: false,
+        app_name: None,
+        version: None,
+        message,
+        prowlarr: Vec::new(),
+    }
+}
+
+/// The Prowlarr installs the indexers of an install come from. Prowlarr syncs an indexer into
+/// an application as a Torznab or Newznab indexer at `<prowlarr>/<indexer id>/`.
+async fn prowlarr_of(api: &source::http::Api) -> Vec<String> {
+    let Ok(Value::Array(indexers)) = api.get("/indexer", &[]).await else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    for indexer in &indexers {
+        let fields = indexer.get("fields").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+        let Some(base) = fields
+            .iter()
+            .find(|f| f.get("name").and_then(Value::as_str) == Some("baseUrl"))
+            .and_then(|f| f.get("value"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Some(prowlarr) = prowlarr_address(base) else { continue };
+        if !out.contains(&prowlarr) {
+            out.push(prowlarr);
+        }
+    }
+    out
+}
+
+/// `http://prowlarr:9696/12/` gives `http://prowlarr:9696`, with any URL base Prowlarr has.
+fn prowlarr_address(base: &str) -> Option<String> {
+    let parsed = url::Url::parse(base.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let mut segments: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
+    let last = segments.pop()?;
+    if !last.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut address = format!("{}://{}", parsed.scheme(), parsed.host_str()?);
+    if let Some(port) = parsed.port() {
+        address.push_str(&format!(":{port}"));
+    }
+    for segment in segments {
+        address.push('/');
+        address.push_str(segment);
+    }
+    Some(address)
 }
 
 async fn test_sqlite(src: &Source, path: &std::path::Path) -> ConnectionTest {
@@ -618,6 +684,7 @@ async fn test_sqlite(src: &Source, path: &std::path::Path) -> ConnectionTest {
                     app_name: Some(app.label().into()),
                     version: None,
                     message: format!("a database of {} with {tables} tables, opened read-only", app.label()),
+                    prowlarr: Vec::new(),
                 },
                 Some(app) => failed_test(
                     src,

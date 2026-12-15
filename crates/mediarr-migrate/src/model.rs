@@ -155,6 +155,20 @@ pub struct SourceView {
 #[schema(as = MigrationPlanInput)]
 pub struct PlanInput {
     pub sources: Vec<SourceInput>,
+    /// Where the folders the installs name are on this machine. Paths no mapping covers are
+    /// kept as the installs give them.
+    #[serde(default)]
+    pub folder_mappings: Vec<FolderMapping>,
+}
+
+/// A folder as the installs name it, such as `/smbshares/movies` or `D:\Films`, and the same
+/// folder on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schema(as = MigrationFolderMapping)]
+pub struct FolderMapping {
+    pub from: String,
+    pub to: String,
 }
 
 /// A set of installs held in memory to test, dry-run and import from. Plans are forgotten
@@ -165,6 +179,7 @@ pub struct PlanInput {
 pub struct Plan {
     pub id: String,
     pub sources: Vec<SourceView>,
+    pub folder_mappings: Vec<FolderMapping>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -194,6 +209,9 @@ pub struct ConnectionTest {
     #[schema(required = true)]
     pub version: Option<String>,
     pub message: String,
+    /// The addresses of Prowlarr installs this install's indexers are synced from, as this
+    /// install reaches them, when the plan does not read a Prowlarr yet.
+    pub prowlarr: Vec<String>,
 }
 
 /// What to run.

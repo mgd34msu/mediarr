@@ -218,6 +218,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }
         }
         let wanted_place = place(&Value::Object(settings.clone()));
+        let mut by_name_only = false;
         let target = ctx
             .mapped(src, "downloadClient", &id)
             .filter(|t| existing.iter().any(|c| c.id == *t))
@@ -230,9 +231,25 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                                 || (wanted_place.0.is_empty() && c.name.eq_ignore_ascii_case(&name)))
                     })
                     .map(|c| c.id)
+            })
+            .or_else(|| {
+                // A client of the same kind and name, reached at another address (one added
+                // here by hand, or reached through another name): the same client.
+                let found = existing
+                    .iter()
+                    .find(|c| c.implementation == kind.id && c.name.eq_ignore_ascii_case(&name))
+                    .map(|c| c.id);
+                by_name_only = found.is_some();
+                found
             });
+        // A client of another kind may already have the name.
+        let free_name = if target.is_none() && existing.iter().any(|c| c.name.eq_ignore_ascii_case(&name)) {
+            format!("{name} ({})", src.key)
+        } else {
+            name.clone()
+        };
         let input_of = |settings: Map<String, Value>, tags: Vec<i64>| DownloadClientInput {
-            name: name.clone(),
+            name: free_name.clone(),
             implementation: kind.id.clone(),
             enable: v::b(record, "enable").unwrap_or(true),
             priority: v::i32_of(record, "priority").unwrap_or(1).max(1),
@@ -260,10 +277,19 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             Some(current) => {
                 // The settings of the client as it is, with this install's media type and the
                 // secrets it gave filled in; Mediarr keeps a secret it is sent masked.
+                // One matched by its name alone keeps how it is reached and what it was given
+                // here; it only gains what it does not have, such as this media type's category.
                 let mut merged = current.settings.as_object().cloned().unwrap_or_default();
                 for (key, value) in settings {
                     match (merged.get_mut(&key), value) {
-                        (Some(Value::Object(per)), Value::Object(mine)) => per.extend(mine),
+                        (Some(Value::Object(per)), Value::Object(mine)) => {
+                            for (scope, value) in mine {
+                                if !by_name_only || !per.contains_key(&scope) {
+                                    per.insert(scope, value);
+                                }
+                            }
+                        }
+                        (Some(have), _) if by_name_only && !have.is_null() && have != &json!("") => {}
                         (_, value) => {
                             merged.insert(key, value);
                         }

@@ -12,6 +12,7 @@ pub mod ctx;
 pub mod entity;
 pub mod migrations;
 pub mod model;
+pub mod paths;
 pub mod report;
 pub mod service;
 pub mod source;

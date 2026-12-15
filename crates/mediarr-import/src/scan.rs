@@ -84,7 +84,9 @@ impl Pipeline {
         let recorded = self.core().files().of_version(version.id).await?;
         if version.path.is_empty() || !fs.exists(&folder).await {
             result.folder_missing = true;
+            // A version without a root folder may name a folder of another machine.
             if settings.create_empty_folders
+                && version.root_folder_id.is_some()
                 && !version.path.is_empty()
                 && let Err(error) = crate::transfer::ensure_folder(fs, &settings, &folder).await
             {
