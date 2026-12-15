@@ -14413,6 +14413,7 @@ export interface components {
             versionId?: number | null;
             /** @description Episodes or albums of the title; empty searches for the whole title. */
             itemIds?: number[];
+            protocol?: components["schemas"]["Protocol"] | null;
         };
         /**
          * @description Where a release that is grabbed was found.
@@ -14667,6 +14668,7 @@ export interface components {
             interactive?: boolean;
             /** @description A search for an anime series: it goes to the indexers' anime categories. */
             anime?: boolean;
+            protocol?: components["schemas"]["Protocol"] | null;
         };
         /** @description A search across indexers. */
         SearchRequest: {
@@ -42450,6 +42452,8 @@ export interface operations {
                 categories?: string;
                 limit?: number;
                 offset?: number;
+                /** @description `usenet` or `torrent` to ask only indexers of that kind; both when left out. */
+                protocol?: string;
             };
             header?: never;
             path?: never;

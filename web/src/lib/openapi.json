@@ -28835,6 +28835,15 @@
               "format": "int32",
               "minimum": 0
             }
+          },
+          {
+            "name": "protocol",
+            "in": "query",
+            "description": "`usenet` or `torrent` to ask only indexers of that kind; both when left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -58837,6 +58846,17 @@
               "format": "int64"
             },
             "description": "Episodes or albums of the title; empty searches for the whole title."
+          },
+          "protocol": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Protocol",
+                "description": "Only indexers of this kind are asked: Usenet or torrent. Both when left out."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -59644,6 +59664,17 @@
           "anime": {
             "type": "boolean",
             "description": "A search for an anime series: it goes to the indexers' anime categories."
+          },
+          "protocol": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Protocol",
+                "description": "Only indexers of this kind are asked: Usenet or torrent. Both when left out."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false

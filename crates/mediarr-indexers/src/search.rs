@@ -6,7 +6,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::model::Capabilities;
+use crate::model::{Capabilities, Protocol};
 
 /// The kind of search, in Newznab's terms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
@@ -100,6 +100,9 @@ pub struct SearchQuery {
     /// A search for an anime series: it goes to the indexers' anime categories.
     #[serde(default)]
     pub anime: bool,
+    /// Only indexers of this kind are asked: Usenet or torrent. Both when left out.
+    #[serde(default)]
+    pub protocol: Option<Protocol>,
 }
 
 fn present(s: &Option<String>) -> bool {

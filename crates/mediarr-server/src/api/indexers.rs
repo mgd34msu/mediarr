@@ -352,6 +352,8 @@ pub struct SearchParams {
     pub categories: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
+    /// `usenet` or `torrent` to ask only indexers of that kind; both when left out.
+    pub protocol: Option<String>,
 }
 
 /// Searches indexers, as on the search page.
@@ -374,6 +376,12 @@ pub async fn search(State(core): State<Core>, Query(p): Query<SearchParams>) -> 
             })
             .collect::<Result<_, _>>()?,
     };
+    let protocol = match p.protocol.as_deref().map(str::trim) {
+        None | Some("") | Some("both") => None,
+        Some("usenet") => Some(mediarr_indexers::model::Protocol::Usenet),
+        Some("torrent") => Some(mediarr_indexers::model::Protocol::Torrent),
+        Some(other) => return Err(ApiError::invalid(format!("{other:?} is not usenet, torrent or both"))),
+    };
     let query = SearchQuery {
         kind,
         term,
@@ -381,6 +389,7 @@ pub async fn search(State(core): State<Core>, Query(p): Query<SearchParams>) -> 
         limit: p.limit,
         offset: p.offset,
         interactive: true,
+        protocol,
         ..SearchQuery::default()
     };
     let request = SearchRequest {

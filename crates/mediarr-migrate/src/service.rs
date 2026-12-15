@@ -156,6 +156,7 @@ impl Migrator {
         let mut sources: Vec<Source> = Vec::new();
         for given in input.sources {
             let source = self.source_of(given).await?;
+            let source = self.with_scheme(source).await?;
             if sources.iter().any(|s| s.key == source.key) {
                 return Err(Error::invalid(format!(
                     "{} is in the plan twice; give the second install of {} an instance name, such as 4k",
@@ -225,7 +226,8 @@ impl Migrator {
                 out.key
             )));
         };
-        match url::Url::parse(url) {
+        let checked = if url.contains("://") { url.to_string() } else { format!("https://{url}") };
+        match url::Url::parse(&checked) {
             Ok(parsed) if matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some() => {}
             _ => return Err(Error::invalid(format!("{}: {url:?} is not an http or https address", out.key))),
         }
@@ -233,6 +235,36 @@ impl Migrator {
             return Err(Error::invalid(format!("{}: the install's API key is needed to read it", out.key)));
         }
         Ok(out)
+    }
+
+    /// An address given without a scheme, such as `nas:8686`, is the one of https and http the
+    /// install answers on, https first. Asking is one GET of its status.
+    async fn with_scheme(&self, mut out: Source) -> Result<Source> {
+        let Some(given) = out.url.clone().filter(|u| !u.contains("://")) else { return Ok(out) };
+        let mut last = String::new();
+        for scheme in ["https", "http"] {
+            let mut trial = out.clone();
+            trial.url = Some(format!("{scheme}://{given}"));
+            let answered = match self.client(std::slice::from_ref(&trial)) {
+                Ok(Some(client)) => match source::http::Api::new(client, &trial) {
+                    Ok(api) => api.status().await.map(|_| ()),
+                    Err(e) => Err(e),
+                },
+                Ok(None) => Err("no address".to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            match answered {
+                Ok(()) => {
+                    out.url = trial.url;
+                    return Ok(out);
+                }
+                Err(e) => last = format!("{scheme}: {e}"),
+            }
+        }
+        Err(Error::invalid(format!(
+            "{}: {given} answered neither on https nor on http ({last})",
+            out.key
+        )))
     }
 
     fn stored(&self, id: &str) -> Result<StoredPlan> {

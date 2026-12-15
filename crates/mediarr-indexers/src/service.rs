@@ -2069,6 +2069,10 @@ impl Indexers {
                     continue;
                 }
             };
+            // Indexers of the other kind are not asked when the search is for one kind.
+            if request.query.protocol.is_some_and(|wanted| built.info().protocol != wanted) {
+                continue;
+            }
             let session = self.session(&row).await?;
             let timeout = Duration::from_secs(u64::from(self.settings().search_timeout_secs));
             tasks.push(tokio::spawn(async move {

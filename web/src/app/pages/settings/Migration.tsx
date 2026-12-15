@@ -7,6 +7,7 @@ import {
   ACCESS_LABEL,
   APP_HELP,
   APP_LABEL,
+  DEFAULT_PORT,
   draftProblem,
   migrationLiveSourcesQuery,
   migrationRunQuery,
@@ -375,14 +376,16 @@ function SourceRow({
         <div className="grid gap-3 sm:grid-cols-2">
           <TextField
             label={t("Address")}
-            placeholder={t("http://192.168.1.10:7878")}
+            placeholder={`192.168.0.10:${DEFAULT_PORT[draft.app]}`}
             inputMode="url"
             autoComplete="off"
             value={draft.url}
             onChange={(event) =>
               onChange({ ...draft, url: event.target.value })
             }
-            help={t("With its URL base, if it has one.")}
+            help={t(
+              "No need for http:// or https://: Mediarr finds which one the install answers on. Add the URL base if it has one.",
+            )}
           />
           <TextField
             label={t("API key")}

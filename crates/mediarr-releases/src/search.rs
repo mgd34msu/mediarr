@@ -117,6 +117,9 @@ pub struct SearchRequest {
     /// Episodes or albums of the title; empty searches for the whole title.
     #[serde(default)]
     pub item_ids: Vec<i64>,
+    /// Only indexers of this kind are asked: Usenet or torrent. Both when left out.
+    #[serde(default)]
+    pub protocol: Option<mediarr_indexers::model::Protocol>,
 }
 
 /// A release an interactive search found, with what the engine decided about it.
@@ -933,7 +936,13 @@ impl ReleaseSearch {
             .as_ref()
             .and_then(|p| p.queries(&detail, &scope, &asked, interactive))
             .filter(|q| !q.is_empty())
-            .unwrap_or_else(|| vec![query_of(kind, &detail, &scope, &asked, interactive)]);
+            .unwrap_or_else(|| vec![query_of(kind, &detail, &scope, &asked, interactive)])
+            .into_iter()
+            .map(|mut query| {
+                query.protocol = request.protocol;
+                query
+            })
+            .collect::<Vec<_>>();
         let mode = if interactive { SearchMode::Interactive } else { SearchMode::Automatic };
         let indexers = self.indexers()?;
         // Each search on its own; a release more than one of them found counts once.
@@ -1093,7 +1102,7 @@ impl mediarr_downloads::service::Redownload for SearchRedownload {
         version_id: Option<i64>,
         item_ids: &[i64],
     ) -> std::result::Result<(), String> {
-        let request = SearchRequest { title_id, version_id, item_ids: item_ids.to_vec() };
+        let request = SearchRequest { title_id, version_id, item_ids: item_ids.to_vec(), protocol: None };
         let result = self.0.automatic(&request, DecisionSource::Search).await.map_err(|e| e.to_string())?;
         tracing::info!(
             title_id,

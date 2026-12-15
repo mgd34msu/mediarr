@@ -398,6 +398,7 @@ impl Pipeline {
                     title_id: entry.title.id,
                     version_id: Some(entry.version_id),
                     item_ids: item.into_iter().collect(),
+                    protocol: None,
                 },
             ));
         }

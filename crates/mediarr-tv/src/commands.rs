@@ -262,6 +262,7 @@ impl CommandHandler for SeriesSearch {
                         title_id: *id,
                         version_id: Some(version.id),
                         item_ids: vec![season.id],
+                        protocol: None,
                     };
                     match search.automatic(&request, source(ctx)).await {
                         Ok(result) => grabbed += result.grabbed.len(),
@@ -309,7 +310,7 @@ impl CommandHandler for SeasonSearch {
         for version in detail.title.versions.iter().filter(|v| v.monitored || ctx.trigger == Trigger::Manual)
         {
             let request =
-                SearchRequest { title_id: id, version_id: Some(version.id), item_ids: vec![season.id] };
+                SearchRequest { title_id: id, version_id: Some(version.id), item_ids: vec![season.id], protocol: None };
             grabbed +=
                 search.automatic(&request, source(ctx)).await.map_err(|e| e.to_string())?.grabbed.len();
         }
@@ -351,7 +352,7 @@ impl CommandHandler for EpisodeSearch {
         for (title_id, items) in by_title {
             // Upstream searches each episode on its own.
             for item in items {
-                let request = SearchRequest { title_id, version_id: None, item_ids: vec![item] };
+                let request = SearchRequest { title_id, version_id: None, item_ids: vec![item], protocol: None };
                 match search.automatic(&request, source(ctx)).await {
                     Ok(result) => grabbed += result.grabbed.len(),
                     Err(error) if wanted.len() == 1 => return Err(error.to_string()),

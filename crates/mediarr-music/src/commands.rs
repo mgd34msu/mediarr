@@ -319,7 +319,7 @@ impl CommandHandler for ArtistSearch {
                 if albums.is_empty() {
                     continue;
                 }
-                let request = SearchRequest { title_id: *id, version_id: Some(version.id), item_ids: albums };
+                let request = SearchRequest { title_id: *id, version_id: Some(version.id), item_ids: albums, protocol: None };
                 match search.automatic(&request, source(ctx)).await {
                     Ok(result) => grabbed += result.grabbed.len(),
                     Err(error) if wanted.len() == 1 => return Err(error.to_string()),
@@ -364,7 +364,7 @@ impl CommandHandler for AlbumSearch {
         let mut grabbed = 0;
         for (title_id, items) in by_title {
             for item in items {
-                let request = SearchRequest { title_id, version_id: None, item_ids: vec![item] };
+                let request = SearchRequest { title_id, version_id: None, item_ids: vec![item], protocol: None };
                 match search.automatic(&request, source(ctx)).await {
                     Ok(result) => grabbed += result.grabbed.len(),
                     Err(error) if wanted.len() == 1 => return Err(error.to_string()),

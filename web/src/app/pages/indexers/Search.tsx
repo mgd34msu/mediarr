@@ -29,13 +29,19 @@ import { Icon } from "@/ui/Icon";
 import { t, tn } from "@/lib/i18n";
 import { VirtualDataList } from "@/ui/VirtualDataList";
 
-const DETAIL_LABEL: Record<keyof SearchDetails, { label: string; placeholder?: string }> = {
+const DETAIL_LABEL: Record<
+  keyof SearchDetails,
+  { label: string; placeholder?: string }
+> = {
   imdbId: { label: t("IMDb id"), placeholder: "tt0111161" },
   tmdbId: { label: t("TMDB id") },
   tvdbId: { label: t("TVDB id") },
   year: { label: t("Year") },
   season: { label: t("Season") },
-  episode: { label: t("Episode"), placeholder: t("Number, or a date for daily shows") },
+  episode: {
+    label: t("Episode"),
+    placeholder: t("Number, or a date for daily shows"),
+  },
   artist: { label: t("Artist") },
   album: { label: t("Album") },
   author: { label: t("Author") },
@@ -45,18 +51,38 @@ const DETAIL_LABEL: Record<keyof SearchDetails, { label: string; placeholder?: s
 /** Seeders and leechers of a torrent; leechers worked out from the peers when not given. */
 function peersOf(release: ReleaseResource): string {
   const seeders = release.seeders ?? null;
-  const leechers = release.leechers ?? (release.peers !== null && release.peers !== undefined && seeders !== null ? Math.max(0, release.peers - seeders) : null);
+  const leechers =
+    release.leechers ??
+    (release.peers !== null && release.peers !== undefined && seeders !== null
+      ? Math.max(0, release.peers - seeders)
+      : null);
   return `${seeders ?? "?"} / ${leechers ?? "?"}`;
 }
 
 /** Sends a release to a download client, chosen by protocol and priority. */
 function GrabButton({ release }: { release: ReleaseResource }) {
-  const grab = useAction(() => apiPost<GrabResult>("/search/grab", { release }), {
-    refresh: ["queue"],
-    done: (result) => t("{value} was sent to {downloadClient}", { value: release.title ?? t("The release"), downloadClient: result.downloadClient }),
-    failed: t("The release was not sent to a download client."),
-  });
-  return <IconButton icon="plus" label={t("Send {value} to a download client", { value: release.title ?? t("the release") })} busy={grab.isPending} onClick={() => grab.mutate(undefined)} />;
+  const grab = useAction(
+    () => apiPost<GrabResult>("/search/grab", { release }),
+    {
+      refresh: ["queue"],
+      done: (result) =>
+        t("{value} was sent to {downloadClient}", {
+          value: release.title ?? t("The release"),
+          downloadClient: result.downloadClient,
+        }),
+      failed: t("The release was not sent to a download client."),
+    },
+  );
+  return (
+    <IconButton
+      icon="plus"
+      label={t("Send {value} to a download client", {
+        value: release.title ?? t("the release"),
+      })}
+      busy={grab.isPending}
+      onClick={() => grab.mutate(undefined)}
+    />
+  );
 }
 
 function Flags({ release }: { release: ReleaseResource }) {
@@ -65,7 +91,16 @@ function Flags({ release }: { release: ReleaseResource }) {
   return (
     <span className="inline-flex flex-wrap gap-1 max-md:justify-end">
       {flags.map((flag) => (
-        <Badge key={flag} tone={flag === "freeleech" || flag === "doubleupload" ? "ok" : flag === "internal" || flag === "exclusive" ? "accent" : "neutral"}>
+        <Badge
+          key={flag}
+          tone={
+            flag === "freeleech" || flag === "doubleupload"
+              ? "ok"
+              : flag === "internal" || flag === "exclusive"
+                ? "accent"
+                : "neutral"
+          }
+        >
           {FLAG_LABEL[flag] ?? flag}
         </Badge>
       ))}
@@ -101,7 +136,14 @@ function Results({ view }: { view: SearchView }) {
   const results = useQuery(searchQuery(view));
   const [sort, setSort] = useState<Sort>("seeders");
   if (results.isPending) return <Loading label={t("Searching the indexers")} />;
-  if (results.isError) return <ErrorState title={t("The search could not be made.")} error={results.error} onRetry={() => void results.refetch()} />;
+  if (results.isError)
+    return (
+      <ErrorState
+        title={t("The search could not be made.")}
+        error={results.error}
+        onRetry={() => void results.refetch()}
+      />
+    );
   const failures = results.data.indexers.filter((outcome) => outcome.error);
   const rows = sorted(results.data.releases, sort);
   const columns: Column<ReleaseResource>[] = [
@@ -111,31 +153,82 @@ function Results({ view }: { view: SearchView }) {
       primary: true,
       cell: (release) =>
         release.infoUrl ? (
-          <a href={release.infoUrl} target="_blank" rel="noreferrer noopener" className="text-accent underline-offset-2 hover:underline">
+          <a
+            href={release.infoUrl}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="text-accent underline-offset-2 hover:underline"
+          >
             {release.title}
           </a>
         ) : (
           release.title
         ),
     },
-    { id: "indexer", header: t("Indexer"), width: "8rem", cell: (release) => release.indexer },
-    { id: "age", header: t("Age"), width: "6rem", cell: (release) => releaseAge(release.ageHours) },
-    { id: "size", header: t("Size"), width: "6rem", align: "end", cell: (release) => (release.size ? formatBytes(release.size) : t("unknown")) },
+    {
+      id: "indexer",
+      header: t("Indexer"),
+      width: "8rem",
+      cell: (release) => release.indexer,
+    },
+    {
+      id: "age",
+      header: t("Age"),
+      width: "6rem",
+      cell: (release) => releaseAge(release.ageHours),
+    },
+    {
+      id: "size",
+      header: t("Size"),
+      width: "6rem",
+      align: "end",
+      cell: (release) =>
+        release.size ? formatBytes(release.size) : t("unknown"),
+    },
     {
       id: "peers",
       header: t("Seeders / leechers"),
       width: "8rem",
       align: "end",
-      cell: (release) => (release.protocol === "torrent" ? peersOf(release) : PROTOCOL_LABEL.usenet),
+      cell: (release) =>
+        release.protocol === "torrent"
+          ? peersOf(release)
+          : PROTOCOL_LABEL.usenet,
     },
-    { id: "grabs", header: t("Grabs"), width: "5rem", align: "end", cell: (release) => release.grabs ?? "", wideOnly: true },
-    { id: "flags", header: t("Flags"), width: "8rem", cell: (release) => <Flags release={release} /> },
-    { id: "categories", header: t("Categories"), cell: (release) => categoryNames(release), wideOnly: true },
+    {
+      id: "grabs",
+      header: t("Grabs"),
+      width: "5rem",
+      align: "end",
+      cell: (release) => release.grabs ?? "",
+      wideOnly: true,
+    },
+    {
+      id: "flags",
+      header: t("Flags"),
+      width: "8rem",
+      cell: (release) => <Flags release={release} />,
+    },
+    {
+      id: "categories",
+      header: t("Categories"),
+      cell: (release) => categoryNames(release),
+      wideOnly: true,
+    },
   ];
   return (
     <div className="flex flex-col gap-3">
       {failures.length > 0 ? (
-        <Banner tone="warn" title={failures.length === 1 ? t("One indexer could not be searched") : t("{length} indexers could not be searched", { length: failures.length })}>
+        <Banner
+          tone="warn"
+          title={
+            failures.length === 1
+              ? t("One indexer could not be searched")
+              : t("{length} indexers could not be searched", {
+                  length: failures.length,
+                })
+          }
+        >
           <ul>
             {failures.map((outcome) => (
               <li key={outcome.indexerId}>
@@ -148,10 +241,18 @@ function Results({ view }: { view: SearchView }) {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <p className="text-sm text-ink-muted" aria-live="polite">
           {tn("One release", "{count} releases", results.data.releases.length)}{" "}
-          {tn("from one indexer", "from {count} indexers", results.data.indexers.length)}
+          {tn(
+            "from one indexer",
+            "from {count} indexers",
+            results.data.indexers.length,
+          )}
         </p>
         <div className="w-48">
-          <SelectField label={t("Sort by")} value={sort} onChange={(event) => setSort(event.target.value as Sort)}>
+          <SelectField
+            label={t("Sort by")}
+            value={sort}
+            onChange={(event) => setSort(event.target.value as Sort)}
+          >
             <option value="seeders">{t("Seeders")}</option>
             <option value="age">{t("Newest")}</option>
             <option value="size">{t("Largest")}</option>
@@ -171,32 +272,38 @@ function Results({ view }: { view: SearchView }) {
           rowAt={(index) => rows[index]}
           resetKey={sort}
           actionsWidth="7rem"
-          rowKey={(release) => `${release.indexerId}:${release.guid ?? release.title ?? ""}`}
+          rowKey={(release) =>
+            `${release.indexerId}:${release.guid ?? release.title ?? ""}`
+          }
           actions={(release) => (
             <span className="inline-flex items-center">
               <GrabButton release={release} />
               {release.proxiedDownloadUrl ? (
-              <a
-                href={`${urlBase()}/api/v1/${release.proxiedDownloadUrl.replace(/^\/+/, "")}`}
-                className="inline-flex size-11 items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
-                aria-label={t("Download {value}", { value: release.title ?? t("the release") })}
-                title={t("Download")}
-                download
-              >
-                <Icon name="download" className="size-5" />
-              </a>
-            ) : release.magnetUrl ? (
-              <a
-                href={release.magnetUrl}
-                className="inline-flex size-11 items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
-                aria-label={t("Open the magnet link of {value}", { value: release.title ?? t("the release") })}
-                title={t("Magnet link")}
-              >
-                <Icon name="download" className="size-5" />
-              </a>
-            ) : (
-              <Badge>{t("No link")}</Badge>
-            )}
+                <a
+                  href={`${urlBase()}/api/v1/${release.proxiedDownloadUrl.replace(/^\/+/, "")}`}
+                  className="inline-flex size-11 items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
+                  aria-label={t("Download {value}", {
+                    value: release.title ?? t("the release"),
+                  })}
+                  title={t("Download")}
+                  download
+                >
+                  <Icon name="download" className="size-5" />
+                </a>
+              ) : release.magnetUrl ? (
+                <a
+                  href={release.magnetUrl}
+                  className="inline-flex size-11 items-center justify-center rounded-lg text-ink-muted hover:bg-canvas hover:text-ink"
+                  aria-label={t("Open the magnet link of {value}", {
+                    value: release.title ?? t("the release"),
+                  })}
+                  title={t("Magnet link")}
+                >
+                  <Icon name="download" className="size-5" />
+                </a>
+              ) : (
+                <Badge>{t("No link")}</Badge>
+              )}
             </span>
           )}
         />
@@ -213,35 +320,76 @@ export function SearchPage() {
   const [details, setDetails] = useState<SearchDetails>(NO_DETAILS);
   const [category, setCategory] = useState("");
   const [indexer, setIndexer] = useState("");
+  const [protocol, setProtocol] = useState<"" | "usenet" | "torrent">("");
   const [view, setView] = useState<SearchView | null>(null);
   const keys = DETAILS_OF[type];
-  const problems = new Map(keys.map((key) => [key, detailProblem(key, details[key])] as const).filter((entry): entry is [keyof SearchDetails, string] => entry[1] !== undefined));
+  const problems = new Map(
+    keys
+      .map((key) => [key, detailProblem(key, details[key])] as const)
+      .filter(
+        (entry): entry is [keyof SearchDetails, string] =>
+          entry[1] !== undefined,
+      ),
+  );
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (problems.size > 0) return;
     // Only what the kind of search takes is sent; what was typed for another kind stays in the form.
     const sent: SearchDetails = { ...NO_DETAILS };
     for (const key of keys) sent[key] = details[key].trim();
-    setView({ query: text.trim(), type, details: sent, categories: category ? [Number(category)] : [], indexers: indexer ? [Number(indexer)] : [] });
+    setView({
+      query: text.trim(),
+      type,
+      details: sent,
+      categories: category ? [Number(category)] : [],
+      indexers: indexer ? [Number(indexer)] : [],
+      protocol: protocol === "" ? null : protocol,
+    });
   };
   const enabled = (indexers.data ?? []).filter((item) => item.enable);
+  const offered = enabled.filter(
+    (item) => protocol === "" || item.protocol === protocol,
+  );
   return (
     <div className="flex flex-col gap-4">
-      <form role="search" aria-label={t("Search the indexers")} onSubmit={submit} className="flex flex-col gap-3" noValidate>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr_auto] lg:items-end">
-          <TextField label={t("Search for")} type="search" value={text} onChange={(event) => setText(event.target.value)} enterKeyHint="search" autoComplete="off" />
-          <SelectField label={t("Kind")} value={type} onChange={(event) => setType(event.target.value as SearchType)}>
+      <form
+        role="search"
+        aria-label={t("Search the indexers")}
+        onSubmit={submit}
+        className="flex flex-col gap-3"
+        noValidate
+      >
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr_1fr_auto] lg:items-end">
+          <TextField
+            label={t("Search for")}
+            type="search"
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            enterKeyHint="search"
+            autoComplete="off"
+          />
+          <SelectField
+            label={t("Kind")}
+            value={type}
+            onChange={(event) => setType(event.target.value as SearchType)}
+          >
             {TYPES.map((item) => (
               <option key={item.value} value={item.value}>
                 {item.label}
               </option>
             ))}
           </SelectField>
-          <SelectField label={t("Category")} value={category} onChange={(event) => setCategory(event.target.value)}>
+          <SelectField
+            label={t("Category")}
+            value={category}
+            onChange={(event) => setCategory(event.target.value)}
+          >
             <option value="">{t("All")}</option>
             {(categories.data ?? []).map((parent) => (
               <optgroup key={parent.id} label={parent.name}>
-                <option value={parent.id}>{t("{name}, all", { name: parent.name })}</option>
+                <option value={parent.id}>
+                  {t("{name}, all", { name: parent.name })}
+                </option>
                 {(parent.subCategories ?? []).map((child) => (
                   <option key={child.id} value={child.id}>
                     {child.name}
@@ -250,21 +398,57 @@ export function SearchPage() {
               </optgroup>
             ))}
           </SelectField>
-          <SelectField label={t("Indexer")} value={indexer} onChange={(event) => setIndexer(event.target.value)}>
+          <SelectField
+            label={t("Usenet or torrent")}
+            value={protocol}
+            onChange={(event) => {
+              const next =
+                event.target.value === "usenet" ||
+                event.target.value === "torrent"
+                  ? event.target.value
+                  : "";
+              setProtocol(next);
+              // An indexer of the other kind is no longer one to pick.
+              if (
+                next !== "" &&
+                enabled.find((item) => String(item.id) === indexer)
+                  ?.protocol !== next
+              )
+                setIndexer("");
+            }}
+          >
+            <option value="">{t("Both")}</option>
+            <option value="usenet">{t("Usenet (NZB)")}</option>
+            <option value="torrent">{t("Torrent")}</option>
+          </SelectField>
+          <SelectField
+            label={t("Indexer")}
+            value={indexer}
+            onChange={(event) => setIndexer(event.target.value)}
+          >
             <option value="">{t("Every enabled indexer")}</option>
-            {enabled.map((item) => (
+            {offered.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.name}
               </option>
             ))}
           </SelectField>
-          <Button variant="primary" icon="search" type="submit" disabled={problems.size > 0}>
+          <Button
+            variant="primary"
+            icon="search"
+            type="submit"
+            disabled={problems.size > 0}
+          >
             {t("Search")}
           </Button>
         </div>
         {keys.length > 0 ? (
           <fieldset className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            <legend className="mb-2 text-sm text-ink-muted">{t("Narrow the search; indexers that cannot search by a detail given here are asked by the text alone.")}</legend>
+            <legend className="mb-2 text-sm text-ink-muted">
+              {t(
+                "Narrow the search; indexers that cannot search by a detail given here are asked by the text alone.",
+              )}
+            </legend>
             {keys.map((key) => (
               <TextField
                 key={key}
@@ -273,7 +457,9 @@ export function SearchPage() {
                 inputMode={NUMERIC_DETAILS.has(key) ? "numeric" : undefined}
                 value={details[key]}
                 error={problems.get(key)}
-                onChange={(event) => setDetails({ ...details, [key]: event.target.value })}
+                onChange={(event) =>
+                  setDetails({ ...details, [key]: event.target.value })
+                }
                 autoComplete="off"
                 autoCapitalize="none"
                 enterKeyHint="search"
@@ -290,7 +476,9 @@ export function SearchPage() {
         </EmptyState>
       ) : (
         <EmptyState icon="search" title={t("Search every indexer at once")}>
-          {t("Leave the search empty to see what the indexers added most recently.")}
+          {t(
+            "Leave the search empty to see what the indexers added most recently.",
+          )}
         </EmptyState>
       )}
     </div>

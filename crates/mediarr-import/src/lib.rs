@@ -241,7 +241,7 @@ impl mediarr_core::commands::CommandHandler for TitleSearch {
         let mut grabbed = 0;
         for version in detail.title.versions.iter().filter(|v| asked.is_empty() || asked.contains(&v.id)) {
             let request =
-                SearchRequest { title_id, version_id: Some(version.id), item_ids: item_ids.clone() };
+                SearchRequest { title_id, version_id: Some(version.id), item_ids: item_ids.clone(), protocol: None };
             let result = search.automatic(&request, source).await.map_err(|e| e.to_string())?;
             grabbed += result.grabbed.len();
         }

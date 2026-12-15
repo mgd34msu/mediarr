@@ -5,20 +5,47 @@
 import { queryOptions } from "@tanstack/react-query";
 import { apiGet } from "./api";
 import { withQuery } from "./queries";
-import type { MigrationAccess, MigrationLiveSource, MigrationRunDetail, MigrationRunSummary, MigrationSourceApp, MigrationStatus } from "./shapes";
+import type {
+  MigrationAccess,
+  MigrationLiveSource,
+  MigrationRunDetail,
+  MigrationRunSummary,
+  MigrationSourceApp,
+  MigrationStatus,
+} from "./shapes";
 import { t } from "@/lib/i18n";
 
 export const migrationStatusQuery = () =>
-  queryOptions({ queryKey: ["migration", "status"], queryFn: ({ signal }) => apiGet<MigrationStatus>("/migration/status", signal) });
+  queryOptions({
+    queryKey: ["migration", "status"],
+    queryFn: ({ signal }) =>
+      apiGet<MigrationStatus>("/migration/status", signal),
+  });
 
 export const migrationLiveSourcesQuery = () =>
-  queryOptions({ queryKey: ["migration", "live"], queryFn: ({ signal }) => apiGet<MigrationLiveSource[]>("/migration/live-source", signal), staleTime: Infinity });
+  queryOptions({
+    queryKey: ["migration", "live"],
+    queryFn: ({ signal }) =>
+      apiGet<MigrationLiveSource[]>("/migration/live-source", signal),
+    staleTime: Infinity,
+  });
 
 export const migrationRunsQuery = (limit = 50) =>
-  queryOptions({ queryKey: ["migrationRun", "list", limit], queryFn: ({ signal }) => apiGet<MigrationRunSummary[]>(withQuery("/migration/run", { limit }), signal) });
+  queryOptions({
+    queryKey: ["migrationRun", "list", limit],
+    queryFn: ({ signal }) =>
+      apiGet<MigrationRunSummary[]>(
+        withQuery("/migration/run", { limit }),
+        signal,
+      ),
+  });
 
 export const migrationRunQuery = (id: number) =>
-  queryOptions({ queryKey: ["migrationRun", "one", id], queryFn: ({ signal }) => apiGet<MigrationRunDetail>(`/migration/run/${id}`, signal) });
+  queryOptions({
+    queryKey: ["migrationRun", "one", id],
+    queryFn: ({ signal }) =>
+      apiGet<MigrationRunDetail>(`/migration/run/${id}`, signal),
+  });
 
 export const APP_LABEL: Record<MigrationSourceApp, string> = {
   radarr: t("Radarr"),
@@ -31,13 +58,27 @@ export const APP_LABEL: Record<MigrationSourceApp, string> = {
 };
 
 export const APP_HELP: Record<MigrationSourceApp, string> = {
-  radarr: t("Movies, their files, profiles, custom formats, indexers, download clients, lists, history and blocklist"),
-  sonarr: t("Series, episodes, their files, profiles, release profiles, indexers, download clients, lists, history and blocklist"),
-  lidarr: t("Artists, albums, tracks, their files, metadata profiles, indexers, download clients, lists, history and blocklist"),
-  prowlarr: t("Indexers, proxies and app profiles; these take the place of the indexers the other installs have"),
-  bazarr: t("Subtitle settings, language profiles, providers and the subtitle history of each file"),
-  jellyseerr: t("Users and their permissions, requests, issues, request settings and media server connections"),
-  overseerr: t("Users and their permissions, requests, issues, request settings and media server connections"),
+  radarr: t(
+    "Movies, their files, profiles, custom formats, indexers, download clients, lists, history and blocklist",
+  ),
+  sonarr: t(
+    "Series, episodes, their files, profiles, release profiles, indexers, download clients, lists, history and blocklist",
+  ),
+  lidarr: t(
+    "Artists, albums, tracks, their files, metadata profiles, indexers, download clients, lists, history and blocklist",
+  ),
+  prowlarr: t(
+    "Indexers, proxies and app profiles; these take the place of the indexers the other installs have",
+  ),
+  bazarr: t(
+    "Subtitle settings, language profiles, providers and the subtitle history of each file",
+  ),
+  jellyseerr: t(
+    "Users and their permissions, requests, issues, request settings and media server connections",
+  ),
+  overseerr: t(
+    "Users and their permissions, requests, issues, request settings and media server connections",
+  ),
 };
 
 export const ACCESS_LABEL: Record<MigrationAccess, string> = {
@@ -66,23 +107,63 @@ export interface SourceDraft {
 }
 
 /** What is missing from a draft before it can be part of a plan; empty when nothing. */
+/** The port each application listens on unless told otherwise. */
+export const DEFAULT_PORT: Record<MigrationSourceApp, number> = {
+  radarr: 7878,
+  sonarr: 8989,
+  lidarr: 8686,
+  prowlarr: 9696,
+  bazarr: 6767,
+  jellyseerr: 5055,
+  overseerr: 5055,
+};
+
+/** Whether the text is an address, with or without http:// or https://; without, Mediarr tries https and then http. */
+export function isAddress(raw: string): boolean {
+  const given = raw.trim();
+  if (given === "" || /\s/.test(given)) return false;
+  const schemed = /^[a-z][a-z0-9+.-]*:\/\//i.test(given);
+  try {
+    const url = new URL(schemed ? given : `https://${given}`);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      url.hostname !== ""
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function draftProblem(draft: SourceDraft): string {
-  if (draft.instance.length > 60 || !/^[A-Za-z0-9_-]*$/.test(draft.instance)) return t("The instance name is at most 60 letters, digits, dashes and underscores, such as 4k or anime.");
+  if (draft.instance.length > 60 || !/^[A-Za-z0-9_-]*$/.test(draft.instance))
+    return t(
+      "The instance name is at most 60 letters, digits, dashes and underscores, such as 4k or anime.",
+    );
   switch (draft.mode) {
     case "api":
-      if (!/^https?:\/\/\S+$/i.test(draft.url.trim())) return t("The address starts with http:// or https://.");
+      if (draft.url.trim() === "") return t("Give the install's address.");
+      if (!isAddress(draft.url))
+        return t("This is not an address, such as 192.168.0.10:{port}.", {
+          port: DEFAULT_PORT[draft.app],
+        });
       if (draft.apiKey.trim() === "") return t("The API key is needed.");
       return "";
     case "live":
       return draft.liveEnv === "" ? t("Choose an entry of .env.live.") : "";
     case "sqlite":
-      return draft.sqlitePath.trim() === "" ? t("Give the path of the database copy.") : "";
+      return draft.sqlitePath.trim() === ""
+        ? t("Give the path of the database copy.")
+        : "";
   }
 }
 
 /** How a run's counts read in one line. */
 export function runLine(run: MigrationRunSummary): string {
-  const parts = [`${run.imported} imported`, `${run.merged} merged`, `${run.skipped} skipped`];
+  const parts = [
+    `${run.imported} imported`,
+    `${run.merged} merged`,
+    `${run.skipped} skipped`,
+  ];
   if (run.failed > 0) parts.push(`${run.failed} failed`);
   return parts.join(", ");
 }
