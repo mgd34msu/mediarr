@@ -1,5 +1,11 @@
 # Mediarr
 
+> [!WARNING]
+> **Mediarr is a work in progress.** It runs, and most of what is listed below works, but it has
+> not been used for long on real libraries, there are no published releases yet, and things will
+> change and break between versions. Keep your existing setup running alongside it, and use
+> safe mode (which an import from your existing apps turns on) until you trust it.
+
 Mediarr is one self-hosted application for a library of movies, series and music. It finds
 releases through your indexers and sends them to your download clients. It then imports and
 renames what finishes, and fetches subtitles. The people you share the library with can request
@@ -19,6 +25,14 @@ Mediarr runs on your network and works for you only:
   your machine.
 - **It talks only to what you set up:** your indexers, download clients, media servers,
   notification targets, and the metadata sources and lists you use.
+
+## Why
+
+I was tired of keeping track of the same library across five or six apps: each with its own
+settings, its own queue, its own idea of what a title is, and its own way of failing. I also
+wanted to host as much as possible myself, on my own network, instead of depending on other
+people's servers. That is why Mediarr can keep whole local copies of TMDB and TVmaze, talks to
+your own MusicBrainz server, and never phones home.
 
 ## What it does
 
