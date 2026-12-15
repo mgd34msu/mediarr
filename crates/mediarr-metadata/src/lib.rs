@@ -34,6 +34,7 @@ pub mod images;
 pub mod limiter;
 pub mod merge;
 pub mod migrations;
+pub mod mirror;
 pub mod model;
 pub mod needs;
 pub mod provider;
@@ -132,6 +133,13 @@ impl Extension for Metadata {
         .map_err(|error| mediarr_core::Error::Internal(error.to_string()))?;
         core.commands().register(Arc::new(tasks::RefreshCommand(gateway.clone())))?;
         core.commands().register(Arc::new(tasks::PurgeCommand(gateway.clone())))?;
+        core.settings().register::<mirror::CopySettings>();
+        core.commands().register(Arc::new(mirror::SyncCommand(gateway.clone())))?;
+        // Each copy is updated when it is due; the hourly run looks which are.
+        core.scheduler().register(
+            TaskDefinition::every(mirror::SYNC, Duration::from_secs(3600)).min(Duration::from_secs(900)),
+        )?;
+        core.health().register(Arc::new(mirror::CopyBehindCheck(gateway.clone())));
         core.housekeeping().register(Arc::new(tasks::CacheJob(gateway.clone())));
         // Answers past their time are asked for again in the background, so that what the
         // library shows stays current and is there when a provider cannot be reached.

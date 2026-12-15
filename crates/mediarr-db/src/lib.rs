@@ -18,6 +18,7 @@
 
 mod backup;
 pub mod cleanup;
+pub mod copy;
 mod instance;
 mod source;
 mod time;

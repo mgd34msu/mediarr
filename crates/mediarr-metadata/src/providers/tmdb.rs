@@ -25,7 +25,7 @@ use crate::provider::{
     SeriesDetails,
 };
 
-const API: &str = "https://api.themoviedb.org/3";
+pub(crate) const API: &str = "https://api.themoviedb.org/3";
 const PICTURES: &str = "https://image.tmdb.org/t/p/original";
 const ID: &str = "tmdb";
 const LANGUAGE: &str = "en-US";
@@ -40,6 +40,8 @@ static INFO: Info = Info {
         // Version 4 serves the lists of a user's account, read with that user's own token.
         Host::api("api.themoviedb.org", "/4"),
         Host::images("image.tmdb.org"),
+        // The daily lists of every title, read for the local copy.
+        Host::api("files.tmdb.org", "/p/exports"),
     ],
     credentials: &[Credential { name: "apiKey", label: "API key or API read access token", required: true }],
     limit: Limit::new(20, Duration::from_secs(1), "chosen here: TMDB documents a bound of about 50 a second"),
@@ -362,7 +364,7 @@ fn path(kind: Kind) -> Result<&'static str> {
     }
 }
 
-fn movie_ask(id: &str) -> Result<Ask> {
+pub(crate) fn movie_ask(id: &str) -> Result<Ask> {
     Ok(Ask::get(API, &["movie", id])?
         .query("language", LANGUAGE)
         .query(
@@ -372,7 +374,7 @@ fn movie_ask(id: &str) -> Result<Ask> {
         .query("include_image_language", "en,null"))
 }
 
-fn series_ask(id: &str) -> Result<Ask> {
+pub(crate) fn series_ask(id: &str) -> Result<Ask> {
     Ok(Ask::get(API, &["tv", id])?
         .query("language", LANGUAGE)
         .query(
@@ -380,6 +382,16 @@ fn series_ask(id: &str) -> Result<Ask> {
             "alternative_titles,aggregate_credits,content_ratings,external_ids,images,keywords,translations",
         )
         .query("include_image_language", "en,null"))
+}
+
+/// The request for one season of a series, with its episodes.
+pub(crate) fn season_ask(id: &str, number: i64) -> Result<Ask> {
+    Ok(Ask::get(API, &["tv", id, "season", &number.to_string()])?.query("language", LANGUAGE))
+}
+
+/// The request for TMDB's configuration: where its pictures are.
+pub(crate) fn configuration_ask() -> Result<Ask> {
+    Ask::get(API, &["configuration"])
 }
 
 /// The request that finds titles by an identifier of another provider.
@@ -411,7 +423,7 @@ impl Provider for Tmdb {
     }
 
     async fn test(&self, session: &Session) -> Result<String> {
-        let configuration = session.json(Class::Details, Ask::get(API, &["configuration"])?).await?;
+        let configuration = session.json(Class::Details, configuration_ask()?).await?;
         match text(&configuration["images"], "secure_base_url") {
             Some(base) => Ok(format!("TMDB accepted the key and serves pictures from {base}")),
             None => Err(Error::unexpected(INFO.name, "its configuration names no picture host")),
@@ -527,8 +539,7 @@ impl SeriesDetails for Tmdb {
         let found = session.json(Class::Details, series_ask(&id)?).await?;
         let mut seasons = Vec::new();
         for number in each(&found, "seasons").filter_map(|season| int(season, "season_number")) {
-            let ask = Ask::get(API, &["tv", &id, "season", &number.to_string()])?.query("language", LANGUAGE);
-            match session.json(Class::Children, ask).await {
+            match session.json(Class::Children, season_ask(&id, number)?).await {
                 Ok(season) => seasons.push(season),
                 // A season that is listed and then not there has no episodes to give.
                 Err(Error::NotFound(_)) => {}

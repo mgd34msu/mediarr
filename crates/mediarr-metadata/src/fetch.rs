@@ -48,6 +48,8 @@ use crate::settings::MetadataSettings;
 const LONGEST_KEY: usize = 1500;
 /// The largest body that is read from a provider.
 const LARGEST_BODY: usize = 32 * 1024 * 1024;
+/// The largest body read for a local copy: TMDB's daily lists of every title.
+const LARGEST_COPY_BODY: usize = 512 * 1024 * 1024;
 /// How long one request may take.
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long to stay away after a 429 that does not say.
@@ -416,6 +418,8 @@ pub(crate) struct Shared {
     pub store: Store,
     pub events: EventBus,
     pub settings: SettingsStore,
+    /// The local copies of sources, asked before the cache and the source.
+    pub copies: Arc<crate::mirror::Copies>,
 }
 
 impl Shared {
@@ -600,6 +604,16 @@ impl Session {
             self.note(&fetched);
             return Ok(fetched);
         }
+        match self.shared.copies.answer(self.runtime.id(), &key).await {
+            crate::mirror::Answer::Body(body, fetched_at) => {
+                let fetched = Fetched { body: Arc::from(body), fetched_at, stale_since: None };
+                self.note(&fetched);
+                return Ok(fetched);
+            }
+            crate::mirror::Answer::Missing(what) => return Err(Error::NotFound(what)),
+            crate::mirror::Answer::Failed(error) => return Err(error),
+            crate::mirror::Answer::Pass => {}
+        }
         let cached = self.shared.store.get(self.runtime.id(), &key).await?;
         let now = mediarr_db::now();
         if let Some(row) = &cached
@@ -612,6 +626,7 @@ impl Session {
         match self.ask_provider(class, &ask, &key, cached.as_ref()).await {
             Ok(fetched) => {
                 self.note(&fetched);
+                self.shared.copies.keep(self.runtime.id(), &key, &fetched.body).await;
                 Ok(fetched)
             }
             Err(Error::NotFound(what)) => Err(Error::NotFound(what)),
@@ -819,12 +834,17 @@ impl Session {
         }
     }
 
-    async fn body(&self, mut response: mediarr_http::Response) -> Result<String> {
+    async fn body(&self, response: mediarr_http::Response) -> Result<String> {
+        let bytes = self.bytes(response, LARGEST_BODY).await?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    async fn bytes(&self, mut response: mediarr_http::Response, largest: usize) -> Result<Vec<u8>> {
         let mut bytes: Vec<u8> = Vec::new();
         loop {
             match response.chunk().await {
                 Ok(Some(chunk)) => {
-                    if bytes.len() + chunk.len() > LARGEST_BODY {
+                    if bytes.len() + chunk.len() > largest {
                         return Err(self.unexpected("the answer is larger than any answer should be"));
                     }
                     bytes.extend_from_slice(&chunk);
@@ -840,7 +860,64 @@ impl Session {
                 }
             }
         }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(bytes)
+    }
+
+    /// One GET for a local copy: within the provider's rate limit, signed when `sign` is
+    /// set, and neither read from nor written to the cache. A refusal to go faster is waited
+    /// out; a connection that fails is tried a few times. The body as it came.
+    pub(crate) async fn fetch_raw(&self, ask: &Ask, sign: bool) -> Result<Vec<u8>> {
+        let covered = self.runtime.provider.info().hosts.iter().any(|host| host.covers(ask.host()));
+        if !covered || ask.url.scheme() != "https" {
+            return Err(Error::Internal(format!("{} is not a host of {}", ask.host(), self.name())));
+        }
+        let mut failures: u32 = 0;
+        loop {
+            let signed = if sign { self.runtime.provider.sign(self, ask.clone()).await? } else { ask.clone() };
+            self.wait(Duration::from_secs(120)).await?;
+            // TMDB's lists of every title are large; they get the time they need.
+            let request = self.request(Request::get(signed.url.as_str()), &signed)?.timeout(Duration::from_secs(900));
+            let response = match self.shared.http.execute(request).await {
+                Ok(response) => response,
+                Err(error) => {
+                    failures += 1;
+                    if failures >= 4 {
+                        return Err(Error::Unreachable {
+                            provider: self.name(),
+                            detail: self.runtime.redact(&error.to_string()),
+                        });
+                    }
+                    tokio::time::sleep(Duration::from_secs(5 * u64::from(failures))).await;
+                    continue;
+                }
+            };
+            let status = response.status();
+            if status.is_success() {
+                return self.bytes(response, LARGEST_COPY_BODY).await;
+            }
+            if status == StatusCode::NOT_FOUND || status == StatusCode::GONE {
+                return Err(Error::NotFound(format!("{} at {}", ask.key(), self.name())));
+            }
+            if status == StatusCode::UNAUTHORIZED {
+                return Err(Error::KeyRejected { provider: self.name() });
+            }
+            let retry_after = response
+                .headers()
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok())
+                .and_then(retry_after);
+            if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+                failures += 1;
+                if failures >= 6 {
+                    return Err(self.unexpected(format!("it answered {status}")));
+                }
+                let wait = retry_after.unwrap_or(UNSAID_RETRY * failures);
+                self.runtime.limiter.hold(wait);
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            return Err(self.unexpected(format!("it answered {status}")));
+        }
     }
 
     /// One POST of `body` as JSON to a provider address, signed like any request of the

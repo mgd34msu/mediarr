@@ -19829,6 +19829,187 @@
         }
       }
     },
+    "/metadata/copies": {
+      "get": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "The local copies of metadata sources: how each is read, how far it is, how big it is.",
+        "operationId": "listMetadataCopies",
+        "responses": {
+          "200": {
+            "description": "Every source that can be copied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MetadataCopyStatus"
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/copies/{source}": {
+      "delete": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "Deletes a copy: its file is removed, and the copy is read again from the start at its\nnext update, unless it is set to live.",
+        "operationId": "deleteMetadataCopy",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "description": "tmdb, tvmaze, thexem or animelists",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The copy is gone"
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metadata/copies/{source}/update": {
+      "post": {
+        "tags": [
+          "Metadata"
+        ],
+        "summary": "Queues an update of one copy now, whether it is due or not. A copy that is being updated\nalready goes on with that update.",
+        "operationId": "updateMetadataCopy",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "description": "tmdb, tvmaze, thexem or animelists",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The queued command",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Command"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`refused`: the request was made by a page of another site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/metadata/image": {
       "get": {
         "tags": [
@@ -43007,6 +43188,39 @@
           }
         }
       },
+      "CopyMode": {
+        "type": "string",
+        "description": "How a source is read.",
+        "enum": [
+          "live",
+          "localFirst",
+          "localOnly"
+        ]
+      },
+      "CopyProgress": {
+        "type": "object",
+        "description": "How far an update has come, for the status.",
+        "required": [
+          "phase",
+          "done",
+          "total"
+        ],
+        "properties": {
+          "phase": {
+            "type": "string"
+          },
+          "done": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "CredentialStatus": {
         "type": "object",
         "description": "One credential of a provider, as far as anyone outside the gateway may know it.",
@@ -53135,6 +53349,164 @@
           }
         }
       },
+      "MetadataCopySettings": {
+        "type": "object",
+        "description": "The settings of the local copies.",
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "The folder the copies are kept in; `copies` in the data directory when empty.",
+            "default": ""
+          },
+          "tmdb": {
+            "$ref": "#/components/schemas/TmdbCopy",
+            "default": {
+              "includeAdult": false,
+              "mode": "localFirst",
+              "movieMinPopularity": 3.0,
+              "paused": false,
+              "seriesMinPopularity": 3.0,
+              "updateHours": 24
+            }
+          },
+          "tvmaze": {
+            "$ref": "#/components/schemas/TvmazeCopy",
+            "default": {
+              "minWeight": 0,
+              "mode": "localFirst",
+              "paused": false,
+              "updateHours": 24
+            }
+          },
+          "thexem": {
+            "$ref": "#/components/schemas/WholeCopy",
+            "default": {
+              "mode": "localOnly",
+              "paused": false,
+              "updateHours": 24
+            }
+          },
+          "animelists": {
+            "$ref": "#/components/schemas/WholeCopy",
+            "default": {
+              "mode": "localOnly",
+              "paused": false,
+              "updateHours": 24
+            }
+          },
+          "musicbrainz": {
+            "$ref": "#/components/schemas/MusicBrainzCopy",
+            "default": {
+              "mode": "live",
+              "server": ""
+            }
+          }
+        }
+      },
+      "MetadataCopyStatus": {
+        "type": "object",
+        "description": "One copy as it is shown.",
+        "required": [
+          "source",
+          "name",
+          "mode",
+          "ready",
+          "paused",
+          "progress",
+          "items",
+          "completeItems",
+          "documents",
+          "sizeBytes",
+          "path",
+          "lastUpdate",
+          "nextUpdate",
+          "lastError",
+          "lastResult"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/CopyMode"
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "Filled once at least: what it lacks is then really not there."
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "progress": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CopyProgress",
+                "description": "An update is running."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Titles in the index."
+          },
+          "completeItems": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Titles whose full answers are in the copy."
+          },
+          "documents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Answers kept."
+          },
+          "sizeBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The file of the copy; none for MusicBrainz, which is a server."
+          },
+          "lastUpdate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "nextUpdate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastResult": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the last update did."
+          }
+        }
+      },
       "MetadataFieldOption": {
         "type": "object",
         "description": "One choice of a field that takes one of a fixed set of values.",
@@ -54659,6 +55031,21 @@
           }
         },
         "additionalProperties": false
+      },
+      "MusicBrainzCopy": {
+        "type": "object",
+        "description": "MusicBrainz, read from a MusicBrainz server of the user's own.",
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/CopyMode",
+            "default": "live"
+          },
+          "server": {
+            "type": "string",
+            "description": "The address of the server, such as `http://192.168.0.10:5000`. Its web service is\nread at `/ws/2` below it.",
+            "default": ""
+          }
+        }
       },
       "NamingColonReplacement": {
         "type": "string",
@@ -64107,6 +64494,45 @@
           }
         }
       },
+      "TmdbCopy": {
+        "type": "object",
+        "description": "The TMDB copy.",
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/CopyMode",
+            "default": "localFirst"
+          },
+          "movieMinPopularity": {
+            "type": "number",
+            "format": "double",
+            "description": "Movies whose popularity in TMDB's daily export is at least this are copied whole; 0\ncopies every movie. Others are kept once they are looked up.",
+            "default": 3.0
+          },
+          "seriesMinPopularity": {
+            "type": "number",
+            "format": "double",
+            "description": "The same for series.",
+            "default": 3.0
+          },
+          "includeAdult": {
+            "type": "boolean",
+            "description": "Adult titles are copied too.",
+            "default": false
+          },
+          "updateHours": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Hours between updates.",
+            "default": 24,
+            "minimum": 0
+          },
+          "paused": {
+            "type": "boolean",
+            "description": "The update does not run.",
+            "default": false
+          }
+        }
+      },
       "TokenEncryptionResult": {
         "type": "object",
         "description": "What a run of the token encryption did.",
@@ -65331,6 +65757,33 @@
           "daily",
           "anime"
         ]
+      },
+      "TvmazeCopy": {
+        "type": "object",
+        "description": "The TVmaze copy.",
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/CopyMode",
+            "default": "localFirst"
+          },
+          "minWeight": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Shows whose weight at TVmaze (0 to 100, how much they are followed) is at least this\nare copied whole, with their episodes; 0 copies every show. Every show is in the index.",
+            "default": 0,
+            "minimum": 0
+          },
+          "updateHours": {
+            "type": "integer",
+            "format": "int32",
+            "default": 24,
+            "minimum": 0
+          },
+          "paused": {
+            "type": "boolean",
+            "default": false
+          }
+        }
       },
       "UnmappedFolder": {
         "type": "object",
@@ -66605,6 +67058,26 @@
           },
           "template": {
             "type": "string"
+          }
+        }
+      },
+      "WholeCopy": {
+        "type": "object",
+        "description": "A source that is copied whole: TheXEM, the anime lists.",
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/CopyMode",
+            "default": "localOnly"
+          },
+          "updateHours": {
+            "type": "integer",
+            "format": "int32",
+            "default": 24,
+            "minimum": 0
+          },
+          "paused": {
+            "type": "boolean",
+            "default": false
           }
         }
       },

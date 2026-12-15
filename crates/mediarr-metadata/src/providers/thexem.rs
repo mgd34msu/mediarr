@@ -48,11 +48,29 @@ fn data(answer: Value) -> Result<Option<Value>> {
     Ok(answer.get("data").cloned())
 }
 
-async fn mapped(session: &Session) -> Result<Vec<String>> {
-    let answer =
-        session.json(Class::SceneMapping, Ask::get(API, &["havemap"])?.query("origin", "tvdb")).await?;
+/// The request for the list of series TheXEM has numbering for.
+pub(crate) fn havemap_ask() -> Result<Ask> {
+    Ok(Ask::get(API, &["havemap"])?.query("origin", "tvdb"))
+}
+
+/// The request for the numbering of one series.
+pub(crate) fn all_ask(id: &str) -> Result<Ask> {
+    Ok(Ask::get(API, &["all"])?.query("id", id).query("origin", "tvdb"))
+}
+
+/// The request for the scene names of every series.
+pub(crate) fn names_ask() -> Result<Ask> {
+    Ok(Ask::get(API, &["allNames"])?.query("origin", "tvdb").query("seasonNumbers", "1"))
+}
+
+/// The series of an answer of `havemap`.
+pub(crate) fn mapped_ids(answer: Value) -> Result<Vec<String>> {
     let listed = data(answer)?.unwrap_or_default();
     Ok(listed.as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_string)).collect())
+}
+
+async fn mapped(session: &Session) -> Result<Vec<String>> {
+    mapped_ids(session.json(Class::SceneMapping, havemap_ask()?).await?)
 }
 
 #[async_trait::async_trait]
@@ -83,8 +101,7 @@ impl SceneMappings for TheXem {
         if !mapped(session).await?.contains(&id) {
             return Ok(Vec::new());
         }
-        let ask = Ask::get(API, &["all"])?.query("id", &id).query("origin", "tvdb");
-        let Some(listed) = data(session.json(Class::SceneMapping, ask).await?)? else {
+        let Some(listed) = data(session.json(Class::SceneMapping, all_ask(&id)?).await?)? else {
             return Ok(Vec::new());
         };
         Ok(listed
@@ -108,8 +125,7 @@ impl SceneMappings for TheXem {
     /// The names TheXEM lists for the series, each with the season it is used for.
     async fn scene_names(&self, session: &Session, id: &str) -> Result<Vec<SceneName>> {
         let id = number_id("TVDB", id)?;
-        let ask = Ask::get(API, &["allNames"])?.query("origin", "tvdb").query("seasonNumbers", "1");
-        let Some(all) = data(session.json(Class::SceneMapping, ask).await?)? else {
+        let Some(all) = data(session.json(Class::SceneMapping, names_ask()?).await?)? else {
             return Ok(Vec::new());
         };
         let mut names = Vec::new();

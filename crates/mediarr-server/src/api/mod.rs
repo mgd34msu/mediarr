@@ -128,6 +128,7 @@ application's own pages and from programs; a page of another site gets `403`, co
         mediarr_core::tokens::TokenEncryptionSettings,
         mediarr_downloads::settings::DownloadHandling,
         mediarr_indexers::service::IndexerSettings,
+        mediarr_metadata::mirror::CopySettings,
         mediarr_releases::decision::DecisionSettings,
         mediarr_users::settings::AuthSettings,
         mediarr_users::settings::MediaRequestSettings,
@@ -267,6 +268,9 @@ pub fn described() -> OpenApiRouter<Core> {
         .routes(routes!(metadata::cache))
         .routes(routes!(metadata::purge))
         .routes(routes!(metadata::refresh))
+        .routes(routes!(metadata::copies))
+        .routes(routes!(metadata::update_copy))
+        .routes(routes!(metadata::delete_copy))
         .routes(routes!(downloads::kinds))
         .routes(routes!(downloads::list_clients, downloads::create_client))
         .routes(routes!(downloads::get_client, downloads::update_client, downloads::delete_client))

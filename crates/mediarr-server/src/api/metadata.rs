@@ -16,6 +16,7 @@ use mediarr_metadata::model::{
     Album, AnimeEntry, Artist, Credit, Freshness, Hit, Image, Movie, SceneName, SceneNumber, Series,
 };
 use mediarr_metadata::provider::Scope;
+use mediarr_metadata::mirror::{CopyStatus, SYNC as COPY_SYNC};
 use mediarr_metadata::tasks::{PURGE, PurgeRequest, REFRESH, RefreshRequest};
 use mediarr_metadata::{Error, Gateway};
 
@@ -662,4 +663,71 @@ pub async fn refresh(
     let body = serde_json::to_value(&request).map_err(|e| mediarr_core::Error::Internal(e.to_string()))?;
     let command = core.commands().push(REFRESH, body, Priority::Normal, Trigger::Manual).await?;
     Ok((StatusCode::CREATED, Json(command)))
+}
+
+// ----- local copies ----------------------------------------------------------------------------
+
+/// The local copies of metadata sources: how each is read, how far it is, how big it is.
+#[utoipa::path(
+    get,
+    path = "/metadata/copies",
+    operation_id = "listMetadataCopies",
+    tag = "Metadata",
+    responses(
+        (status = 200, description = "Every source that can be copied", body = Vec<CopyStatus>),
+        answers::Internal
+    )
+)]
+pub async fn copies(State(core): State<Core>) -> ApiResult<Vec<CopyStatus>> {
+    Ok(Json(gateway(&core)?.copies().statuses().await))
+}
+
+/// Queues an update of one copy now, whether it is due or not. A copy that is being updated
+/// already goes on with that update.
+#[utoipa::path(
+    post,
+    path = "/metadata/copies/{source}/update",
+    operation_id = "updateMetadataCopy",
+    tag = "Metadata",
+    params(("source" = String, Path, description = "tmdb, tvmaze, thexem or animelists")),
+    responses(
+        (status = 201, description = "The queued command", body = Command),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::Conflict,
+        answers::Internal
+    )
+)]
+pub async fn update_copy(
+    State(core): State<Core>,
+    Path(source): Path<String>,
+) -> Result<(StatusCode, Json<Command>), ApiError> {
+    if !matches!(source.as_str(), "tmdb" | "tvmaze" | "thexem" | "animelists") {
+        return Err(ApiError::not_found(format!("there is no local copy of {source}")));
+    }
+    let body = serde_json::json!({ "source": source });
+    let command = core.commands().push(COPY_SYNC, body, Priority::Normal, Trigger::Manual).await?;
+    Ok((StatusCode::CREATED, Json(command)))
+}
+
+/// Deletes a copy: its file is removed, and the copy is read again from the start at its
+/// next update, unless it is set to live.
+#[utoipa::path(
+    delete,
+    path = "/metadata/copies/{source}",
+    operation_id = "deleteMetadataCopy",
+    tag = "Metadata",
+    params(("source" = String, Path, description = "tmdb, tvmaze, thexem or animelists")),
+    responses(
+        (status = 204, description = "The copy is gone"),
+        answers::Invalid,
+        answers::OtherSite,
+        answers::NotFound,
+        answers::Internal
+    )
+)]
+pub async fn delete_copy(State(core): State<Core>, Path(source): Path<String>) -> Result<StatusCode, ApiError> {
+    gateway(&core)?.copies().delete(&source).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

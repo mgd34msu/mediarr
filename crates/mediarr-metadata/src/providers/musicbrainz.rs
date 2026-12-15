@@ -24,7 +24,7 @@ use crate::model::{
 use crate::needs::Kind;
 use crate::provider::{Host, Info, Lookup, MusicDetails, Provider, Query, Scope, Search};
 
-const API: &str = "https://musicbrainz.org/ws/2";
+pub(crate) const API: &str = "https://musicbrainz.org/ws/2";
 const ID: &str = "musicbrainz";
 /// The most entries one page of a list has.
 const PAGE: usize = 100;

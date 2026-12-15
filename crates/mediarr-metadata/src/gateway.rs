@@ -301,6 +301,7 @@ impl Gateway {
         }
         let gateway = Self {
             shared: Arc::new(Shared {
+                copies: Arc::new(crate::mirror::Copies::new(parts.settings.clone(), parts.fs.clone(), parts.http.clone())),
                 http: parts.http,
                 store: Store::new(parts.db.clone()),
                 db: parts.db,

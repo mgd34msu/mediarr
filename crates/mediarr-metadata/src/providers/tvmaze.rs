@@ -18,7 +18,7 @@ use crate::model::{
 use crate::needs::Kind;
 use crate::provider::{CrossReferences, Host, Info, Lookup, Provider, Query, Search, SeriesDetails};
 
-const API: &str = "https://api.tvmaze.com";
+pub(crate) const API: &str = "https://api.tvmaze.com";
 const ID: &str = "tvmaze";
 
 static INFO: Info = Info {
@@ -205,6 +205,20 @@ fn series(show: &Value, listed: &Value) -> Result<Series> {
     })
 }
 
+/// The request for a show with its seasons, cast, other names and pictures.
+pub(crate) fn show_ask(id: &str) -> Result<Ask> {
+    let mut ask = Ask::get(API, &["shows", id])?;
+    for part in ["seasons", "cast", "akas", "images"] {
+        ask = ask.query("embed[]", part);
+    }
+    Ok(ask)
+}
+
+/// The request for every episode of a show, specials too.
+pub(crate) fn episodes_ask(id: &str) -> Result<Ask> {
+    Ok(Ask::get(API, &["shows", id, "episodes"])?.query("specials", "1"))
+}
+
 /// The request that finds a show by an identifier of another provider.
 fn by_identifier(scheme: &str, id: &str) -> Result<Ask> {
     match scheme {
@@ -291,14 +305,8 @@ impl CrossReferences for Tvmaze {
 impl SeriesDetails for Tvmaze {
     async fn series(&self, session: &Session, id: &str) -> Result<Series> {
         let id = number_id(INFO.name, id)?;
-        let mut ask = Ask::get(API, &["shows", &id])?;
-        for part in ["seasons", "cast", "akas", "images"] {
-            ask = ask.query("embed[]", part);
-        }
-        let show = session.json(Class::Details, ask).await?;
-        let listed = session
-            .json(Class::Children, Ask::get(API, &["shows", &id, "episodes"])?.query("specials", "1"))
-            .await?;
+        let show = session.json(Class::Details, show_ask(&id)?).await?;
+        let listed = session.json(Class::Children, episodes_ask(&id)?).await?;
         series(&show, &listed)
     }
 }

@@ -59,6 +59,12 @@ impl From<mediarr_core::Error> for Error {
     }
 }
 
+impl From<mediarr_db::Error> for Error {
+    fn from(error: mediarr_db::Error) -> Self {
+        Self::Internal(error.to_string())
+    }
+}
+
 impl From<mediarr_fs::FsError> for Error {
     fn from(error: mediarr_fs::FsError) -> Self {
         Self::Internal(format!("the artwork folder could not be used: {error}"))

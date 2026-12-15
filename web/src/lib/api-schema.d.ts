@@ -3781,6 +3781,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/metadata/copies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The local copies of metadata sources: how each is read, how far it is, how big it is. */
+        get: operations["listMetadataCopies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/copies/{source}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Deletes a copy: its file is removed, and the copy is read again from the start at its
+         *     next update, unless it is set to live.
+         */
+        delete: operations["deleteMetadataCopy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metadata/copies/{source}/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queues an update of one copy now, whether it is due or not. A copy that is being updated
+         *     already goes on with that update.
+         */
+        post: operations["updateMetadataCopy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/metadata/image": {
         parameters: {
             query?: never;
@@ -8832,6 +8889,19 @@ export interface components {
             /** @description What is wrong, when something is. */
             message?: string | null;
         };
+        /**
+         * @description How a source is read.
+         * @enum {string}
+         */
+        CopyMode: "live" | "localFirst" | "localOnly";
+        /** @description How far an update has come, for the status. */
+        CopyProgress: {
+            phase: string;
+            /** Format: int64 */
+            done: number;
+            /** Format: int64 */
+            total: number;
+        };
         /** @description One credential of a provider, as far as anyone outside the gateway may know it. */
         CredentialStatus: {
             name: string;
@@ -12533,6 +12603,93 @@ export interface components {
             defaults: unknown;
             kinds: components["schemas"]["MetadataFilesKind"][];
         };
+        /** @description The settings of the local copies. */
+        MetadataCopySettings: {
+            /**
+             * @description The folder the copies are kept in; `copies` in the data directory when empty.
+             * @default
+             */
+            folder: string;
+            /**
+             * @default {
+             *       "includeAdult": false,
+             *       "mode": "localFirst",
+             *       "movieMinPopularity": 3,
+             *       "paused": false,
+             *       "seriesMinPopularity": 3,
+             *       "updateHours": 24
+             *     }
+             */
+            tmdb: components["schemas"]["TmdbCopy"];
+            /**
+             * @default {
+             *       "minWeight": 0,
+             *       "mode": "localFirst",
+             *       "paused": false,
+             *       "updateHours": 24
+             *     }
+             */
+            tvmaze: components["schemas"]["TvmazeCopy"];
+            /**
+             * @default {
+             *       "mode": "localOnly",
+             *       "paused": false,
+             *       "updateHours": 24
+             *     }
+             */
+            thexem: components["schemas"]["WholeCopy"];
+            /**
+             * @default {
+             *       "mode": "localOnly",
+             *       "paused": false,
+             *       "updateHours": 24
+             *     }
+             */
+            animelists: components["schemas"]["WholeCopy"];
+            /**
+             * @default {
+             *       "mode": "live",
+             *       "server": ""
+             *     }
+             */
+            musicbrainz: components["schemas"]["MusicBrainzCopy"];
+        };
+        /** @description One copy as it is shown. */
+        MetadataCopyStatus: {
+            source: string;
+            name: string;
+            mode: components["schemas"]["CopyMode"];
+            /** @description Filled once at least: what it lacks is then really not there. */
+            ready: boolean;
+            paused: boolean;
+            progress: components["schemas"]["CopyProgress"] | null;
+            /**
+             * Format: int64
+             * @description Titles in the index.
+             */
+            items: number;
+            /**
+             * Format: int64
+             * @description Titles whose full answers are in the copy.
+             */
+            completeItems: number;
+            /**
+             * Format: int64
+             * @description Answers kept.
+             */
+            documents: number;
+            /** Format: int64 */
+            sizeBytes: number;
+            /** @description The file of the copy; none for MusicBrainz, which is a server. */
+            path: string | null;
+            /** Format: date-time */
+            lastUpdate: string | null;
+            /** Format: date-time */
+            nextUpdate: string | null;
+            lastError: string | null;
+            /** @description What the last update did. */
+            lastResult: string | null;
+        };
         /** @description One choice of a field that takes one of a fixed set of values. */
         MetadataFieldOption: {
             value: string;
@@ -13018,6 +13175,17 @@ export interface components {
         MovieUserAlternateTitles: {
             /** @description Every name given by hand; those not listed are taken away. */
             titles: string[];
+        };
+        /** @description MusicBrainz, read from a MusicBrainz server of the user's own. */
+        MusicBrainzCopy: {
+            /** @default live */
+            mode: components["schemas"]["CopyMode"];
+            /**
+             * @description The address of the server, such as `http://192.168.0.10:5000`. Its web service is
+             *     read at `/ws/2` below it.
+             * @default
+             */
+            server: string;
         };
         /**
          * @description What a colon in a name becomes when illegal characters are replaced.
@@ -16523,6 +16691,40 @@ export interface components {
             };
             releaseGroups: string[];
         };
+        /** @description The TMDB copy. */
+        TmdbCopy: {
+            /** @default localFirst */
+            mode: components["schemas"]["CopyMode"];
+            /**
+             * Format: double
+             * @description Movies whose popularity in TMDB's daily export is at least this are copied whole; 0
+             *     copies every movie. Others are kept once they are looked up.
+             * @default 3
+             */
+            movieMinPopularity: number;
+            /**
+             * Format: double
+             * @description The same for series.
+             * @default 3
+             */
+            seriesMinPopularity: number;
+            /**
+             * @description Adult titles are copied too.
+             * @default false
+             */
+            includeAdult: boolean;
+            /**
+             * Format: int32
+             * @description Hours between updates.
+             * @default 24
+             */
+            updateHours: number;
+            /**
+             * @description The update does not run.
+             * @default false
+             */
+            paused: boolean;
+        };
         /** @description What a run of the token encryption did. */
         TokenEncryptionResult: {
             /**
@@ -16967,6 +17169,25 @@ export interface components {
          * @enum {string}
          */
         TvSeriesType: "standard" | "daily" | "anime";
+        /** @description The TVmaze copy. */
+        TvmazeCopy: {
+            /** @default localFirst */
+            mode: components["schemas"]["CopyMode"];
+            /**
+             * Format: int32
+             * @description Shows whose weight at TVmaze (0 to 100, how much they are followed) is at least this
+             *     are copied whole, with their episodes; 0 copies every show. Every show is in the index.
+             * @default 0
+             */
+            minWeight: number;
+            /**
+             * Format: int32
+             * @default 24
+             */
+            updateHours: number;
+            /** @default false */
+            paused: boolean;
+        };
         UnmappedFolder: {
             name: string;
             path: string;
@@ -17470,6 +17691,18 @@ export interface components {
         WebhookVariables: {
             variables: string[];
             template: string;
+        };
+        /** @description A source that is copied whole: TheXEM, the anime lists. */
+        WholeCopy: {
+            /** @default localOnly */
+            mode: components["schemas"]["CopyMode"];
+            /**
+             * Format: int32
+             * @default 24
+             */
+            updateHours: number;
+            /** @default false */
+            paused: boolean;
         };
         YearField: {
             /** Format: int32 */
@@ -34616,6 +34849,169 @@ export interface operations {
              *     instead: anything but text where one of a fixed set of words is expected.)
              */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listMetadataCopies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every source that can be copied */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataCopyStatus"][];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteMetadataCopy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description tmdb, tvmaze, thexem or animelists */
+                source: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The copy is gone */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateMetadataCopy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description tmdb, tvmaze, thexem or animelists */
+                source: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The queued command */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Command"];
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `refused`: the request was made by a page of another site. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `not_found`: what the address names does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

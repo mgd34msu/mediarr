@@ -1,0 +1,459 @@
+//! The copy of TMDB.
+//!
+//! TMDB publishes every day a list of the identifiers of all its movies and series, with how
+//! popular each is, and keeps lists of what changed on each day. The copy is
+//!
+//! 1. an index of every title from those daily lists, which makes search and lookups work
+//!    for any title, popular or not;
+//! 2. the full answers (details, seasons with their episodes) of the titles at least as
+//!    popular as the settings say, asked exactly as Mediarr asks for them, so that the copy
+//!    answers the same questions word for word;
+//! 3. brought up to date from TMDB's lists of changes, and from the next daily list for
+//!    titles that are new.
+//!
+//! Search and finding a title by the identifier of another site are answered from the index
+//! in TMDB's own shape. Titles below the threshold are read from TMDB when they are first
+//! looked up, and kept from then on.
+
+use std::collections::HashSet;
+use std::io::{BufRead as _, BufReader};
+use std::sync::Arc;
+
+use chrono::{DateTime, Duration, NaiveDate, Utc};
+use flate2::read::GzDecoder;
+use futures_util::StreamExt as _;
+use serde_json::{Value, json};
+use url::Url;
+
+use mediarr_db::copy::{Item, Store};
+use super::{Run, body_of, today};
+use crate::error::{Error, Result};
+use crate::fetch::{Ask, Mode, Session};
+use crate::gateway::Gateway;
+use crate::providers::tmdb::{API, configuration_ask, movie_ask, season_ask, series_ask};
+
+const MOVIE: &str = "movie";
+const TV: &str = "tv";
+/// Titles asked for at once; TMDB's rate limit holds them back as it must.
+const AT_ONCE: usize = 8;
+/// The longest span TMDB's lists of changes cover in one question.
+const CHANGES_SPAN_DAYS: i64 = 14;
+
+fn year_of(date: Option<&str>) -> Option<i32> {
+    date.and_then(|d| d.get(..4)).and_then(|y| y.parse().ok()).filter(|y| *y > 0)
+}
+
+fn texts<'a>(value: &'a Value, list: &str, field: &'a str) -> impl Iterator<Item = String> + 'a {
+    value[list].as_array().into_iter().flatten().filter_map(move |v| v[field].as_str().map(str::to_string))
+}
+
+/// What the index keeps of a title, from its details.
+fn item_of(kind: &'static str, details: &Value) -> Option<Item> {
+    let id = details["id"].as_i64()?.to_string();
+    let external = &details["external_ids"];
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    let mut ids: Vec<(&'static str, String)> = Vec::new();
+    if let Some(imdb) = text(&details["imdb_id"]).or_else(|| text(&external["imdb_id"])) {
+        ids.push(("imdb", imdb));
+    }
+    if let Some(tvdb) = external["tvdb_id"].as_i64().filter(|v| *v > 0) {
+        ids.push(("tvdb", tvdb.to_string()));
+    }
+    let mut names = Vec::new();
+    let (name, summary, year);
+    if kind == MOVIE {
+        name = text(&details["title"])?;
+        year = year_of(details["release_date"].as_str());
+        names.extend(text(&details["original_title"]));
+        names.extend(texts(&details["alternative_titles"], "titles", "title"));
+        names.extend(
+            details["translations"]["translations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| text(&t["data"]["title"])),
+        );
+        summary = json!({
+            "id": details["id"], "title": details["title"], "original_title": details["original_title"],
+            "release_date": details["release_date"], "overview": details["overview"], "status": details["status"],
+            "popularity": details["popularity"], "poster_path": details["poster_path"],
+            "backdrop_path": details["backdrop_path"], "imdb_id": details["imdb_id"],
+            "wikidata_id": external["wikidata_id"], "vote_average": details["vote_average"],
+            "vote_count": details["vote_count"], "adult": details["adult"],
+        });
+    } else {
+        name = text(&details["name"])?;
+        year = year_of(details["first_air_date"].as_str());
+        names.extend(text(&details["original_name"]));
+        names.extend(texts(&details["alternative_titles"], "results", "title"));
+        names.extend(
+            details["translations"]["translations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| text(&t["data"]["name"])),
+        );
+        summary = json!({
+            "id": details["id"], "name": details["name"], "original_name": details["original_name"],
+            "first_air_date": details["first_air_date"], "overview": details["overview"],
+            "status": details["status"], "popularity": details["popularity"],
+            "origin_country": details["origin_country"], "poster_path": details["poster_path"],
+            "backdrop_path": details["backdrop_path"], "external_ids": external,
+            "vote_average": details["vote_average"], "vote_count": details["vote_count"],
+        });
+    }
+    Some(Item {
+        kind,
+        id,
+        name,
+        year,
+        popularity: details["popularity"].as_f64().unwrap_or(0.0),
+        summary,
+        names,
+        external: ids,
+        complete: true,
+    })
+}
+
+/// The kind and identifier of a question for a title's details, when it is one.
+fn details_of(key: &str) -> Option<(&'static str, String)> {
+    let url = Url::parse(key).ok()?;
+    let rest = url.path().strip_prefix("/3/")?;
+    let mut parts = rest.split('/');
+    let kind = match parts.next()? {
+        "movie" => MOVIE,
+        "tv" => TV,
+        _ => return None,
+    };
+    let id = parts.next()?.to_string();
+    if parts.next().is_some() || id.parse::<u64>().is_err() {
+        return None;
+    }
+    let asked = if kind == MOVIE { movie_ask(&id) } else { series_ask(&id) }.ok()?;
+    (asked.key() == key).then_some((kind, id))
+}
+
+fn query_of(url: &Url, name: &str) -> Option<String> {
+    url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned())
+}
+
+/// What the copy answers to a question kept under `key`: an answer as TMDB gave it, or one
+/// made from the index in TMDB's shape. `ready` says the index is whole, so that what it
+/// does not list is not at TMDB either.
+pub(super) async fn answer(
+    store: &Store,
+    key: &str,
+    ready: bool,
+    only: bool,
+) -> Result<Option<(String, DateTime<Utc>)>> {
+    if let Some(found) = store.doc(key).await? {
+        return Ok(Some(found));
+    }
+    let Some(rest) = key.strip_prefix(API) else { return Ok(None) };
+    let Ok(url) = Url::parse(key) else { return Ok(None) };
+    let segments: Vec<&str> = rest.split('?').next().unwrap_or("").trim_start_matches('/').split('/').collect();
+    let now = Utc::now();
+    match segments.as_slice() {
+        // The identifiers of a title at other sites, from its details.
+        [kind @ ("movie" | "tv"), id, "external_ids"] => {
+            let details = if *kind == "movie" { movie_ask(id)? } else { series_ask(id)? };
+            let Some((body, at)) = store.doc(&details.key()).await? else { return Ok(None) };
+            let Ok(details) = serde_json::from_str::<Value>(&body) else { return Ok(None) };
+            let mut ids = details["external_ids"].clone();
+            if !ids.is_object() {
+                return Ok(None);
+            }
+            ids["id"] = details["id"].clone();
+            Ok(Some((body_of(&ids), at)))
+        }
+        ["find", value] if ready => {
+            let scheme = match query_of(&url, "external_source").as_deref() {
+                Some("imdb_id") => "imdb",
+                Some("tvdb_id") => "tvdb",
+                _ => return Ok(None),
+            };
+            let movies: Vec<Value> = store.by_external(MOVIE, scheme, value).await?.into_iter().map(|f| f.1).collect();
+            let series: Vec<Value> = store.by_external(TV, scheme, value).await?.into_iter().map(|f| f.1).collect();
+            Ok(Some((
+                body_of(&json!({ "movie_results": movies, "tv_results": series, "person_results": [],
+                    "tv_episode_results": [], "tv_season_results": [] })),
+                now,
+            )))
+        }
+        ["search", kind @ ("movie" | "tv")] if ready => {
+            let Some(words) = query_of(&url, "query") else { return Ok(None) };
+            let year = query_of(&url, if *kind == "movie" { "year" } else { "first_air_date_year" })
+                .and_then(|y| y.parse().ok());
+            let kind = if *kind == "movie" { MOVIE } else { TV };
+            let found = store.search(kind, &words, year, 20).await?;
+            // Nothing found here is asked of TMDB, unless the copy is all there is.
+            if found.is_empty() && !only {
+                return Ok(None);
+            }
+            let results: Vec<Value> = found.into_iter().map(|f| f.summary).collect();
+            let total = results.len();
+            Ok(Some((
+                body_of(&json!({ "page": 1, "results": results, "total_pages": 1, "total_results": total })),
+                now,
+            )))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Keeps what TMDB answered: a title's details, its seasons, TMDB's configuration.
+pub(super) async fn keep(store: &Store, key: &str, body: &str) -> Result<()> {
+    if let Some((kind, _)) = details_of(key) {
+        store.put_doc(key, body).await?;
+        if let Some(item) = serde_json::from_str::<Value>(body).ok().and_then(|d| item_of(kind, &d)) {
+            store.put_item(&item).await?;
+        }
+        return Ok(());
+    }
+    let Some(rest) = key.strip_prefix(API) else { return Ok(()) };
+    let path = rest.split('?').next().unwrap_or("");
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let kept = matches!(segments.as_slice(), ["configuration"] | ["tv", _, "season", _]);
+    if kept {
+        store.put_doc(key, body).await?;
+    }
+    Ok(())
+}
+
+/// Takes a title out of the copy, with every answer about it.
+async fn forget(store: &Store, kind: &str, id: &str) -> Result<()> {
+    store.remove_item(kind, id).await?;
+    store.remove_docs_under(&format!("{API}/{kind}/{id}?")).await?;
+    Ok(store.remove_docs_under(&format!("{API}/{kind}/{id}/")).await?)
+}
+
+/// Reads one title whole: its details and, for a series, every season. It is gone when TMDB
+/// does not have it any more.
+async fn read_title(session: &Session, store: &Store, kind: &'static str, id: &str) -> Result<()> {
+    let ask = if kind == MOVIE { movie_ask(id)? } else { series_ask(id)? };
+    let body = match session.fetch_raw(&ask, true).await {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(Error::NotFound(_)) => return forget(store, kind, id).await,
+        Err(error) => return Err(error),
+    };
+    let details: Value = serde_json::from_str(&body)
+        .map_err(|e| Error::Unexpected { provider: "TMDB".into(), detail: format!("the answer is not JSON: {e}") })?;
+    if kind == TV {
+        let numbers: Vec<i64> = details["seasons"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s["season_number"].as_i64())
+            .collect();
+        for number in numbers {
+            let season = season_ask(id, number)?;
+            match session.fetch_raw(&season, true).await {
+                Ok(bytes) => store.put_doc(&season.key(), &String::from_utf8_lossy(&bytes)).await?,
+                Err(Error::NotFound(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    store.put_doc(&ask.key(), &body).await?;
+    if let Some(item) = item_of(kind, &details) {
+        store.put_item(&item).await?;
+    }
+    Ok(())
+}
+
+fn export_name(kind: &str, day: NaiveDate) -> String {
+    let list = if kind == MOVIE { "movie_ids" } else { "tv_series_ids" };
+    format!("https://files.tmdb.org/p/exports/{list}_{}.json.gz", day.format("%m_%d_%Y"))
+}
+
+/// The newest daily list of a kind: today's when it is out, else yesterday's.
+async fn export(session: &Session, kind: &str) -> Result<(NaiveDate, Vec<u8>)> {
+    let mut last = None;
+    for back in 0..3 {
+        let day = today() - Duration::days(back);
+        match session.fetch_raw(&Ask::at(&export_name(kind, day))?, false).await {
+            Ok(bytes) => return Ok((day, bytes)),
+            Err(Error::NotFound(what)) => last = Some(what),
+            // Not published yet answers 403 at TMDB's file host.
+            Err(Error::Unexpected { detail, .. }) if detail.contains("403") => last = Some(detail),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(Error::Unexpected {
+        provider: "TMDB".into(),
+        detail: format!("its daily list of {kind} identifiers could not be found ({})", last.unwrap_or_default()),
+    })
+}
+
+/// What a daily list holds: the titles kept, as `(id, name, popularity)`, and every
+/// identifier listed, kept or not.
+type Listed = (Vec<(String, String, f64)>, HashSet<String>);
+
+/// Reads a daily list into the index; titles no longer listed are taken out.
+async fn index(session: &Session, store: &Store, run: &Run<'_>, kind: &'static str, adult: bool) -> Result<String> {
+    run.report(if kind == MOVIE { "reading TMDB's list of movies" } else { "reading TMDB's list of series" }, 0, 0);
+    let (day, gz) = export(session, kind).await?;
+    let entries = tokio::task::spawn_blocking(move || -> Result<Listed> {
+        let mut kept = Vec::new();
+        let mut listed = HashSet::new();
+        for line in BufReader::new(GzDecoder::new(gz.as_slice())).lines() {
+            let line = line.map_err(|e| Error::Unexpected { provider: "TMDB".into(), detail: e.to_string() })?;
+            let Ok(entry) = serde_json::from_str::<Value>(&line) else { continue };
+            let Some(id) = entry["id"].as_i64() else { continue };
+            listed.insert(id.to_string());
+            if entry["adult"].as_bool() == Some(true) && !adult {
+                continue;
+            }
+            let name = entry["original_title"].as_str().or(entry["original_name"].as_str()).unwrap_or_default();
+            kept.push((id.to_string(), name.to_string(), entry["popularity"].as_f64().unwrap_or(0.0)));
+        }
+        Ok((kept, listed))
+    })
+    .await
+    .map_err(|e| Error::Internal(e.to_string()))??;
+    let (entries, listed) = entries;
+    run.report("indexing", 0, entries.len() as u64);
+    let added = store.put_index(kind, &entries).await?;
+    let mut gone = 0;
+    for (id, _) in store.ids(kind).await? {
+        if !listed.contains(&id) {
+            forget(store, kind, &id).await?;
+            gone += 1;
+        }
+    }
+    // The day it was read on, not the day of the list: yesterday's list is the newest one
+    // until TMDB publishes today's.
+    store.set_state(&format!("export_{kind}"), &today().to_string()).await?;
+    Ok(format!("{} {kind} titles listed ({day}), {added} new, {gone} gone", entries.len()))
+}
+
+/// Reads again the titles TMDB says changed since the copy was last brought up to date.
+async fn changes(session: &Session, store: &Store, run: &Run<'_>, kind: &'static str) -> Result<Option<u64>> {
+    let Some(since) = store.state(&format!("changes_{kind}")).await? else {
+        store.set_state(&format!("changes_{kind}"), &today().to_string()).await?;
+        return Ok(Some(0));
+    };
+    let Ok(mut from) = since.parse::<NaiveDate>() else { return Ok(Some(0)) };
+    let mut read = 0;
+    let end = today();
+    while from <= end {
+        let to = (from + Duration::days(CHANGES_SPAN_DAYS - 1)).min(end);
+        let mut changed = Vec::new();
+        let mut page = 1;
+        loop {
+            let ask = Ask::get(API, &[kind, "changes"])?
+                .query("start_date", &from.to_string())
+                .query("end_date", &to.to_string())
+                .query("page", &page.to_string());
+            let listed: Value = serde_json::from_slice(&session.fetch_raw(&ask, true).await?).map_err(|e| {
+                Error::Unexpected { provider: "TMDB".into(), detail: format!("the list of changes is not JSON: {e}") }
+            })?;
+            changed.extend(
+                listed["results"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_i64()).map(|i| i.to_string()),
+            );
+            let pages = listed["total_pages"].as_i64().unwrap_or(1);
+            if page >= pages || page >= 500 {
+                break;
+            }
+            page += 1;
+        }
+        let mut known = Vec::new();
+        for id in changed {
+            if store.is_complete(kind, &id).await? {
+                known.push(id);
+            }
+        }
+        let total = known.len() as u64;
+        let mut done = 0;
+        let mut reads = futures_util::stream::iter(known.into_iter().map(|id| {
+            let (session, store) = (session, store);
+            async move { (read_title(session, store, kind, &id).await, id) }
+        }))
+        .buffer_unordered(AT_ONCE);
+        while let Some((outcome, id)) = reads.next().await {
+            done += 1;
+            run.report(&format!("reading changed {kind} titles from {from}"), done, total);
+            if let Err(error) = outcome {
+                if matches!(error, Error::KeyRejected { .. } | Error::NoKey { .. } | Error::Unreachable { .. }) {
+                    return Err(error);
+                }
+                tracing::debug!(id, %error, "a changed TMDB title could not be read again");
+            }
+            if run.stopped() {
+                return Ok(None);
+            }
+        }
+        read += total;
+        store.set_state(&format!("changes_{kind}"), &to.to_string()).await?;
+        from = to + Duration::days(1);
+    }
+    Ok(Some(read))
+}
+
+/// Reads whole the titles at least as popular as the settings say that are not whole yet.
+async fn fill(session: &Session, store: &Store, run: &Run<'_>, kind: &'static str, least: f64) -> Result<Option<u64>> {
+    let total = store.count_pending(kind, least).await?;
+    let mut done = 0;
+    let mut failed: HashSet<String> = HashSet::new();
+    loop {
+        let batch: Vec<String> = store
+            .pending(kind, least, 500 + failed.len() as u64)
+            .await?
+            .into_iter()
+            .filter(|id| !failed.contains(id))
+            .collect();
+        if batch.is_empty() {
+            return Ok(Some(done));
+        }
+        let mut reads = futures_util::stream::iter(batch.into_iter().map(|id| async move {
+            (read_title(session, store, kind, &id).await, id)
+        }))
+        .buffer_unordered(AT_ONCE);
+        while let Some((outcome, id)) = reads.next().await {
+            done += 1;
+            run.report(if kind == MOVIE { "reading movies" } else { "reading series" }, done, total.max(done));
+            if let Err(error) = outcome {
+                if matches!(error, Error::KeyRejected { .. } | Error::NoKey { .. } | Error::Unreachable { .. }) {
+                    return Err(error);
+                }
+                tracing::debug!(id, %error, "a TMDB title could not be read for the copy");
+                failed.insert(id);
+            }
+            if run.stopped() {
+                return Ok(None);
+            }
+        }
+    }
+}
+
+pub(super) async fn sync(gateway: &Arc<Gateway>, store: &Store, run: &Run<'_>) -> Result<Option<String>> {
+    let settings = run.copies.settings().tmdb;
+    let runtime = gateway.runtime("tmdb")?;
+    let session = gateway.session(runtime, Mode::Normal);
+    run.report("reading TMDB's configuration", 0, 0);
+    let configuration = configuration_ask()?;
+    let body = session.fetch_raw(&configuration, true).await?;
+    store.put_doc(&configuration.key(), &String::from_utf8_lossy(&body)).await?;
+    let mut said = Vec::new();
+    for (kind, least) in [(MOVIE, settings.movie_min_popularity), (TV, settings.series_min_popularity)] {
+        if run.stopped() {
+            return Ok(None);
+        }
+        let listed_on = store.state(&format!("export_{kind}")).await?;
+        // The daily list is read once a day, not again when a fill goes on.
+        if listed_on.as_deref() != Some(today().to_string().as_str()) {
+            said.push(index(&session, store, run, kind, settings.include_adult).await?);
+        }
+        match changes(&session, store, run, kind).await? {
+            Some(0) => {}
+            Some(n) => said.push(format!("{n} changed {kind} titles read again")),
+            None => return Ok(None),
+        }
+        match fill(&session, store, run, kind, least).await? {
+            Some(0) => {}
+            Some(n) => said.push(format!("{n} {kind} titles read whole")),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(if said.is_empty() { "nothing had changed".into() } else { said.join(", ") }))
+}

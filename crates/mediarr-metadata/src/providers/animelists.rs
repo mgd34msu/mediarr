@@ -120,9 +120,14 @@ pub fn parse(xml: &str) -> Result<Vec<AnimeEntry>> {
     Ok(out)
 }
 
+/// The request for the whole list.
+pub(crate) fn list_ask() -> Result<Ask> {
+    Ok(Ask::at(LIST)?.accept("*/*"))
+}
+
 impl AnimeLists {
     async fn list(&self, session: &Session) -> Result<Arc<Vec<AnimeEntry>>> {
-        let fetched = session.text(Class::AnimeList, Ask::at(LIST)?.accept("*/*")).await?;
+        let fetched = session.text(Class::AnimeList, list_ask()?).await?;
         let known = self.read.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some((at, list)) = known
             && at == fetched.fetched_at
