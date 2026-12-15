@@ -1,60 +1,114 @@
 # Mediarr
 
-Mediarr manages a media library of movies, series and music in one application: it finds
-releases through indexers, sends them to download clients, imports and renames what finishes,
-fetches subtitles, and lets the people you share the library with request what they want to
-watch or hear.
+Mediarr is one self-hosted application for a library of movies, series and music. It finds
+releases through your indexers and sends them to your download clients. It then imports and
+renames what finishes, and fetches subtitles. The people you share the library with can request
+what they want to watch or listen to.
 
-It does the work of **Sonarr, Radarr, Lidarr, Prowlarr and Bazarr**, with a request platform in
-the style of **Overseerr and Jellyseerr**, in one process with one database and one web
-interface. It is a clean rewrite in Rust and React, with the upstream projects as its
-behavioural reference, and it imports existing installs of all of them.
+It covers what **Sonarr, Radarr, Lidarr, Prowlarr and Bazarr** do, plus a request platform like
+**Overseerr and Jellyseerr**. It runs as a single process, with one database and one web
+interface. It is a new program written in Rust and React, using those projects as its reference
+for behaviour, and it can import your existing installs of all of them.
 
-## Features
+Mediarr runs on your network and works for you only:
 
-- **Movies, series and music** on one shared core: each has its own area, search, calendar and
-  wanted lists; release parsing, quality, custom formats, decisions, search, grabbing, queue,
-  import, naming and upgrades work the same for all of them.
-- **Versions**: a title can hold several tracked versions, such as 1080p and 4K, each with its
-  own quality profile, root folder and monitored state. Two installs of one application (a
-  Radarr and a 4K Radarr) become one library with two versions.
-- **Indexers** built in: the Cardigann engine with the Prowlarr indexer definitions, the native
-  indexers, generic Newznab and Torznab, indexer proxies and FlareSolverr. Every indexer is
-  also served as a Newznab or Torznab feed for other programs.
-- **Download clients**: torrent and Usenet clients, queue tracking, completed and failed
-  download handling, remote path mappings.
-- **Subtitles**: Bazarr's providers, language profiles, scoring, upgrades, embedded subtitles,
-  synchronisation and translation.
-- **Requests**: roles and permissions, automatic or manual approval, quotas, per-user defaults,
-  issue reports, notifications, and discovery (trending, recommendations, collections,
-  people).
-- **Sign-in** with local accounts, Plex, Jellyfin or Emby accounts, or a reverse proxy
-  (Authelia, Authentik).
-- **Media servers**: Plex, Jellyfin and Emby library sync, availability, scans after import and
-  watch status.
-- **Metadata gateway**: TMDB, TheTVDB, TVmaze, MusicBrainz, Cover Art Archive, fanart.tv,
-  TheXEM and anime-lists with your own keys, a persistent cache, per-media-type provider order
-  and fallback, and answers from the cache when a provider is unreachable.
-- **TRaSH guides** sync with a preview of the changes, and **maintenance rules** (stalled
-  downloads, age- and watch-based clean-up) with dry runs and exclusions.
-- **Migration** from Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, Jellyseerr and Overseerr: read
-  only, with a dry run and a report, into a safe mode that changes nothing until you lift it.
-- **SQLite or PostgreSQL**, notifications, import lists, metadata files for media centres,
-  custom scripts, backups, health checks and logs.
-- A web interface for phones, tablets and desktops, updated live.
-- **One binary** for Linux, Windows and macOS, a multi-arch container image, a systemd unit, and
-  reverse-proxy support (URL base, trusted proxy headers, forward authentication).
+- **No telemetry.** It sends nothing about you or your installation anywhere: no usage
+  statistics, no crash reports, no update checks, no announcements from a server.
+- **No Servarr servers.** It never contacts any server run by the Servarr projects. Metadata
+  comes from the sources themselves, using your own keys, and can be kept in a local copy on
+  your machine.
+- **It talks only to what you set up:** your indexers, download clients, media servers,
+  notification targets, and the metadata sources and lists you use.
+
+## What it does
+
+### Library
+
+- **Movies, series and music** share one core. Each has its own pages, search, calendar and
+  wanted lists. Release parsing, quality, custom formats, decisions, search, grabbing, the queue,
+  import, naming and upgrades work the same way for all three.
+- **Versions:** one title can hold several tracked versions, such as 1080p and 4K. Each version
+  has its own quality profile, root folder and monitored state. A Radarr and a 4K Radarr become
+  one library with two versions.
+- **Import lists, metadata files** for media centres, **custom scripts**, and **recycle bin**
+  handling.
+
+### Finding and downloading
+
+- **Indexers are built in.** This includes:
+  - the Cardigann engine with the Prowlarr indexer definitions;
+  - the native indexers;
+  - generic Newznab and Torznab;
+  - indexer proxies and FlareSolverr.
+
+  Each indexer is also served as a Newznab or Torznab feed, for other programs to use.
+- **Download clients:**
+  - torrent and Usenet clients;
+  - queue tracking;
+  - completed and failed download handling;
+  - remote path mappings.
+- **TRaSH Guides sync**, with a preview of the changes before they are applied.
+
+### Subtitles
+
+- Bazarr's providers, language profiles, scoring and upgrades.
+- Embedded subtitles, synchronisation and translation.
+
+### Requests and users
+
+- **Requests:**
+  - roles and permissions;
+  - automatic or manual approval;
+  - quotas and per-user defaults;
+  - issue reports and notifications.
+- **Discovery:** trending titles, recommendations, collections and people.
+- **Sign-in** with local accounts, with Plex, Jellyfin or Emby accounts, or through a reverse
+  proxy (Authelia, Authentik).
+- **Media servers:** Plex, Jellyfin and Emby. Mediarr syncs their libraries, shows what is
+  available, starts a scan after each import, and reads watch status.
+
+### Metadata, kept local
+
+- **Sources:** TMDB, TheTVDB, TVmaze, MusicBrainz, Cover Art Archive, fanart.tv, TheXEM and
+  Anime-Lists, read with your own keys.
+- **Provider order:** each media type has its own order of providers, with fallback from one to
+  the next.
+- **Cache:** answers are kept in a persistent cache, and served from it when a provider can't be
+  reached.
+- **Local copies:**
+  - Mediarr can keep a whole copy of TMDB, TVmaze, TheXEM and Anime-Lists in indexed SQLite files
+    on your machine, adult titles included. An option hides adult titles; it is off by default.
+  - The copies fill and update themselves daily, within each source's rate limits, and each
+    source can be read *local first* or *local only*.
+  - For MusicBrainz, point Mediarr at your own MusicBrainz server.
+
+### Running it
+
+- **Updates in place** from System › Updates. Three sources:
+  - a git repository, which Mediarr clones and builds;
+  - a source folder on the machine;
+  - an archive (zip or tar), holding either a built program or the source.
+
+  An update makes a backup first, checks that the new version starts before handing over to it,
+  and puts the old version back by itself if it doesn't come up.
+- **Safe mode** for imported data: nothing outside the data directory is changed, and real
+  services are only read, until you lift it.
+- **Migration** from Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, Jellyseerr and Overseerr. It only
+  reads from them, with a dry run and a report.
+- **Running and data:**
+  - SQLite or PostgreSQL;
+  - backups and restore;
+  - health checks, including a clock check against an NTP server you choose;
+  - logs and notifications.
+- **Web interface:** works on phones, tablets and desktops, and updates live.
+- **Packaging:**
+  - one program with the web interface built in;
+  - a container image and a systemd unit;
+  - reverse-proxy support: URL base, trusted proxy headers and forward authentication.
 
 ## Quick start
 
-With Docker Compose, from a checkout of the source:
-
-```sh
-# Edit the volumes, PUID/PGID and MEDIARR_ALLOWED_HOSTS in docker-compose.yml first.
-docker compose up -d --build
-```
-
-From source on Linux or macOS (Rust 1.90+, bun 1.3+, a C compiler):
+From source on Linux (Rust 1.90 or newer, Bun 1.3 or newer, a C compiler):
 
 ```sh
 (cd web && bun install --frozen-lockfile && bun run build)
@@ -62,21 +116,34 @@ cargo build --release -p mediarr-server --bin mediarr
 ./target/release/mediarr --data-dir ./data
 ```
 
-Open <http://localhost:7979> and create the owner account. Then add root folders, indexers and
-download clients under Settings, or import your existing setup from Settings › Migration.
+With Docker Compose, from a checkout of the source:
+
+```sh
+# First edit the volumes, PUID/PGID and MEDIARR_ALLOWED_HOSTS in docker-compose.yml.
+docker compose up -d --build
+```
+
+Open <http://localhost:7979> and create the owner account. Then either add root folders,
+indexers and download clients under Settings, or import your existing setup from
+Settings › Migration.
 
 ## Documentation
 
-- [Installation](docs/install.md): Docker, Compose, Linux with systemd, Windows, macOS, and
-  building from source.
-- [Configuration](docs/configuration.md): every option, environment variable and
-  configuration-file key; data directory, databases, URL base, sign-in, trusted proxies, safe
-  mode, metadata keys and backups.
+- [Installation](docs/install.md):
+  - Docker and Docker Compose;
+  - Linux with systemd, Windows and macOS;
+  - building from source;
+  - updating, including in-place updates and the systemd drop-in that allows them.
+- [Configuration](docs/configuration.md):
+  - every option, environment variable and configuration-file key;
+  - the data directory, databases, URL base and allowed hosts;
+  - sign-in, trusted proxies, safe mode, metadata keys and backups.
 - [Migration](docs/migration.md): moving from Sonarr, Radarr, Lidarr, Prowlarr, Bazarr,
   Jellyseerr and Overseerr.
-- Example files: [`packaging/`](packaging/) holds the systemd unit, the launchd agent, the
-  Windows service configuration and reverse-proxy configurations for nginx, Caddy and Traefik,
-  with Authelia and Authentik.
+- [`packaging/`](packaging/): example files:
+  - the systemd unit and its self-update drop-in;
+  - the launchd agent and the Windows service configuration;
+  - reverse-proxy configurations for nginx, Caddy and Traefik, with Authelia and Authentik.
 
 ## Licence
 
@@ -87,27 +154,27 @@ that it will be useful, but without any warranty; see [LICENSE](LICENSE) for the
 
 ## Credits
 
-Mediarr exists because of the projects it learns from. Their source, documentation and data
-were the reference for its behaviour; none of them is affiliated with Mediarr, and their
-support channels cannot help with it.
+Mediarr exists because of the projects it learns from. Their source, documentation and data were
+the reference for how it behaves. None of them is affiliated with Mediarr, and their support
+channels can't help with it.
 
-- [Sonarr](https://github.com/Sonarr/Sonarr), [Radarr](https://github.com/Radarr/Radarr),
-  [Lidarr](https://github.com/Lidarr/Lidarr) and [Prowlarr](https://github.com/Prowlarr/Prowlarr),
-  the Servarr applications, for series, movies, music and indexers.
-- The [Prowlarr indexer definitions](https://github.com/Prowlarr/Indexers), which Mediarr's
-  Cardigann engine loads, and [Jackett](https://github.com/Jackett/Jackett), where the Cardigann
-  format began.
-- [Bazarr](https://github.com/morpheus65535/bazarr), for subtitles, and the subtitle providers'
-  own work.
-- [Overseerr](https://github.com/sct/overseerr) and Jellyseerr, now
-  [Seerr](https://github.com/seerr-team/seerr), for the request platform.
-- [TRaSH Guides](https://github.com/TRaSH-Guides/Guides), whose custom formats, profiles and
-  naming Mediarr syncs.
-- The metadata services: [TMDB](https://www.themoviedb.org), [TheTVDB](https://thetvdb.com),
+- **The Servarr applications:** [Sonarr](https://github.com/Sonarr/Sonarr),
+  [Radarr](https://github.com/Radarr/Radarr), [Lidarr](https://github.com/Lidarr/Lidarr) and
+  [Prowlarr](https://github.com/Prowlarr/Prowlarr), for series, movies, music and indexers.
+- **Indexer definitions:** the [Prowlarr indexer definitions](https://github.com/Prowlarr/Indexers),
+  which Mediarr's Cardigann engine loads. [Jackett](https://github.com/Jackett/Jackett) is where
+  the Cardigann format began.
+- **Subtitles:** [Bazarr](https://github.com/morpheus65535/bazarr), and the work of the subtitle
+  providers themselves.
+- **Requests:** [Overseerr](https://github.com/sct/overseerr) and Jellyseerr, now
+  [Seerr](https://github.com/seerr-team/seerr).
+- **Guides:** [TRaSH Guides](https://github.com/TRaSH-Guides/Guides), whose custom formats,
+  profiles and naming Mediarr syncs.
+- **Metadata services:** [TMDB](https://www.themoviedb.org), [TheTVDB](https://thetvdb.com),
   [TVmaze](https://www.tvmaze.com), [MusicBrainz](https://musicbrainz.org),
   [Cover Art Archive](https://coverartarchive.org), [fanart.tv](https://fanart.tv),
   [AcoustID](https://acoustid.org), [TheXEM](https://thexem.info) and
-  [anime-lists](https://github.com/Anime-Lists/anime-lists). This product uses the TMDB API but
-  is not endorsed or certified by TMDB.
-- [FFmpeg](https://ffmpeg.org) and [Chromaprint](https://acoustid.org/chromaprint), which Mediarr
-  runs to read media files and fingerprint music.
+  [Anime-Lists](https://github.com/Anime-Lists/anime-lists). This product uses the TMDB API but is
+  not endorsed or certified by TMDB.
+- **Tools:** [FFmpeg](https://ffmpeg.org) and [Chromaprint](https://acoustid.org/chromaprint),
+  which Mediarr runs to read media files and fingerprint music.
