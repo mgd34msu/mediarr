@@ -66,7 +66,7 @@ The container image also reads `PUID`, `PGID`, `UMASK` and `EXTRA_GIDS`; see
 | Command | Meaning |
 |---|---|
 | `mediarr` | Run the application. |
-| `mediarr migrate --from SOURCE … [--sqlite [NAME=]PATH …] [--dry-run] [--markdown]` | Import existing installs while Mediarr is stopped. See [migration.md](migration.md). |
+| `mediarr migrate --from SOURCE … [--sqlite [NAME=]PATH …] [--map-folder THEIRS=HERE …] [--dry-run] [--markdown]` | Import existing installs while Mediarr is stopped. See [migration.md](migration.md). |
 | `mediarr lift-safe-mode --real-data-may-change` | Take the safe-mode mark off the data while Mediarr is stopped. See [Safe mode](#safe-mode). |
 
 The subcommands use the same options as the application (`--data-dir`, `--postgres-url`,
@@ -122,6 +122,8 @@ The data directory belongs to Mediarr. It holds:
 | `logs/` | Log files. Their level, size and how many are kept are set in Settings › General, Logging. |
 | `backups/` | Backups, in a folder per kind (`manual/`, `scheduled/`). The folder can be moved in Settings › General. |
 | `cache/` and other folders | Metadata answers, artwork, subtitle and guide data Mediarr keeps to work offline and faster. They can be deleted while Mediarr is stopped; it fills them again. |
+| `copies/` | The [local copies](#local-copies) of metadata sources, one `SOURCE.sqlite` file each, unless another folder is set in Settings › Metadata. |
+| `updates/` | The cloned repository (`updates/source`) and the build output (`updates/target`) of [in-place updates](install.md#updating-in-place). |
 | `mediarr.lock` | Held while Mediarr runs, so that a second process on the same data stops at once. |
 | `safe-mode` | Present when the data holds an import from real installs. See [Safe mode](#safe-mode). |
 
@@ -347,6 +349,50 @@ again. A backup holds the database, keys included, so keep backups private.
 Settings › Metadata also sets the order providers are asked in per media type, the contact
 address sent to providers that ask for one (MusicBrainz), how long to wait for rate limits,
 and the cache size. When a provider cannot be reached, answers come from the cache.
+
+**Hide adult titles** (Settings › Metadata, off by default) leaves adult titles out of searches
+and Discover, whether they come from the source or from a local copy.
+
+### Local copies
+
+Mediarr can keep a copy of a metadata source on this machine and read it instead of the
+source. Each source is set in Settings › Metadata, Local copies:
+
+| Mode | Behaviour |
+|---|---|
+| Live (default) | Every question goes to the source. |
+| Local first | What the copy holds is answered from it; the rest is asked of the source and kept in the copy. |
+| Local only | The source is never asked when something is looked up; only the update of the copy reads from it. |
+
+| Source | How it is copied |
+|---|---|
+| TMDB | Every movie and series, whole, adult titles included: first an index from TMDB's daily export of identifiers, then each title, then only what TMDB's change lists name. |
+| TVmaze | Every show, whole: TVmaze's list of shows, then each show, then the shows it lists as updated. |
+| TheXEM, Anime-Lists | Small; read whole at every update. |
+| MusicBrainz | Too large to copy here. Run your own MusicBrainz server (the official `musicbrainz-docker` setup loads MusicBrainz's database and keeps it current) and give its address; Mediarr asks it in place of musicbrainz.org, without the limit of one request a second. |
+
+Copies update themselves once a day, at every start and when their settings change, fetching
+side by side within each source's rate limit. A first fill of TMDB or TVmaze takes a long time
+and stops and resumes where it left off; until a copy has been filled once it is not relied
+on, and what it lacks is asked of the source in either mode. Each copy can be updated now,
+paused (it is still read, but not brought up to date) or deleted. Each is a database file of its
+own in `copies/` in the data directory, or the folder set as *Folder of the copies*, so it can
+live on another disk and be thrown away whole.
+
+## Outgoing requests
+
+Mediarr sends nothing about you or your installation anywhere: no telemetry, no crash reports,
+no update checks. It talks only to the services you set up and the metadata sources and lists
+you use.
+
+- **Proxy.** The proxy set in Settings › General carries every outgoing request, not only
+  those of indexers. An indexer that shares a tag with one of the proxies under Indexers ›
+  Proxies goes through that one instead.
+- **Clock check.** A health check asks a time server whether this machine's clock is right,
+  because indexer sign-ins and signed requests fail when it is off: a warning at five minutes,
+  an error at a day. The server is `pool.ntp.org` by default; set *Time server* in
+  Settings › General (a host name or address, with `:port` when it is not 123) to your router
+  or NAS to keep the question on your network.
 
 ## Backups
 

@@ -24,13 +24,14 @@ The usual path is: [prepare](#before-you-start), [dry run](#the-dry-run),
 ## Before you start
 
 1. Install Mediarr ([install.md](install.md)) on a machine that sees the media and download
-   folders **at the same paths** as the installs you import from. The files are adopted where
-   the installs say they are; if Radarr sees the movies at `/movies` and Mediarr at
-   `/srv/media/movies`, mount or link the folder so that `/movies` exists for Mediarr too.
-   In Docker, use the same container paths as the old containers.
+   folders. The files are adopted where the installs say they are. When Mediarr sees a folder
+   at another path than the installs do (Radarr has the movies at `/smbshares/movies`, Mediarr
+   at `/mnt/movies`), give a [folder mapping](#folder-mappings); otherwise use the same paths,
+   or in Docker the same container paths as the old containers.
 2. Start Mediarr once and create the owner account.
-3. Note each install's address (with its URL base, like `http://192.168.1.10:8989/sonarr`) and
-   API key (Settings › General in each install).
+3. Note each install's address (with its URL base, like `192.168.1.10:8989/sonarr`) and API key
+   (Settings › General in each install). The address needs no `http://` or `https://`: Mediarr
+   tries https first, then http, and keeps the one the install answers on.
 4. Optional: list the installs and their download clients in a read-only services file
    (`.env.live`, see [configuration.md](configuration.md#read-only-services)). Mediarr then
    refuses, for the whole process, anything but reading from those hosts, and the wizard and
@@ -72,18 +73,42 @@ same kind, host and port) become one client with a category per media type.
 
 When Prowlarr is among the installs, indexers come from Prowlarr: the copies Prowlarr synced
 into Sonarr, Radarr and Lidarr are matched with Prowlarr's instead of being imported twice.
-Indexers an application has of its own are imported from it.
+Indexers an application has of its own are imported from it. When it is not among them, the
+connection test finds the Prowlarr the installs sync from and offers to add it.
+
+A download client that is already in Mediarr with the same kind and name (one added by hand,
+or reached under another address) is taken as the same client: it keeps the connection it has
+here and only gains what it lacks, such as a category for another media type.
+
+## Folder mappings
+
+An install usually runs on another machine or in a container, and names its folders as it sees
+them (`/smbshares/movies`, `/data/tv`, `D:\Films`). A folder mapping says where such a folder is
+on this machine, as *their folder* = *folder here*: `/smbshares/movies` = `/mnt/movies`. Every
+path read from the installs (titles, root folders, files) goes through the mappings before
+anything is imported; the innermost matching folder wins, and a path no mapping covers is kept
+as it is. Windows folders are matched without regard to case or slash direction.
+
+A title whose folder no root folder here contains (a disk this machine does not have) is still
+imported, without a root folder, at its path. It is attached to a root folder as soon as one
+that contains the path is added, so the mapping or the mount can also be sorted out after the
+import.
 
 ## The wizard
 
-Settings › Migration in the web interface takes you through it, while Mediarr runs:
+Settings › **Migrate from arr apps** in the web interface (the first settings tab, and a card
+on the Home page until something has been migrated) takes you through it, while Mediarr runs:
 
 1. **Add the installs.** For each: the application, an instance name for the second install of
    an application, and how to read it: its API (address and API key), an entry of `.env.live`,
    or a database copy (a path on the server). "Add every entry of .env.live" fills the list
-   from the file. Keys are held in memory for this plan only and never stored.
+   from the file. Keys are held in memory for this plan only and never stored. The browser
+   remembers the addresses (never the keys), so they are still there after a restart. Below
+   the installs, *Folders on this machine* takes the [folder mappings](#folder-mappings).
 2. **Test each connection.** One GET request to each install asks what it is and which version
-   it runs; a database copy is opened and looked at.
+   it runs; a database copy is opened and looked at. If the installs sync their indexers from
+   a Prowlarr that is not in the list, the page names it and adds it at the address the
+   installs use; change the address if this machine reaches it another way, and give its key.
 3. **Dry run.** Reads everything and reports what would be imported, merged and skipped.
 4. **Import.** Asks for confirmation, puts this instance into safe mode, and imports.
 5. **Reports and history.** Every dry run and import is kept with its report, and can be
@@ -110,6 +135,7 @@ mediarr --data-dir /var/lib/mediarr migrate --dry-run \
 | `--from NAME=URL,KEY` | An install read over its API. `NAME` is the application (`radarr`, `sonarr`, `lidarr`, `prowlarr`, `bazarr`, `jellyseerr`, `overseerr`), with an instance after a dash: `radarr-4k`, `sonarr-anime`. |
 | `--from ENTRY` | An install named in `.env.live`, such as `RADARR` or `SONARR_2`: its address and key are read from there. |
 | `--sqlite PATH` or `--sqlite NAME=PATH` | A database copy. Without `NAME`, the application is told from the tables. |
+| `--map-folder THEIRS=HERE` | A [folder mapping](#folder-mappings): where a folder the installs name is on this machine, such as `/smbshares/movies=/mnt/movies`. |
 | `--dry-run` | Read everything and report, import nothing. |
 | `--markdown` | Print the whole report as Markdown instead of a summary. |
 
@@ -120,6 +146,10 @@ how many credentials were not given out. The exit status is 0 when the run compl
 ```sh
 # The full report of a dry run, to read at leisure:
 mediarr --data-dir /var/lib/mediarr migrate --dry-run --markdown --from RADARR --from SONARR > dry-run.md
+
+# Installs on another machine, whose folders are mounted here elsewhere:
+mediarr --data-dir /var/lib/mediarr migrate --from RADARR --from SONARR \
+  --map-folder /smbshares/movies=/mnt/movies --map-folder /smbshares/tv=/mnt/tv
 
 # Importing from database copies of installs that no longer run:
 mediarr --data-dir /var/lib/mediarr migrate --sqlite /backups/radarr.db --sqlite sonarr-anime=/backups/sonarr-anime.db
@@ -148,11 +178,14 @@ writing anything. Its report has:
 - **Settings with no place in Mediarr**: settings of the installs that Mediarr has no
   equivalent for, or a second install's value where Mediarr keeps one value for all (naming
   per media type, media management), with the value that was kept.
+  The list also names each folder whose titles came over without a root folder, with how many
+  titles are in it: add it as a root folder once it is reachable here, or map it. A folder
+  mapping that is missing shows up here.
 - **Credentials the installs did not give out**: records that will need their secret filled
   in.
 
-Read the skipped and failed lists. Most issues are fixed on Mediarr's side (a path mapping, a
-mount) or in the old install (an unmatched title), followed by another dry run.
+Read the skipped and failed lists. Most issues are fixed on Mediarr's side (a folder mapping,
+a mount) or in the old install (an unmatched title), followed by another dry run.
 
 ## Importing
 

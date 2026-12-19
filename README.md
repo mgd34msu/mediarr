@@ -54,6 +54,7 @@ TMDB and TVmaze.
   - indexer proxies and FlareSolverr.
 
   Each indexer is also served as a Newznab or Torznab feed, for other programs to use.
+- **Search** across indexers or for one title, limited to Usenet, torrents or both.
 - **Download clients:**
   - torrent and Usenet clients;
   - queue tracking;
@@ -106,11 +107,14 @@ TMDB and TVmaze.
 - **Safe mode** for imported data: nothing outside the data directory is changed, and real
   services are only read, until you lift it.
 - **Migration** from Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, Jellyseerr and Overseerr. It only
-  reads from them, with a dry run and a report.
+  reads from them, with a dry run and a report. The installs can be on other machines: folder
+  mappings say where their folders are here, and titles in folders this machine does not have
+  come over anyway and are attached when a root folder that holds them is added.
 - **Running and data:**
   - SQLite or PostgreSQL;
   - backups and restore;
   - health checks, including a clock check against an NTP server you choose;
+  - one proxy setting for every outgoing request;
   - logs and notifications.
 - **Web interface:** works on phones, tablets and desktops, and updates live.
 - **Packaging:**
@@ -151,7 +155,8 @@ docker compose up -d --build
 
 Open <http://localhost:7979> and create the owner account. Then either add root folders,
 indexers and download clients under Settings, or import your existing setup from
-Settings › Migration.
+Settings › Migrate from arr apps (the Home page links to it until something has been
+migrated).
 
 ## Documentation
 
@@ -163,9 +168,10 @@ Settings › Migration.
 - [Configuration](docs/configuration.md):
   - every option, environment variable and configuration-file key;
   - the data directory, databases, URL base and allowed hosts;
-  - sign-in, trusted proxies, safe mode, metadata keys and backups.
+  - sign-in, trusted proxies, safe mode, metadata keys, local metadata copies, the proxy and
+    clock check, and backups.
 - [Migration](docs/migration.md): moving from Sonarr, Radarr, Lidarr, Prowlarr, Bazarr,
-  Jellyseerr and Overseerr.
+  Jellyseerr and Overseerr, from this machine or another, with folder mappings.
 - [Changelog](CHANGELOG.md), and [security reports](SECURITY.md).
 - Bugs and requests go to [GitHub issues](https://github.com/mgd34msu/mediarr/issues); pull
   requests are welcome.
