@@ -27,6 +27,10 @@ pub const INDEX_TITLE: &str = "SubtitleIndexTitle";
 pub const CLEANUP: &str = "SubtitleCacheCleanup";
 
 const GROUP: Exclusivity = Exclusivity::Group("subtitles");
+/// The searches for one file or title, one at a time: an imported season queues one for every
+/// episode, and they would take every worker from the checks of the downloads. Not of [`GROUP`],
+/// where they would wait for hours behind the search of the whole library.
+const SEARCHES: Exclusivity = Exclusivity::Group("subtitle searches");
 
 fn message(found: &[String]) -> Option<String> {
     Some(if found.is_empty() { "No subtitle was downloaded".into() } else { found.join(" ") })
@@ -152,7 +156,7 @@ impl CommandHandler for SearchFile {
     }
 
     fn exclusivity(&self) -> Exclusivity {
-        Exclusivity::None
+        SEARCHES
     }
 
     fn validate(&self, body: &Value) -> Result<(), String> {
@@ -181,7 +185,7 @@ impl CommandHandler for SearchTitle {
     }
 
     fn exclusivity(&self) -> Exclusivity {
-        Exclusivity::None
+        SEARCHES
     }
 
     fn validate(&self, body: &Value) -> Result<(), String> {
@@ -209,7 +213,7 @@ impl CommandHandler for IndexTitle {
     }
 
     fn exclusivity(&self) -> Exclusivity {
-        Exclusivity::None
+        Exclusivity::Type
     }
 
     fn validate(&self, body: &Value) -> Result<(), String> {
