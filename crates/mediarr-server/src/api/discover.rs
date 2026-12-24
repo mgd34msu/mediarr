@@ -12,7 +12,7 @@ use mediarr_metadata::discover::{
 };
 use mediarr_users::model::{
     DiscoverCollection, DiscoverRecent, DiscoverResults, DiscoverSlider, DiscoverSliderInput,
-    DiscoverSliderOrder, DiscoverTitle, UserWatchlistEntry,
+    DiscoverSliderKind, DiscoverSliderOrder, DiscoverTitle, UserWatchlistEntry,
 };
 use mediarr_users::permissions as p;
 
@@ -398,6 +398,25 @@ pub async fn sliders(State(core): State<Core>) -> ApiResult<Vec<DiscoverSlider>>
     Ok(Json(users(&core)?.sliders().await?))
 }
 
+/// A row of a keyword, genre, studio or network shows the list of one id: a row saved with
+/// several could never be shown.
+fn one_id(input: &DiscoverSliderInput) -> Result<(), ApiError> {
+    use DiscoverSliderKind as Kind;
+    let by_id = matches!(
+        input.kind,
+        Kind::MovieKeyword
+            | Kind::SeriesKeyword
+            | Kind::MovieGenre
+            | Kind::SeriesGenre
+            | Kind::Studio
+            | Kind::Network
+    );
+    if by_id && input.data.trim().parse::<i64>().is_err() {
+        return Err(ApiError::invalid("give one id, as a number"));
+    }
+    Ok(())
+}
+
 /// Adds a row to the Discover page.
 #[utoipa::path(
     post,
@@ -420,6 +439,7 @@ pub async fn create_slider(
     Body(input): Body<DiscoverSliderInput>,
 ) -> Result<(StatusCode, Json<DiscoverSlider>), ApiError> {
     me.require(p::MANAGE_SETTINGS, "change the Discover page")?;
+    one_id(&input)?;
     Ok((StatusCode::CREATED, Json(users(&core)?.create_slider(input).await?)))
 }
 
@@ -448,6 +468,7 @@ pub async fn update_slider(
     Body(input): Body<DiscoverSliderInput>,
 ) -> ApiResult<DiscoverSlider> {
     me.require(p::MANAGE_SETTINGS, "change the Discover page")?;
+    one_id(&input)?;
     Ok(Json(users(&core)?.update_slider(id, input).await?))
 }
 
