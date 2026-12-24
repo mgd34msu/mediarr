@@ -613,7 +613,10 @@ impl SubDoc {
             && c.get(2).map(|m| m.as_str()) == Some("1")
             && let Ok(fps) = c[3].trim().parse::<f64>()
         {
-            self.fps = fps;
+            // A rate no video has would put every line at no time a player can show.
+            if fps.is_finite() && fps > 1.0 {
+                self.fps = fps;
+            }
             lines.next();
         }
         for line in lines {
