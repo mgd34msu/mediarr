@@ -324,7 +324,9 @@ impl Copies {
         if let Some(store) = stores.get(&path) {
             return Ok(store.clone());
         }
-        let store = Store::open(&self.fs, &path).await?;
+        // In a box, for every question to the gateway can get here: opening a database nests futures
+        // so deep that the compiler gives up on the functions that ask for metadata.
+        let store = Box::pin(Store::open(&self.fs, &path)).await?;
         stores.insert(path, store.clone());
         Ok(store)
     }
