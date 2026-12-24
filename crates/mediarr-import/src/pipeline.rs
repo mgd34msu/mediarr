@@ -5,20 +5,23 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mediarr_core::announce::{Body, DeleteReason, FileInfo, TitleInfo};
+use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile, join_path, relative_to};
 use mediarr_core::folders::{Folders, Relation};
 use mediarr_core::history::{HistoryEventType, HistoryRecord, NewHistory};
+use mediarr_core::host::HostSettings;
 use mediarr_core::media::library::{Item, TitleDetail, Version};
 use mediarr_core::media_info::{MediaAnalyzer, MediaInfo};
 use mediarr_core::media_settings::MediaManagementSettings;
 use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_downloads::Downloads;
-use mediarr_downloads::import::{ImportJob, ImportOutcome, ImportedFile, Importer};
+use mediarr_downloads::import::{self, ImportJob, ImportOutcome, ImportedFile, Importer};
 use mediarr_fs::{Fs, Program};
+use mediarr_mediaservers::model::MediaServerLibraryKind;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::{CustomFormat, FileFormats, original_language_of};
 use mediarr_releases::decision::{DecisionSettings, terms};
@@ -28,14 +31,17 @@ use mediarr_releases::naming::text::file_stem;
 use mediarr_releases::naming::{NamingCustomFormat, NamingFile, NamingMediaInfo, build_file_name};
 use mediarr_releases::profiles::{QualityProfile, ReleaseProfile};
 use mediarr_releases::quality::{QualityModel, StoredQuality};
+use mediarr_releases::search::{NamedRelease, ReleaseSearch};
 use mediarr_releases::service::Releases;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use utoipa::ToSchema;
 
 use crate::announce::{file_info, item_infos, release_info, title_info};
 use crate::group::{ByAlbum, GroupContext, GroupImport, Identified};
 use crate::kind::MediaImport;
 use crate::local::{GrabInfo, LocalFile, Rejection, is_media, three_letter_code};
+use crate::script::{self, Status};
 use crate::specs::{self, SpecContext};
 use crate::transfer::{self, ImportMode};
 use crate::turns::{BUSY, Turns};
@@ -143,6 +149,8 @@ struct Ready {
     /// What it is answered because of another file of the import, when nothing speaks against the
     /// file itself.
     instead: Option<Rejection>,
+    /// The folder below the version's that it goes into under its own name.
+    folder: Option<String>,
 }
 
 /// A file of which it cannot be told what it holds or which version it goes to.
@@ -267,6 +275,10 @@ pub struct Pipeline {
     handlers: RwLock<HashMap<String, Arc<dyn MediaImport>>>,
     groups: RwLock<HashMap<String, Arc<dyn GroupImport>>>,
     turns: Arc<Turns>,
+    /// What scans have matched again since Mediarr started; the same is not matched twice.
+    pub(crate) looked_at: Mutex<HashSet<u64>>,
+    /// Files the library does not know for which the folder of their title was scanned.
+    scanned_for: Mutex<HashSet<PathBuf>>,
 }
 
 impl std::fmt::Debug for Pipeline {
@@ -313,6 +325,20 @@ pub(crate) fn version_said(
 
 fn version_names<'a>(versions: impl IntoIterator<Item = &'a Version>) -> String {
     versions.into_iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// The recorded file that lies at `place`. On a disk that takes upper and lower case for one, its
+/// name can be recorded in other letters.
+async fn recorded_at<'a>(fs: &Fs, recorded: &'a [MediaFile], place: &Path) -> Option<&'a MediaFile> {
+    if let Some(file) = recorded.iter().find(|file| Path::new(&file.path) == place) {
+        return Some(file);
+    }
+    for file in recorded {
+        if crate::moving::is_respelling(fs, Path::new(&file.path), place).await {
+            return Some(file);
+        }
+    }
+    None
 }
 
 /// Whether a recorded file of a version is one that a new file holding `items` takes the place
@@ -405,7 +431,7 @@ pub fn naming_media_info(info: &MediaInfo) -> NamingMediaInfo {
 }
 
 /// What is recorded of a file of a version, as far as the file itself says it.
-fn record_of(
+pub(crate) fn record_of(
     local: &LocalFile,
     version: &Version,
     item_ids: Vec<i64>,
@@ -425,8 +451,9 @@ fn record_of(
         media_info: local.media_info.clone(),
         release_group: local.release_group.clone(),
         edition: local.edition.clone(),
-        scene_name: local.recorded_name(),
+        scene_name: local.scene_name.clone(),
         original_path: None,
+        release_type: local.release_type.map(|t| t.as_str().to_string()),
         indexer_flags: local.grab.as_ref().map(|g| g.indexer_flags.clone()).unwrap_or_default(),
     }
 }
@@ -467,6 +494,8 @@ impl Pipeline {
             handlers: RwLock::new(HashMap::new()),
             groups: RwLock::new(HashMap::new()),
             turns: Arc::default(),
+            looked_at: Mutex::default(),
+            scanned_for: Mutex::default(),
         }
     }
 
@@ -486,7 +515,11 @@ impl Pipeline {
     pub fn register(self: &Arc<Self>, media_type: &str, handler: Arc<dyn MediaImport>) {
         self.handlers.write().unwrap_or_else(|e| e.into_inner()).insert(media_type.to_string(), handler);
         if let Some(downloads) = self.core.service::<Downloads>() {
-            let importer = DownloadImporter { pipeline: self.clone(), told: Mutex::default() };
+            let importer = DownloadImporter {
+                pipeline: self.clone(),
+                told: Mutex::default(),
+                unknown: Mutex::default(),
+            };
             downloads.set_importer(media_type, Arc::new(importer));
         }
     }
@@ -1164,10 +1197,11 @@ impl Pipeline {
 
     /// Asks the media servers set to scan after imports to look at the folders that gained
     /// files (upstream's `MediaServerUpdate` on `DownloadedEpisodesImportedEvent`): the
-    /// folder of each version a file went into, once.
+    /// folder of each version a file went into, once. A server that sees the files under another
+    /// path looks through its libraries of that kind instead.
     async fn scan_media_servers(&self, items: &[ImportItem], results: &[ImportResult]) {
         let Some(servers) = self.core.service::<mediarr_mediaservers::MediaServers>() else { return };
-        let mut folders: Vec<String> = Vec::new();
+        let mut folders: Vec<(MediaServerLibraryKind, Vec<String>)> = Vec::new();
         for (item, result) in items.iter().zip(results) {
             if !result.imported {
                 continue;
@@ -1176,16 +1210,26 @@ impl Pipeline {
             let Ok(file) = self.core.files().get(file_id).await else { continue };
             let Ok(detail) = self.core.library().get_title(item.title_id).await else { continue };
             let Ok(version) = pick_version(&detail, Some(file.version_id)) else { continue };
-            if !folders.contains(&version.path) {
-                folders.push(version.path);
+            let Ok(handler) = self.handler(&detail.title.media_type) else { continue };
+            let kind = match handler.kind() {
+                ReleaseKind::Movie => MediaServerLibraryKind::Movie,
+                ReleaseKind::Episode => MediaServerLibraryKind::Show,
+                ReleaseKind::Music => MediaServerLibraryKind::Artist,
+            };
+            match folders.iter_mut().find(|(of, _)| *of == kind) {
+                Some((_, of_kind)) if of_kind.contains(&version.path) => {}
+                Some((_, of_kind)) => of_kind.push(version.path),
+                None => folders.push((kind, vec![version.path])),
             }
         }
         if folders.is_empty() {
             return;
         }
         tokio::spawn(async move {
-            let result = servers.scan_paths(&folders).await;
-            tracing::debug!(?result, "media servers asked to scan after an import");
+            for (kind, folders) in folders {
+                let result = servers.scan_paths_for(&folders, Some(kind)).await;
+                tracing::debug!(?kind, ?result, "media servers asked to scan after an import");
+            }
         });
     }
 
@@ -1325,6 +1369,11 @@ impl Pipeline {
                 Err(error) => tracing::warn!(%error, "the files of an artist could not be read"),
             }
         }
+        if kind == ReleaseKind::Music
+            && let Err(error) = self.set_albums_apart(&detail, &mut ready, &outdated).await
+        {
+            tracing::warn!(%error, "whether the names of the files are free could not be read");
+        }
         // Those that did come in, from outside the library.
         let mut arrived: HashMap<i64, Coming> = HashMap::new();
         for (place, mut file) in ready {
@@ -1422,7 +1471,10 @@ impl Pipeline {
         let formats = self.releases.custom_formats(&detail.title.media_type).await.unwrap_or_default();
         self.score_as_now(&mut old, detail, version, &formats).await;
         let title = title_info(&self.core, &detail.title, Some(version)).await;
-        self.delete_replaced(detail, version, &title, &old, &formats).await.map(|_| ())
+        let recorded = self.core.files().of_version(version.id).await?;
+        let stay = recorded.iter().filter(|file| !old.iter().any(|o| o.id == file.id));
+        let stay: Vec<&Path> = stay.map(|file| Path::new(&file.path)).collect();
+        self.delete_replaced(detail, version, &title, &old, &formats, &stay).await.map(|_| ())
     }
 
     /// Gathers what is known of a file: where it goes and what it holds. `Err` is the answer for
@@ -1491,7 +1543,58 @@ impl Pipeline {
             }
         };
         let rejections = identified.map(|found| found.rejections.clone()).unwrap_or_default();
-        Ok(Ok(Ready { local, version, items, rejections, instead: None }))
+        Ok(Ok(Ready { local, version, items, rejections, instead: None, folder: None }))
+    }
+
+    /// Without renaming all tracks of an artist go into one folder under the names they came
+    /// with, and a name such as `01.flac` is that of many. An album whose files cannot all have
+    /// theirs there goes into a folder of its own.
+    async fn set_albums_apart(
+        &self,
+        detail: &TitleDetail,
+        ready: &mut [(usize, Ready)],
+        outdated: &HashSet<i64>,
+    ) -> Result<()> {
+        let media_type = &detail.title.media_type;
+        let Some(group) = self.group_handler(media_type) else { return Ok(()) };
+        if self.releases.naming(media_type).await?.rename {
+            return Ok(());
+        }
+        let above = |id: i64| detail.items.iter().find(|i| i.id == id).and_then(|i| i.parent_id);
+        let album_of = |file: &Ready| {
+            let album = file.items.first().and_then(|track| above(*track)).and_then(above);
+            (file.version.id, album)
+        };
+        let name_of = |file: &Ready| (file.version.id, file.local.file_name().to_lowercase());
+        let mut names: HashMap<(i64, String), usize> = HashMap::new();
+        let mut recorded: HashMap<i64, Vec<MediaFile>> = HashMap::new();
+        for (_, file) in ready.iter() {
+            *names.entry(name_of(file)).or_default() += 1;
+            if let std::collections::hash_map::Entry::Vacant(place) = recorded.entry(file.version.id) {
+                place.insert(self.core.files().of_version(file.version.id).await?);
+            }
+        }
+        let mut apart = HashSet::new();
+        for (_, file) in ready.iter() {
+            let place = PathBuf::from(join_path(&file.version.path, &file.local.file_name()));
+            let holder = recorded_at(self.core.fs(), &recorded[&file.version.id], &place).await;
+            let taken = match holder {
+                _ if place == file.local.path => false,
+                Some(old) => {
+                    let is_outdated = |track: &i64| outdated.contains(track);
+                    !takes_the_place_of(ReleaseKind::Music, &file.items, old)
+                        && (old.item_ids.is_empty() || !old.item_ids.iter().all(is_outdated))
+                }
+                None => self.core.fs().symlink_metadata(&place).await.is_ok(),
+            };
+            if taken || names[&name_of(file)] > 1 {
+                apart.insert(album_of(file));
+            }
+        }
+        for (_, file) in ready.iter_mut().filter(|(_, file)| apart.contains(&album_of(file))) {
+            file.folder = group.folder_apart(detail, &file.items);
+        }
+        Ok(())
     }
 
     /// Decides on one file, puts it in place and records it. The caller has the turn of its
@@ -1512,7 +1615,7 @@ impl Pipeline {
         {
             return self.record_in_place(item, detail, handler.kind(), file, place).await;
         }
-        let Ready { mut local, version, items, rejections: of_group, instead } = file;
+        let Ready { mut local, version, items, rejections: of_group, instead, folder } = file;
         let formats = self.score_for_import(&mut local, detail, &version, &items).await;
         let existing = self.core.files().of_version(version.id).await?;
         let mut rejections = self.decide(&local, detail, &version, &items, &existing, request.manual).await;
@@ -1526,31 +1629,31 @@ impl Pipeline {
         if !rejections.is_empty() {
             return Ok(ImportResult::refused(&item.path, rejections));
         }
-        let relative = match &local.library_name {
-            Some(name) => name.clone(),
-            None => self.file_name_for(detail, &version, &items, &local, &formats).await?,
+        let relative = match (&local.library_name, folder) {
+            (Some(name), _) => name.clone(),
+            (None, Some(folder)) => format!("{folder}/{}", local.file_name()),
+            (None, None) => self.file_name_for(detail, &version, &items, &local, &formats).await?,
         };
-        let destination = PathBuf::from(join_path(&version.path, &relative));
+        let mut destination = PathBuf::from(join_path(&version.path, &relative));
         let mut replaced: Vec<MediaFile> =
             existing.iter().filter(|f| takes_the_place_of(handler.kind(), &items, f)).cloned().collect();
+        let there = recorded_at(self.core.fs(), &existing, &destination).await;
+        let is_replaced = |files: &[MediaFile]| there.is_some_and(|old| files.iter().any(|f| f.id == old.id));
         // A file of another release of the album can have the very name of the new one.
-        let named_alike = existing.iter().find(|f| {
-            Path::new(&f.path) == destination
-                && !f.item_ids.is_empty()
-                && f.item_ids.iter().all(|track| outdated.contains(track))
-        });
-        if let Some(old) = named_alike
-            && !replaced.iter().any(|f| f.id == old.id)
+        if let Some(old) = there
+            && !is_replaced(&replaced)
+            && !old.item_ids.is_empty()
+            && old.item_ids.iter().all(|track| outdated.contains(track))
         {
             replaced.push(old.clone());
         }
         self.score_as_now(&mut replaced, detail, &version, &formats).await;
-        if self.core.fs().symlink_metadata(&destination).await.is_ok()
-            && !replaced.iter().any(|f| Path::new(&f.path) == destination)
-        {
-            let whose = if existing.iter().any(|f| Path::new(&f.path) == destination) {
+        self.recover_set_aside(&replaced).await;
+        if self.core.fs().symlink_metadata(&destination).await.is_ok() && !is_replaced(&replaced) {
+            let whose = if there.is_some() {
                 "is recorded in the library as something else"
             } else {
+                self.scan_for(detail.title.id, handler.kind(), &destination).await;
                 "is not a file of the library"
             };
             let message = format!("{} already exists and {whose}", destination.display());
@@ -1558,18 +1661,14 @@ impl Pipeline {
         }
         let settings = self.settings();
         let title = title_info(&self.core, &detail.title, Some(&version)).await;
+        let root = self.root_of(&version).await?;
         // The new file first, then the old ones go, so that an import that fails leaves them. An
-        // import script puts the file at its final place itself: only where an old file has that
-        // place do the old ones go before the script runs.
+        // import script puts the file at its final place itself: an old file that is in its way
+        // there is set aside until the script is done.
         let fs = self.core.fs();
-        let mut waiting = replaced.as_slice();
-        let mut deleted = Vec::new();
-        let mut scripted = None;
+        let (mut scripted, mut was_free) = (None, false);
         if settings.use_script_import && !settings.script_import_path.trim().is_empty() {
-            if fs.symlink_metadata(&destination).await.is_ok() {
-                let old = std::mem::take(&mut waiting);
-                deleted = self.delete_replaced(detail, &version, &title, old, &formats).await?;
-            }
+            was_free = script::set_aside(fs, &replaced, &destination).await?;
             let placing = Placing {
                 handler,
                 detail,
@@ -1582,28 +1681,59 @@ impl Pipeline {
                 destination: &destination,
                 request,
             };
-            scripted = self.script_import(&placing).await?;
+            let done = self.script_import(&placing).await;
+            if !matches!(done, Ok(Some(_))) {
+                script::put_back(fs, &replaced, &source, &destination, was_free, None).await;
+            }
+            scripted = done?;
         }
-        let moved = match scripted {
+        let deleted;
+        let moved = match &scripted {
             Some(done) => {
-                match self.delete_replaced(detail, &version, &title, waiting, &formats).await {
-                    Ok(more) => deleted.extend(more),
+                crate::extras::keep(self, version.id, &done.extra_files).await;
+                match self.delete_replaced(detail, &version, &title, &replaced, &formats, &[&done.file]).await
+                {
+                    Ok(gone) => deleted = gone,
                     Err(error) => {
-                        take_back_from_script(fs, &source, &destination).await;
+                        let made = Some(done.file.as_path());
+                        script::put_back(fs, &replaced, &source, &destination, was_free, made).await;
                         return Err(error);
                     }
                 }
-                done
+                // It can have made another file of the one it was given.
+                if let Ok(meta) = fs.metadata(&done.file).await {
+                    local.size = i64::try_from(meta.len()).unwrap_or(local.size);
+                }
+                if let Some(info) = self.analyze(&done.file).await {
+                    local.media_info = Some(info);
+                }
+                destination = done.file.clone();
+                if done.rename && local.library_name.is_none() {
+                    match self.file_name_for(detail, &version, &items, &local, &formats).await {
+                        Ok(name) => {
+                            let mut wanted = PathBuf::from(join_path(&version.path, &name));
+                            wanted.set_extension(destination.extension().unwrap_or_default());
+                            destination = self.name_made_file(&root, destination, &wanted).await;
+                        }
+                        Err(error) => tracing::warn!(%error, "a file keeps the name the script gave it"),
+                    }
+                }
+                done.how
             }
             None => {
                 let (mode, must_stay) = (request.mode, request.source_must_stay);
                 let within = download_folder(&source, item.folder_name.as_deref());
+                if let Some(parent) = destination.parent() {
+                    let made = transfer::ensure_folder(fs, &settings, &root, parent).await;
+                    made.map_err(Error::invalid)?;
+                }
                 let staged =
                     transfer::stage_within(fs, &settings, &source, &destination, mode, must_stay, within)
                         .await
                         .map_err(Error::invalid)?;
-                match self.delete_replaced(detail, &version, &title, waiting, &formats).await {
-                    Ok(more) => deleted.extend(more),
+                let place = [staged.place()];
+                match self.delete_replaced(detail, &version, &title, &replaced, &formats, &place).await {
+                    Ok(gone) => deleted = gone,
                     Err(error) => {
                         staged.take_back(fs).await;
                         return Err(error);
@@ -1634,7 +1764,10 @@ impl Pipeline {
                 ..record_of(&local, &version, items.clone(), relative)
             })
             .await?;
-        if settings.import_extra_files {
+        if let Some(done) = &scripted {
+            crate::extras::record_made(self, &version, &record, &done.file, &done.extra_files).await;
+        }
+        if settings.import_extra_files && !scripted.is_some_and(|done| done.leave_extras) {
             crate::extras::import_extras(self, &local, &record, request).await;
         }
         if let Some(group) = self.group_handler(&detail.title.media_type) {
@@ -1705,6 +1838,24 @@ impl Pipeline {
         })
     }
 
+    /// Has the folder of a title scanned (as upstream does), because a file that the library does
+    /// not know is where a new one is to go. It may have been put there just before Mediarr was
+    /// stopped. Once for each file: what one scan leaves out the next one does too.
+    async fn scan_for(&self, title_id: i64, kind: ReleaseKind, file: &Path) {
+        let is_first = self.scanned_for.lock().unwrap_or_else(|e| e.into_inner()).insert(file.to_path_buf());
+        if !is_first || self.core.fs().safe_mode() {
+            return;
+        }
+        let (name, body) = match kind {
+            ReleaseKind::Movie => ("RescanMovie", json!({ "movieIds": [title_id] })),
+            ReleaseKind::Episode => ("RescanSeries", json!({ "seriesIds": [title_id] })),
+            ReleaseKind::Music => ("RescanFolders", json!({ "artistIds": [title_id] })),
+        };
+        if let Err(error) = self.core.commands().push(name, body, Priority::Normal, Trigger::System).await {
+            tracing::warn!(file = %file.display(), %error, "the folder of a title could not be scanned");
+        }
+    }
+
     /// Records what a person says of a file that is in its version's folder already. Nothing is
     /// moved, deleted or announced (upstream's `ManualImportService` with an existing file). What
     /// the request leaves out stays as it was recorded.
@@ -1769,7 +1920,8 @@ impl Pipeline {
     }
 
     /// Deletes the files a new one takes the place of (into the recycle bin when one is set),
-    /// with what lies beside them, and tells of it.
+    /// with what lies beside them, and tells of it. At the places in `new` lie the files that
+    /// stay: that can be the very place of an old one that is gone from the disk.
     async fn delete_replaced(
         &self,
         detail: &TitleDetail,
@@ -1777,14 +1929,24 @@ impl Pipeline {
         title: &TitleInfo,
         replaced: &[MediaFile],
         formats: &[CustomFormat],
+        new: &[&Path],
     ) -> Result<Vec<FileInfo>> {
+        let fs = self.core.fs();
         let title_folder = Path::new(&version.path).file_name().map(|n| n.to_string_lossy().into_owned());
         let mut deleted: Vec<FileInfo> = Vec::new();
         for old in replaced {
             let names = format_names(formats, &old.custom_formats);
+            let path = Path::new(&old.path);
+            let aside = script::aside(old);
+            let lies = if fs.symlink_metadata(&aside).await.is_ok() { &*aside } else { path };
+            let mut is_new = false;
+            for place in new {
+                is_new |= lies == *place || crate::moving::is_respelling(fs, lies, place).await;
+            }
             // The file before its subtitles: when it cannot be deleted, it keeps them.
-            if self.core.fs().exists(Path::new(&old.path)).await {
-                self.core.recycle_bin().delete_file(Path::new(&old.path), title_folder.as_deref()).await?;
+            if !is_new && fs.exists(lies).await {
+                let name = path.file_name().unwrap_or(lies.as_os_str());
+                self.core.recycle_bin().delete_file_named(lies, name, title_folder.as_deref()).await?;
             }
             crate::extras::delete_extras_of(self, old).await;
             self.core.files().remove(old.id).await?;
@@ -1830,12 +1992,7 @@ impl Pipeline {
             }
         };
         keep_of_version(&mut history, job);
-        let grabbed =
-            history.iter().filter(|h| h.event_type == HistoryEventType::Grabbed).map(|h| h.date).max();
-        history.retain(|h| {
-            h.event_type == HistoryEventType::DownloadFolderImported
-                && grabbed.is_none_or(|date| h.date >= date)
-        });
+        keep_imported_since_grab(&mut history);
         history
     }
 
@@ -1849,14 +2006,53 @@ impl Pipeline {
         let imported: HashSet<&str> =
             since.iter().filter_map(|h| h.data.get("droppedPath").map(String::as_str)).collect();
         let items: HashSet<i64> = since.iter().flat_map(|h| h.item_ids.iter().copied()).collect();
-        let music = kind == ReleaseKind::Music;
-        let sample = |path: &Path| {
-            let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
-            !music && name.is_some_and(|name| name.contains("sample"))
+        let enough = kind == ReleaseKind::Music || items.len() >= job.item_ids.len();
+        let is_in =
+            |path: &PathBuf| is_called_sample(kind, path) || imported.contains(&*path.display().to_string());
+        !imported.is_empty() && enough && left.iter().all(is_in)
+    }
+
+    /// Whether every media file of a download is in the library now that `results` were imported
+    /// from it by hand.
+    pub(crate) async fn all_of_download_is_in(&self, download_id: &str, results: &[ImportResult]) -> bool {
+        let Some(first) = results.first().and_then(|r| r.file_id) else { return false };
+        if !results.iter().all(|r| r.imported) {
+            return false;
+        }
+        let read = async {
+            let title_id = self.core.files().get(first).await?.title_id;
+            let media_type = self.core.library().get_title(title_id).await?.title.media_type;
+            let kind = self.handler(&media_type)?.kind();
+            let folder = PathBuf::from(self.folder_of_download(download_id).await?);
+            let left = if self.core.fs().exists(&folder).await {
+                self.media_files_in(kind, &folder).await?
+            } else {
+                Vec::new()
+            };
+            let mut before = self.core.history().of_download(download_id).await?;
+            // Without a grab nothing says when this download came: one that was here before can
+            // have had the same id.
+            if before.iter().any(|h| h.event_type == HistoryEventType::Grabbed) {
+                keep_imported_since_grab(&mut before);
+            } else {
+                before.clear();
+            }
+            Ok::<_, Error>((kind, left, before))
         };
-        !imported.is_empty()
-            && (music || items.len() >= job.item_ids.len())
-            && left.iter().all(|path| sample(path) || imported.contains(&*path.display().to_string()))
+        let (kind, left, before) = match read.await {
+            Ok(read) => read,
+            Err(error) => {
+                tracing::warn!(download_id, %error, "what is left of a download could not be read");
+                return false;
+            }
+        };
+        let imported: HashSet<&str> = results
+            .iter()
+            .map(|r| r.path.as_str())
+            .chain(before.iter().filter_map(|h| h.data.get("droppedPath").map(String::as_str)))
+            .collect();
+        left.iter()
+            .all(|path| is_called_sample(kind, path) || imported.contains(&*path.display().to_string()))
     }
 
     /// Whether everything a release was grabbed for came into the library from its download, now
@@ -1882,11 +2078,43 @@ impl Pipeline {
         job.item_ids.iter().all(|&album| below(album).any(|release| whole(release.id)))
     }
 
+    /// Tells of the albums that came in by hand or from a folder, each on its own, with all its
+    /// new files (upstream Lidarr's `AlbumImportedEvent`). There is no download whose end would
+    /// tell it.
+    pub(crate) async fn announce_albums(&self, results: &[ImportResult], grab: Option<&GrabInfo>) {
+        let mut titles: HashMap<i64, Option<TitleDetail>> = HashMap::new();
+        let mut albums: BTreeMap<(i64, Option<i64>), Vec<ImportResult>> = BTreeMap::new();
+        for result in results.iter().filter(|r| r.imported && r.destination.as_ref() != Some(&r.path)) {
+            let Some(id) = result.file_id else { continue };
+            let Ok(file) = self.core.files().get(id).await else { continue };
+            if let std::collections::hash_map::Entry::Vacant(place) = titles.entry(file.title_id) {
+                place.insert(self.core.library().get_title(file.title_id).await.ok());
+            }
+            let Some(Some(detail)) = titles.get(&file.title_id) else { continue };
+            if !self.handler(&detail.title.media_type).is_ok_and(|h| h.kind() == ReleaseKind::Music) {
+                continue;
+            }
+            let above = |id: i64| detail.items.iter().find(|i| i.id == id).and_then(|i| i.parent_id);
+            let album = file.item_ids.first().and_then(|track| above(*track)).and_then(above);
+            albums.entry((file.title_id, album)).or_default().push(result.clone());
+        }
+        for ((title_id, _), results) in albums {
+            // The folder the discs lie in, of an album that has one for each.
+            let folder = results.first().and_then(|r| {
+                let folder = Path::new(&r.path).parent()?;
+                let is_disc = crate::group::group_folder(Path::new(&r.path)) != folder;
+                if is_disc { folder.parent() } else { Some(folder) }
+            });
+            let from = folder.map(|folder| folder.display().to_string()).unwrap_or_default();
+            self.announce_complete(&from, title_id, &results, grab).await;
+        }
+    }
+
     /// Tells that every file of a download was imported (upstream's `DownloadCompletedEvent`
     /// and `OnImportComplete`): one announcement with all the files and what they hold.
     async fn announce_complete(
         &self,
-        job: &ImportJob,
+        source_path: &str,
         title_id: i64,
         results: &[ImportResult],
         grab: Option<&GrabInfo>,
@@ -1909,7 +2137,6 @@ impl Pipeline {
                 }
             }
         }
-        let source_path = job.output_path.clone();
         let destination_path = results
             .iter()
             .filter_map(|r| r.destination.as_deref())
@@ -1932,7 +2159,7 @@ impl Pipeline {
             items: item_infos(&detail.items, &item_ids),
             files,
             release,
-            source_path,
+            source_path: source_path.to_string(),
             destination_path,
         });
     }
@@ -1971,7 +2198,8 @@ impl Pipeline {
     /// What an import script is told, by the names Sonarr, Radarr and Lidarr use (upstream's
     /// `ScriptImportDecider`), without the program's prefix.
     async fn script_variables(&self, placing: &Placing<'_>) -> Vec<(String, String)> {
-        let Placing { handler, detail, title: info, version, local, items, replaced, .. } = *placing;
+        let Placing { handler, detail, title: info, version, local, items, replaced, destination, .. } =
+            *placing;
         let title = &detail.title;
         let label = self
             .core
@@ -2011,8 +2239,15 @@ impl Pipeline {
             data.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string()
         };
         match kind {
-            ReleaseKind::Movie => of_title("Overview", title.overview.clone().unwrap_or_default()),
-            ReleaseKind::Episode => of_title("Type", text(&title.data, "seriesType")),
+            ReleaseKind::Movie => {
+                of_title("Overview", title.overview.clone().unwrap_or_default());
+                of_title("In_Cinemas_Date", text(&title.data, "inCinemas"));
+                of_title("Physical_Release_Date", text(&title.data, "physicalRelease"));
+            }
+            ReleaseKind::Episode => {
+                of_title("Type", text(&title.data, "seriesType"));
+                of_title("TitleSlug", text(&title.data, "titleSlug"));
+            }
             ReleaseKind::Music => of_title("Name", title.name.clone()),
         }
 
@@ -2024,7 +2259,12 @@ impl Pipeline {
         let number = |i: &Item| i.number.map(|n| n.to_string()).unwrap_or_default();
         let parent = |i: &Item| i.parent_id.and_then(|id| detail.items.iter().find(|p| p.id == id));
         match kind {
-            ReleaseKind::Movie => {}
+            ReleaseKind::Movie => {
+                // It has no record yet.
+                of_file("Id", "0".into());
+                of_file("RelativePath", relative_to(&version.path, destination).unwrap_or_default());
+                of_file("Path", destination.display().to_string());
+            }
             ReleaseKind::Episode => {
                 of_file("EpisodeCount", held.len().to_string());
                 of_file("EpisodeIds", joined(",", &|i| i.id.to_string()));
@@ -2113,11 +2353,14 @@ impl Pipeline {
     /// with the usual one (`[MoveStatus] DeferMove`). It runs in the turn of the title, so it
     /// cannot have Mediarr scan, rename, move or delete files of the same title and wait for
     /// that: such a request is turned down while it runs, and a command cannot begin.
-    async fn script_import(&self, placing: &Placing<'_>) -> Result<Option<transfer::Transferred>> {
-        let Placing { handler, detail, source, destination, request, .. } = *placing;
+    async fn script_import(&self, placing: &Placing<'_>) -> Result<Option<script::Done>> {
+        let Placing { handler, detail, version, replaced, source, destination, request, .. } = *placing;
         let settings = self.settings();
         if let Some(parent) = destination.parent() {
-            transfer::ensure_folder(self.core.fs(), &settings, parent).await.map_err(Error::invalid)?;
+            let root = self.root_of(version).await?;
+            transfer::ensure_folder(self.core.fs(), &settings, &root, parent)
+                .await
+                .map_err(Error::invalid)?;
         }
         let prefix = handler.script_prefix();
         // Upstream collects the variables in a .NET `StringDictionary`, which keeps every name in
@@ -2140,6 +2383,7 @@ impl Pipeline {
             .env(name("SourcePath"), source.display().to_string())
             .env(name("DestinationPath"), destination.display().to_string())
             .env(name("InstanceName"), "Mediarr")
+            .env(name("ApplicationUrl"), self.core.settings().get::<HostSettings>().application_url)
             .env(name("TransferMode"), mode);
         for (variable, value) in self.script_variables(placing).await {
             program = program.env(name(&variable), value);
@@ -2149,7 +2393,7 @@ impl Pipeline {
             let _runs = self.turns.script_runs(title.id);
             self.core.fs().run_program(&script, program).await?
         };
-        let text = output.stdout_text();
+        let says = script::read(&output.stdout_text());
         if !output.success() {
             return Err(Error::invalid(format!(
                 "the import script failed ({}): {}",
@@ -2157,20 +2401,20 @@ impl Pipeline {
                 output.stderr_text().trim()
             )));
         }
-        if text.contains("[MoveStatus] DeferMove") {
+        if says.status == Status::DeferMove {
             return Ok(None);
         }
-        let done =
-            if text.contains("[MoveStatus] MoveComplete") || text.contains("[MoveStatus] RenameRequested") {
-                transfer::Transferred::Moved
-            } else {
-                transfer::Transferred::Copied
-            };
-        if !self.core.fs().exists(destination).await {
-            return Err(Error::invalid("the import script did not put the file at its destination"));
-        }
-        transfer::apply_permissions(self.core.fs(), &settings, destination, false).await;
-        Ok(Some(done))
+        let kind = handler.kind();
+        let file = self.made_by_script(kind, version, replaced, destination, &says.media_files).await?;
+        transfer::apply_permissions(self.core.fs(), &settings, &file, false).await;
+        let unsaid = says.status == Status::Unsaid;
+        Ok(Some(script::Done {
+            how: if unsaid { transfer::Transferred::Copied } else { transfer::Transferred::Moved },
+            file,
+            rename: says.status == Status::RenameRequested,
+            extra_files: says.extra_files,
+            leave_extras: says.leave_extras,
+        }))
     }
 
     /// Every media file below a folder, or the file itself.
@@ -2251,17 +2495,18 @@ fn keep_of_version(history: &mut Vec<HistoryRecord>, job: &ImportJob) {
     }
 }
 
-/// Undoes what an import script did for a file that is not recorded after all: the original is
-/// where it was, and nothing lies where the file was to go.
-async fn take_back_from_script(fs: &Fs, source: &Path, destination: &Path) {
-    let undone = if fs.exists(source).await {
-        fs.remove_file(destination).await
-    } else {
-        fs.rename(destination, source).await
-    };
-    if let Err(error) = undone {
-        tracing::warn!(file = %destination.display(), %error, "a file whose import failed could not be taken back");
-    }
+/// Leaves of the history of a download what was imported since it was grabbed.
+fn keep_imported_since_grab(history: &mut Vec<HistoryRecord>) {
+    let grabbed = history.iter().filter(|h| h.event_type == HistoryEventType::Grabbed).map(|h| h.date).max();
+    history.retain(|h| {
+        h.event_type == HistoryEventType::DownloadFolderImported && grabbed.is_none_or(|date| h.date >= date)
+    });
+}
+
+/// Whether a video calls itself a sample. A song can have the word in its name.
+fn is_called_sample(kind: ReleaseKind, path: &Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
+    kind != ReleaseKind::Music && name.is_some_and(|name| name.contains("sample"))
 }
 
 fn is_pack(kind: ReleaseKind, name: &str) -> bool {
@@ -2306,7 +2551,7 @@ pub fn is_skipped_folder(name: &str) -> bool {
 /// Whether a folder with this name is looked into for files to import. An album can be called
 /// Other, Scenes or Samples, so for music only the folders no album has are passed over
 /// (upstream Lidarr's `DiskScanService`).
-fn can_hold_media(kind: ReleaseKind, name: &str) -> bool {
+pub(crate) fn can_hold_media(kind: ReleaseKind, name: &str) -> bool {
     if kind != ReleaseKind::Music {
         return !is_skipped_folder(name);
     }
@@ -2367,6 +2612,7 @@ struct DownloadImporter {
     /// at every check of the downloads, and that is told once (upstream's
     /// `HasNotifiedManualInteractionRequired`).
     told: Mutex<HashMap<i64, Vec<String>>>,
+    unknown: Mutex<Unknown>,
 }
 
 impl DownloadImporter {
@@ -2475,7 +2721,8 @@ impl Importer for DownloadImporter {
         if kind != ReleaseKind::Movie && pipeline.all_grabbed_are_in(kind, job).await {
             self.is_news(job.grab_id, &[]);
             if imported_any {
-                pipeline.announce_complete(job, title_id, &results, announced_grab.as_ref()).await;
+                let from = &job.output_path;
+                pipeline.announce_complete(from, title_id, &results, announced_grab.as_ref()).await;
             }
             return ImportOutcome {
                 files: results.into_iter().filter(|r| r.imported).map(told_of).collect(),
@@ -2501,7 +2748,8 @@ impl Importer for DownloadImporter {
                 r.imported || (r.errors.is_empty() && r.rejections.iter().all(|x| x.kind != "temporary"))
             });
         if complete {
-            pipeline.announce_complete(job, title_id, &results, announced_grab.as_ref()).await;
+            let from = &job.output_path;
+            pipeline.announce_complete(from, title_id, &results, announced_grab.as_ref()).await;
         }
         let already = !imported_any && missing.is_none() && results.iter().all(is_in);
         if !already {
@@ -2553,5 +2801,66 @@ impl Importer for DownloadImporter {
             }
         }
         ImportOutcome { files, already_imported: already }
+    }
+
+    /// Goes by the names only, the client's and then that of the file or folder: this is asked
+    /// at every check of the clients.
+    async fn identify(
+        &self,
+        media_type: &str,
+        name: &str,
+        output_path: &str,
+    ) -> Option<std::result::Result<import::Identified, String>> {
+        let search = self.pipeline.core().service::<ReleaseSearch>()?;
+        let key = (media_type.to_string(), name.to_string(), output_path.to_string());
+        {
+            let mut unknown = self.unknown.lock().unwrap_or_else(|e| e.into_inner());
+            unknown.retain(|_, (since, _)| since.elapsed() < ASK_AGAIN_AFTER);
+            if let Some((_, why)) = unknown.get(&key) {
+                return why.clone().map(Err);
+            }
+        }
+        let own = Path::new(output_path).file_name().map(|n| n.to_string_lossy().into_owned());
+        let mut found = None;
+        for name in std::iter::once(name).chain(own.as_deref().filter(|own| *own != name)) {
+            match search.read_name(media_type, name).await {
+                Ok(Some(release)) => {
+                    found = Some(release);
+                    break;
+                }
+                Ok(None) => {}
+                Err(error) => return Some(Err(format!("What this download is could not be read: {error}"))),
+            }
+        }
+        let identified = match found {
+            Some(release) => Some(self.placed(release).await),
+            None => None,
+        };
+        if !matches!(identified, Some(Ok(_))) {
+            let why = identified.as_ref().and_then(|found| found.as_ref().err().cloned());
+            self.unknown.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (Instant::now(), why));
+        }
+        identified
+    }
+}
+
+/// The downloads nobody grabbed that were not known for what they are when they were last looked
+/// at, by media type, name and path: since when, and why.
+type Unknown = HashMap<(String, String, String), (Instant, Option<String>)>;
+
+/// How long what a download without a grab is stays unknown before its name is read again. It
+/// can be of a title that was added meanwhile; to compare it with a large library takes time.
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
+
+impl DownloadImporter {
+    /// Where a release that was read by its name goes.
+    async fn placed(&self, release: NamedRelease) -> std::result::Result<import::Identified, String> {
+        let NamedRelease { title, quality, items } = release;
+        let item_ids = items?;
+        let version_id = match title.title.versions.as_slice() {
+            [only] => only.id,
+            _ => self.pipeline.version_for(&title, &[quality]).await.map_err(|unknown| unknown.message)?.id,
+        };
+        Ok(import::Identified { title_id: title.title.id, version_id, item_ids })
     }
 }

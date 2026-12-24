@@ -10,9 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
-use mediarr_core::media_info::locate_program;
-use mediarr_core::media_settings::{FileDate, MediaManagementSettings};
-use mediarr_fs::{Fs, Mutation, Program, temporary_beside};
+use mediarr_core::media_settings::{FileDate, MediaManagementSettings, group_id};
+use mediarr_fs::{Fs, Mutation, temporary_beside};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -36,26 +35,26 @@ pub enum Transferred {
     HardLinked,
 }
 
-/// Creates a folder and every missing one above it, with the folder permissions the
-/// settings ask for.
-pub async fn ensure_folder(fs: &Fs, settings: &MediaManagementSettings, folder: &Path) -> Result<(), String> {
-    if fs.exists(folder).await {
-        return Ok(());
-    }
-    let mut missing = Vec::new();
-    let mut probe = Some(folder);
-    while let Some(path) = probe {
-        if fs.exists(path).await {
-            break;
+/// Creates a folder and every missing one between it and the root folder, with the folder
+/// permissions the settings ask for, and says which were made. A root folder that is missing is
+/// never made: its disk is away, and it would seem to be back.
+pub async fn ensure_folder(
+    fs: &Fs,
+    settings: &MediaManagementSettings,
+    root: &Path,
+    folder: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    let made = match fs.create_dir_below(root, folder).await {
+        Ok(made) => made,
+        Err(error) if !error.is_safe_mode() && !fs.exists(root).await => {
+            return Err(format!("the root folder {} was not found; is its disk mounted?", root.display()));
         }
-        missing.push(path.to_path_buf());
-        probe = path.parent();
+        Err(error) => return Err(error.to_string()),
+    };
+    for folder in &made {
+        apply_permissions(fs, settings, folder, true).await;
     }
-    fs.create_dir_all(folder).await.map_err(|e| e.to_string())?;
-    for created in missing.iter().rev() {
-        apply_permissions(fs, settings, created, true).await;
-    }
-    Ok(())
+    Ok(made)
 }
 
 /// Sets the mode and group the settings ask for; failures are logged, as upstream does.
@@ -64,45 +63,39 @@ pub async fn apply_permissions(fs: &Fs, settings: &MediaManagementSettings, path
     if !settings.set_permissions_linux || is_link(fs, path).await {
         return;
     }
-    if let Some((folder_mode, file_mode)) = settings.modes() {
-        let mode = if is_folder { folder_mode } else { file_mode };
-        if let Err(error) = fs.set_mode(path, mode).await {
-            tracing::warn!(path = %path.display(), %error, "the permissions of a file could not be set");
-        }
+    if let Some(mode) = settings.mode_for(mode_of(fs, path).await, is_folder)
+        && let Err(error) = fs.set_mode(path, mode).await
+    {
+        tracing::warn!(path = %path.display(), %error, "the permissions of a file could not be set");
     }
     let group = settings.chown_group.trim();
     if !group.is_empty() {
         match group_id(fs, group).await {
-            Some(gid) => {
+            Ok(Some(gid)) => {
                 if let Err(error) = fs.chown(path, None, Some(gid)).await {
                     tracing::warn!(path = %path.display(), %error, "the group of a file could not be set");
                 }
             }
-            None => tracing::warn!(group, "there is no group of the name to give files; it is skipped"),
+            Ok(None) => tracing::warn!(group, "there is no group of the name to give files; it is skipped"),
+            Err(error) => {
+                tracing::warn!(group, %error, "the group to give files could not be looked up; it is skipped")
+            }
         }
     }
 }
 
-/// The id of the group a setting names, by its id or its name (upstream's
-/// `DiskProvider.GetGroupId`).
-async fn group_id(fs: &Fs, group: &str) -> Option<u32> {
-    if let Ok(gid) = group.parse() {
-        return Some(gid);
+/// The mode a file or folder has; 0 when it cannot be read, or where there are no modes.
+async fn mode_of(fs: &Fs, path: &Path) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs.metadata(path).await.map_or(0, |meta| meta.permissions().mode())
     }
-    // `getent` also knows the groups of a directory server; without it there is the local list.
-    let list = match locate_program("getent", "") {
-        // A name that starts so would be read as an option.
-        Some(getent) if !group.starts_with('-') => {
-            let asked = Program::new().args(["group", group]).timeout(Duration::from_secs(10));
-            fs.run_reader(&getent, asked).await.ok()?.stdout_text()
-        }
-        _ => fs.read_to_string(Path::new("/etc/group")).await.ok()?,
-    };
-    // `name:password:id:members`
-    list.lines().find_map(|line| {
-        let mut fields = line.split(':');
-        (fields.next() == Some(group)).then(|| fields.nth(1)?.parse().ok()).flatten()
-    })
+    #[cfg(not(unix))]
+    {
+        let _ = (fs, path);
+        0
+    }
 }
 
 /// A new file that is on the library's disk while the files it replaces are still there. It is
@@ -120,14 +113,18 @@ pub struct Staged {
     original_left: bool,
     /// The link that led to `from`, which goes too when the file is moved away.
     link: Option<PathBuf>,
+    /// The date the original had, for a file under a temporary name: a copy gets it with its
+    /// own name. The original may be one of the files that are replaced.
+    date: Option<SystemTime>,
 }
 
 async fn is_link(fs: &Fs, path: &Path) -> bool {
     fs.symlink_metadata(path).await.is_ok_and(|meta| meta.is_symlink())
 }
 
-/// Puts `from` beside the library's files, to become `to`. Hard links when the settings allow
-/// and copies when the source must stay; moves otherwise. Copies across disks.
+/// Puts `from` beside the library's files, to become `to`, whose folder is there (see
+/// [`ensure_folder`]). Hard links when the settings allow and copies when the source must stay;
+/// moves otherwise. Copies across disks.
 pub async fn stage(
     fs: &Fs,
     settings: &MediaManagementSettings,
@@ -152,9 +149,6 @@ pub async fn stage_within(
     source_must_stay: bool,
     within: &Path,
 ) -> Result<Staged, String> {
-    if let Some(parent) = to.parent() {
-        ensure_folder(fs, settings, parent).await?;
-    }
     // So that a refusal of safe mode names the file and not a temporary name.
     fs.check_entry(Mutation::Rename, to).map_err(|e| e.to_string())?;
     // Also a link that leads nowhere at the moment has its name taken.
@@ -211,12 +205,18 @@ pub async fn stage_within(
         }
         Transferred::Moved
     };
-    let staged = Staged { from: from.to_path_buf(), to: to.to_path_buf(), at, how, original_left, link };
+    let date = if taken { modified(fs, from).await } else { None };
+    let staged =
+        Staged { from: from.to_path_buf(), to: to.to_path_buf(), at, how, original_left, link, date };
     if staged.replaces_its_original(fs).await {
         staged.take_back(fs).await;
         return Err(format!("{} is the file of the library itself, under another path", from.display()));
     }
     Ok(staged)
+}
+
+async fn modified(fs: &Fs, path: &Path) -> Option<SystemTime> {
+    fs.metadata(path).await.ok()?.modified().ok()
 }
 
 async fn link_or_copy(fs: &Fs, from: &Path, to: &Path, link: bool) -> Result<Transferred, String> {
@@ -252,6 +252,11 @@ async fn note_no_link(fs: &Fs, from: &Path, to: &Path, error: &mediarr_fs::FsErr
 }
 
 impl Staged {
+    /// Where the file is now.
+    pub fn place(&self) -> &Path {
+        &self.at
+    }
+
     /// Whether the original is the very file that is to be replaced. A share can be mounted
     /// twice, and then neither the paths nor the numbers of its files say so, but what was just
     /// put beside the old file is seen beside the original too.
@@ -290,6 +295,12 @@ impl Staged {
                 self.take_back(fs).await;
             }
             return Err(error.to_string());
+        }
+        if let Some(date) = self.date
+            && modified(fs, &self.to).await != Some(date)
+            && let Err(error) = fs.set_modified(&self.to, date).await
+        {
+            tracing::debug!(file = %self.to.display(), %error, "a copy could not be given the date of its original");
         }
         // The library has the file now. An import that failed for this would be tried again and
         // again.

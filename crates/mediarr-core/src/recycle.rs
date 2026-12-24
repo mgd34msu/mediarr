@@ -366,6 +366,18 @@ impl RecycleBin {
     /// folder) when one is set, else for good. Says where it went, and nothing when it is gone
     /// for good.
     pub async fn delete_file(&self, path: &Path, subfolder: Option<&str>) -> Result<Option<PathBuf>> {
+        let name = path.file_name().unwrap_or(OsStr::new("file"));
+        self.delete_file_named(path, name, subfolder).await
+    }
+
+    /// As [`RecycleBin::delete_file`], for a file that lies under another name than it had: in
+    /// the recycle bin it is found as `name`.
+    pub async fn delete_file_named(
+        &self,
+        path: &Path,
+        name: &OsStr,
+        subfolder: Option<&str>,
+    ) -> Result<Option<PathBuf>> {
         let Some(bin) = self.bin_to_fill().await? else {
             self.fs.remove_file(path).await?;
             tracing::info!(file = %path.display(), "deleted a file");
@@ -380,7 +392,6 @@ impl RecycleBin {
             None => bin.clone(),
         };
         self.fs.create_dir_all(&folder).await?;
-        let name = path.file_name().unwrap_or(OsStr::new("file"));
         let place = Arc::new(self.free_place(&folder, name).await?);
         let mut tries = 1;
         let kept = loop {

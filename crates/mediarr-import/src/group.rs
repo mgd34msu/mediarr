@@ -75,6 +75,12 @@ pub trait GroupImport: Send + Sync + 'static {
 
     /// A file was put in the library, by import or by a scan.
     async fn imported(&self, _file: &MediaFile, _new: bool) {}
+
+    /// The folder below the version's for a file with these items when the files of its group
+    /// cannot keep their names among those of all others (the album's, and in it the disc's).
+    fn folder_apart(&self, _detail: &TitleDetail, _items: &[i64]) -> Option<String> {
+        None
+    }
 }
 
 /// The number of a disc at the end of an album's title in the tags: `Night (Disc 2)`.
@@ -84,6 +90,10 @@ static DISC_IN_TITLE: LazyLock<Option<Regex>> =
 /// What the tags of an audio file say of the album it is of; empty where they say nothing.
 #[derive(Debug, Clone, Default)]
 struct AlbumTags {
+    /// Whose album it is.
+    album_artist: Option<String>,
+    /// Who plays on the track.
+    artist: Option<String>,
     /// The title as it is compared: letters and digits in lower case, without a disc number.
     album: String,
     release_group: String,
@@ -110,6 +120,8 @@ fn album_tags(probe: &Value) -> AlbumTags {
             }
             "musicbrainzreleasegroupid" => out.release_group = value.to_lowercase(),
             "musicbrainzalbumid" => out.release = value.to_lowercase(),
+            "albumartist" => out.album_artist = Some(value.to_string()),
+            "artist" => out.artist = Some(value.to_string()),
             _ => {}
         }
     }
@@ -198,31 +210,35 @@ impl ByAlbum {
     pub(crate) fn new(core: Core, inner: Arc<dyn GroupImport>) -> Self {
         Self { core, inner }
     }
+}
 
-    /// What the tags of each file say, as ffprobe reads them. Without it nothing is known, and
-    /// the folder alone says what belongs together.
-    async fn tags_of(&self, files: &[LocalFile]) -> Vec<AlbumTags> {
-        let settings = self.core.settings().get::<MediaManagementSettings>();
-        let Some(ffprobe) = MediaAnalyzer::locate(&settings.ffprobe_path) else { return Vec::new() };
-        let mut out = Vec::with_capacity(files.len());
-        for file in files {
-            let asked = Program::new()
-                .args(["-v", "error", "-print_format", "json", "-show_entries", "format_tags:stream_tags"])
-                .arg(file.path.as_os_str())
-                .timeout(Duration::from_secs(60));
-            let tags = match self.core.fs().run_reader(&ffprobe, asked).await {
-                Ok(answer) => {
-                    serde_json::from_slice(&answer.stdout).map(|p| album_tags(&p)).unwrap_or_default()
-                }
-                Err(error) => {
-                    tracing::debug!(file = %file.path.display(), %error, "the tags could not be read");
-                    AlbumTags::default()
-                }
-            };
-            out.push(tags);
-        }
-        out
+/// What the tags of each file say, as ffprobe reads them. Without it nothing is known, and the
+/// folder alone says what belongs together.
+async fn tags_of(core: &Core, files: impl Iterator<Item = &Path>) -> Vec<AlbumTags> {
+    let settings = core.settings().get::<MediaManagementSettings>();
+    let Some(ffprobe) = MediaAnalyzer::locate(&settings.ffprobe_path) else { return Vec::new() };
+    let mut out = Vec::new();
+    for file in files {
+        let asked = Program::new()
+            .args(["-v", "error", "-print_format", "json", "-show_entries", "format_tags:stream_tags"])
+            .arg(file.as_os_str())
+            .timeout(Duration::from_secs(60));
+        let tags = match core.fs().run_reader(&ffprobe, asked).await {
+            Ok(answer) => serde_json::from_slice(&answer.stdout).map(|p| album_tags(&p)).unwrap_or_default(),
+            Err(error) => {
+                tracing::debug!(file = %file.display(), %error, "the tags could not be read");
+                AlbumTags::default()
+            }
+        };
+        out.push(tags);
     }
+    out
+}
+
+/// Whom the tags of a file name as its artist, whose album it is before who plays on the track.
+pub(crate) async fn artists_of(core: &Core, file: &Path) -> Vec<String> {
+    let tags = tags_of(core, std::iter::once(file)).await.pop().unwrap_or_default();
+    tags.album_artist.into_iter().chain(tags.artist).collect()
 }
 
 #[async_trait::async_trait]
@@ -248,7 +264,7 @@ impl GroupImport for ByAlbum {
         let parts = if named.len() == 1 || files.len() < 2 {
             Vec::new()
         } else {
-            albums_apart(&self.tags_of(files).await)
+            albums_apart(&tags_of(&self.core, files.iter().map(|file| file.path.as_path())).await)
         };
         if parts.len() < 2 {
             return self.inner.identify(detail, version, files, items_given, context).await;
@@ -272,27 +288,40 @@ impl GroupImport for ByAlbum {
     async fn imported(&self, file: &MediaFile, new: bool) {
         self.inner.imported(file, new).await;
     }
+
+    fn folder_apart(&self, detail: &TitleDetail, items: &[i64]) -> Option<String> {
+        self.inner.folder_apart(detail, items)
+    }
 }
 
-/// The name of a folder with one disc of an album, such as `CD1`, `Disc 02` or
-/// `Album (Disc 2)`, up to its number (upstream's `TrackGroupingService`). More than three
-/// digits are a year or a catalogue number.
+/// The folder of one disc of an album, such as `CD1`, `Disc 2` or `Stone Garden (Disk 02)`:
+/// what comes before the number, without the word for the disc, and what follows it (upstream's
+/// `MultiDiscMarkers`). More than three digits are a year or a catalogue number.
 static DISC_FOLDER: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?i)^(?P<text>.*(?:dis[ck]|cd))[\W_]*\d{1,3}[)\]}\s]*$").ok());
+    LazyLock::new(|| Regex::new(r"(?i)^(?:(.*[\W_]))?(?:dis[ck]|cd)[\W_]*\d{1,3}(\D.*)?$").ok());
 
-/// What the name of a disc's folder says before the number: the same for all discs of an album.
-fn before_disc_number(folder: &str) -> Option<String> {
-    let found = DISC_FOLDER.as_ref()?.captures(folder)?;
-    Some(found.name("text")?.as_str().to_lowercase())
+/// What is in brackets in the name of a folder, such as a year or a format.
+static IN_BRACKETS: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\([^()]*\)|\[[^\[\]]*\]").ok());
+
+/// For a folder that holds one disc of an album, the name of the album in front of the disc's
+/// number, which can be empty, and whether another name follows the number: that of the disc,
+/// or of an album in a box of several.
+pub(crate) fn disc_folder(name: &str) -> Option<(String, bool)> {
+    let found = DISC_FOLDER.as_ref()?.captures(name)?;
+    let part = |number| found.get(number).map(|m| m.as_str()).unwrap_or_default();
+    let album = part(1).trim_end_matches(|c: char| !c.is_alphanumeric() && c != ')' && c != ']');
+    let rest = IN_BRACKETS.as_ref()?.replace_all(part(2), "");
+    Some((album.to_string(), rest.chars().any(char::is_alphanumeric)))
 }
 
 /// The folder a file is grouped by: its own, or one name for the folders of all discs that lie
-/// side by side.
-fn group_folder(path: &Path) -> PathBuf {
+/// side by side. Those whose discs have names of their own can be albums of a box, and each is a
+/// group by itself.
+pub(crate) fn group_folder(path: &Path) -> PathBuf {
     let Some(folder) = path.parent() else { return PathBuf::new() };
-    let disc = folder.file_name().and_then(|name| before_disc_number(&name.to_string_lossy()));
+    let disc = folder.file_name().and_then(|name| disc_folder(&name.to_string_lossy()));
     match (folder.parent(), disc) {
-        (Some(above), Some(text)) => above.join(text),
+        (Some(above), Some((album, false))) => above.join(format!("{} disc", album.to_lowercase())),
         _ => folder.to_path_buf(),
     }
 }
@@ -308,9 +337,7 @@ pub fn source_folder_name(kind: ReleaseKind, path: &Path, below: Option<&Path>) 
     let folder = path.parent()?;
     let own = name(folder)?;
     let only_disc = kind == ReleaseKind::Music
-        && before_disc_number(&own).is_some_and(|text| {
-            matches!(text.trim_start_matches(|c: char| !c.is_alphanumeric()), "cd" | "disc" | "disk")
-        });
+        && disc_folder(&own).is_some_and(|(album, has_name)| album.is_empty() && !has_name);
     if only_disc { folder.parent().and_then(name) } else { Some(own) }
 }
 

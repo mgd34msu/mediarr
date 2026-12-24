@@ -96,7 +96,10 @@ impl MetadataFiles {
     /// Whether `path`, a file below the folder of a version, is one of the files a writer
     /// makes, and the record of it as such: what the import pipeline records for a metadata
     /// file it finds beside the media files it imports (upstream's `ExistingMetadataImporter`).
-    /// Subtitles and files of no writer give `None`.
+    /// Subtitles and files of no writer give `None`, and so does one of a single media file when
+    /// that one is not there: without it, its record would be taken for left behind. There is no
+    /// hash in the record, which says that the file was found and is not to be deleted as one
+    /// that a writer wrote.
     pub async fn recognise(
         core: &mediarr_core::Core,
         title_id: i64,
@@ -138,13 +141,14 @@ impl MetadataFiles {
             {
                 continue;
             }
-            let media_file_id = match consumers::role_of(&relative) {
-                consumers::FileRole::PerMediaFile => media
-                    .iter()
-                    .find(|m| stem_of(&m.relative_path).eq_ignore_ascii_case(&stem))
-                    .or_else(|| media.first())
-                    .map(|m| m.id),
-                consumers::FileRole::PerVersion => None,
+            let of_folder = stem.eq_ignore_ascii_case("movie");
+            let own = stem.strip_suffix("-thumb").unwrap_or(&stem);
+            let named_for = media.iter().find(|m| stem_of(&m.relative_path).eq_ignore_ascii_case(own));
+            let media_file_id = match (named_for, consumers::role_of(&relative), media.as_slice()) {
+                (Some(video), ..) => Some(video.id),
+                (None, consumers::FileRole::PerMediaFile, [only]) if of_folder => Some(only.id),
+                (None, consumers::FileRole::PerMediaFile, _) => return None,
+                (None, consumers::FileRole::PerVersion, _) => None,
             };
             return Some(NewExtraFile {
                 title_id,

@@ -238,7 +238,7 @@ impl FileFormats {
             edition: file.edition.as_deref(),
             size: file.size,
             indexer_flags: &file.indexer_flags,
-            release_type: None,
+            release_type: file.release_type.as_deref().and_then(EpisodeReleaseType::by_name),
         };
         self.matching(&known, original_language_of(title), title.year)
     }

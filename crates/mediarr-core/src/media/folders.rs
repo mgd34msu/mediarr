@@ -218,6 +218,14 @@ fn with_addition(name: &str, addition: &str) -> String {
     fitting(name, &format!(" ({addition})"))
 }
 
+/// The names that tell the folder of one version of a title from those of its others: `name
+/// (version)`, which one gets that steps aside ([`Library::hold_folder_apart`]), and `name
+/// [version]`, which one gets that is added.
+pub fn names_apart(name: &str, version: &str) -> [String; 2] {
+    let bracketed = clean_folder_name(&format!("[{version}]"));
+    [with_addition(name, &clean_folder_name(version)), fitting(name, &format!(" {bracketed}"))]
+}
+
 /// The names to try for a new folder, in order: the one that is wanted, the same with what
 /// tells the title from its namesakes, then with a number.
 pub(super) fn candidates(wanted: &str, distinction: Option<&str>) -> impl Iterator<Item = String> {
@@ -450,7 +458,7 @@ impl Library {
         else {
             return Err(taken.refusal(&path, title.id));
         };
-        let name = with_addition(&name.to_string_lossy(), &clean_folder_name(&version.name));
+        let [name, _] = names_apart(&name.to_string_lossy(), &version.name);
         let apart = join(parent, &name);
         self.hold(&title, &version, root, &apart).await?.map_err(|taken| taken.refusal(&apart, title.id))
     }

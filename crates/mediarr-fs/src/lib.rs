@@ -906,6 +906,37 @@ impl Fs {
         self.sandboxed(Mutation::CreateDir, "mkdir", path, move |dir| Ok(dir.create_dir(&rel)?)).await
     }
 
+    /// Creates a directory and whatever is missing between it and `root`, and says which were
+    /// made, the outermost first. `root` itself has to be there: a missing one is mostly that of
+    /// a disk that is not mounted, and what is made in its place would lie on the disk below it.
+    pub async fn create_dir_below(&self, root: &Path, path: &Path) -> Result<Vec<PathBuf>> {
+        if self.exists(path).await {
+            return Ok(Vec::new());
+        }
+        self.metadata(root).await?;
+        let mut missing = Vec::new();
+        for folder in path.ancestors().take_while(|folder| *folder != root) {
+            if self.exists(folder).await {
+                break;
+            }
+            missing.push(folder.to_path_buf());
+        }
+        missing.reverse();
+        // One by one, so that nothing is made any more when `root` goes away at this moment.
+        for folder in &missing {
+            match self.create_dir(folder).await {
+                Err(error) if error.io_kind() == Some(std::io::ErrorKind::AlreadyExists) => {
+                    // Another task was quicker.
+                    if !self.metadata(folder).await?.is_dir() {
+                        return Err(error);
+                    }
+                }
+                made => made?,
+            }
+        }
+        Ok(missing)
+    }
+
     /// Creates a directory and whatever is missing above it.
     ///
     /// The data directory holds passwords and keys in plain text, in the database, its
