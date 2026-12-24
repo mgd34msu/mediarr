@@ -2,11 +2,12 @@
 //! statistics, app profiles, proxies, and each indexer as a Newznab or Torznab API.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{Extensions, HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use mediarr_core::Core;
@@ -20,6 +21,7 @@ use mediarr_indexers::service::{
     IndexerResource, IndexerSchema, IndexerStatus, Indexers, ProxyInput, ProxyResource, SearchMode,
     SearchRequest, SearchResults, Stats, TestResult,
 };
+use mediarr_users::Users;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
 
@@ -509,15 +511,26 @@ fn api_key<'a>(headers: &'a HeaderMap, params: &'a HashMap<String, String>) -> O
     })
 }
 
-/// The address Mediarr is served at, as the asking program knows it.
-fn own_address(core: &Core, headers: &HeaderMap) -> String {
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost");
-    let proto = headers
-        .get("x-forwarded-proto")
-        .and_then(|h| h.to_str().ok())
-        .filter(|p| *p == "https")
-        .unwrap_or("http");
-    format!("{proto}://{host}{}/", core.config().url_base)
+/// The address Mediarr is served at, as the asking program knows it: HTTPS when Mediarr's own
+/// HTTPS port or a proxy was asked, and under the host a trusted proxy names.
+fn own_address(core: &Core, headers: &HeaderMap, uri: &Uri, extensions: &Extensions) -> String {
+    let tls = extensions.get::<ConnectInfo<crate::tls::TlsPeer>>();
+    let peer = tls
+        .map(|ConnectInfo(peer)| peer.0.ip())
+        .or_else(|| extensions.get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(address)| address.ip()));
+    let trusted = core.service::<Users>().is_some_and(|users| users.trusted_proxy(peer));
+    // With a chain of proxies the first entry is the one the asking program reached.
+    let first = |name: &str| {
+        let value = headers.get(name)?.to_str().ok()?.split(',').next()?.trim();
+        (!value.is_empty() && !value.contains(['/', ' ', '@'])).then_some(value)
+    };
+    let host = first("x-forwarded-host")
+        .filter(|_| trusted)
+        .or_else(|| first("host"))
+        .or_else(|| uri.authority().map(|a| a.as_str()))
+        .unwrap_or("localhost");
+    let secure = tls.is_some() || first("x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https"));
+    format!("{}://{host}{}/", if secure { "https" } else { "http" }, core.config().url_base)
 }
 
 /// One indexer as a Newznab (Usenet) or Torznab (torrent) API: `t=caps` for its
@@ -531,6 +544,8 @@ pub async fn newznab(
     Path(id): Path<i64>,
     axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
     headers: HeaderMap,
+    uri: Uri,
+    extensions: Extensions,
 ) -> Result<Response, ApiError> {
     let indexers = service(&core)?;
     let indexer = indexers.get(id).await?;
@@ -582,7 +597,7 @@ pub async fn newznab(
             &indexer.name,
             indexer.protocol,
             &results.releases,
-            &own_address(&core, &headers),
+            &own_address(&core, &headers, &uri, &extensions),
             api_key(&headers, &params),
         ),
     ))
