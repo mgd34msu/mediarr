@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use mediarr_core::announce::{Body, DeleteReason, FileInfo, TitleInfo};
+use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile, join_path, relative_to};
 use mediarr_core::folders::{Folders, Relation};
 use mediarr_core::history::{HistoryEventType, HistoryRecord, NewHistory};
@@ -33,6 +34,7 @@ use mediarr_releases::quality::{QualityModel, StoredQuality};
 use mediarr_releases::search::{NamedRelease, ReleaseSearch};
 use mediarr_releases::service::Releases;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use utoipa::ToSchema;
 
 use crate::announce::{file_info, item_infos, release_info, title_info};
@@ -275,6 +277,8 @@ pub struct Pipeline {
     turns: Arc<Turns>,
     /// What scans have matched again since Mediarr started; the same is not matched twice.
     pub(crate) looked_at: Mutex<HashSet<u64>>,
+    /// Files the library does not know for which the folder of their title was scanned.
+    scanned_for: Mutex<HashSet<PathBuf>>,
 }
 
 impl std::fmt::Debug for Pipeline {
@@ -495,6 +499,7 @@ impl Pipeline {
             groups: RwLock::new(HashMap::new()),
             turns: Arc::default(),
             looked_at: Mutex::default(),
+            scanned_for: Mutex::default(),
         }
     }
 
@@ -1620,6 +1625,7 @@ impl Pipeline {
             let whose = if there.is_some() {
                 "is recorded in the library as something else"
             } else {
+                self.scan_for(detail.title.id, handler.kind(), &destination).await;
                 "is not a file of the library"
             };
             let message = format!("{} already exists and {whose}", destination.display());
@@ -1802,6 +1808,24 @@ impl Pipeline {
             rejections: Vec::new(),
             errors: Vec::new(),
         })
+    }
+
+    /// Has the folder of a title scanned (as upstream does), because a file that the library does
+    /// not know is where a new one is to go. It may have been put there just before Mediarr was
+    /// stopped. Once for each file: what one scan leaves out the next one does too.
+    async fn scan_for(&self, title_id: i64, kind: ReleaseKind, file: &Path) {
+        let is_first = self.scanned_for.lock().unwrap_or_else(|e| e.into_inner()).insert(file.to_path_buf());
+        if !is_first || self.core.fs().safe_mode() {
+            return;
+        }
+        let (name, body) = match kind {
+            ReleaseKind::Movie => ("RescanMovie", json!({ "movieIds": [title_id] })),
+            ReleaseKind::Episode => ("RescanSeries", json!({ "seriesIds": [title_id] })),
+            ReleaseKind::Music => ("RescanFolders", json!({ "artistIds": [title_id] })),
+        };
+        if let Err(error) = self.core.commands().push(name, body, Priority::Normal, Trigger::System).await {
+            tracing::warn!(file = %file.display(), %error, "the folder of a title could not be scanned");
+        }
     }
 
     /// Records what a person says of a file that is in its version's folder already. Nothing is
