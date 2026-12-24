@@ -293,9 +293,10 @@ pub fn episode_range(text: &str) -> Option<(i32, i32)> {
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
-/// Line endings made `\n`, as subliminal's `fix_line_ending`.
+/// Line endings made `\n`, as subliminal's `fix_line_ending`. Text in UTF-16, known by its zero
+/// bytes, stays as it is: a 0x0D byte is also half of other characters there, such as 不.
 pub fn fix_line_ending(bytes: Vec<u8>) -> Vec<u8> {
-    if !bytes.contains(&b'\r') {
+    if !bytes.contains(&b'\r') || bytes.contains(&0) {
         return bytes;
     }
     let mut out = Vec::with_capacity(bytes.len());
