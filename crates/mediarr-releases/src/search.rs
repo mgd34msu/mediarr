@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
+use crate::criteria::read_album;
 use crate::custom_formats::{FileFormats, original_language_of};
 use crate::decision::lookups::ReleaseParsing;
 use crate::decision::{
@@ -31,7 +32,7 @@ use crate::decision::{
 };
 use crate::kind::ReleaseKind;
 use crate::language::Language;
-use crate::parser::model::ParsedRelease;
+use crate::parser::model::{ParsedAlbum, ParsedRelease};
 use crate::parser::{self, clean_title_for};
 use crate::pending::{NewPending, PendingReason, PendingStore, StoredGrab};
 use crate::service::Releases;
@@ -826,7 +827,8 @@ impl ReleaseSearch {
             }
             // The releases that wait are decided on again with what the feeds brought.
             let now = Utc::now();
-            for pending in self.pending.all(Some(media_type)).await? {
+            let waiting = self.pending.all(Some(media_type)).await?;
+            for pending in &waiting {
                 let Some(resource) = pending.fresh_resource(now) else { continue };
                 let pool = by_title.entry(pending.title_id).or_default();
                 if pool.iter().any(|(r, _)| pending.is_release(pending.title_id, r)) {
@@ -858,12 +860,28 @@ impl ReleaseSearch {
                             p.map_items(&detail, &SearchScope::Title, &[], parsed, &resource.release)
                         }) {
                             Some(mapped) => mapped,
-                            None => {
-                                map_items(kind, &detail, &ctx.target, &names, &SearchScope::Title, &[], parsed, resource)
-                                    .map(|items| (items, None))
-                            }
+                            None => map_items(
+                                kind,
+                                &detail,
+                                &ctx.target,
+                                &names,
+                                &SearchScope::Title,
+                                &[],
+                                parsed,
+                                resource,
+                            )
+                            .map(|items| (items, None)),
                         };
-                        let Ok((items, scene_mapping)) = mapped else {
+                        let Ok((items, scene_mapping)) = mapped.or_else(|reason| {
+                            // A search that knew the artist and albums may have read a music
+                            // release that waits, which its name alone does not tell.
+                            waiting
+                                .iter()
+                                .find(|p| p.is_release(title_id, resource) && !p.item_ids.is_empty())
+                                .filter(|_| kind == ReleaseKind::Music)
+                                .map(|p| (p.item_ids.clone(), None))
+                                .ok_or(reason)
+                        }) else {
                             continue;
                         };
                         let indexer = candidate_indexer(kind, resource, known.get(&resource.indexer_id));
@@ -1000,8 +1018,17 @@ impl ReleaseSearch {
                     .and_then(|p| p.map_items(&detail, &SearchScope::Title, &[], &parsed, &resource.release))
                 {
                     Some(mapped) => mapped,
-                    None => map_items(kind, &detail, &ctx.target, &names, &SearchScope::Title, &[], &parsed, &resource)
-                        .map(|items| (items, None)),
+                    None => map_items(
+                        kind,
+                        &detail,
+                        &ctx.target,
+                        &names,
+                        &SearchScope::Title,
+                        &[],
+                        &parsed,
+                        &resource,
+                    )
+                    .map(|items| (items, None)),
                 };
                 let (items, scene_mapping) = match mapped {
                     Ok(mapped) => mapped,
@@ -1226,15 +1253,22 @@ impl ReleaseSearch {
         planner: Option<&dyn SearchPlanner>,
     ) -> std::result::Result<Candidate, Box<Decision>> {
         let title = resource.release.title.clone().unwrap_or_default();
-        let parsed = parser::parse(ctx.kind, &title);
+        let mut parsed = parser::parse(ctx.kind, &title);
         let indexer = candidate_indexer(ctx.kind, &resource, known.get(&resource.indexer_id));
         let languages = languages_of(&parsed, &resource, known.get(&resource.indexer_id));
-        let mapped = match planner.and_then(|p| p.map_items(detail, scope, asked, &parsed, &resource.release))
+        let mut mapped =
+            match planner.and_then(|p| p.map_items(detail, scope, asked, &parsed, &resource.release)) {
+                Some(mapped) => mapped,
+                None => map_items(ctx.kind, detail, &ctx.target, names, scope, asked, &parsed, &resource)
+                    .map(|items| (items, None)),
+            };
+        if mapped.is_err()
+            && let Some(again) = read_again(ctx.kind, detail, names, &parsed)
         {
-            Some(mapped) => mapped,
-            None => map_items(ctx.kind, detail, &ctx.target, names, scope, asked, &parsed, &resource)
-                .map(|items| (items, None)),
-        };
+            mapped = map_items(ctx.kind, detail, &ctx.target, names, scope, asked, &again, &resource)
+                .map(|items| (items, None));
+            parsed = again;
+        }
         let candidate =
             Candidate::new(ctx, resource.release, indexer, resource.protocol, parsed, languages, Vec::new());
         match mapped {
@@ -1870,6 +1904,24 @@ fn map_items(
             Ok(found)
         }
     }
+}
+
+/// The release's name read again with the artist searched for, for a music release the
+/// patterns read as of nobody or of another artist.
+fn read_again(
+    kind: ReleaseKind,
+    detail: &TitleDetail,
+    names: &TitleNames,
+    parsed: &ParsedRelease,
+) -> Option<ParsedRelease> {
+    let read = |album: &ParsedAlbum| album.discography || names.has(kind, &album.artist_name);
+    if kind != ReleaseKind::Music || parsed.album.as_ref().is_some_and(read) {
+        return None;
+    }
+    let albums: Vec<&str> =
+        detail.items.iter().filter(|i| i.kind == "album").map(|i| i.name.as_str()).collect();
+    let album = read_album(&parsed.release_title, |name| names.has(kind, name), &albums)?;
+    Some(ParsedRelease { album: Some(album), ..parsed.clone() })
 }
 
 /// Several albums of an artist can have one name, as self-titled ones do, and a release is of
