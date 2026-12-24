@@ -1,7 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useMemo, useState } from "react";
 import { QueryView } from "@/app/QueryView";
-import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
+import { apiDelete, ApiError, apiGet, apiPost, apiPut } from "@/lib/api";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import type {
   TrashCatalog,
@@ -160,7 +160,7 @@ function SourceForm({ view }: { view: TrashSettingsView }) {
         />
         <Switch
           label={t("Delete formats no longer used")}
-          help={t("Custom formats the sync created that no picked profile uses any more are deleted.")}
+          help={t("Custom formats the sync created and no picked profile uses any more are deleted, unless a quality profile scores them or they were changed here.")}
           checked={settings.deleteRemovedFormats}
           onChange={(value) => set("deleteRemovedFormats", value)}
         />
@@ -666,7 +666,18 @@ function PreviewList({ plan }: { plan: TrashSyncPlan }) {
     failed: t("The preview could not be made."),
     onDone: () => setSelected(new Set()),
   });
-  const apply = useAction((keys: string[]) => apiPost<TrashSyncRecord>("/trash/apply", { keys }), {
+  const queryClient = useQueryClient();
+  const send = async (keys: string[]) => {
+    try {
+      // The server refuses when a sync would no longer do what is shown here.
+      return await apiPost<TrashSyncRecord>("/trash/apply", { keys, previewedAt: plan.generatedAt });
+    } catch (error) {
+      // It keeps the plan as it is now, which takes the place of the one on the screen.
+      if (error instanceof ApiError && error.status === 409) void queryClient.invalidateQueries({ queryKey: ["trashSync"] });
+      throw error;
+    }
+  };
+  const apply = useAction(send, {
     refresh: ["trashSync", "trashHistory", "customFormat", "qualityProfile", "qualityDefinition", "naming"],
     done: (record) => record.summary,
     failed: t("The sync was not applied."),

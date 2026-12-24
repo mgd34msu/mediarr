@@ -17,6 +17,7 @@ import {
   PROTOCOL_LABEL,
 } from "@/lib/indexers";
 import type { IndexerTestResult } from "@/lib/api-types";
+import { withQuery } from "@/lib/queries";
 import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
@@ -28,13 +29,16 @@ import { t } from "@/lib/i18n";
 
 const REFRESH = ["indexer", "indexerStatus"];
 
+/** The address that tries what the form holds. It names the indexer being edited, whose stored keys the masked boxes stand for. */
+const tryAddress = (path: string, source: IndexerSchema | IndexerResource) => withQuery(path, { id: "id" in source ? source.id : undefined });
+
 /**
  * The captcha a site's login asks for, fetched with the settings as they are in the form, so
  * that the person can read it and type it into the captcha field below.
  */
 function CaptchaLoader({ source, draft }: { source: IndexerSchema | IndexerResource; draft: IndexerDraft }) {
   const [answer, setAnswer] = useState<CaptchaAnswer | null>(null);
-  const load = useAction(() => apiPost<CaptchaAnswer>("/indexer/action/checkCaptcha", inputOf(source, draft)), {
+  const load = useAction(() => apiPost<CaptchaAnswer>(tryAddress("/indexer/action/checkCaptcha", source), inputOf(source, draft)), {
     refresh: [],
     failed: t("The captcha could not be loaded."),
     onDone: setAnswer,
@@ -79,7 +83,7 @@ export function IndexerForm({ source, onClose }: { source: IndexerSchema | Index
     failed: added ? t("The indexer was not saved.") : t("The indexer was not added."),
     onDone: onClose,
   });
-  const test = useAction(() => apiPost<IndexerTestResult>("/indexer/test", inputOf(source, draft)), {
+  const test = useAction(() => apiPost<IndexerTestResult>(tryAddress("/indexer/test", source), inputOf(source, draft)), {
     refresh: [],
     failed: t("The indexer could not be tested."),
     onDone: (result) => setTested(result),

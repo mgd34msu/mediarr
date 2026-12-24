@@ -36,12 +36,19 @@ interface FieldSpec {
   nullable?: boolean;
   /** The setting is the id of a tag, or null for none. */
   tag?: boolean;
+  /**
+   * Another setting is meant to be used in its place. It still counts while that one is not
+   * set, so it is shown for as long as it holds a value, and can be emptied.
+   */
+  replaced?: boolean;
 }
 
 export interface SectionSpec {
   title: string;
   about?: string;
   fields: Record<string, FieldSpec>;
+  /** Settings the server still takes but nothing reads: they are sent back as they came and not shown. */
+  unread?: string[];
 }
 
 const LOG_LEVELS: [string, string][] = [
@@ -113,12 +120,6 @@ export const SECTIONS: Record<string, SectionSpec> = {
         label: t("Also for releases picked by hand"),
         help: t("When a release chosen from search results fails."),
       },
-      useHardlinks: {
-        label: t("Hard link torrents instead of copying"),
-        help: t(
-          "Where the download and the library are on one file system, so that torrents keep seeding without taking space twice.",
-        ),
-      },
       downloadClientWorkingFolders: {
         label: t("Working folders"),
         help: t(
@@ -130,6 +131,8 @@ export const SECTIONS: Record<string, SectionSpec> = {
         whole: true,
       },
     },
+    // Whether files are hard linked is said under Media management, for every import.
+    unread: ["useHardlinks"],
   },
   history: {
     title: t("History"),
@@ -149,7 +152,7 @@ export const SECTIONS: Record<string, SectionSpec> = {
       listSyncLevel: {
         label: t("Clean library level"),
         help: t(
-          "Remove and delete removes the files of the title too: with lists that are empty by mistake that can wipe the library.",
+          "Remove and delete removes the files of the title too: with lists that are empty by mistake that can wipe the library. A title without an id of the kind the lists give, such as a TMDB id, cannot be compared with them and is left as it is.",
         ),
         options: [
           ["disabled", t("Disabled")],
@@ -348,14 +351,16 @@ export const SECTIONS: Record<string, SectionSpec> = {
       applicationTitle: {
         label: t("Application title"),
         help: t(
-          "The name on the sign-in page, in notifications and in email. Empty: Mediarr.",
+          "Counts only while the instance name under General is Mediarr. Set the name there and empty this box, which then goes away.",
         ),
+        replaced: true,
       },
       applicationUrl: {
         label: t("Application URL"),
         help: t(
-          "The address people reach Mediarr at, such as https://media.example.org, for links in notifications and email. Empty: links in notifications lead to the address Mediarr listens on.",
+          "Counts only while the application URL under General is empty. Set the address there and empty this box, which then goes away.",
         ),
+        replaced: true,
       },
     },
   },
@@ -368,13 +373,13 @@ export const SECTIONS: Record<string, SectionSpec> = {
       instanceName: {
         label: t("Instance name"),
         help: t(
-          "Shown in the browser's tab and at the top of every page. The name in notifications is the application title under Interface.",
+          "What this installation is called: in the browser, on the sign-in page, in notifications and in email.",
         ),
       },
       applicationUrl: {
         label: t("Application URL"),
         help: t(
-          "The address this installation is reached at from outside, such as https://media.example.org. The redirect address of single sign-on and the webhook address for Plex are made from it. Links in notifications use the application URL under Interface.",
+          "The address this installation is reached at from outside, such as https://media.example.org. Links in notifications and email, the redirect address of single sign-on and the webhook address for Plex are made from it. Empty: links lead to the address Mediarr listens on.",
         ),
       },
       launchBrowser: {
@@ -712,6 +717,8 @@ function Section({
         noValidate
       >
         {Object.keys(draft)
+          .filter((key) => !spec?.unread?.includes(key))
+          .filter((key) => !spec?.fields[key]?.replaced || stored[key] !== "")
           // A list or a group of values has no single box to be typed in: it is sent back
           // as it came.
           .filter((key) => draft[key] === null || typeof draft[key] !== "object")

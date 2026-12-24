@@ -3,10 +3,8 @@ import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { TagPicker } from "@/app/TagPicker";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api";
-import { useCan } from "@/lib/auth";
-import { formatRelative } from "@/lib/format";
 import { mediaTypesQuery, rootFoldersQuery, settingsQuery, withQuery } from "@/lib/queries";
-import { requestBlocklistQuery, requestRulesQuery, SLIDER_LABEL, slidersQuery } from "@/lib/requests";
+import { requestRulesQuery, SLIDER_LABEL, slidersQuery } from "@/lib/requests";
 import type {
   AuthSettings,
   DiscoverSlider,
@@ -67,6 +65,29 @@ function ProfileSelect({ mediaType, label, unset, value, onChange }: { mediaType
       {known.map((profile) => (
         <option key={profile.id} value={profile.id}>
           {profile.name}
+        </option>
+      ))}
+    </SelectField>
+  );
+}
+
+/** A root folder of one media type. A stored one that is not there is listed as that, so that it is seen. */
+function FolderSelect({ mediaType, label, unset, value, onChange }: { mediaType: string; label: string; unset: string; value: number | null; onChange: (value: number | null) => void }) {
+  const folders = useQuery(rootFoldersQuery());
+  const known = (folders.data ?? []).filter((folder) => folder.mediaType === mediaType);
+  const other = value !== null && !known.some((folder) => folder.id === value);
+  return (
+    <SelectField
+      label={label}
+      value={value === null ? "" : String(value)}
+      onChange={(event) => onChange(numberOrNull(event.target.value))}
+      error={folders.isError ? t("The root folders could not be loaded: {message}", { message: folders.error.message }) : undefined}
+    >
+      <option value="">{unset}</option>
+      {other ? <option value={value}>{folders.data ? t("Root folder {id}, which was removed", { id: String(value) }) : t("Root folder {id}", { id: String(value) })}</option> : null}
+      {known.map((folder) => (
+        <option key={folder.id} value={folder.id}>
+          {folder.name || folder.path}
         </option>
       ))}
     </SelectField>
@@ -343,7 +364,6 @@ const DEFAULTS: MediaRequestDefaults = {
 function RequestForm({ stored }: { stored: MediaRequestSettings }) {
   const [draft, setDraft] = useState<MediaRequestSettings>(stored);
   const mediaTypes = useQuery(mediaTypesQuery());
-  const folders = useQuery(rootFoldersQuery());
   const set = (change: Partial<MediaRequestSettings>) => setDraft({ ...draft, ...change });
   const leaving = useUnsaved(JSON.stringify(draft) !== JSON.stringify(stored));
   const save = useAction(() => apiPut<MediaRequestSettings>("/settings/requests", draft), {
@@ -409,24 +429,13 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
       {(mediaTypes.data ?? []).map((type) => {
         const media = draft.media[type.id] ?? { ...DEFAULTS, versionName: type.defaultVersionName };
         const change = (next: Partial<MediaRequestDefaults>) => set({ media: { ...draft.media, [type.id]: { ...media, ...next } } });
-        const usable = (folders.data ?? []).filter((folder) => folder.mediaType === type.id);
-        const folderSelect = (label: string, value: number | null, onChange: (value: number | null) => void) => (
-          <SelectField label={label} value={value === null ? "" : String(value)} onChange={(event) => onChange(numberOrNull(event.target.value))}>
-            <option value="">{t("The first root folder")}</option>
-            {usable.map((folder) => (
-              <option key={folder.id} value={folder.id}>
-                {folder.name || folder.path}
-              </option>
-            ))}
-          </SelectField>
-        );
         return (
           <fieldset key={type.id} className={`${card} flex flex-col gap-4`}>
             <legend className="px-1 text-base font-semibold">{type.plural}</legend>
             <Switch label={t("{plural} can be requested", { plural: type.plural })} checked={media.enabled} onChange={(enabled) => change({ enabled })} />
             <div className="grid gap-4 sm:grid-cols-2">
               <TextField label={t("Version")} help={t("The version requests go to.")} value={media.versionName} onChange={(event) => change({ versionName: event.target.value })} />
-              {folderSelect(t("Root folder"), media.rootFolderId, (rootFolderId) => change({ rootFolderId }))}
+              <FolderSelect mediaType={type.id} label={t("Root folder")} unset={t("The first root folder")} value={media.rootFolderId} onChange={(rootFolderId) => change({ rootFolderId })} />
               <ProfileSelect mediaType={type.id} label={t("Quality profile")} unset={t("The first quality profile")} value={media.profileId} onChange={(profileId) => change({ profileId })} />
               <Switch label={t("Search when approved")} checked={media.searchOnApprove} onChange={(searchOnApprove) => change({ searchOnApprove })} />
               <TextField
@@ -441,11 +450,11 @@ function RequestForm({ stored }: { stored: MediaRequestSettings }) {
             <TagPicker value={media.tags} onChange={(tags) => change({ tags })} />
             {type.id !== "artist" ? (
               <>
-                <Switch label={t("A 4K version can be requested")} checked={media.fourKEnabled} onChange={(fourKEnabled) => change({ fourKEnabled })} />
+                <Switch label={t("A 4K version can be requested")} help={t("While this is off, a 4K copy on a media server also fulfils a normal request.")} checked={media.fourKEnabled} onChange={(fourKEnabled) => change({ fourKEnabled })} />
                 {media.fourKEnabled ? (
                   <div className="grid gap-4 sm:grid-cols-2">
                     <TextField label={t("4K version")} value={media.fourKVersionName} onChange={(event) => change({ fourKVersionName: event.target.value })} />
-                    {folderSelect(t("4K root folder"), media.fourKRootFolderId, (fourKRootFolderId) => change({ fourKRootFolderId }))}
+                    <FolderSelect mediaType={type.id} label={t("4K root folder")} unset={t("The first root folder")} value={media.fourKRootFolderId} onChange={(fourKRootFolderId) => change({ fourKRootFolderId })} />
                     <ProfileSelect mediaType={type.id} label={t("4K quality profile")} unset={t("The first quality profile")} value={media.fourKProfileId} onChange={(fourKProfileId) => change({ fourKProfileId })} />
                     <TagPicker label={t("4K tags")} value={media.fourKTags} onChange={(fourKTags) => change({ fourKTags })} />
                   </div>
@@ -490,6 +499,12 @@ const EMPTY_RULE: RuleForm = {
   seriesType: null,
   autoApprove: false,
 };
+
+const SERIES_TYPES: [NonNullable<RuleForm["seriesType"]>, string][] = [
+  ["standard", t("Standard")],
+  ["daily", t("Daily")],
+  ["anime", t("Anime")],
+];
 
 /** A stored rule as the form holds it. Field by field: the server takes no field it does not name, so not the rule's id. */
 function formOf(rule: MediaRequestRule): RuleForm {
@@ -550,7 +565,6 @@ function RuleUsers({ value, onChange }: { value: number[]; onChange: (users: num
 
 function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose: () => void }) {
   const mediaTypes = useQuery(mediaTypesQuery());
-  const folders = useQuery(rootFoldersQuery());
   const [draft, setDraft] = useState<RuleForm>(rule ? formOf(rule) : EMPTY_RULE);
   const [genres, setGenres] = useState(draft.genres.join(", "));
   const [languages, setLanguages] = useState(draft.languages.join(", "));
@@ -584,7 +598,7 @@ function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose:
     >
       <div className="flex flex-col gap-4">
         <TextField label={t("Name")} value={draft.name} onChange={(event) => set({ name: event.target.value })} />
-        <SelectField label={t("For")} value={draft.mediaType} onChange={(event) => set({ mediaType: event.target.value, rootFolderId: null, profileId: null })}>
+        <SelectField label={t("For")} value={draft.mediaType} onChange={(event) => set({ mediaType: event.target.value, rootFolderId: null, profileId: null, seriesType: null })}>
           {(mediaTypes.data ?? []).map((type) => (
             <option key={type.id} value={type.id}>
               {type.plural}
@@ -598,17 +612,18 @@ function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose:
         <TextField label={t("Requests for the version")} help={t("The name of a version, such as 4K. Empty: every version.")} value={draft.versionName ?? ""} onChange={(event) => set({ versionName: event.target.value || null })} />
         <RuleUsers value={draft.users} onChange={(users) => set({ users })} />
         <h3 className="text-sm font-semibold">{t("Then")}</h3>
-        <SelectField label={t("Root folder")} value={draft.rootFolderId === null ? "" : String(draft.rootFolderId)} onChange={(event) => set({ rootFolderId: numberOrNull(event.target.value) })}>
-          <option value="">{t("Unchanged")}</option>
-          {(folders.data ?? [])
-            .filter((folder) => folder.mediaType === draft.mediaType)
-            .map((folder) => (
-              <option key={folder.id} value={folder.id}>
-                {folder.name || folder.path}
+        <FolderSelect mediaType={draft.mediaType} label={t("Root folder")} unset={t("Unchanged")} value={draft.rootFolderId} onChange={(rootFolderId) => set({ rootFolderId })} />
+        <ProfileSelect mediaType={draft.mediaType} label={t("Quality profile")} unset={t("Unchanged")} value={draft.profileId} onChange={(profileId) => set({ profileId })} />
+        {draft.mediaType === "series" ? (
+          <SelectField label={t("Series type")} value={draft.seriesType ?? ""} onChange={(event) => set({ seriesType: SERIES_TYPES.find(([type]) => type === event.target.value)?.[0] ?? null })}>
+            <option value="">{t("Unchanged")}</option>
+            {SERIES_TYPES.map(([type, label]) => (
+              <option key={type} value={type}>
+                {label}
               </option>
             ))}
-        </SelectField>
-        <ProfileSelect mediaType={draft.mediaType} label={t("Quality profile")} unset={t("Unchanged")} value={draft.profileId} onChange={(profileId) => set({ profileId })} />
+          </SelectField>
+        ) : null}
         <TagPicker value={draft.tags} onChange={(tags) => set({ tags })} />
         <Switch label={t("Approve by itself")} checked={draft.autoApprove} onChange={(autoApprove) => set({ autoApprove })} />
       </div>
@@ -663,41 +678,6 @@ function Rules() {
       >
         {t("Requests already made are not changed.")}
       </ConfirmDialog>
-    </Section>
-  );
-}
-
-function Blocklist() {
-  const can = useCan();
-  const blocked = useQuery(requestBlocklistQuery());
-  const unblock = useAction((id: number) => apiDelete(`/request/blocklist/${id}`), { refresh: ["mediaRequestBlock"], done: () => t("It can be requested again"), failed: t("It was not taken off the blocklist.") });
-  return (
-    <Section title={t("Request blocklist")} about={t("Titles nobody can request. Titles are put here from their page on Discover.")}>
-      <QueryView query={blocked} loading={t("Loading the blocklist")} failure={t("The blocklist could not be loaded.")} compact>
-        {(all) =>
-          all.length === 0 ? (
-            <p className="text-sm text-ink-muted">{t("Nothing is blocklisted.")}</p>
-          ) : (
-            <ul className="divide-y divide-line rounded-xl border border-line bg-surface">
-              {all.map((entry) => (
-                <li key={entry.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                  <div className="min-w-0 flex-1">
-                    <p className="font-medium">{entry.title}</p>
-                    <p className="text-xs text-ink-muted">
-                      {[entry.mediaType, entry.user ? t("by {name}", { name: entry.user.displayName }) : null, formatRelative(entry.createdAt), entry.reason].filter(Boolean).join(" · ")}
-                    </p>
-                  </div>
-                  {can("MANAGE_BLOCKLIST") ? (
-                    <Button variant="quiet" onClick={() => unblock.mutate(entry.id)}>
-                      {t("Allow again")}
-                    </Button>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          )
-        }
-      </QueryView>
     </Section>
   );
 }
@@ -903,12 +883,11 @@ function TautulliFields({ stored }: { stored: TautulliSettings }) {
   );
 }
 
-/** Settings › Users: signing in, what new users may do, requests, rules, blocklist and Discover. */
+/** Settings › Users: signing in, what new users may do, requests, rules and Discover. */
 export function UsersSettingsPage() {
   usePageTitle(t("Users"), t("Settings"));
   const auth = useQuery(settingsQuery<AuthSettings>("auth"));
   const requests = useQuery(settingsQuery<MediaRequestSettings>("requests"));
-  const can = useCan();
   return (
     <div className="flex flex-col gap-10">
       <Section title={t("Signing in")}>
@@ -927,7 +906,6 @@ export function UsersSettingsPage() {
         </QueryView>
       </Section>
       <Rules />
-      {can("MANAGE_BLOCKLIST", "VIEW_BLOCKLIST") ? <Blocklist /> : null}
       <Sliders />
       <Section title={t("Tautulli")} about={t("Tautulli's watch history of Plex users is shown in their profiles.")}>
         <TautulliForm />

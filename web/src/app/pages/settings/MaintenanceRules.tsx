@@ -10,7 +10,7 @@ import {
   draftOf,
   KIND_LABEL,
   maintenanceRulesQuery,
-  maintenanceRunQuery,
+  maintenanceRunItems,
   maintenanceRunsQuery,
   maintenanceStatusQuery,
   newRule,
@@ -18,6 +18,7 @@ import {
   type RuleDraft,
   type RunView,
 } from "@/lib/maintenance";
+import { usePagedRows } from "@/lib/paged";
 import { downloadClientsQuery, libraryQuery, rootFoldersQuery, tagListQuery, titleQuery, withQuery } from "@/lib/queries";
 import type {
   MaintenanceAction,
@@ -48,7 +49,6 @@ import { keepEnter } from "./inputs";
 const RATING_SOURCES = [
   { value: "tmdb", label: t("TMDb (films and series)") },
   { value: "tvmaze", label: t("TVmaze (series)") },
-  { value: "musicbrainz", label: t("MusicBrainz (music)") },
 ];
 
 const OUTCOME_TONE: Record<MaintenanceOutcome, Tone> = {
@@ -290,7 +290,16 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
                 <option value="all">{t("Watched by every user")}</option>
                 <option value="any">{t("Watched by any user")}</option>
               </SelectField>
-              <OptionalNumber label={t("Not watched for (days)")} value={cleanup.unwatchedDays} onChange={(value) => setCleanup({ unwatchedDays: value })} />
+              <OptionalNumber
+                label={t("Not watched for (days)")}
+                help={
+                  status.watchStatus
+                    ? t("Counted from the last play, or from the newest file when that is later. A title without files never matches, and none does while the watch history of a media server cannot be read.")
+                    : t("No media server syncs watch status, so this never matches.")
+                }
+                value={cleanup.unwatchedDays}
+                onChange={(value) => setCleanup({ unwatchedDays: value })}
+              />
               <OptionalNumber label={t("Larger than (GiB)")} value={cleanup.sizeAboveGib} onChange={(value) => setCleanup({ sizeAboveGib: value })} step="any" />
               <OptionalNumber label={t("Smaller than (GiB)")} value={cleanup.sizeBelowGib} onChange={(value) => setCleanup({ sizeBelowGib: value })} step="any" />
               <TextField
@@ -421,18 +430,19 @@ function RunItem({ item }: { item: MaintenanceRunItem }) {
 }
 
 function RunDetail({ id }: { id: number }) {
-  const detail = useQuery(maintenanceRunQuery(id));
+  // A run can have found every title of the library.
+  const found = usePagedRows(maintenanceRunItems(id));
   return (
-    <QueryView query={detail} loading={t("Loading the run")} failure={t("The run could not be loaded.")} compact>
-      {(data: MaintenanceRunDetail) =>
-        data.items.length === 0 ? (
+    <QueryView query={found.first} loading={t("Loading the run")} failure={t("The run could not be loaded.")} compact>
+      {() =>
+        found.total === 0 ? (
           <p className="text-sm text-ink-muted">{t("Nothing matched.")}</p>
         ) : (
-          // A run can have found every title of the library.
           <VirtualList
             label={t("What the run found")}
-            count={data.items.length}
-            rowAt={(index) => data.items[index]}
+            count={found.total ?? 0}
+            rowAt={found.rowAt}
+            onRange={found.setRange}
             rowKey={(item) => item.id}
             render={(item) => <RunItem item={item} />}
             estimate={70}

@@ -330,7 +330,13 @@ function NamingForm({ type, stored, tokens }: { type: ReleaseMediaType; stored: 
 
   return (
     <form onSubmit={submit} className={cn(card, "flex max-w-3xl flex-col gap-4")} noValidate>
-      <Switch label={t("Rename files")} help={t("Off, files keep the names they came with.")} checked={draft.rename} onChange={(rename) => change({ rename })} />
+      <Switch
+        label={t("Rename files")}
+        // The songs of an album share the name of its release, so it cannot name them.
+        help={type.kind === "music" ? t("Off, files keep the names they came with.") : t("Off, files are named after their release where it is known, and otherwise keep the names they came with.")}
+        checked={draft.rename}
+        onChange={(rename) => change({ rename })}
+      />
       <Switch
         label={t("Replace illegal characters")}
         help={t("Off, characters a file name cannot hold are removed instead.")}
@@ -433,7 +439,7 @@ function Naming({ type }: { type: ReleaseMediaType }) {
 // ----- the release settings --------------------------------------------------------------------
 
 type NumberKey = "minimumAge" | "retention" | "maximumSize" | "availabilityDelay" | "minimumFreeSpace";
-type SwitchKey = "preferIndexerFlags" | "allowHardcodedSubs" | "skipFreeSpaceCheck" | "autoUnmonitorPreviouslyDownloaded";
+type SwitchKey = "preferIndexerFlags" | "allowHardcodedSubs" | "skipFreeSpaceCheck";
 
 const NUMBERS: { key: NumberKey; label: string; help: string; min: number; max?: number }[] = [
   { key: "minimumAge", label: t("Minimum age (minutes)"), help: t("Usenet releases younger than this are not grabbed yet, so that they can spread. 0 turns it off."), min: 0 },
@@ -447,7 +453,6 @@ const SWITCHES: { key: SwitchKey; label: string; help: string }[] = [
   { key: "preferIndexerFlags", label: t("Prefer indexer flags"), help: t("Releases the indexer marks as freeleech, internal and the like rank higher.") },
   { key: "allowHardcodedSubs", label: t("Allow hardcoded subtitles"), help: t("Off, releases with subtitles burnt into the picture are refused.") },
   { key: "skipFreeSpaceCheck", label: t("Skip the free space check"), help: t("Grab releases without checking that the library has room for them.") },
-  { key: "autoUnmonitorPreviouslyDownloaded", label: t("Unmonitor files that went missing"), help: t("What a deleted file held stops being monitored, so that it is not grabbed again.") },
 ];
 
 const PROPERS: [DecisionSettings["downloadPropersAndRepacks"], string][] = [
@@ -493,6 +498,7 @@ const DEFAULTS: Required<DecisionSettings> = {
   whitelistedHardcodedSubs: "",
   skipFreeSpaceCheck: false,
   minimumFreeSpace: 100,
+  // Not in this form: the switch under File management is the one that counts.
   autoUnmonitorPreviouslyDownloaded: false,
 };
 

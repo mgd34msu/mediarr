@@ -454,6 +454,7 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
               setMediaType(event.target.value);
               setRootFolder("");
               setProfile("");
+              setVersionData({});
               setMonitor(schema.mediaTypes.find((one) => one.id === event.target.value)?.monitorOptions[0]?.value ?? "");
             }}
           >
@@ -505,6 +506,9 @@ function ListForm({ kind, list, schema, descriptors, tags, onClose }: { kind: Im
           if (field.kind.type === "boolean") return <Switch key={field.key} label={field.label} help={field.help} checked={current === true} onChange={(on) => setVersionData({ ...versionData, [field.key]: on })} />;
           return null;
         })}
+        {(media?.addFields ?? []).map((field) => (
+          <SettingControl key={field.key} field={field} value={versionData[field.key] ?? field.default} error={undefined} onChange={(value) => setVersionData({ ...versionData, [field.key]: value })} />
+        ))}
         <Switch label={t("Search on add")} help={t("Look for releases right after a title is added. Not done when nothing is monitored.")} checked={searchOnAdd} onChange={setSearchOnAdd} />
         {visible.map((field) => {
           const kindOfField = field.kind;

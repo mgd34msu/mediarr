@@ -173,7 +173,7 @@ function SpecificationForm({ spec, kinds, onChange, onRemove }: { spec: AutoTagS
       {valueKind === "ids" && spec.implementation === "QualityProfileSpecification" ? <ProfileChoices value={asNumbers(spec.value)} onChange={(value) => onChange({ ...spec, value })} /> : null}
       <ValueInput kind={valueKind} value={spec.value} onChange={(value) => onChange({ ...spec, value })} />
       <Switch label={t("Negate")} help={t("The condition is met when the title does not match it.")} checked={spec.negate ?? false} onChange={(negate) => onChange({ ...spec, negate })} />
-      <Switch label={t("Required")} help={t("This condition must be met; of the others, one must.")} checked={spec.required ?? false} onChange={(required) => onChange({ ...spec, required })} />
+      <Switch label={t("Required")} help={t("At least one condition of each kind in the rule must be met. A required one must always be met.")} checked={spec.required ?? false} onChange={(required) => onChange({ ...spec, required })} />
       <div className="flex justify-end">
         <Button icon="trash" onClick={onRemove}>
           {t("Remove condition")}
