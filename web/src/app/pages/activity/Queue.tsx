@@ -171,7 +171,7 @@ function Entry({ item, onRemove }: { item: QueueItem; onRemove: () => void }) {
         <div className="flex shrink-0 gap-1">
           {isWaiting(item) ? <IconButton icon="download" label={t("Grab {title} now", { title: item.title })} busy={grabNow.isPending} onClick={() => grabNow.mutate(undefined)} /> : null}
           {item.trackedState === "importBlocked" && byHand ? (
-            <IconButton icon="folder" label={t("Import {title} by hand", { title: item.title })} onClick={() => void navigate({ to: "/wanted/manual-import", search: byHand })} />
+            <IconButton icon="folder" label={t("Import {title} by hand", { title: item.title })} onClick={() => void navigate({ to: "/wanted/manual-import", search: byHand, state: item.versionId === null ? {} : { grabbedVersion: item.versionId } })} />
           ) : null}
           {canRetry ? <IconButton icon="refresh" label={t("Try {title} again", { title: item.title })} busy={retry.isPending} onClick={() => retry.mutate(undefined)} /> : null}
           <IconButton icon="trash" label={t("Remove {title}", { title: item.title })} onClick={onRemove} />

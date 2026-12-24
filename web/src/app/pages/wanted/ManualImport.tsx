@@ -1,5 +1,5 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import { type FormEvent, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiPost } from "@/lib/api";
@@ -16,6 +16,13 @@ import { SelectField, Switch, TextField } from "@/ui/form";
 import { SearchBox } from "@/ui/SearchBox";
 import { t } from "@/lib/i18n";
 import { FileDetails, itemsText, type Picked, type ReleaseChoice, topItem } from "./FileDetails";
+
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    /** The version a download was grabbed for, given along by the queue when it opens this page. */
+    grabbedVersion?: number;
+  }
+}
 
 /** A title of the library, picked by searching for it. */
 function TitlePicker({ onPick, onClose }: { onPick: (title: Title) => void; onClose: () => void }) {
@@ -110,6 +117,7 @@ function albumIn(path: string, album: number): string {
 /** Files of a folder or a download, imported by hand into the titles they are of. */
 export function ManualImportPage() {
   const view = useSearch({ from: "/wanted/manual-import" });
+  const grabbedVersion = useLocation({ select: (location) => location.state.grabbedVersion });
   const navigate = useNavigate({ from: "/wanted/manual-import" });
   const [folder, setFolder] = useState(view.folder);
   const [filterExisting, setFilterExisting] = useState(true);
@@ -149,12 +157,13 @@ export function ManualImportPage() {
     const picked = picks[row.path] ?? {};
     const title = titleId === null ? undefined : titleOf.get(titleId);
     const versions = title?.data?.versions ?? [];
-    // The version a file goes to: the one picked, else the one the server proposes, else the
-    // only one there is. Null when nobody has said which of several it is, and while the
-    // versions are not known: an import takes the place of the file a version has, so it is
-    // never guessed.
+    // The version a file goes to: the one picked, else the one the download was grabbed for,
+    // else the one the server proposes, else the only one there is. Null when nobody has said
+    // which of several it is, and while the versions are not known: an import takes the place
+    // of the file a version has, so it is never guessed.
     const chosenVersion = versionChoices[row.path];
-    const said = chosenVersion !== undefined && chosenVersion.titleId === titleId ? chosenVersion.versionId : sameTitle ? reading.versionId : null;
+    const proposed = versions.find((version) => version.id === grabbedVersion)?.id ?? (sameTitle ? reading.versionId : null);
+    const said = chosenVersion !== undefined && chosenVersion.titleId === titleId ? chosenVersion.versionId : proposed;
     const versionId = versions.some((version) => version.id === said) ? said : versions.length === 1 ? (versions[0]?.id ?? null) : null;
     // Never an empty list, which the server takes to be every file of the title: null has it
     // read the name, and refuse the file when the name does not say.
