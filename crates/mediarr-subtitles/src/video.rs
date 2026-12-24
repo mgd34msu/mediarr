@@ -71,7 +71,7 @@ pub struct Video {
     pub hashes: BTreeMap<&'static str, String>,
     /// The release name the file was downloaded as.
     pub scene_name: Option<String>,
-    /// The indexer's page of that release.
+    /// The indexer's page of that release, where the providers are asked.
     pub info_url: Option<String>,
     pub is_anime: bool,
 }
@@ -115,19 +115,10 @@ impl Video {
         imdb_number(self.imdb_id.as_deref()?)
     }
 
-    pub fn series_imdb_number(&self) -> Option<u64> {
-        imdb_number(self.series_imdb_id.as_deref()?)
-    }
-
     /// The episode's number on AniDB: what the mapping says, else the library's number
     /// moved by the season's offset.
     pub fn anidb_episode_number(&self) -> Option<i32> {
         self.anidb_episode.or_else(|| Some(self.episode? + self.anidb_season_offset?))
-    }
-
-    /// The IMDb id that identifies what is searched for: the film's, or the series'.
-    pub fn main_imdb_id(&self) -> Option<&str> {
-        if self.is_movie() { self.imdb_id.as_deref() } else { self.series_imdb_id.as_deref() }
     }
 
     /// Builds the video from the library's media file, the file name and the scene name.
@@ -214,7 +205,7 @@ impl Video {
             audio_languages: media.audio_languages.iter().filter_map(|l| Language::parse(l)).collect(),
             hashes: BTreeMap::new(),
             scene_name: media.scene_name.clone(),
-            info_url: media.info_url.clone(),
+            info_url: None,
             season_episodes: media.season_episodes,
             is_anime: media.is_anime,
         }
@@ -338,21 +329,6 @@ pub fn source_class(source: QualitySource) -> Option<String> {
     Some(class.to_string())
 }
 
-/// The source class of a word as providers write it: `WEB-DL`, `BluRay`, `HDTV`.
-pub fn source_class_of_word(word: &str) -> Option<String> {
-    let w = word.to_ascii_lowercase().replace(['-', '.', ' '], "");
-    let class = match w.as_str() {
-        "webdl" | "web" | "webrip" | "webdlrip" | "amzn" | "nf" | "dsnp" => "Web",
-        "bluray" | "bdrip" | "brrip" | "bd" | "bdremux" | "hddvd" | "uhdbluray" | "bdmv" => "Disk-HD",
-        "dvd" | "dvdrip" | "dvdscr" | "vhs" | "dvd5" | "dvd9" => "Disk-SD",
-        "hdtv" | "tv" | "pdtv" | "sdtv" | "uhdtv" | "hdtvrip" | "tvrip" => "TV",
-        "satrip" | "dvb" | "ppv" | "dvbrip" => "Air",
-        "cam" | "ts" | "telesync" | "tc" | "telecine" | "hdcam" => "Cam",
-        _ => return None,
-    };
-    Some(class.to_string())
-}
-
 pub fn normalize_video_codec(codec: &str) -> String {
     match codec.to_ascii_lowercase().replace(['.', '-', ' '], "").as_str() {
         "x264" | "h264" | "avc" | "avc1" => "H.264".into(),
@@ -370,8 +346,8 @@ pub fn normalize_video_codec(codec: &str) -> String {
 pub fn normalize_audio_codec(codec: &str) -> String {
     match codec.to_ascii_lowercase().replace(['.', ' '], "").as_str() {
         "dtsx" | "dts-x" | "dts:x" => "DTS:X".into(),
-        "dts-hdma" | "dts-hd" | "dtshd" | "dtshdma" | "dts-hd ma" => "DTS-HD".into(),
-        "dts" | "dts-es" | "dtses" => "DTS".into(),
+        "dts-hdma" | "dts-hd" | "dts-hdhra" | "dtshd" | "dtshdma" => "DTS-HD".into(),
+        "dts" | "dts-es" | "dtses" | "dts96/24" | "dtsexpress" => "DTS".into(),
         "truehd" | "dolbytruehd" | "truehdatmos" => "Dolby TrueHD".into(),
         "eac3" | "e-ac3" | "ddp" | "dd+" | "eac3atmos" => "Dolby Digital Plus".into(),
         "ac3" | "dd" => "Dolby Digital".into(),

@@ -5,8 +5,11 @@
 //! [`LibraryFiles`]. Media types say whether their files are films or episodes through the
 //! release kind they declare; files of other media types (music) have no subtitles.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
+use mediarr_core::files::MediaFile;
+use mediarr_core::media::library::{Item, Title, TitleDetail};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -96,8 +99,6 @@ pub struct SubtitleMedia {
     pub series_type: Option<String>,
     /// The release name the file was downloaded as.
     pub scene_name: Option<String>,
-    /// The indexer's page of the release the file was downloaded as, when the grab kept it.
-    pub info_url: Option<String>,
     pub release_group: Option<String>,
     pub edition: Option<String>,
     /// The languages of the audio tracks, as codes or names.
@@ -137,6 +138,10 @@ pub trait MediaFiles: Send + Sync + std::fmt::Debug {
 
     /// Every media file of the media types that have subtitles.
     async fn all(&self) -> crate::Result<Vec<SubtitleMedia>>;
+
+    /// The indexer's page of the release a media file was downloaded as, when the grab kept
+    /// it. Asked for apart from the file, as it takes the title's history to answer.
+    async fn info_url(&self, media: &SubtitleMedia) -> Option<String>;
 }
 
 /// The media files of the core's files table, with what the library knows of their titles.
@@ -168,6 +173,12 @@ fn data_str(data: &serde_json::Value, keys: &[&str]) -> Option<String> {
 
 fn data_int(data: &serde_json::Value, keys: &[&str]) -> Option<i64> {
     data_str(data, keys).and_then(|s| s.trim().parse().ok())
+}
+
+/// The first of the items a file holds: the episode that stands for the file where only one
+/// can be named.
+fn first_item<'a>(file: &MediaFile, items: &'a [Item]) -> Option<&'a Item> {
+    items.iter().filter(|i| file.item_ids.contains(&i.id)).min_by_key(|i| i.number.unwrap_or(i32::MAX))
 }
 
 fn resolution_of(width: Option<i32>, height: Option<i32>) -> Option<String> {
@@ -210,7 +221,7 @@ impl LibraryFiles {
             .collect()
     }
 
-    async fn tag_labels(&self) -> std::collections::HashMap<i64, String> {
+    async fn tag_labels(&self) -> HashMap<i64, String> {
         self.core
             .tags()
             .list()
@@ -219,14 +230,16 @@ impl LibraryFiles {
             .unwrap_or_default()
     }
 
+    /// Describes a file by its title and the title's items: `items` has at least those the file
+    /// holds and the seasons they are in, `below` how many episodes each such season has.
     fn describe(
-        &self,
-        file: &mediarr_core::files::MediaFile,
-        detail: &mediarr_core::media::library::TitleDetail,
+        file: &MediaFile,
+        title: &Title,
+        items: &[Item],
+        below: &HashMap<i64, i32>,
         kind: MediaKind,
-        labels: &std::collections::HashMap<i64, String>,
+        labels: &HashMap<i64, String>,
     ) -> SubtitleMedia {
-        let title = &detail.title;
         let data = &title.data;
         let version = title.versions.iter().find(|v| v.id == file.version_id);
         let mut tags: Vec<String> = title
@@ -300,22 +313,18 @@ impl LibraryFiles {
                 media.series_tvdb_id = link_number(links, "tvdb").or_else(|| data_int(data, &["tvdbId"]));
                 media.anidb_id = link_number(links, "anidb");
                 media.anilist_id = link_number(links, "anilist");
-                let items: Vec<&mediarr_core::media::library::Item> =
-                    detail.items.iter().filter(|i| file.item_ids.contains(&i.id)).collect();
-                let mut episodes: Vec<i32> = items.iter().filter_map(|i| i.number).collect();
+                let mut episodes: Vec<i32> =
+                    items.iter().filter(|i| file.item_ids.contains(&i.id)).filter_map(|i| i.number).collect();
                 episodes.sort_unstable();
-                if let Some(first) = items.iter().min_by_key(|i| i.number.unwrap_or(i32::MAX)) {
+                if let Some(first) = first_item(file, items) {
                     media.episode = first.number;
                     media.episode_title = Some(first.name.clone()).filter(|n| !n.trim().is_empty());
                     media.season = first
                         .parent_id
-                        .and_then(|p| detail.items.iter().find(|i| i.id == p))
+                        .and_then(|p| items.iter().find(|i| i.id == p))
                         .and_then(|p| p.number)
                         .or_else(|| data_int(&first.data, &["seasonNumber", "season"]).map(|n| n as i32));
-                    media.season_episodes = first
-                        .parent_id
-                        .map(|p| detail.items.iter().filter(|i| i.parent_id == Some(p)).count() as i32)
-                        .filter(|n| *n > 0);
+                    media.season_episodes = first.parent_id.and_then(|p| below.get(&p).copied());
                     media.absolute_episode =
                         data_int(&first.data, &["absoluteEpisodeNumber", "absoluteNumber"]).map(|n| n as i32);
                     media.imdb_id = data_str(&first.data, &["imdbId"]);
@@ -335,25 +344,21 @@ impl LibraryFiles {
         media
     }
 
-    /// The indexer's page of the release a file was grabbed as: the grab's guid, when it is a
-    /// web address.
-    async fn info_url(&self, title_id: i64, scene_name: Option<&str>) -> Option<String> {
-        let scene = scene_name.filter(|s| !s.trim().is_empty())?;
-        let grabs = self
-            .core
-            .history()
-            .of_title(title_id, Some(mediarr_core::history::HistoryEventType::Grabbed))
-            .await
-            .ok()?;
-        grabs.iter().filter(|g| g.source_title.eq_ignore_ascii_case(scene)).find_map(|g| {
-            g.data.get("guid").filter(|u| u.starts_with("http://") || u.starts_with("https://")).cloned()
-        })
+    /// Describes some files of a title by all of its items.
+    fn describe_all<'a>(
+        files: &'a [MediaFile],
+        detail: &'a TitleDetail,
+        kind: MediaKind,
+        labels: &'a HashMap<i64, String>,
+    ) -> impl Iterator<Item = SubtitleMedia> + 'a {
+        let mut below: HashMap<i64, i32> = HashMap::new();
+        for parent in detail.items.iter().filter_map(|i| i.parent_id) {
+            *below.entry(parent).or_default() += 1;
+        }
+        files.iter().map(move |f| Self::describe(f, &detail.title, &detail.items, &below, kind, labels))
     }
 
-    async fn of_detail(
-        &self,
-        title_id: i64,
-    ) -> crate::Result<Option<(mediarr_core::media::library::TitleDetail, MediaKind)>> {
+    async fn of_detail(&self, title_id: i64) -> crate::Result<Option<(TitleDetail, MediaKind)>> {
         let detail = match self.core.library().get_title(title_id).await {
             Ok(detail) => detail,
             Err(mediarr_core::Error::NotFound(_)) => return Ok(None),
@@ -371,13 +376,21 @@ impl MediaFiles for LibraryFiles {
             Err(mediarr_core::Error::NotFound(_)) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        let Some((detail, kind)) = self.of_detail(file.title_id).await? else {
-            return Ok(None);
-        };
+        let library = self.core.library();
+        let Some(title) = library.titles(&[file.title_id]).await?.pop() else { return Ok(None) };
+        let Some(kind) = self.kind_of(&title.media_type) else { return Ok(None) };
+        // Only what the file holds is read, not every item of the title: this is asked for each
+        // file that comes, and a series can have thousands of episodes.
+        let mut items = Vec::new();
+        let mut below = HashMap::new();
+        if kind == MediaKind::Episode {
+            items = library.items_with_parents(&file.item_ids).await?;
+            if let Some(season) = first_item(&file, &items).and_then(|i| i.parent_id) {
+                below.insert(season, library.count_below(season).await? as i32);
+            }
+        }
         let labels = self.tag_labels().await;
-        let mut media = self.describe(&file, &detail, kind, &labels);
-        media.info_url = self.info_url(file.title_id, file.scene_name.as_deref()).await;
-        Ok(Some(media))
+        Ok(Some(Self::describe(&file, &title, &items, &below, kind, &labels)))
     }
 
     async fn of_title(&self, title_id: i64) -> crate::Result<Vec<SubtitleMedia>> {
@@ -386,13 +399,7 @@ impl MediaFiles for LibraryFiles {
         };
         let labels = self.tag_labels().await;
         let files = self.core.files().of_title(title_id).await?;
-        let mut out = Vec::new();
-        for file in &files {
-            let mut media = self.describe(file, &detail, kind, &labels);
-            media.info_url = self.info_url(title_id, file.scene_name.as_deref()).await;
-            out.push(media);
-        }
-        Ok(out)
+        Ok(Self::describe_all(&files, &detail, kind, &labels).collect())
     }
 
     async fn all(&self) -> crate::Result<Vec<SubtitleMedia>> {
@@ -407,8 +414,8 @@ impl MediaFiles for LibraryFiles {
                 let with_files: Vec<i64> = files.keys().copied().collect();
                 for title in self.core.library().titles(&with_files).await? {
                     let Some(files) = files.get(&title.id) else { continue };
-                    let detail = mediarr_core::media::library::TitleDetail { title, items: Vec::new() };
-                    out.extend(files.iter().map(|f| self.describe(f, &detail, kind, &labels)));
+                    let detail = TitleDetail { title, items: Vec::new() };
+                    out.extend(Self::describe_all(files, &detail, kind, &labels));
                 }
                 continue;
             }
@@ -421,9 +428,23 @@ impl MediaFiles for LibraryFiles {
                     Err(mediarr_core::Error::NotFound(_)) => continue,
                     Err(error) => return Err(error.into()),
                 };
-                out.extend(files.iter().map(|f| self.describe(f, &detail, kind, &labels)));
+                out.extend(Self::describe_all(&files, &detail, kind, &labels));
             }
         }
         Ok(out)
+    }
+
+    /// The grab's guid, when it is a web address.
+    async fn info_url(&self, media: &SubtitleMedia) -> Option<String> {
+        let scene = media.scene_name.as_deref().filter(|s| !s.trim().is_empty())?;
+        let grabs = self
+            .core
+            .history()
+            .of_title(media.title_id, Some(mediarr_core::history::HistoryEventType::Grabbed))
+            .await
+            .ok()?;
+        grabs.iter().filter(|g| g.source_title.eq_ignore_ascii_case(scene)).find_map(|g| {
+            g.data.get("guid").filter(|u| u.starts_with("http://") || u.starts_with("https://")).cloned()
+        })
     }
 }

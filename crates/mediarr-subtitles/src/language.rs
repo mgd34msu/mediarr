@@ -322,17 +322,8 @@ impl Language {
         CUSTOM.iter().find(|c| c.0 == self.code2).map(|c| c.4).unwrap_or(self.code2)
     }
 
-    /// The standard ISO 639-2/B code behind it, as most providers want it.
-    pub fn official_code3b(&self) -> &'static str {
-        Language::from_code2(self.official_code2()).map(|l| l.code3b).unwrap_or(self.code3b)
-    }
-
     pub fn official_code3(&self) -> &'static str {
         Language::from_code2(self.official_code2()).map(|l| l.code3).unwrap_or(self.code3)
-    }
-
-    pub fn is_custom(&self) -> bool {
-        CUSTOM.iter().any(|c| c.0 == self.code2)
     }
 }
 
@@ -415,7 +406,7 @@ pub const HI_MARKS: &[&str] = &["hi", "sdh", "cc"];
 pub const FORCED_MARKS: &[&str] = &["forced", "foreign"];
 
 /// Words that say which of a video's subtitles a file is, besides its language and marks.
-const FILE_TAGS: &[&str] = &[
+pub(crate) const FILE_TAGS: &[&str] = &[
     "default",
     "full",
     "normal",
@@ -512,7 +503,7 @@ fn is_regional_tag(tag: &str) -> bool {
 
 /// The words of what follows the video's name in a subtitle file name, in lower case. A language
 /// and its region stay one word, however they are joined: `pt-br`, `pt_br` and `pt.br`.
-fn name_words(rest: &str) -> Vec<String> {
+pub(crate) fn name_words(rest: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     for chunk in rest.split(['.', ' ', '[', ']', '(', ')']) {
         for (n, word) in chunk.split('_').filter(|w| !w.is_empty()).enumerate() {
@@ -550,6 +541,7 @@ pub fn parse_file_name(video_stem: &str, file_name: &str) -> Option<SubLang> {
     let mut forced = false;
     let mut hi = false;
     let mut language = None;
+    let mut latin = false;
     for token in tokens.iter().rev() {
         if FORCED_MARKS.contains(token) {
             forced = true;
@@ -557,6 +549,11 @@ pub fn parse_file_name(video_stem: &str, file_name: &str) -> Option<SubLang> {
         }
         if HI_MARKS.contains(token) {
             hi = true;
+            continue;
+        }
+        // Mostly a part of another name: `Latin American Spanish`, `Serbian Latin`.
+        if *token == "latin" {
+            latin = true;
             continue;
         }
         if language.is_none()
@@ -574,7 +571,24 @@ pub fn parse_file_name(video_stem: &str, file_name: &str) -> Option<SubLang> {
         let forced = FORCED_MARKS.contains(mark);
         return Language::from_code2("hi").map(|language| SubLang { language, forced, hi: !forced });
     }
-    language.map(|language| SubLang { language, forced, hi: hi && !forced })
+    language
+        .map(|found| variant_in_words(found.code2, &tokens).unwrap_or(found))
+        .or_else(|| {
+            let america = tokens.iter().any(|t| t.starts_with("america"));
+            Language::from_code2(if america { "ea" } else { "la" }).filter(|_| latin)
+        })
+        .map(|language| SubLang { language, forced, hi: hi && !forced })
+}
+
+/// The regional variant that the words around the language name: `Spanish (Latin America)`,
+/// `Brazilian.por`.
+fn variant_in_words(code2: &str, tokens: &[&str]) -> Option<Language> {
+    let names = |starts: &[&str]| tokens.iter().any(|t| starts.iter().any(|s| t.starts_with(s)));
+    match code2 {
+        "es" if names(&["latin", "latam"]) => Language::from_code2("ea"),
+        "pt" if names(&["brazil", "brasil"]) => Language::from_code2("pb"),
+        _ => None,
+    }
 }
 
 /// The many spellings of languages in file names that are no code of theirs: those of the custom

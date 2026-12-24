@@ -256,14 +256,17 @@ impl SubHd {
             let lower = base.to_lowercase();
             match code {
                 "zh" => {
-                    if has_keyword(&lower, &["简", "chs", "gb", "gbk", "gb2312", "sc", "zh-cn", "zh-hans"]) {
+                    if has_keyword(
+                        &lower,
+                        &["简", "簡", "chs", "gb", "gbk", "gb2312", "sc", "zh-cn", "zh-hans"],
+                    ) {
                         score += 15;
                     }
-                    if has_keyword(&lower, &["中英", "简英", "双语"]) {
+                    if has_keyword(&lower, &["中英", "简英", "簡英", "双语", "雙語"]) {
                         score += 10;
                     }
-                    if has_keyword(&lower, &["繁体", "cht", "big5", "tc", "zh-tw", "zh-hant"])
-                        && !has_keyword(&lower, &["简", "chs"])
+                    if has_keyword(&lower, &["繁体", "繁體", "cht", "big5", "tc", "zh-tw", "zh-hant"])
+                        && !has_keyword(&lower, &["简", "簡", "chs"])
                     {
                         score -= 10;
                     }
@@ -272,11 +275,13 @@ impl SubHd {
                     if has_keyword(&lower, &["繁", "cht", "big5", "tc", "zh-tw", "zh-hant"]) {
                         score += 15;
                     }
-                    if has_keyword(&lower, &["繁英", "双语"]) {
+                    if has_keyword(&lower, &["繁英", "双语", "雙語"]) {
                         score += 10;
                     }
-                    if has_keyword(&lower, &["简体", "chs", "gb", "gbk", "gb2312", "sc", "zh-cn", "zh-hans"])
-                        && !has_keyword(&lower, &["繁", "cht"])
+                    if has_keyword(
+                        &lower,
+                        &["简体", "簡體", "chs", "gb", "gbk", "gb2312", "sc", "zh-cn", "zh-hans"],
+                    ) && !has_keyword(&lower, &["繁", "cht"])
                     {
                         score -= 10;
                     }
@@ -285,7 +290,7 @@ impl SubHd {
                     if has_keyword(&lower, &["eng", "en.", ".en", "english"]) {
                         score += 15;
                     }
-                    if has_keyword(&lower, &["双语", "中英", "简英", "繁英"]) {
+                    if has_keyword(&lower, &["双语", "雙語", "中英", "简英", "簡英", "繁英"]) {
                         score += 10;
                     }
                 }
@@ -670,15 +675,20 @@ fn variant_labels(name: &str) -> Vec<&'static str> {
         // `zh_cn` and `zh.cn` are the same mark as `zh-cn`.
         let dashed = part.replace(['_', '.'], "-");
         let marked = |words: &[&str]| words.iter().any(|w| stands_alone(&dashed, w));
+        // One character alone is a mark only between separators: 繁花 is a title.
+        let sign = |signs: &[&str]| part.split(|c: char| !c.is_alphanumeric()).any(|w| signs.contains(&w));
         let mut labels = Vec::new();
         if marked(SIMPLIFIED)
+            || sign(&["简", "簡"])
             || ["简体", "簡體", "简中", "簡中", "简英", "簡英", "简日", "簡日"]
                 .iter()
                 .any(|m| part.contains(m))
         {
             labels.push("chs");
         }
-        if marked(TRADITIONAL) || ["繁体", "繁體", "繁中", "繁英", "繁日"].iter().any(|m| part.contains(m))
+        if marked(TRADITIONAL)
+            || sign(&["繁"])
+            || ["繁体", "繁體", "繁中", "繁英", "繁日"].iter().any(|m| part.contains(m))
         {
             labels.push("cht");
         }

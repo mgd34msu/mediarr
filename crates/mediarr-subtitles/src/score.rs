@@ -285,25 +285,6 @@ pub fn guess_matches(video: &Video, guess: &Guess, partial: bool) -> Matches {
     matches
 }
 
-/// The matches of the best of several release names of one subtitle.
-pub fn best_release_matches(video: &Video, releases: &[String]) -> Matches {
-    let kind = if video.is_movie() {
-        mediarr_releases::ReleaseKind::Movie
-    } else {
-        mediarr_releases::ReleaseKind::Episode
-    };
-    let mut best = Matches::new();
-    let scores = crate::score::ScoreTables::default().table(video.is_movie());
-    let worth = |m: &Matches| m.iter().map(|k| scores.get(k).copied().unwrap_or(0)).sum::<i32>();
-    for release in releases.iter().filter(|r| !r.trim().is_empty()) {
-        let found = guess_matches(video, &Guess::parse(kind, release), false);
-        if worth(&found) > worth(&best) {
-            best = found;
-        }
-    }
-    best
-}
-
 /// The minimum score, in points, a subtitle needs for a kind of video: a percentage of the
 /// highest.
 pub fn minimum_points(tables: &ScoreTables, movie: bool, percent: i32) -> i32 {

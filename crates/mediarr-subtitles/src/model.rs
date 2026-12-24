@@ -466,26 +466,28 @@ impl SubtitleNameInfo {
 /// The end of a subtitle file's name that tags it: its language and marks, without the title
 /// before them. Words of a title can be language codes as well ("It Comes Back", "My Way").
 fn tags_of(name: &str) -> String {
-    use crate::language::{FORCED_MARKS, HI_MARKS, parse_file_name};
-    let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(name);
-    let parts = stem.split(['.', '_', ' ', '[', ']', '(', ')']).filter(|p| !p.is_empty());
-    let mut tags: Vec<&str> = parts
+    use crate::language::{FILE_TAGS, FORCED_MARKS, HI_MARKS, name_words, parse_file_name};
+    let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(name).to_lowercase();
+    let mut tags: Vec<String> = name_words(&stem)
+        .into_iter()
         .rev()
-        .take_while(|part| {
-            let lower = part.to_lowercase();
-            FORCED_MARKS.contains(&lower.as_str())
-                || HI_MARKS.contains(&lower.as_str())
-                // Marks that say nothing about the language: `.default`, a dash, a count. A
-                // longer number is a year, which belongs to the title.
-                || lower == "default"
-                || lower.chars().all(|c| !c.is_alphanumeric())
-                || (lower.len() <= 2 && lower.chars().all(|c| c.is_ascii_digit()))
-                || parse_file_name("", &format!("{lower}.srt")).is_some()
+        .take_while(|word| {
+            let digits = word.strip_suffix('p').unwrap_or(word);
+            FORCED_MARKS.contains(&word.as_str())
+                || HI_MARKS.contains(&word.as_str())
+                // Words that say nothing about the language: `.default`, a dash, a count, a
+                // resolution. A longer number is a year, which belongs to the title.
+                || FILE_TAGS.contains(&word.as_str())
+                || word.chars().all(|c| !c.is_alphanumeric())
+                || (!digits.is_empty()
+                    && (digits.len() <= 2 || digits.len() < word.len())
+                    && digits.chars().all(|c| c.is_ascii_digit()))
+                || parse_file_name("", &format!("{word}.srt")).is_some()
         })
         .collect();
     tags.reverse();
     // The last part stands for the extension, which is not read.
-    tags.push("srt");
+    tags.push("srt".into());
     tags.join(".")
 }
 

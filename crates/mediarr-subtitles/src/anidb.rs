@@ -67,7 +67,12 @@ fn parse_mappings(xml: &str) -> Result<Vec<Anime>, String> {
         let Some(anidb_id) = anime.attribute("anidbid").and_then(|a| a.parse().ok()) else { continue };
         let mappings = anime
             .descendants()
-            .filter(|n| n.has_tag_name("mapping"))
+            // AniDB's specials (S1, S2) are numbered apart from its episodes, so their numbers
+            // are of use to specials only.
+            .filter(|n| {
+                n.has_tag_name("mapping")
+                    && (n.attribute("anidbseason") != Some("0") || n.attribute("tvdbseason") == Some("0"))
+            })
             .map(|m| {
                 (
                     m.attribute("tvdbseason").unwrap_or_default().to_string(),
@@ -105,7 +110,7 @@ fn show_information(list: &[Anime], tvdb_id: i64, season: i32, episode: i32) -> 
     animes.sort_by_key(|a| a.episode_offset);
     let (mut anidb_id, mut offset) = (None, 0);
     for anime in animes {
-        for (_, _, text) in &anime.mappings {
+        for (_, _, text) in anime.mappings.iter().filter(|(season, _, _)| *season == season_text) {
             for reference in text.split(';').filter(|r| !r.is_empty()) {
                 let Some((anidb_episode, tvdb_part)) = reference.split_once('-') else { continue };
                 if tvdb_part.split('+').any(|e| e.trim().parse::<i32>().ok() == Some(episode))

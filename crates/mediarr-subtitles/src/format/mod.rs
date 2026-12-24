@@ -52,10 +52,6 @@ impl SubFormat {
         }
     }
 
-    /// The extensions of subtitle files found beside videos.
-    pub const FILE_EXTENSIONS: &'static [&'static str] =
-        &["srt", "ass", "ssa", "vtt", "sub", "idx", "sup", "smi", "txt", "mpl", "usf"];
-
     /// Recognises the format from the text.
     pub fn detect(text: &str) -> Option<Self> {
         let head: String = text.trim_start_matches('\u{feff}').trim_start().chars().take(4000).collect();

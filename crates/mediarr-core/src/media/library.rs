@@ -1482,6 +1482,53 @@ impl Library {
         Ok(out)
     }
 
+    /// Some items of the library and the items directly above them, each once. A title can have
+    /// thousands of items: this reads none of the others.
+    pub async fn items_with_parents(&self, item_ids: &[i64]) -> Result<Vec<Item>> {
+        let mut ids: BTreeSet<i64> = item_ids.iter().copied().collect();
+        let mut rows = self.item_rows(&ids).await?;
+        let parents: BTreeSet<i64> =
+            rows.iter().filter_map(|i| i.parent_id).filter(|id| ids.insert(*id)).collect();
+        rows.extend(self.item_rows(&parents).await?);
+        let mut monitored: HashMap<i64, Vec<i64>> = HashMap::new();
+        for chunk in ids.into_iter().collect::<Vec<_>>().chunks(500) {
+            let states = version_item::Entity::find()
+                .filter(version_item::Column::ItemId.is_in(chunk.iter().copied()))
+                .filter(version_item::Column::Monitored.eq(true))
+                .order_by_asc(version_item::Column::VersionId)
+                .all(self.db.conn())
+                .await?;
+            for state in states {
+                monitored.entry(state.item_id).or_default().push(state.version_id);
+            }
+        }
+        Ok(rows
+            .into_iter()
+            .map(|item| {
+                let monitored_in = monitored.remove(&item.id).unwrap_or_default();
+                item_view(item, monitored_in)
+            })
+            .collect())
+    }
+
+    async fn item_rows(&self, ids: &BTreeSet<i64>) -> Result<Vec<item::Model>> {
+        let mut rows = Vec::with_capacity(ids.len());
+        for chunk in ids.iter().copied().collect::<Vec<_>>().chunks(500) {
+            rows.extend(
+                item::Entity::find()
+                    .filter(item::Column::Id.is_in(chunk.iter().copied()))
+                    .all(self.db.conn())
+                    .await?,
+            );
+        }
+        Ok(rows)
+    }
+
+    /// How many items are directly below an item.
+    pub async fn count_below(&self, item_id: i64) -> Result<u64> {
+        Ok(item::Entity::find().filter(item::Column::ParentId.eq(item_id)).count(self.db.conn()).await?)
+    }
+
     /// The ids of every title of a media type, oldest first.
     pub async fn title_ids(&self, media_type: &str) -> Result<Vec<i64>> {
         Ok(title::Entity::find()

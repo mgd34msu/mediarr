@@ -1,7 +1,7 @@
 //! The subtitles' commands and scheduled tasks, what they follow on the event bus (media files
 //! that come, change and go, and imports), and their health checks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -12,11 +12,13 @@ use mediarr_core::events::{Action, Received};
 use mediarr_core::files::MEDIA_FILE_RESOURCE;
 use mediarr_core::health::{HealthCheck, HealthIssue, Level};
 use mediarr_core::scheduler::TaskDefinition;
+use mediarr_core::settings::Section;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use crate::media::MediaKind;
+use crate::media::{LibraryFiles, MediaKind};
 use crate::service::{PROVIDER_RESOURCE, Subtitles};
+use crate::settings::SubtitleSettings;
 
 pub const SEARCH_WANTED: &str = "SubtitleSearchWanted";
 pub const UPGRADE: &str = "SubtitleUpgrade";
@@ -439,6 +441,33 @@ async fn index_waiting(subtitles: Subtitles, waiting: Arc<Waiting>) {
     }
 }
 
+/// What of a title has a say in its subtitles, as it was last announced: a title is announced
+/// far more often than any of it changes.
+struct Announced {
+    /// Its tags, those of each version, and its type, which can decide what it is missing.
+    marks: [Value; 3],
+    /// The folder of each version.
+    folders: Value,
+}
+
+impl Announced {
+    fn of(title: &Value) -> Self {
+        let versions = title["versions"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let of_each = |key: &str| versions.iter().map(|version| version[key].clone()).collect();
+        Self {
+            marks: [title["tags"].clone(), of_each("tags"), title["data"]["seriesType"].clone()],
+            folders: of_each("path"),
+        }
+    }
+}
+
+/// Whether the tags or the type of a title have a say in what it is missing.
+fn marks_decide(settings: &SubtitleSettings) -> bool {
+    settings.default_profiles.values().any(|default| default.enabled && default.by_tag)
+        || !settings.excluded_tags.is_empty()
+        || !settings.excluded_series_types.is_empty()
+}
+
 /// Follows media files, titles and imports: a media file that comes or changes is indexed, one
 /// that goes, also with its title or version, is forgotten, and one that is imported is searched
 /// for at once.
@@ -447,9 +476,18 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
     let me = subtitles.clone();
     let waiting = Arc::new(Waiting::default());
     tokio::spawn(index_waiting(subtitles.clone(), waiting.clone()));
+    let library = LibraryFiles::new(core.clone());
+    let kinds = library.clone();
     tokio::spawn(async move {
+        let saved = format!("settings/{}", SubtitleSettings::KEY);
+        let mut settings = me.settings();
+        let mut titles: HashMap<i64, Announced> = HashMap::new();
         loop {
             match events.recv().await {
+                Received::Event(event) if event.resource == saved => {
+                    let before = std::mem::replace(&mut settings, me.settings());
+                    me.settings_changed(&before, &settings).await;
+                }
                 Received::Event(event) if event.resource == MEDIA_FILE_RESOURCE => {
                     let Some(id) = event.id else { continue };
                     match event.action {
@@ -473,10 +511,35 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
                         Action::Updated => false,
                         Action::Created | Action::Sync => continue,
                     };
+                    let mut look = false;
+                    if deleted {
+                        titles.remove(&id);
+                    } else if event.body["mediaType"].as_str().is_some_and(|t| kinds.kind_of(t).is_some()) {
+                        let now = Announced::of(&event.body);
+                        let before = titles.get(&id);
+                        // Of a title not heard of before, only the files whose subtitles are recorded
+                        // elsewhere are looked at: a refresh announces every title of the library.
+                        look = before.is_some_and(|before| before.folders != now.folders)
+                            || before.is_none_or(|before| before.marks != now.marks)
+                                && marks_decide(&settings);
+                        titles.insert(id, now);
+                    }
                     let me = me.clone();
+                    let waiting = waiting.clone();
                     tokio::spawn(async move {
-                        if let Err(error) = me.prune_title(id, deleted).await {
-                            tracing::debug!(id, %error, "subtitles of removed files not forgotten");
+                        match me.prune_title(id, deleted).await {
+                            Ok(moved) => moved.into_iter().for_each(|file| waiting.add(file)),
+                            Err(error) => {
+                                tracing::debug!(id, %error, "subtitles of removed files not forgotten")
+                            }
+                        }
+                        if look {
+                            match me.core().files().of_title(id).await {
+                                Ok(files) => files.iter().for_each(|file| waiting.add(file.id)),
+                                Err(error) => {
+                                    tracing::warn!(id, %error, "subtitles of a changed title not indexed")
+                                }
+                            }
                         }
                     });
                 }
@@ -486,6 +549,7 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
                         count,
                         "the subtitles fell behind on events; the library is indexed again"
                     );
+                    settings = me.settings();
                     me.queue_index().await;
                 }
                 Received::Closed => break,
@@ -499,8 +563,9 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
         loop {
             match announcements.recv().await {
                 Ok(announcement) => {
-                    let Body::Download { file, .. } = &announcement.body else { continue };
-                    if !me.settings().search_on_import {
+                    let Body::Download { title, file, .. } = &announcement.body else { continue };
+                    // An album is announced song by song, and songs have no subtitles.
+                    if !me.settings().search_on_import || library.kind_of(&title.media_type).is_none() {
                         continue;
                     }
                     let body = json!({ "mediaFileId": file.id });

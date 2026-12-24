@@ -1,6 +1,6 @@
 //! Finding a subtitle file's text encoding and turning it into UTF-8, as subliminal_patch's
-//! `guess_encoding` does: a byte order mark first, then UTF-8, then the encodings the
-//! subtitle's language is usually written in, then a detector.
+//! `guess_encoding` does: a byte order mark first, then UTF-16 by its zero bytes, then UTF-8,
+//! then the encodings the subtitle's language is usually written in, then a detector.
 
 use encoding_rs::Encoding;
 
@@ -21,11 +21,11 @@ fn language_encodings(bytes: &[u8], language: Option<&Language>) -> &'static [&'
         code => code,
     };
     match code {
-        "zho" => &["gbk", "gb18030", "big5", "utf-16le"],
+        "zho" => &["gbk", "gb18030", "big5"],
         "jpn" => &["shift_jis", "euc-jp", "iso-2022-jp"],
         "tha" => &["windows-874"],
         "kor" => &["euc-kr"],
-        "ara" | "fas" | "per" => &["windows-1256", "utf-16le", "iso-8859-6"],
+        "ara" | "fas" | "per" => &["windows-1256", "iso-8859-6"],
         "heb" => &["windows-1255", "iso-8859-8"],
         "tur" => &["windows-1254", "iso-8859-3"],
         "ell" | "gre" | "grc" => &["windows-1253", "iso-8859-7"],
@@ -37,6 +37,9 @@ fn language_encodings(bytes: &[u8], language: Option<&Language>) -> &'static [&'
         "bul" | "mkd" | "mac" | "rus" | "ukr" | "bel" => &["windows-1251", "iso-8859-5"],
         "vie" => &["windows-1258"],
         "lit" | "lav" | "est" => &["windows-1257", "iso-8859-13", "iso-8859-4"],
+        // windows-1252 has a letter for nearly every byte, so that text in any other alphabet
+        // would pass for it: without a language the detector decides.
+        "" => &[],
         _ => &["windows-1252", "iso-8859-15"],
     }
 }
@@ -73,10 +76,23 @@ fn doubtful(encoding: &'static Encoding, bytes: &[u8]) -> Option<usize> {
     (strange * 200 <= text.chars().count().max(1)).then_some(strange)
 }
 
-/// Whether the bytes hold as many zero bytes as UTF-16 gives a subtitle: its numbers, times and
-/// line ends are ASCII, so at least every tenth character has one.
-fn may_be_utf16(bytes: &[u8]) -> bool {
-    bytes.iter().filter(|b| **b == 0).count() * 20 > bytes.len()
+/// UTF-16 without a byte order mark, known by the zero bytes only it gives a subtitle: the
+/// numbers, times and line ends are ASCII, so at least every tenth character has one, and it
+/// is the second byte of the character in the one byte order and the first in the other. The
+/// start of a file is enough to tell, and is not misled by zeros a broken download ends in.
+fn utf16(bytes: &[u8]) -> Option<&'static Encoding> {
+    let start = &bytes[..bytes.len().min(8192)];
+    let zeros = |from: usize| start.iter().skip(from).step_by(2).filter(|b| **b == 0).count();
+    let (first, second) = (zeros(0), zeros(1));
+    if (first + second) * 20 <= start.len() {
+        None
+    } else if second > first * 2 {
+        Some(encoding_rs::UTF_16LE)
+    } else if first > second * 2 {
+        Some(encoding_rs::UTF_16BE)
+    } else {
+        None
+    }
 }
 
 /// Whether most of what `bytes` give beyond ASCII is half-width katakana, which subtitles
@@ -93,19 +109,13 @@ pub fn guess(bytes: &[u8], language: Option<&Language>) -> &'static Encoding {
     if let Some((encoding, _)) = Encoding::for_bom(bytes) {
         return encoding;
     }
+    // Before UTF-8: a zero byte is a character there too, so UTF-16 of ASCII, Cyrillic or
+    // Arabic text can be read as UTF-8 without an error.
+    if let Some(encoding) = utf16(bytes) {
+        return encoding;
+    }
     if std::str::from_utf8(bytes).is_ok() {
         return encoding_rs::UTF_8;
-    }
-    // Text without a BOM that has a zero byte in every other place is UTF-16.
-    if bytes.len() > 8 {
-        let zeros_odd = bytes.iter().skip(1).step_by(2).take(400).filter(|b| **b == 0).count();
-        let zeros_even = bytes.iter().step_by(2).take(400).filter(|b| **b == 0).count();
-        if zeros_odd > 150 {
-            return encoding_rs::UTF_16LE;
-        }
-        if zeros_even > 150 {
-            return encoding_rs::UTF_16BE;
-        }
     }
     // Several encodings may accept the same bytes: Traditional Chinese in Big5 also decodes as
     // GBK, only with private-use characters in between. The one with the fewest doubtful
@@ -113,9 +123,6 @@ pub fn guess(bytes: &[u8], language: Option<&Language>) -> &'static Encoding {
     let fitting = language_encodings(bytes, language)
         .iter()
         .filter_map(|label| Encoding::for_label(label.as_bytes()))
-        // Any bytes read as UTF-16 give letters of some script, so that a control character in
-        // text of another encoding would count for nothing there.
-        .filter(|encoding| *encoding != encoding_rs::UTF_16LE || may_be_utf16(bytes))
         .filter_map(|encoding| Some((doubtful(encoding, bytes)?, encoding)))
         .min_by_key(|(strange, encoding)| (mostly_half_width(encoding, bytes), *strange));
     if let Some((_, encoding)) = fitting {

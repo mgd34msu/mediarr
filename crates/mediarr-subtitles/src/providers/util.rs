@@ -101,11 +101,6 @@ pub fn year_in(text: &str) -> Option<i32> {
     RE.captures(text).and_then(|c| c.get(1)).and_then(|m| m.as_str().parse().ok())
 }
 
-/// The IMDb id with its `tt`, zero-padded to seven digits.
-pub fn imdb_tt(number: u64) -> String {
-    format!("tt{number:07}")
-}
-
 /// A value from a JSON object as text, whatever its type.
 pub fn jstr(value: &serde_json::Value, key: &str) -> String {
     match value.get(key) {
