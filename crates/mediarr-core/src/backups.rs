@@ -654,6 +654,28 @@ impl Backups {
         }
     }
 
+    /// Refuses to start a backup of a SQLite database that would fill the disk: a full disk,
+    /// even for a moment, fails whatever else is being saved just then.
+    async fn room_for_backup(&self, dir: &Path) -> Result<()> {
+        let DbConfig::Sqlite { path } = self.inner.db.config() else { return Ok(()) };
+        // What cannot be measured is left to the writing, which says why it fails.
+        let (Ok(database), Ok(room)) =
+            (self.inner.fs.metadata(path).await, self.inner.fs.disk_space(dir).await)
+        else {
+            return Ok(());
+        };
+        let margin = self.inner.upload_margin.load(Ordering::Relaxed);
+        if room.free >= database.len().saturating_add(margin) {
+            return Ok(());
+        }
+        Err(Error::conflict(format!(
+            "there is no room for a backup: the database takes {} bytes, {} are free in {}, and {margin} are kept free",
+            database.len(),
+            room.free,
+            dir.display()
+        )))
+    }
+
     /// A file name in `dir` that nothing uses: `stem.zip`, or `stem_2.zip` and so on.
     async fn free_name(&self, dir: &Path, stem: &str) -> Result<String> {
         for attempt in 1..=1000u32 {
@@ -789,6 +811,7 @@ impl Backups {
         // an attempt whose caller went away, and that file must not be mistaken for this one.
         let serial = self.inner.serial.fetch_add(1, Ordering::Relaxed);
         let snapshot = dir.join(format!("{name}.{}-{serial}.db{PARTIAL_SUFFIX}", std::process::id()));
+        self.room_for_backup(&dir).await?;
         let scratch = Scratch::new(self, vec![partial.clone(), snapshot.clone()]);
         let outcome = async {
             self.write_archive(&partial, &snapshot, created_at, stop).await?;
