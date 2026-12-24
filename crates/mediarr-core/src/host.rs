@@ -13,7 +13,7 @@
 //! or by its container image or package) and what changed in it, from what the build carries.
 //! The first start of a new version is announced to the notifications as an application update.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use mediarr_http::CertificateValidation;
 
@@ -473,9 +473,16 @@ pub fn in_container() -> bool {
         || std::env::var_os("KUBERNETES_SERVICE_HOST").is_some()
 }
 
-/// How this build is updated, from how it was packaged.
+/// How this build is updated, from how it was packaged: `MEDIARR_PACKAGE`, set in the
+/// environment Mediarr runs in, as the container image does, or when the package is built.
 pub fn update_mechanism() -> &'static str {
-    if in_container() { "docker" } else { option_env!("MEDIARR_PACKAGE").unwrap_or("external") }
+    static PACKAGE: LazyLock<String> = LazyLock::new(|| {
+        let set = std::env::var("MEDIARR_PACKAGE").ok().filter(|name| !name.trim().is_empty());
+        set.or_else(|| option_env!("MEDIARR_PACKAGE").map(str::to_string))
+            .map(|name| name.trim().to_string())
+            .unwrap_or_else(|| "external".to_string())
+    });
+    if in_container() { "docker" } else { &PACKAGE }
 }
 
 pub fn version_info() -> VersionInfo {
