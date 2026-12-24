@@ -514,7 +514,12 @@ function ProfileEditor({ profile, onClose }: { profile: SubtitleProfile | null; 
           <option value="enhanced">{t("Enhanced: groups of languages")}</option>
         </SelectField>
         {draft.profileType === "basic" ? (
-          <ItemsEditor items={draft.items} onChange={(items) => setDraft({ ...draft, items })} firstId={1} />
+          <ItemsEditor
+            items={draft.items}
+            // A cutoff goes with its language: the next one added may get the same number.
+            onChange={(items) => setDraft({ ...draft, items, cutoff: draft.cutoff === ANY_CUTOFF || items.some((item) => item.id === draft.cutoff) ? draft.cutoff : null })}
+            firstId={1}
+          />
         ) : (
           <>
             {draft.groups.map((group) => (
