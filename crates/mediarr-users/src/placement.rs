@@ -185,6 +185,11 @@ impl Holding {
         }
     }
 
+    /// Whether the library looks for something of the title.
+    fn followed(&self) -> bool {
+        self.versions.iter().any(|version| version.followed && !version.parts.is_empty())
+    }
+
     /// What the library has of a season or album, and whether a request for the whole title
     /// counts it: not a season without episodes, nor an album that is neither followed nor
     /// begun.
@@ -860,8 +865,11 @@ impl Users {
                 let found = holding.part(item.number, foreign_id, item.expected);
                 let left = holding.part_left(item.number, foreign_id);
                 let part = settle(stored, found, left, holding.servers_read);
-                if part == MediaRequestStatus::Deleted
-                    || holding.by_servers
+                // Of a whole artist that is followed only the albums that are followed are
+                // waited for: nothing fetches what its metadata profile leaves out.
+                let by_library = !holding.by_servers || (kind == Kind::Music && holding.followed());
+                if !by_library
+                    || !matches!(part, MediaRequestStatus::Approved | MediaRequestStatus::Pending)
                     || !row.whole
                     || library.is_some_and(|(_, counted)| counted)
                 {
