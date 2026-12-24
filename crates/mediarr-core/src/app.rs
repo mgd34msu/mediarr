@@ -32,6 +32,13 @@ use crate::tags::Tags;
 /// Free space in the data directory below which a warning is raised.
 const LOW_SPACE: u64 = 500 * 1024 * 1024;
 
+/// How long the stop waits for what it has written to the database before it asks whether the
+/// database is there at all, and how long that answer may take. All of it together has to fit
+/// between the time the server gives running commands (35 seconds) and the 45 seconds after which
+/// Docker and systemd end the process by force.
+const ASK_AFTER: Duration = Duration::from_secs(1);
+const ANSWERS_WITHIN: Duration = Duration::from_secs(2);
+
 /// How the background parts of the core run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Background {
@@ -660,20 +667,45 @@ impl Core {
         }
         self.inner.scheduler.shutdown();
         self.inner.health.shutdown();
-        self.inner.commands.shutdown(grace).await;
+        let ended = self.inner.commands.shutdown(grace);
+        self.wait_while_database_answers(grace, ended, "writing down how the last commands ended").await;
+    }
+
+    /// Waits for `work`, a part of the stop that writes to the database: for `grace`, and then for
+    /// as long as the database answers. Each statement for a server that is out of reach takes half
+    /// a minute to fail, and the process would be ended by force before the last of them has.
+    async fn wait_while_database_answers(&self, grace: Duration, work: impl Future<Output = ()>, what: &str) {
+        let mut work = std::pin::pin!(work);
+        let mut patience = grace.saturating_add(ASK_AFTER);
+        while tokio::time::timeout(patience, &mut work).await.is_err() {
+            if !self.database_answers().await {
+                tracing::warn!("the database does not answer; stopping goes on without {what}");
+                return;
+            }
+            patience = ASK_AFTER;
+        }
+    }
+
+    /// Whether the database can be reached now. A SQLite database always can: it is a file.
+    async fn database_answers(&self) -> bool {
+        self.inner.db.sqlite_path().is_some()
+            || matches!(tokio::time::timeout(ANSWERS_WITHIN, self.inner.db.conn().ping()).await, Ok(Ok(())))
     }
 
     /// Writes everything reported so far to the stored log, stops it, and closes the
     /// database. Nothing reported afterwards is stored: the stored log needs the database.
     pub async fn close(&self) {
         // Before the database goes, so that the last thing reported is written too.
-        self.inner.logs.shutdown().await;
-        if let Err(e) = self.inner.db.close().await {
+        let written = self.inner.logs.shutdown();
+        self.wait_while_database_answers(Duration::ZERO, written, "storing the last log records").await;
+        // With the server gone there is nobody to take leave of, and waiting for it takes long.
+        let limit = if self.database_answers().await { Duration::MAX } else { ASK_AFTER };
+        if let Ok(Err(e)) = tokio::time::timeout(limit, self.inner.db.close()).await {
             tracing::warn!(error = %e, "the database did not close cleanly");
         }
         // Last: from here on another process may take the data directory and the database.
         if let Some(instance) = self.inner.instance.lock().await.take() {
-            instance.release().await;
+            let _ = tokio::time::timeout(limit, instance.release()).await;
         }
     }
 
