@@ -546,9 +546,9 @@ function RuleDialog({ rule, onClose }: { rule: MediaRequestRule | null; onClose:
         <TextField label={t("Genres")} help={t("Separated by commas, as Animation, Documentary.")} value={genres} onChange={(event) => setGenres(event.target.value)} />
         <TextField label={t("Original languages")} help={t("ISO 639-1 codes, separated by commas, as ja.")} value={languages} onChange={(event) => setLanguages(event.target.value)} />
         <TextField label={t("Keywords")} help={t("Separated by commas, as anime.")} value={keywords} onChange={(event) => setKeywords(event.target.value)} />
+        <TextField label={t("Requests for the version")} help={t("The name of a version, such as 4K. Empty: every version.")} value={draft.versionName ?? ""} onChange={(event) => set({ versionName: event.target.value || null })} />
         <RuleUsers value={draft.users} onChange={(users) => set({ users })} />
         <h3 className="text-sm font-semibold">{t("Then")}</h3>
-        <TextField label={t("Version")} help={t("Empty: the request's version.")} value={draft.versionName ?? ""} onChange={(event) => set({ versionName: event.target.value || null })} />
         <SelectField label={t("Root folder")} value={draft.rootFolderId === null ? "" : String(draft.rootFolderId)} onChange={(event) => set({ rootFolderId: numberOrNull(event.target.value) })}>
           <option value="">{t("Unchanged")}</option>
           {(folders.data ?? [])
@@ -573,7 +573,7 @@ function Rules() {
   const [deleting, setDeleting] = useState<MediaRequestRule | null>(null);
   const remove = useAction((id: number) => apiDelete(`/request/rule/${id}`), { refresh: ["mediaRequestRule"], done: () => t("The rule was removed"), failed: t("The rule was not removed."), onDone: () => setDeleting(null) });
   return (
-    <Section title={t("Request rules")} about={t("Send requests that match, for example of anime or of one user, to another root folder, profile or version, or approve them by themselves.")}>
+    <Section title={t("Request rules")} about={t("Send requests that match, for example of anime or of one user, to another root folder or profile, or approve them by themselves.")}>
       <div>
         <Button icon="plus" onClick={() => setEditing("new")}>
           {t("Add a rule")}
@@ -590,7 +590,7 @@ function Rules() {
                   <div className="min-w-0 flex-1">
                     <p className="font-medium">{rule.name}</p>
                     <p className="text-xs text-ink-muted">
-                      {[rule.mediaType, ...rule.genres, ...rule.languages, ...rule.keywords, rule.users.length > 0 ? tn("one user", "{count} users", rule.users.length) : t("every user")].filter(Boolean).join(" · ")}
+                      {[rule.mediaType, rule.versionName ? t("version {versionName}", { versionName: rule.versionName }) : null, ...rule.genres, ...rule.languages, ...rule.keywords, rule.users.length > 0 ? tn("one user", "{count} users", rule.users.length) : t("every user")].filter(Boolean).join(" · ")}
                     </p>
                   </div>
                   {rule.autoApprove ? <Badge tone="ok">{t("Approves")}</Badge> : null}
